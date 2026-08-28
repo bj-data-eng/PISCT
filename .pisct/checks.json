@@ -32,7 +32,7 @@
         "lint_levels": []
       },
       "roles": ["worker", "reviewer", "coordinator"],
-      "profiles": ["task_focused", "cycle_unit", "initiative_full"],
+      "profiles": ["initiative_full"],
       "disposition": "required",
       "working_directory": {
         "kind": "repository_root"

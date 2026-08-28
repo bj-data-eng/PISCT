@@ -704,4 +704,76 @@ mod tests {
                 .all(|check| { check.profiles().iter().all(|profile| profile != "none") })
         );
     }
+
+    #[test]
+    fn repository_policy_reserves_all_targets_for_initiative_full() {
+        let policy = CheckPolicy::parse(include_bytes!("../../.pisct/checks.json"))
+            .expect("repository check policy");
+        let workflow = active_workflow().expect("active workflow");
+        let profile_names = ["task_focused", "cycle_unit", "initiative_full"];
+        let roles = [
+            CoordinationRole::Worker,
+            CoordinationRole::Reviewer,
+            CoordinationRole::Coordinator,
+        ];
+
+        for role in roles {
+            let all_targets_selection = profile_names.map(|profile_name| {
+                let profile = workflow
+                    .executable_verification_profile_named(profile_name)
+                    .expect("executable verification profile");
+                policy
+                    .applicable_profile(role, profile)
+                    .iter()
+                    .any(|check| check.id() == "rust-test-all-targets")
+            });
+            assert_eq!(
+                all_targets_selection,
+                [false, false, true],
+                "all-targets applicability for {role:?}"
+            );
+        }
+
+        let selected_for_reviewer = |profile_name| {
+            let profile = workflow
+                .executable_verification_profile_named(profile_name)
+                .expect("executable verification profile");
+            policy.applicable_profile(CoordinationRole::Reviewer, profile)
+        };
+        for profile_name in profile_names {
+            let selected = selected_for_reviewer(profile_name);
+            for preserved_check in ["rust-format", "rust-clippy-required", "git-integrity"] {
+                assert!(
+                    selected.iter().any(|check| check.id() == preserved_check),
+                    "{profile_name} omitted preserved check {preserved_check}"
+                );
+            }
+        }
+
+        let initiative = selected_for_reviewer("initiative_full");
+        let all_targets = initiative
+            .iter()
+            .find(|check| check.id() == "rust-test-all-targets")
+            .expect("initiative full all-targets check");
+        assert_eq!(
+            all_targets.provider(),
+            &CheckProvider::Cargo {
+                operation: CargoOperation::Test,
+                target: CargoTargetSelector::AllTargets,
+                profile: CargoProfile::Dev,
+                offline: true,
+                locked: true,
+                deny_warnings: false,
+                forbid_unsafe: false,
+                lint_levels: Vec::new(),
+            }
+        );
+        assert_eq!(all_targets.disposition(), CheckDisposition::Required);
+        assert_eq!(
+            all_targets.working_directory(),
+            &WorkingDirectory::RepositoryRoot
+        );
+        assert_eq!(all_targets.timeout_ms(), 600_000);
+        assert_eq!(all_targets.output_limit_bytes(), 1_048_576);
+    }
 }
