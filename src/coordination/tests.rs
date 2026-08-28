@@ -913,28 +913,28 @@ async fn replay_rejects_each_valid_command_and_payload_mismatch_before_mutation(
 }
 
 #[tokio::test]
-async fn schema_base_catalog_sequence_and_review_graph_contract_are_exact_v11() {
+async fn schema_base_catalog_sequence_and_review_graph_contract_are_exact_v12() {
     let store = CoordinationStore::open_memory_isolated()
         .await
-        .expect("exact-v11 store");
+        .expect("exact-v12 store");
     let connection = store.database.connect().expect("catalog connection");
     let metadata = text_pairs(
         &connection,
         "SELECT key, value FROM coordination_schema_metadata ORDER BY key",
     )
     .await;
-    assert_eq!(metadata.len(), 3, "exact v11 has three metadata rows");
+    assert_eq!(metadata.len(), 3, "exact v12 has three metadata rows");
     let digest = catalog_digest(&connection).await;
     assert_eq!(
-        digest, "sha256:79842b1989042b5137c1512f40b0398c6f14856c9216a51126306ea42058bad6",
-        "compiled exact-v11 catalog digest drifted"
+        digest, "sha256:cd5142e2b09673d176c0ca32e5635f52496616e5a5a2c92edc0025239fe537da",
+        "compiled exact-v12 catalog digest drifted"
     );
     assert_eq!(metadata[0], ("schema_contract_digest".to_owned(), digest));
     assert_eq!(
         metadata[1],
         (
             "schema_identity".to_owned(),
-            "pisct:coordination:v11".to_owned()
+            "pisct:coordination:v12".to_owned()
         )
     );
     assert_eq!(
@@ -1128,6 +1128,31 @@ async fn schema_base_catalog_sequence_and_review_graph_contract_are_exact_v11() 
         .3;
     assert!(entity_sql.contains("owner_key TEXT NOT NULL"));
     assert!(!entity_sql.contains("owner_key TEXT NOT NULL DEFAULT"));
+    let section_sql = &catalog
+        .iter()
+        .find(|(_, name, _, _)| name == "coordination_document_sections")
+        .expect("mutable section table catalog entry")
+        .3;
+    assert!(section_sql.contains("PRIMARY KEY (workspace_id, section_id)"));
+    assert!(!section_sql.contains("section_id TEXT PRIMARY KEY"));
+    let section_parent_insert_sql = &catalog
+        .iter()
+        .find(|(_, name, _, _)| name == "coordination_section_parent_document")
+        .expect("mutable section insert-parent trigger")
+        .3;
+    assert!(section_parent_insert_sql.contains("parent.workspace_id = NEW.workspace_id"));
+    assert!(section_parent_insert_sql.contains("parent.document_id = NEW.document_id"));
+    let section_parent_update_sql = &catalog
+        .iter()
+        .find(|(_, name, _, _)| name == "coordination_section_parent_document_update")
+        .expect("mutable section update-parent trigger")
+        .3;
+    assert!(
+        section_parent_update_sql
+            .contains("BEFORE UPDATE OF workspace_id, document_id, parent_section_id")
+    );
+    assert!(section_parent_update_sql.contains("parent.workspace_id = NEW.workspace_id"));
+    assert!(section_parent_update_sql.contains("parent.document_id = NEW.document_id"));
     let report_association_sql = &catalog
         .iter()
         .find(|(_, name, _, _)| name == "coordination_planning_review_report_findings")
@@ -1174,10 +1199,10 @@ async fn schema_base_catalog_sequence_and_review_graph_contract_are_exact_v11() 
 }
 
 #[tokio::test]
-async fn canonical_v11_catalog_excludes_obsolete_parent_session_authority() {
+async fn canonical_v12_catalog_excludes_obsolete_parent_session_authority() {
     let contract = CanonicalSchemaContract::compiled()
         .await
-        .expect("compiled exact-v11 catalog");
+        .expect("compiled exact-v12 catalog");
     let catalog = serde_json::to_string(contract.objects()).expect("catalog JSON");
     assert!(
         !catalog.contains("parent_reauthoring") && !catalog.contains("reauthoring"),
@@ -1334,7 +1359,7 @@ async fn schema_exact_c02_catalog_contains_bounded_issue_storage() {
             ),
             (
                 "schema_identity".to_owned(),
-                "pisct:coordination:v11".to_owned(),
+                "pisct:coordination:v12".to_owned(),
             ),
             (
                 "workflow_contract_digest".to_owned(),
@@ -2109,6 +2134,152 @@ async fn revision_paths_are_scoped_by_workspace() {
             .expect("revision count value"),
         2
     );
+}
+
+#[tokio::test]
+async fn mutable_section_identity_is_workspace_scoped_and_lineage_unique() {
+    let store = CoordinationStore::open_memory_isolated()
+        .await
+        .expect("exact-v12 store");
+    let connection = store.database.connect().expect("section connection");
+    connection
+        .sql_execute_batch(
+            "INSERT INTO coordination_document_sections (
+                 section_id, workspace_id, document_id, parent_section_id, ordinal,
+                 heading, body, section_kind, archived, last_sequence
+             ) VALUES (
+                 '018f0000-0000-7000-8000-000000000001', 'workspace-a',
+                 'document-a', NULL, 1, 'A', 'A', 'purpose', 0, 1
+             );
+             INSERT INTO coordination_document_sections (
+                 section_id, workspace_id, document_id, parent_section_id, ordinal,
+                 heading, body, section_kind, archived, last_sequence
+             ) VALUES (
+                 '018f0000-0000-7000-8000-000000000001', 'workspace-b',
+                 'document-b', NULL, 1, 'B', 'B', 'purpose', 0, 1
+             );",
+        )
+        .await
+        .expect("equal section UUIDs in distinct workspaces");
+
+    let collision = connection
+        .sql_execute_batch(
+            "INSERT INTO coordination_document_sections (
+                 section_id, workspace_id, document_id, parent_section_id, ordinal,
+                 heading, body, section_kind, archived, last_sequence
+             ) VALUES (
+                 '018f0000-0000-7000-8000-000000000001', 'workspace-a',
+                 'document-c', NULL, 1, 'C', 'C', 'purpose', 0, 1
+             );",
+        )
+        .await;
+    assert!(
+        collision.is_err(),
+        "one workspace must not reuse a section UUID across document lineages"
+    );
+
+    let mut rows = connection
+        .sql_query(
+            "SELECT COUNT(*) FROM coordination_document_sections
+             WHERE section_id = '018f0000-0000-7000-8000-000000000001'",
+            Vec::<Value>::new(),
+        )
+        .await
+        .expect("workspace-scoped section count");
+    assert_eq!(
+        rows.next()
+            .await
+            .expect("section count row")
+            .expect("section count")
+            .get::<i64>(0)
+            .expect("section count value"),
+        2
+    );
+}
+
+#[tokio::test]
+async fn mutable_section_parent_insert_and_update_require_workspace_and_document() {
+    let store = CoordinationStore::open_memory_isolated()
+        .await
+        .expect("exact-v12 store");
+    let connection = store.database.connect().expect("section connection");
+    connection
+        .sql_execute_batch(
+            "INSERT INTO coordination_document_sections (
+                 section_id, workspace_id, document_id, parent_section_id, ordinal,
+                 heading, body, section_kind, archived, last_sequence
+             ) VALUES (
+                 '018f0000-0000-7000-8000-000000000001', 'workspace-a',
+                 'document-a', NULL, 1, 'A', 'A', 'purpose', 0, 1
+             );
+             INSERT INTO coordination_document_sections (
+                 section_id, workspace_id, document_id, parent_section_id, ordinal,
+                 heading, body, section_kind, archived, last_sequence
+             ) VALUES (
+                 '018f0000-0000-7000-8000-000000000001', 'workspace-b',
+                 'document-b', NULL, 1, 'B', 'B', 'purpose', 0, 1
+             );
+             INSERT INTO coordination_document_sections (
+                 section_id, workspace_id, document_id, parent_section_id, ordinal,
+                 heading, body, section_kind, archived, last_sequence
+             ) VALUES (
+                 '018f0000-0000-7000-8000-000000000002', 'workspace-a',
+                 'document-a', '018f0000-0000-7000-8000-000000000001', 2,
+                 'Child', 'Child', 'scope', 0, 1
+             );",
+        )
+        .await
+        .expect("same-source parent insertion");
+
+    let cross_workspace_insert = connection
+        .sql_execute_batch(
+            "INSERT INTO coordination_document_sections (
+                 section_id, workspace_id, document_id, parent_section_id, ordinal,
+                 heading, body, section_kind, archived, last_sequence
+             ) VALUES (
+                 '018f0000-0000-7000-8000-000000000003', 'workspace-b',
+                 'document-a', '018f0000-0000-7000-8000-000000000001', 3,
+                 'Wrong source', 'Wrong source', 'scope', 0, 1
+             );",
+        )
+        .await;
+    assert!(
+        cross_workspace_insert.is_err(),
+        "insert parent lookup must not cross workspace authority"
+    );
+
+    let cross_workspace_update = connection
+        .sql_execute_batch(
+            "UPDATE coordination_document_sections
+             SET workspace_id = 'workspace-b'
+             WHERE workspace_id = 'workspace-a'
+               AND section_id = '018f0000-0000-7000-8000-000000000002';",
+        )
+        .await;
+    assert!(
+        cross_workspace_update.is_err(),
+        "update parent lookup must not cross workspace authority"
+    );
+
+    let mut rows = connection
+        .sql_query(
+            "SELECT workspace_id, document_id
+             FROM coordination_document_sections
+             WHERE section_id = '018f0000-0000-7000-8000-000000000002'",
+            Vec::<Value>::new(),
+        )
+        .await
+        .expect("retained child source");
+    let row = rows
+        .next()
+        .await
+        .expect("retained child row")
+        .expect("retained child");
+    assert_eq!(
+        row.get::<String>(0).expect("child workspace"),
+        "workspace-a"
+    );
+    assert_eq!(row.get::<String>(1).expect("child document"), "document-a");
 }
 
 #[tokio::test]

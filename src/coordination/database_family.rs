@@ -33,8 +33,8 @@ const MAX_OBSERVED_SCHEMA_BYTES: usize = 256;
 #[cfg(test)]
 mod p14_identity_tests {
     #[test]
-    fn database_family_identity_is_fresh_v11() {
-        assert_eq!(super::CANONICAL_SCHEMA_IDENTITY, "pisct:coordination:v11");
+    fn database_family_identity_is_fresh_v12() {
+        assert_eq!(super::CANONICAL_SCHEMA_IDENTITY, "pisct:coordination:v12");
     }
 }
 
@@ -66,7 +66,7 @@ impl DatabaseFamilyState {
             Self::MissingIdentity => "missing_identity",
             Self::IdentityMismatch => "identity_mismatch",
             Self::StructureMismatch => "structure_mismatch",
-            Self::ExactV11 => "exact_v11",
+            Self::ExactV11 => "exact_v12",
         }
     }
 }
@@ -185,7 +185,7 @@ impl DatabaseFamilyClassification {
                 observed_schema,
             } => Some(DatabaseFamilyDiagnostic::Schema(SchemaDiagnostic {
                 code: "schema_mismatch",
-                message: "coordination database family is not the exact v11 schema",
+                message: "coordination database family is not the exact v12 schema",
                 retryable: false,
                 expected_schema: CANONICAL_SCHEMA_IDENTITY,
                 observed_schema: observed_schema.clone(),
@@ -866,7 +866,7 @@ mod tests {
             control_contract::PredecessorPublicationInput,
         },
         runtime::{CoordinationRuntimeConfig, DEFAULT_DASHBOARD_ADDRESS},
-        schema::{CANONICAL_SCHEMA_IDENTITY, SchemaObject},
+        schema::{CANONICAL_SCHEMA_IDENTITY, SchemaContract, SchemaObject},
         sequence::AuthoredSequenceEdits,
         shared_runtime,
         store::{CoordinationStore, CoordinationStoreError},
@@ -879,6 +879,48 @@ mod tests {
     const INSPECT_RECOVERY: &str = "inspect_database_family";
     const DELETE_RECOVERY: &str = "stop_and_delete_database_family";
     const TEST_MAX_OBSERVED_SCHEMA_BYTES: usize = 256;
+    const EXACT_PRE_V12_SCHEMA_DIGEST: &str =
+        "sha256:79842b1989042b5137c1512f40b0398c6f14856c9216a51126306ea42058bad6";
+    const EXACT_PRE_V12_SECTION_SCHEMA: &str = r"
+CREATE TABLE coordination_document_sections (
+    section_id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL,
+    document_id TEXT NOT NULL,
+    parent_section_id TEXT,
+    ordinal INTEGER NOT NULL CHECK (ordinal > 0),
+    heading TEXT NOT NULL,
+    body TEXT NOT NULL,
+    section_kind TEXT NOT NULL CHECK (section_kind IN (
+        'purpose', 'objective', 'scope', 'constraint', 'acceptance',
+        'evidence', 'dependency', 'return_contract', 'narrative'
+    )),
+    archived INTEGER NOT NULL CHECK (archived IN (0, 1)),
+    last_sequence INTEGER NOT NULL,
+    UNIQUE (document_id, parent_section_id, ordinal)
+);
+CREATE TRIGGER coordination_section_parent_document
+BEFORE INSERT ON coordination_document_sections
+WHEN NEW.parent_section_id IS NOT NULL AND NOT EXISTS (
+    SELECT 1
+    FROM coordination_document_sections parent
+    WHERE parent.section_id = NEW.parent_section_id
+      AND parent.document_id = NEW.document_id
+)
+BEGIN
+    SELECT RAISE(ABORT, 'coordination section parent must belong to the same document');
+END;
+CREATE TRIGGER coordination_section_parent_document_update
+BEFORE UPDATE OF document_id, parent_section_id ON coordination_document_sections
+WHEN NEW.parent_section_id IS NOT NULL AND NOT EXISTS (
+    SELECT 1
+    FROM coordination_document_sections parent
+    WHERE parent.section_id = NEW.parent_section_id
+      AND parent.document_id = NEW.document_id
+)
+BEGIN
+    SELECT RAISE(ABORT, 'coordination section parent must belong to the same document');
+END;
+";
 
     #[derive(Debug)]
     struct TestRoot {
@@ -979,7 +1021,7 @@ mod tests {
             }),
             _ => json!({
                 "code": SCHEMA_MISMATCH,
-                "message": "coordination database family is not the exact v11 schema",
+                "message": "coordination database family is not the exact v12 schema",
                 "retryable": false,
                 "expected_schema": CANONICAL_SCHEMA_IDENTITY,
                 "observed_schema": observed_schema,
@@ -1388,6 +1430,58 @@ mod tests {
         objects
     }
 
+    async fn rewrite_current_family_as_exact_prior(path: &Path, identity: &str) {
+        let database = Builder::new_local(path.to_str().expect("UTF-8 fixture path"))
+            .build()
+            .await
+            .expect("exact prior-family fixture database");
+        let connection = database
+            .connect()
+            .expect("exact prior-family fixture connection");
+        connection
+            .sql_execute_batch(
+                "DROP TRIGGER coordination_section_parent_document;
+                 DROP TRIGGER coordination_section_parent_document_update;
+                 DROP TABLE coordination_document_sections;",
+            )
+            .await
+            .expect("remove v12 mutable-section schema");
+        connection
+            .sql_execute_batch(EXACT_PRE_V12_SECTION_SCHEMA)
+            .await
+            .expect("install exact prior mutable-section schema");
+
+        let observed = SchemaContract::from_sorted_objects(schema_objects(&connection).await)
+            .expect("exact prior-family schema digest");
+        assert_eq!(
+            observed.digest(),
+            EXACT_PRE_V12_SCHEMA_DIGEST,
+            "reconstructed prior family must have the exact pre-v12 catalog"
+        );
+        connection
+            .sql_execute(
+                "UPDATE coordination_schema_metadata SET value = ? WHERE key = ?",
+                vec![
+                    Value::Text(EXACT_PRE_V12_SCHEMA_DIGEST.to_owned()),
+                    Value::Text("schema_contract_digest".to_owned()),
+                ],
+            )
+            .await
+            .expect("set exact prior-family schema digest");
+        connection
+            .sql_execute(
+                "UPDATE coordination_schema_metadata SET value = ? WHERE key = ?",
+                vec![
+                    Value::Text(identity.to_owned()),
+                    Value::Text("schema_identity".to_owned()),
+                ],
+            )
+            .await
+            .expect("set exact prior-family schema identity");
+        drop(connection);
+        drop(database);
+    }
+
     async fn create_schema_family(path: &Path, schema: &str) -> turso::Database {
         let database = Builder::new_local(path.to_str().expect("UTF-8 fixture path"))
             .build()
@@ -1456,7 +1550,7 @@ mod tests {
     async fn create_hierarchy_ledger(path: &Path) -> CoordinationStore {
         let store = CoordinationStore::open_isolated(path)
             .await
-            .expect("file-backed exact-v11 store");
+            .expect("file-backed exact-v12 store");
         canonical_projects(
             &store,
             "/workspace/typed-replay",
@@ -1563,7 +1657,7 @@ mod tests {
     async fn create_sequence_receipt_ledger(path: &Path) -> CoordinationStore {
         let store = CoordinationStore::open_isolated(path)
             .await
-            .expect("file-backed exact-v11 store");
+            .expect("file-backed exact-v12 store");
         let sequence = HierarchyPath::parse("P01/I01/S01").expect("sequence path");
         let workspace = store
             .import_test_packet(
@@ -1945,7 +2039,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn materialized_predecessor_and_dependent_reopen_as_exact_v11() {
+    async fn materialized_predecessor_and_dependent_reopen_as_exact_v12() {
         let root = TestRoot::new("p09-c05-t07-materialization-reopen");
         let database = root.database();
         let (store, workspace, dependent, actor) =
@@ -1954,7 +2048,7 @@ mod tests {
 
         let reopened = CoordinationStore::open_isolated(&database)
             .await
-            .expect("materialized predecessor and dependent reopen as exact v11");
+            .expect("materialized predecessor and dependent reopen as exact v12");
         let connection = reopened.database.connect().unwrap();
         let mut rows = connection
             .sql_query(
@@ -2470,7 +2564,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn absent_database_initializes_updated_exact_v11_catalog() {
+    async fn absent_database_initializes_updated_exact_v12_catalog() {
         let root = TestRoot::new("p09-c02-t02-absent-catalog");
         let database = root.database();
 
@@ -2544,8 +2638,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn exact_v11_binds_workflow_contract_digest() {
-        let root = TestRoot::new("p14-c02-t02-exact-v11-workflow-binding");
+    async fn exact_v12_binds_workflow_contract_digest() {
+        let root = TestRoot::new("p14-c11-t01-exact-v12-workflow-binding");
         let database = root.database();
         let store = CoordinationStore::open_isolated(&database)
             .await
@@ -2627,8 +2721,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn pre_v11_catalogs_fail_without_reset_or_mutation() {
+    async fn pre_v12_catalogs_fail_without_reset_or_mutation() {
         for (label, identity) in [
+            ("p14-c11-t01-reject-v11", "pisct:coordination:v11"),
             ("p14-c02-t02-reject-v10", "pisct:coordination:v10"),
             ("p13-c01-t01-reject-v9", "pisct:coordination:v9"),
             ("p12-c01-t03-reject-v8", "pisct:coordination:v8"),
@@ -2643,7 +2738,7 @@ mod tests {
 
             let error = CoordinationStore::open_isolated(&database)
                 .await
-                .expect_err("every pre-v11 catalog must fail closed");
+                .expect_err("every pre-v12 catalog must fail closed");
             assert_eq!(
                 parse_diagnostic(&error.to_string()),
                 expected_diagnostic("identity_mismatch", &database, Some(identity))
@@ -2667,7 +2762,7 @@ mod tests {
             ),
             (
                 "p13-c01-t01-future",
-                "pisct:coordination:v12",
+                "pisct:coordination:v13",
                 "identity_mismatch",
             ),
         ] {
@@ -2675,7 +2770,7 @@ mod tests {
             let database = root.database();
             create_identity_fixture(&database, Some(identity)).await;
 
-            assert_store_rejection(&root, &database, state, Some(identity)).await;
+            assert_rejection(&root, &database, state, Some(identity)).await;
         }
     }
 
@@ -2754,7 +2849,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn exact_v11_orphan_issue_current_rejects_startup_without_mutation() {
+    async fn exact_v12_orphan_issue_current_rejects_startup_without_mutation() {
         let root = TestRoot::new("p09-c02-t02-orphan-issue-current");
         let database = root.database();
         drop(
@@ -2806,7 +2901,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn exact_v11_issue_event_activity_current_search_and_receipt_corruption_preserves_bytes()
+    async fn exact_v12_issue_event_activity_current_search_and_receipt_corruption_preserves_bytes()
     {
         for (label, corruption, sequence, reason) in [
             (
@@ -2892,7 +2987,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn family_absent_initializes_atomically_as_exact_v11() {
+    async fn family_absent_initializes_atomically_as_exact_v12() {
         let root = TestRoot::new("p04-t02-family-absent");
         let database = root.database();
         assert!(tree_snapshot(&root.path).is_empty());
@@ -2905,14 +3000,14 @@ mod tests {
             classification
                 .state()
                 .map(super::DatabaseFamilyState::as_str),
-            Some("exact_v11")
+            Some("exact_v12")
         );
         drop(store);
 
         let reopened = CoordinationStore::open_isolated(&database)
             .await
-            .expect("initialized exact-v11 family reopens");
-        let connection = reopened.database.connect().expect("v11 connection");
+            .expect("initialized exact-v12 family reopens");
+        let connection = reopened.database.connect().expect("v12 connection");
         let mut rows = connection
             .sql_query(
                 "SELECT key, value
@@ -2921,9 +3016,9 @@ mod tests {
                 Vec::<Value>::new(),
             )
             .await
-            .expect("v11 metadata query");
+            .expect("v12 metadata query");
         let mut metadata = Vec::new();
-        while let Some(row) = rows.next().await.expect("v11 metadata row") {
+        while let Some(row) = rows.next().await.expect("v12 metadata row") {
             metadata.push((
                 row.get::<String>(0).expect("metadata key"),
                 row.get::<String>(1).expect("metadata value"),
@@ -2935,6 +3030,26 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn exact_v11_family_is_rejected_byte_preserved_before_publication() {
+        let root = TestRoot::new("p14-c11-t01-exact-v11-byte-preserved");
+        let database = root.database();
+        drop(
+            CoordinationStore::open_isolated(&database)
+                .await
+                .expect("create exact current catalog"),
+        );
+        rewrite_current_family_as_exact_prior(&database, "pisct:coordination:v11").await;
+
+        assert_rejection(
+            &root,
+            &database,
+            "identity_mismatch",
+            Some("pisct:coordination:v11"),
+        )
+        .await;
+    }
+
+    #[tokio::test]
     async fn exact_v10_family_is_rejected_byte_preserved() {
         let root = TestRoot::new("p14-c02-t02-exact-v10-byte-preserved");
         let database = root.database();
@@ -2943,22 +3058,7 @@ mod tests {
                 .await
                 .expect("create exact current catalog"),
         );
-        let direct = Builder::new_local(database.to_str().expect("UTF-8 database path"))
-            .build()
-            .await
-            .expect("direct exact-v10 fixture database");
-        direct
-            .connect()
-            .expect("direct exact-v10 fixture connection")
-            .sql_execute(
-                "UPDATE coordination_schema_metadata
-                 SET value = 'pisct:coordination:v10'
-                 WHERE key = 'schema_identity'",
-                Vec::<Value>::new(),
-            )
-            .await
-            .expect("set exact prior family identity");
-        drop(direct);
+        rewrite_current_family_as_exact_prior(&database, "pisct:coordination:v10").await;
         assert_rejection(
             &root,
             &database,
@@ -3184,7 +3284,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn sequence_receipt_changed_result_rejects_exact_v11_startup_without_mutation() {
+    async fn sequence_receipt_changed_result_rejects_exact_v12_startup_without_mutation() {
         let root = TestRoot::new("p09-c04-t03-corrupt-sequence-result");
         let database = root.database();
         let store = create_sequence_receipt_ledger(&database).await;
@@ -3210,7 +3310,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn v11_rejects_v10_sequence_string_records_byte_preserved() {
+    async fn v12_rejects_v10_sequence_string_records_byte_preserved() {
         let root = TestRoot::new("p14-c02-t02-v10-sequence-string");
         let database = root.database();
         let store = create_sequence_receipt_ledger(&database).await;
@@ -3308,7 +3408,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn sequence_receipt_noncanonical_result_bytes_reject_exact_v11_startup_without_mutation()
+    async fn sequence_receipt_noncanonical_result_bytes_reject_exact_v12_startup_without_mutation()
     {
         let root = TestRoot::new("p09-c04-t03-noncanonical-sequence-result");
         let database = root.database();
@@ -3328,7 +3428,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn sequence_receipt_missing_or_extra_rejects_exact_v11_startup_without_mutation() {
+    async fn sequence_receipt_missing_or_extra_rejects_exact_v12_startup_without_mutation() {
         for corruption in ["missing", "extra"] {
             let root = TestRoot::new(&format!("p09-c04-t03-{corruption}-sequence-receipt"));
             let database = root.database();
@@ -3562,7 +3662,7 @@ mod tests {
             .await
             .expect("changed metadata digest");
         drop(altered);
-        assert_store_rejection(
+        assert_rejection(
             &root,
             &database,
             "structure_mismatch",
@@ -3595,7 +3695,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn stopped_v4_deletion_recreates_clean_exact_v11() {
+    async fn stopped_v4_deletion_recreates_clean_exact_v12() {
         let root = TestRoot::new("p04-t02-v4-recreation");
         let database = root.database();
         let v4 = create_schema_family(
@@ -3635,7 +3735,7 @@ mod tests {
 
         let store = CoordinationStore::open_isolated(&database)
             .await
-            .expect("deleted v4 family recreates as exact v11");
+            .expect("deleted v4 family recreates as exact v12");
         assert_eq!(
             super::classify(&database).await.state(),
             Some(super::DatabaseFamilyState::ExactV11)

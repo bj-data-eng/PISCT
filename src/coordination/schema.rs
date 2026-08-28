@@ -7,7 +7,7 @@ use turso::{Builder, Connection, Error as TursoError, Value};
 
 use super::sha256;
 
-pub(super) const CANONICAL_SCHEMA_IDENTITY: &str = "pisct:coordination:v11";
+pub(super) const CANONICAL_SCHEMA_IDENTITY: &str = "pisct:coordination:v12";
 pub(super) const PROJECTION_SCHEMA_IDENTITY: &str = "pisct:coordination:projection:v1";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -572,7 +572,7 @@ CREATE TABLE coordination_projection_metadata (
 );
 
 CREATE TABLE coordination_document_sections (
-    section_id TEXT PRIMARY KEY,
+    section_id TEXT NOT NULL,
     workspace_id TEXT NOT NULL,
     document_id TEXT NOT NULL,
     parent_section_id TEXT,
@@ -585,6 +585,7 @@ CREATE TABLE coordination_document_sections (
     )),
     archived INTEGER NOT NULL CHECK (archived IN (0, 1)),
     last_sequence INTEGER NOT NULL,
+    PRIMARY KEY (workspace_id, section_id),
     UNIQUE (document_id, parent_section_id, ordinal)
 );
 CREATE TRIGGER coordination_section_parent_document
@@ -593,17 +594,20 @@ WHEN NEW.parent_section_id IS NOT NULL AND NOT EXISTS (
     SELECT 1
     FROM coordination_document_sections parent
     WHERE parent.section_id = NEW.parent_section_id
+      AND parent.workspace_id = NEW.workspace_id
       AND parent.document_id = NEW.document_id
 )
 BEGIN
     SELECT RAISE(ABORT, 'coordination section parent must belong to the same document');
 END;
 CREATE TRIGGER coordination_section_parent_document_update
-BEFORE UPDATE OF document_id, parent_section_id ON coordination_document_sections
+BEFORE UPDATE OF workspace_id, document_id, parent_section_id
+ON coordination_document_sections
 WHEN NEW.parent_section_id IS NOT NULL AND NOT EXISTS (
     SELECT 1
     FROM coordination_document_sections parent
     WHERE parent.section_id = NEW.parent_section_id
+      AND parent.workspace_id = NEW.workspace_id
       AND parent.document_id = NEW.document_id
 )
 BEGIN
