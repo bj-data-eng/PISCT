@@ -15,7 +15,7 @@ use super::{
     document::{
         ClosedDocumentReadLocator, ClosedDocumentReadRequest, ClosedDocumentReadSelection,
         ClosedDocumentReadSource, DocumentRead, ResolvedDocumentRead, ResolvedDocumentReadRow,
-        RevisionSnapshot, SectionSnapshot, display_numbers, truncate_utf8,
+        RevisionSnapshot, SectionSnapshot, truncate_utf8,
     },
     domain::{
         ContentDigest, ContextDigest, DocumentRevisionId, PlanningSnapshotId, SectionId, Title,
@@ -31,7 +31,10 @@ use super::{
 };
 
 #[cfg(test)]
-use super::{document::SectionRead, domain::FindingId};
+use super::{
+    document::{SectionRead, display_numbers},
+    domain::FindingId,
+};
 
 pub(super) const MAX_SEARCH_RESULTS: usize = 128;
 pub(super) const MAX_SEARCH_QUERY_BYTES: usize = 256;
@@ -548,6 +551,7 @@ impl CoordinationStore {
                 let key = source.token()?.as_str().to_owned();
                 outline_rows(
                     source,
+                    request.archived,
                     sources.get(&key).ok_or_else(|| {
                         CoordinationStoreError::CorruptPlanningData(
                             "resolved document outline source disappeared".into(),
@@ -562,6 +566,7 @@ impl CoordinationStore {
                     rows.push(section_body_row(
                         &item.source,
                         &item.locator,
+                        request.archived,
                         sources.get(&key).ok_or_else(|| {
                             CoordinationStoreError::CorruptPlanningData(
                                 "resolved document section source disappeared".into(),
@@ -1781,6 +1786,7 @@ fn document_read_basis_digest(
 
 fn outline_rows(
     source: &ClosedDocumentReadSource,
+    archived: DocumentSearchArchivedInput,
     resolved: &ResolvedClosedSource,
 ) -> Result<Vec<ResolvedDocumentReadRow>, CoordinationStoreError> {
     let source_input = source.input();
@@ -1789,27 +1795,18 @@ fn outline_rows(
         source: source_input.clone(),
         source_token: source_token.clone(),
         locator: LocatorToken::outline(),
+        parent_section_id: None,
         heading: resolved.title.as_str().to_owned(),
     }];
-    let numbers = display_numbers(&resolved.sections)?;
-    for section in ordered_search_sections(&resolved.sections)? {
-        let locator = match numbers.get(section.section_id()) {
-            Some(number) => LocatorToken::display_number(number).map_err(|_| {
-                CoordinationStoreError::CorruptPlanningData(
-                    "document outline contains an invalid display number".into(),
-                )
-            })?,
-            None if section.archived() => LocatorToken::archived(section.section_id()),
-            None => {
-                return Err(CoordinationStoreError::CorruptPlanningData(
-                    "active document outline section has no display number".into(),
-                ));
-            }
-        };
+    for section in ordered_search_sections(&resolved.sections)?
+        .into_iter()
+        .filter(|section| archive_selected(archived, section.archived()))
+    {
         rows.push(ResolvedDocumentReadRow::Outline {
             source: source_input.clone(),
             source_token: source_token.clone(),
-            locator,
+            locator: LocatorToken::section(section.section_id()),
+            parent_section_id: section.parent_section_id().cloned(),
             heading: section.heading().as_str().to_owned(),
         });
     }
@@ -1819,19 +1816,13 @@ fn outline_rows(
 fn section_body_row(
     source: &ClosedDocumentReadSource,
     locator: &ClosedDocumentReadLocator,
+    archived: DocumentSearchArchivedInput,
     resolved: &ResolvedClosedSource,
 ) -> Result<ResolvedDocumentReadRow, CoordinationStoreError> {
-    let numbers = display_numbers(&resolved.sections)?;
     let section = match locator {
-        ClosedDocumentReadLocator::DisplayNumber(number) => resolved
-            .sections
-            .iter()
-            .find(|section| numbers.get(section.section_id()) == Some(number)),
-        ClosedDocumentReadLocator::Archived(section_id) => {
+        ClosedDocumentReadLocator::Section(section_id) => {
             resolved.sections.iter().find(|section| {
-                section.section_id() == section_id
-                    && section.archived()
-                    && !numbers.contains_key(section_id)
+                section.section_id() == section_id && archive_selected(archived, section.archived())
             })
         }
     }
@@ -1894,7 +1885,6 @@ fn scan_closed_source(
         }
     }
 
-    let numbers = display_numbers(&source.sections).map_err(CoordinationStoreError::Document)?;
     let ordered = ordered_search_sections(&source.sections)?;
     for (index, section) in ordered.into_iter().enumerate() {
         if !archive_selected(request.archived, section.archived())
@@ -1910,14 +1900,7 @@ fn scan_closed_source(
         if !heading_selected && !body_selected {
             continue;
         }
-        let locator = numbers
-            .get(section.section_id())
-            .cloned()
-            .unwrap_or_else(|| {
-                LocatorToken::archived(section.section_id())
-                    .as_str()
-                    .to_owned()
-            });
+        let locator = section.section_id().to_string();
         let heading_bytes = if heading_selected {
             section.heading().as_str().len()
         } else {

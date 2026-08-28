@@ -198,35 +198,17 @@ impl LocatorToken {
         Self("outline".into())
     }
 
-    pub(super) fn display_number(authored: &str) -> Result<Self, ConciseOutputError> {
-        if authored.is_empty()
-            || !authored.split('.').all(|component| {
-                component.parse::<u64>().ok().is_some_and(|number| {
-                    number > 0
-                        && number <= u64::from(u32::MAX)
-                        && format!("{number:02}") == component
-                })
-            })
-        {
-            return Err(ConciseOutputError::InvalidToken("locator"));
-        }
-        Ok(Self(authored.to_owned()))
-    }
-
-    pub(super) fn archived(section_id: &SectionId) -> Self {
-        Self(format!("@{section_id}"))
+    pub(super) fn section(section_id: &SectionId) -> Self {
+        Self(section_id.to_string())
     }
 
     pub(super) fn parse(authored: &str) -> Result<Self, ConciseOutputError> {
         if authored == "outline" {
             return Ok(Self::outline());
         }
-        if let Some(section_id) = authored.strip_prefix('@') {
-            return SectionId::parse(section_id)
-                .map(|section_id| Self::archived(&section_id))
-                .map_err(|_| ConciseOutputError::InvalidToken("locator"));
-        }
-        Self::display_number(authored)
+        SectionId::parse(authored)
+            .map(|section_id| Self::section(&section_id))
+            .map_err(|_| ConciseOutputError::InvalidToken("section_id"))
     }
 
     pub(super) fn as_str(&self) -> &str {
@@ -627,10 +609,12 @@ mod tests {
             "outline"
         );
         assert_eq!(
-            LocatorToken::parse("01.02").expect("number").as_str(),
-            "01.02"
+            LocatorToken::parse("00000000-0000-7000-8000-000000000001")
+                .expect("section id")
+                .as_str(),
+            "00000000-0000-7000-8000-000000000001"
         );
-        assert!(LocatorToken::parse("1.02").is_err());
+        assert!(LocatorToken::parse("01.02").is_err());
         assert!(LocatorToken::parse("heading with space").is_err());
         assert_eq!(
             EnumToken::new("recursive", &["direct", "recursive"])
@@ -693,12 +677,13 @@ mod tests {
         ));
 
         let source = SourceToken::parse("P01/I01/S01/C01/T01/V01").expect("source");
-        let locator = LocatorToken::display_number("01").expect("locator");
+        let locator =
+            LocatorToken::parse("00000000-0000-7000-8000-000000000001").expect("section id");
         let frame = BodyFrame::new(&source, &locator, "héading\n", "a😀\n@@ fake", 1, 5)
             .expect("UTF-8 body frame");
         assert_eq!(
             frame.as_str(),
-            "@@ P01/I01/S01/C01/T01/V01 01 1..5/13 \"h\\u00E9ading\\n\"\n😀\n"
+            "@@ P01/I01/S01/C01/T01/V01 00000000-0000-7000-8000-000000000001 1..5/13 \"h\\u00E9ading\\n\"\n😀\n"
         );
         assert!(BodyFrame::new(&source, &locator, "heading", "a😀", 2, 5).is_err());
 
@@ -764,9 +749,10 @@ mod tests {
                     source: super::super::role::DocumentSourceInput::Revision {
                         revision_path: "P01/I01/S01/C01/T01/V01".into(),
                     },
-                    locator: "01".into(),
+                    locator: "00000000-0000-7000-8000-000000000001".into(),
                 }],
             },
+            archived: None,
             limit: Some(32),
             continuation: None,
         };
@@ -778,7 +764,7 @@ mod tests {
             continuation.as_str(),
             concat!(
                 "--next document_read ",
-                r#"{"selection":{"kind":"sections","items":[{"source":{"kind":"revision","revision_path":"P01/I01/S01/C01/T01/V01"},"locator":"01"}]},"limit":32}"#,
+                r#"{"selection":{"kind":"sections","items":[{"source":{"kind":"revision","revision_path":"P01/I01/S01/C01/T01/V01"},"section_id":"00000000-0000-7000-8000-000000000001"}]},"limit":32}"#,
                 "\n"
             )
         );

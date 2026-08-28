@@ -2509,6 +2509,8 @@ pub struct DocumentReadRequest {
 pub struct DocumentReadInput {
     pub selection: DocumentReadSelectionInput,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archived: Option<DocumentSearchArchivedInput>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1, max = 128))]
     pub limit: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2531,6 +2533,8 @@ pub enum DocumentReadSelectionInput {
 #[serde(deny_unknown_fields)]
 pub struct DocumentReadItemInput {
     pub source: DocumentSourceInput,
+    #[serde(rename = "section_id")]
+    #[schemars(rename = "section_id")]
     pub locator: String,
 }
 
@@ -2549,6 +2553,8 @@ pub struct DocumentReadContinuationInput {
 #[serde(deny_unknown_fields)]
 pub struct DocumentBodyContinuationInput {
     pub source: DocumentSourceInput,
+    #[serde(rename = "section_id")]
+    #[schemars(rename = "section_id")]
     pub locator: String,
     pub body_digest: String,
     #[schemars(range(max = 9_223_372_036_854_775_807_u64))]
@@ -2659,6 +2665,9 @@ pub struct DocumentSearchPositionInput {
     #[schemars(range(max = 4))]
     pub rank: u8,
     pub source: DocumentSourceInput,
+    #[serde(rename = "section_id")]
+    #[cfg_attr(test, serde(alias = "locator"))]
+    #[schemars(rename = "section_id")]
     pub locator: String,
 }
 

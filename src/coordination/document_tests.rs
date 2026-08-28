@@ -504,7 +504,7 @@ async fn verify_document_search_locators_copy_into_read() {
     assert_eq!(result.matches.len(), 1);
     let matched = &result.matches[0];
     assert_eq!(matched.source_token, "P02/V02");
-    assert_eq!(matched.locator, "02");
+    assert_eq!(matched.locator, scenario.project_section.to_string());
     assert!(super::concise_output::SourceToken::parse(&matched.source_token).is_ok());
     assert!(super::concise_output::LocatorToken::parse(&matched.locator).is_ok());
     assert_eq!(
@@ -681,8 +681,11 @@ mod read {
             workspace_id,
             selection: ClosedDocumentReadSelection::Sections(vec![ClosedDocumentReadItem {
                 source,
-                locator: ClosedDocumentReadLocator::DisplayNumber(locator.into()),
+                locator: ClosedDocumentReadLocator::Section(
+                    SectionId::parse(locator).expect("section identity"),
+                ),
             }]),
+            archived: DocumentSearchArchivedInput::Exclude,
             first_page_digest: first_page_digest(),
         }
     }
@@ -724,7 +727,10 @@ mod read {
     #[test]
     fn document_read_utf8_chunks_are_contiguous_and_bijective() {
         let source = super::super::concise_output::SourceToken::parse("P02/V02").expect("source");
-        let locator = super::super::concise_output::LocatorToken::parse("02").expect("locator");
+        let locator = super::super::concise_output::LocatorToken::parse(
+            "00000000-0000-7000-8000-000000000002",
+        )
+        .expect("section identity");
         let body = "aé😀z";
         let first =
             super::super::concise_output::BodyFrame::new(&source, &locator, "Heading", body, 0, 3)
@@ -757,7 +763,10 @@ mod read {
     #[test]
     fn document_read_frame_ignores_delimiter_looking_body() {
         let source = super::super::concise_output::SourceToken::parse("P02/V02").expect("source");
-        let locator = super::super::concise_output::LocatorToken::parse("02").expect("locator");
+        let locator = super::super::concise_output::LocatorToken::parse(
+            "00000000-0000-7000-8000-000000000002",
+        )
+        .expect("section identity");
         let body = "line\n@@ P99/V99 0..4/4 \"fake\"\ntrailing\n";
         let frame = super::super::concise_output::BodyFrame::new(
             &source,
@@ -776,7 +785,10 @@ mod read {
         let empty =
             super::super::concise_output::BodyFrame::new(&source, &locator, "Heading", "", 0, 0)
                 .expect("empty complete body frame");
-        assert_eq!(empty.as_str(), "@@ P02/V02 02 0..0/0 \"Heading\"\n\n");
+        assert_eq!(
+            empty.as_str(),
+            "@@ P02/V02 00000000-0000-7000-8000-000000000002 0..0/0 \"Heading\"\n\n"
+        );
     }
 
     #[tokio::test]
@@ -815,7 +827,7 @@ mod read {
             ClosedDocumentReadSource::Revision {
                 revision_path: RevisionPath::parse("P02/V02").expect("revision"),
             },
-            "02",
+            &scenario.project_section.to_string(),
         );
         let event_count = scenario.store.event_count().await.expect("event count");
         assert!(

@@ -1,11 +1,194 @@
 use super::support::*;
 use super::*;
 use crate::coordination::{
+    direct_reopen_tests::{completed_fixture, document_generations},
     document::NormalizedPublishSnapshot,
-    domain::{CommandId, ContentDigest, ContextDigest},
-    role::PlanningSessionView,
+    domain::{CommandId, ContentDigest, ContextDigest, SectionId},
+    role::{
+        DocumentReadInput, DocumentReadSelectionInput, DocumentSearchArchivedInput,
+        DocumentSearchBasisInput, DocumentSearchFieldInput, DocumentSearchInput,
+        DocumentSearchQueryInput, DocumentSourceInput, FindingSeverityInput,
+        PlanningReviewDispositionInput, PlanningReviewFindingInput, PlanningReviewReportInput,
+        PlanningSessionView, direct_reopen_contract::CoordinatorReopenRequest,
+    },
     sha256,
 };
+
+#[derive(Debug)]
+struct PublicSectionSelector {
+    source: DocumentSourceInput,
+    section_id: String,
+}
+
+fn service_for_store(store: CoordinationStore) -> CoordinationService {
+    CoordinationService::from_store(
+        store,
+        CoordinationServiceConfig {
+            dashboard: DashboardInfo {
+                dashboard_url: "http://127.0.0.1:1/dashboard".into(),
+                binding: "127.0.0.1:1".into(),
+                local_only: true,
+            },
+        },
+    )
+    .expect("matrix coordination service")
+}
+
+fn public_draft_source(source: &str) -> DocumentSourceInput {
+    let draft = source.strip_prefix("draft:").expect("public draft token");
+    let (path, guard) = draft.rsplit_once("/G").expect("public draft generation");
+    let (generation, basis_digest) = guard.split_once('@').expect("public draft basis");
+    DocumentSourceInput::Draft {
+        path: path.into(),
+        generation: generation.parse().expect("public numeric generation"),
+        basis_digest: basis_digest.into(),
+    }
+}
+
+fn source_generation(source: &DocumentSourceInput) -> u64 {
+    match source {
+        DocumentSourceInput::Draft { generation, .. } => *generation,
+        DocumentSourceInput::Revision { .. } => panic!("matrix selector must use a draft source"),
+    }
+}
+
+async fn public_planning_guard(
+    service: &CoordinationService,
+    repository: &std::path::Path,
+    project: &HierarchyPath,
+) -> CoordinatorCreateReference {
+    let response = service
+        .coordinator_prompt(
+            Parameters(CoordinatorPromptRequest::Planning {
+                path: project.to_string(),
+            }),
+            caller_metadata(repository),
+        )
+        .await
+        .expect("public planning prompt");
+    let prompt: serde_json::Value = serde_json::from_str(
+        &response.content[0]
+            .as_text()
+            .expect("public planning prompt text")
+            .text,
+    )
+    .expect("public planning prompt JSON");
+    assert_eq!(prompt["session"]["state"], "drafting");
+    CoordinatorCreateReference {
+        session_id: prompt["session"]["session_id"]
+            .as_str()
+            .expect("public session identity")
+            .into(),
+        project_path: prompt["session"]["project_path"]
+            .as_str()
+            .expect("public session project")
+            .into(),
+        generation: prompt["session"]["generation"]
+            .as_u64()
+            .expect("public session generation"),
+        context_digest: prompt["session"]["context_digest"]
+            .as_str()
+            .expect("public session context")
+            .into(),
+    }
+}
+
+async fn public_section_selector(
+    service: &CoordinationService,
+    repository: &std::path::Path,
+    path: &str,
+    query: &str,
+    archived: DocumentSearchArchivedInput,
+) -> PublicSectionSelector {
+    let result = service
+        .document_search(
+            Parameters(DocumentSearchInput {
+                basis: DocumentSearchBasisInput::Drafts { scope: path.into() },
+                scope: path.into(),
+                query: DocumentSearchQueryInput::Literal {
+                    value: query.into(),
+                },
+                fields: vec![DocumentSearchFieldInput::Body],
+                section_kinds: None,
+                archived: Some(archived),
+                limit: Some(32),
+                continuation: None,
+            }),
+            caller_metadata(repository),
+        )
+        .await
+        .expect("public section search");
+    let row = result.content[0]
+        .as_text()
+        .expect("public section search text")
+        .text
+        .lines()
+        .find(|line| !line.starts_with("--next "))
+        .expect("public section search row");
+    let mut columns = row.splitn(3, ' ');
+    PublicSectionSelector {
+        source: public_draft_source(columns.next().expect("public source token")),
+        section_id: columns.next().expect("public section selector").into(),
+    }
+}
+
+async fn public_section_body(
+    service: &CoordinationService,
+    repository: &std::path::Path,
+    selector: &PublicSectionSelector,
+    archived: Option<DocumentSearchArchivedInput>,
+) -> Result<String, String> {
+    let mut request = serde_json::json!({
+        "selection": {
+            "kind": "sections",
+            "items": [{
+                "source": selector.source,
+                "section_id": selector.section_id
+            }]
+        },
+        "limit": 1
+    });
+    if let Some(archived) = archived {
+        request["archived"] = serde_json::to_value(archived).expect("archived policy JSON");
+    }
+    let request = serde_json::from_value::<DocumentReadInput>(request)
+        .map_err(|error| format!("public section_id request rejected: {error}"))?;
+    service
+        .document_read(Parameters(request), caller_metadata(repository))
+        .await
+        .map(|result| {
+            result.content[0]
+                .as_text()
+                .expect("public body text")
+                .text
+                .clone()
+        })
+        .map_err(|error| format!("public section read failed: {error:?}"))
+}
+
+async fn public_outline(
+    service: &CoordinationService,
+    repository: &std::path::Path,
+    source: DocumentSourceInput,
+) -> String {
+    let result = service
+        .document_read(
+            Parameters(DocumentReadInput {
+                selection: DocumentReadSelectionInput::Outline { source },
+                archived: None,
+                limit: Some(32),
+                continuation: None,
+            }),
+            caller_metadata(repository),
+        )
+        .await
+        .expect("public outline read");
+    result.content[0]
+        .as_text()
+        .expect("public outline text")
+        .text
+        .clone()
+}
 
 #[derive(Debug, PartialEq, Eq)]
 struct PlanningPublicationAtomicState {
@@ -158,6 +341,544 @@ async fn planning_prompt_opens_initial_and_active_sessions_without_assignment() 
             .expect("current session")
             .session_id,
         first["session"]["session_id"].as_str().expect("session id")
+    );
+}
+
+#[tokio::test]
+async fn public_section_identity_round_trips_across_every_drafting_capable_state() {
+    let mut acquisition_failures = Vec::new();
+
+    // Initial planning draft: public search -> replace -> body readback.
+    let (repository, service, _workspace, project) = started_planning_fixture().await;
+    let guard = public_planning_guard(&service, &repository.canonical_path(), &project).await;
+    service
+        .coordinator_edit(
+            Parameters(CoordinatorEditRequest {
+                path: project.to_string(),
+                planning_session: Some(guard.clone()),
+                expected_generation: 0,
+                document_operations: vec![DocumentEditInput::Insert {
+                    parent_section_id: None,
+                    ordinal: 1,
+                    heading: "Initial objective".into(),
+                    body: "Initial matrix body.".into(),
+                    section_kind: SectionKindInput::Objective,
+                }],
+                dependency_operations: Vec::new(),
+                sequence_operations: Vec::new(),
+                expected_workspace_cursor: None,
+            }),
+            caller_metadata(&repository.canonical_path()),
+        )
+        .await
+        .expect("initial matrix section");
+    let initial = public_section_selector(
+        &service,
+        &repository.canonical_path(),
+        &project.to_string(),
+        "Initial matrix body",
+        DocumentSearchArchivedInput::Exclude,
+    )
+    .await;
+    if SectionId::parse(&initial.section_id).is_err() {
+        acquisition_failures.push(format!(
+            "initial planning draft returned {:?}",
+            initial.section_id
+        ));
+    } else {
+        service
+            .coordinator_edit(
+                Parameters(CoordinatorEditRequest {
+                    path: project.to_string(),
+                    planning_session: Some(guard),
+                    expected_generation: source_generation(&initial.source),
+                    document_operations: vec![DocumentEditInput::Replace {
+                        section_id: initial.section_id.clone(),
+                        heading: "Initial objective".into(),
+                        body: "Initial matrix replacement.".into(),
+                        section_kind: SectionKindInput::Objective,
+                    }],
+                    dependency_operations: Vec::new(),
+                    sequence_operations: Vec::new(),
+                    expected_workspace_cursor: None,
+                }),
+                caller_metadata(&repository.canonical_path()),
+            )
+            .await
+            .expect("initial public replacement");
+        let readback = public_section_selector(
+            &service,
+            &repository.canonical_path(),
+            &project.to_string(),
+            "Initial matrix replacement",
+            DocumentSearchArchivedInput::Exclude,
+        )
+        .await;
+        assert_eq!(readback.section_id, initial.section_id);
+        assert!(
+            public_section_body(&service, &repository.canonical_path(), &readback, None)
+                .await
+                .expect("initial public readback")
+                .contains("Initial matrix replacement.")
+        );
+    }
+
+    // Concurrent replacement draft: active implementation + planning move -> outline readback.
+    let (repository, service, workspace, project) =
+        submit_project_fixture(include_bytes!("../../../.pisct/checks.json")).await;
+    let caller = caller_workspace(&repository.canonical_path()).await;
+    accept_planning_actions(&service, &workspace, &project, &caller).await;
+    let implementation = service
+        .store
+        .next_action(&workspace, &project)
+        .await
+        .expect("concurrent implementation action");
+    service
+        .checkout_action(implementation, &caller)
+        .await
+        .expect("concurrent implementation checkout");
+    let guard = public_planning_guard(&service, &repository.canonical_path(), &project).await;
+    let path = "P02/I01/S01/C01/T01";
+    service
+        .coordinator_edit(
+            Parameters(CoordinatorEditRequest {
+                path: path.into(),
+                planning_session: Some(guard.clone()),
+                expected_generation: 0,
+                document_operations: vec![DocumentEditInput::Insert {
+                    parent_section_id: None,
+                    ordinal: 2,
+                    heading: "Replacement parent".into(),
+                    body: "Concurrent matrix parent.".into(),
+                    section_kind: SectionKindInput::Constraint,
+                }],
+                dependency_operations: Vec::new(),
+                sequence_operations: Vec::new(),
+                expected_workspace_cursor: None,
+            }),
+            caller_metadata(&repository.canonical_path()),
+        )
+        .await
+        .expect("concurrent parent setup");
+    let boundary = CoordinationCommandBoundary::new(service.store.clone());
+    let document = boundary
+        .read_document(
+            caller.workspace_key(),
+            crate::coordination::role::DocumentReadRequest {
+                path: path.into(),
+                offset: None,
+                limit: None,
+                body_limit_bytes: None,
+            },
+        )
+        .await
+        .expect("concurrent parent fixture document");
+    let parent_fixture_id = document
+        .sections
+        .iter()
+        .find(|section| section.heading == "Replacement parent")
+        .expect("concurrent parent fixture section")
+        .section_id
+        .clone();
+    service
+        .coordinator_edit(
+            Parameters(CoordinatorEditRequest {
+                path: path.into(),
+                planning_session: Some(guard.clone()),
+                expected_generation: 1,
+                document_operations: vec![DocumentEditInput::Insert {
+                    parent_section_id: Some(parent_fixture_id),
+                    ordinal: 1,
+                    heading: "Concurrent child".into(),
+                    body: "Concurrent child body.".into(),
+                    section_kind: SectionKindInput::Acceptance,
+                }],
+                dependency_operations: Vec::new(),
+                sequence_operations: Vec::new(),
+                expected_workspace_cursor: None,
+            }),
+            caller_metadata(&repository.canonical_path()),
+        )
+        .await
+        .expect("concurrent child setup");
+    let target = public_section_selector(
+        &service,
+        &repository.canonical_path(),
+        path,
+        "Concurrent child body",
+        DocumentSearchArchivedInput::Exclude,
+    )
+    .await;
+    let parent = public_section_selector(
+        &service,
+        &repository.canonical_path(),
+        path,
+        "Concurrent matrix parent",
+        DocumentSearchArchivedInput::Exclude,
+    )
+    .await;
+    assert_eq!(
+        target.source, parent.source,
+        "move selectors must originate from the same public draft source"
+    );
+    if SectionId::parse(&target.section_id).is_err()
+        || SectionId::parse(&parent.section_id).is_err()
+    {
+        acquisition_failures.push(format!(
+            "concurrent replacement draft returned target={:?}, parent={:?}",
+            target.section_id, parent.section_id
+        ));
+    } else {
+        service
+            .coordinator_edit(
+                Parameters(CoordinatorEditRequest {
+                    path: path.into(),
+                    planning_session: Some(guard),
+                    expected_generation: source_generation(&target.source),
+                    document_operations: vec![DocumentEditInput::Move {
+                        section_id: target.section_id.clone(),
+                        parent_section_id: None,
+                        ordinal: 3,
+                    }],
+                    dependency_operations: Vec::new(),
+                    sequence_operations: Vec::new(),
+                    expected_workspace_cursor: None,
+                }),
+                caller_metadata(&repository.canonical_path()),
+            )
+            .await
+            .expect("concurrent public move");
+        let moved = public_section_selector(
+            &service,
+            &repository.canonical_path(),
+            path,
+            "Concurrent child body",
+            DocumentSearchArchivedInput::Exclude,
+        )
+        .await;
+        let outline = public_outline(&service, &repository.canonical_path(), moved.source).await;
+        assert!(outline.contains(&format!(" {} root ", target.section_id)));
+        assert!(
+            outline
+                .find(&parent.section_id)
+                .expect("parent outline row")
+                < outline.find(&target.section_id).expect("moved outline row"),
+            "moved root section must retain its requested order"
+        );
+    }
+
+    // Eligible candidate withdrawal: archive -> default rejection + archived-policy readback.
+    let (repository, service, workspace, project, _) = publish_candidate_fixture().await;
+    let candidate = service
+        .store
+        .planning_session_view(&workspace, &project)
+        .await
+        .expect("withdrawal session")
+        .expect("withdrawal candidate");
+    service
+        .coordinator_submit(
+            Parameters(FinalCoordinatorSubmitRequest {
+                path: project.to_string(),
+                session_id: Some(candidate.session_id),
+                generation: candidate.generation,
+                context_digest: candidate.context_digest,
+                outcome: SubmissionOutcomeInput::PlanningSession(
+                    PlanningSessionSubmitOutcome::WithdrawCandidate,
+                ),
+            }),
+            caller_metadata(&repository.canonical_path()),
+        )
+        .await
+        .expect("matrix candidate withdrawal");
+    let guard = public_planning_guard(&service, &repository.canonical_path(), &project).await;
+    let withdrawn = public_section_selector(
+        &service,
+        &repository.canonical_path(),
+        &project.to_string(),
+        "Complete the planned outcome",
+        DocumentSearchArchivedInput::Exclude,
+    )
+    .await;
+    if SectionId::parse(&withdrawn.section_id).is_err() {
+        acquisition_failures.push(format!(
+            "withdrawn-returned draft returned {:?}",
+            withdrawn.section_id
+        ));
+    } else {
+        service
+            .coordinator_edit(
+                Parameters(CoordinatorEditRequest {
+                    path: project.to_string(),
+                    planning_session: Some(guard),
+                    expected_generation: source_generation(&withdrawn.source),
+                    document_operations: vec![DocumentEditInput::Archive {
+                        section_id: withdrawn.section_id.clone(),
+                    }],
+                    dependency_operations: Vec::new(),
+                    sequence_operations: Vec::new(),
+                    expected_workspace_cursor: None,
+                }),
+                caller_metadata(&repository.canonical_path()),
+            )
+            .await
+            .expect("withdrawn public archive");
+        let archived = public_section_selector(
+            &service,
+            &repository.canonical_path(),
+            &project.to_string(),
+            "Complete the planned outcome",
+            DocumentSearchArchivedInput::Only,
+        )
+        .await;
+        assert_eq!(archived.section_id, withdrawn.section_id);
+        assert!(
+            public_section_body(&service, &repository.canonical_path(), &archived, None)
+                .await
+                .is_err(),
+            "default public read must reject archived section"
+        );
+        assert!(
+            public_section_body(
+                &service,
+                &repository.canonical_path(),
+                &archived,
+                Some(DocumentSearchArchivedInput::Include),
+            )
+            .await
+            .expect("archived-policy public read")
+            .contains(&archived.section_id)
+        );
+    }
+
+    // Planning-review changes requested: restore fixture-archived section -> active readback.
+    let (repository, service, workspace, project, _) = publish_candidate_fixture().await;
+    let review = service
+        .store
+        .next_action(&workspace, &project)
+        .await
+        .expect("matrix planning review");
+    let assignment = service
+        .checkout_action(
+            review,
+            &caller_workspace(&repository.canonical_path()).await,
+        )
+        .await
+        .expect("matrix planning review checkout");
+    let prompt = frozen_prompt_for_assignment(&service, &workspace, &assignment).await;
+    let finding_target = prompt
+        .relevant_sections
+        .first()
+        .expect("matrix review target");
+    service
+        .submit(
+            CoordinatorSubmitRequest {
+                path: assignment.path,
+                generation: assignment.generation,
+                context_digest: assignment.context_digest,
+                outcome: SubmissionOutcome::Returned,
+                summary: None,
+                review_report: Some(PlanningReviewReportInput {
+                    disposition: PlanningReviewDispositionInput::ChangesRequested,
+                    findings: vec![PlanningReviewFindingInput {
+                        revision_path: finding_target.revision_path.clone(),
+                        section_id: finding_target.section_id.clone(),
+                        severity: FindingSeverityInput::High,
+                        summary: "Restore the archived matrix fixture".into(),
+                        detail: "The returned draft must expose its archived identity.".into(),
+                    }],
+                }),
+            },
+            &caller_workspace(&repository.canonical_path()).await,
+        )
+        .await
+        .expect("matrix changes-requested decision");
+    let guard = public_planning_guard(&service, &repository.canonical_path(), &project).await;
+    service
+        .coordinator_edit(
+            Parameters(CoordinatorEditRequest {
+                path: project.to_string(),
+                planning_session: Some(guard.clone()),
+                expected_generation: 1,
+                document_operations: vec![DocumentEditInput::Insert {
+                    parent_section_id: None,
+                    ordinal: 2,
+                    heading: "Archived fixture".into(),
+                    body: "Changes-requested archived fixture.".into(),
+                    section_kind: SectionKindInput::Constraint,
+                }],
+                dependency_operations: Vec::new(),
+                sequence_operations: Vec::new(),
+                expected_workspace_cursor: None,
+            }),
+            caller_metadata(&repository.canonical_path()),
+        )
+        .await
+        .expect("changes-requested fixture insert");
+    let boundary = CoordinationCommandBoundary::new(service.store.clone());
+    let document = boundary
+        .read_document(
+            caller_workspace(&repository.canonical_path())
+                .await
+                .workspace_key(),
+            crate::coordination::role::DocumentReadRequest {
+                path: project.to_string(),
+                offset: None,
+                limit: None,
+                body_limit_bytes: None,
+            },
+        )
+        .await
+        .expect("changes-requested fixture document");
+    let fixture_id = document
+        .sections
+        .iter()
+        .find(|section| section.heading == "Archived fixture")
+        .expect("changes-requested fixture section")
+        .section_id
+        .clone();
+    service
+        .coordinator_edit(
+            Parameters(CoordinatorEditRequest {
+                path: project.to_string(),
+                planning_session: Some(guard.clone()),
+                expected_generation: 2,
+                document_operations: vec![DocumentEditInput::Archive {
+                    section_id: fixture_id,
+                }],
+                dependency_operations: Vec::new(),
+                sequence_operations: Vec::new(),
+                expected_workspace_cursor: None,
+            }),
+            caller_metadata(&repository.canonical_path()),
+        )
+        .await
+        .expect("changes-requested fixture archive");
+    let archived = public_section_selector(
+        &service,
+        &repository.canonical_path(),
+        &project.to_string(),
+        "Changes-requested archived fixture",
+        DocumentSearchArchivedInput::Only,
+    )
+    .await;
+    if SectionId::parse(&archived.section_id).is_err() {
+        acquisition_failures.push(format!(
+            "changes-requested draft returned {:?}",
+            archived.section_id
+        ));
+    } else {
+        service
+            .coordinator_edit(
+                Parameters(CoordinatorEditRequest {
+                    path: project.to_string(),
+                    planning_session: Some(guard),
+                    expected_generation: source_generation(&archived.source),
+                    document_operations: vec![DocumentEditInput::Restore {
+                        section_id: archived.section_id.clone(),
+                        parent_section_id: None,
+                        ordinal: 2,
+                    }],
+                    dependency_operations: Vec::new(),
+                    sequence_operations: Vec::new(),
+                    expected_workspace_cursor: None,
+                }),
+                caller_metadata(&repository.canonical_path()),
+            )
+            .await
+            .expect("changes-requested public restore");
+        let restored = public_section_selector(
+            &service,
+            &repository.canonical_path(),
+            &project.to_string(),
+            "Changes-requested archived fixture",
+            DocumentSearchArchivedInput::Exclude,
+        )
+        .await;
+        assert_eq!(restored.section_id, archived.section_id);
+        assert!(
+            public_section_body(&service, &repository.canonical_path(), &restored, None)
+                .await
+                .expect("restored public read")
+                .contains("Changes-requested archived fixture.")
+        );
+    }
+
+    // Direct reopen draft: public reopen + prompt + replace -> body readback.
+    let (store, workspace, project, repository, _actor) = completed_fixture(1).await;
+    let path = "P02/I01/S01/C01/T01";
+    let generation = document_generations(&store, &workspace).await[path];
+    let service = service_for_store(store);
+    let repository_path = repository
+        .path()
+        .canonicalize()
+        .expect("matrix repository path");
+    service
+        .coordinator_reopen(
+            Parameters(CoordinatorReopenRequest {
+                path: path.into(),
+                expected_generation: generation,
+                reason: "exercise the public direct-reopen planning round trip".into(),
+            }),
+            caller_metadata(&repository_path),
+        )
+        .await
+        .expect("matrix direct reopen");
+    let guard = public_planning_guard(&service, &repository_path, &project).await;
+    let reopened = public_section_selector(
+        &service,
+        &repository_path,
+        path,
+        "Complete P02",
+        DocumentSearchArchivedInput::Exclude,
+    )
+    .await;
+    if SectionId::parse(&reopened.section_id).is_err() {
+        acquisition_failures.push(format!(
+            "direct-reopen draft returned {:?}",
+            reopened.section_id
+        ));
+    } else {
+        service
+            .coordinator_edit(
+                Parameters(CoordinatorEditRequest {
+                    path: path.into(),
+                    planning_session: Some(guard),
+                    expected_generation: source_generation(&reopened.source),
+                    document_operations: vec![DocumentEditInput::Replace {
+                        section_id: reopened.section_id.clone(),
+                        heading: "Objective".into(),
+                        body: "Direct-reopen matrix replacement.".into(),
+                        section_kind: SectionKindInput::Objective,
+                    }],
+                    dependency_operations: Vec::new(),
+                    sequence_operations: Vec::new(),
+                    expected_workspace_cursor: None,
+                }),
+                caller_metadata(&repository_path),
+            )
+            .await
+            .expect("direct-reopen public replacement");
+        let readback = public_section_selector(
+            &service,
+            &repository_path,
+            path,
+            "Direct-reopen matrix replacement",
+            DocumentSearchArchivedInput::Exclude,
+        )
+        .await;
+        assert_eq!(readback.section_id, reopened.section_id);
+        assert!(
+            public_section_body(&service, &repository_path, &readback, None)
+                .await
+                .expect("direct-reopen public readback")
+                .contains("Direct-reopen matrix replacement.")
+        );
+    }
+
+    assert!(
+        acquisition_failures.is_empty(),
+        "every drafting-state row must acquire a canonical public section_id: {}",
+        acquisition_failures.join("; ")
     );
 }
 
@@ -364,6 +1085,14 @@ async fn candidate_review_is_immutable_and_rejects_draft_mutations() {
     assert_eq!(after.generation, candidate.generation);
     assert_eq!(after.context_digest, candidate.context_digest);
 
+    let immutable_selector = public_section_selector(
+        &service,
+        &repository.canonical_path(),
+        &project.to_string(),
+        "Complete the planned outcome",
+        DocumentSearchArchivedInput::Exclude,
+    )
+    .await;
     let edit_denied = service
         .coordinator_edit(
             Parameters(CoordinatorEditRequest {
@@ -374,8 +1103,13 @@ async fn candidate_review_is_immutable_and_rejects_draft_mutations() {
                     generation: candidate.generation,
                     context_digest: candidate.context_digest.clone(),
                 }),
-                expected_generation: 1,
-                document_operations: Vec::new(),
+                expected_generation: source_generation(&immutable_selector.source),
+                document_operations: vec![DocumentEditInput::Replace {
+                    section_id: immutable_selector.section_id,
+                    heading: "Outcome".into(),
+                    body: "Candidate review must remain immutable.".into(),
+                    section_kind: SectionKindInput::Objective,
+                }],
                 dependency_operations: Vec::new(),
                 sequence_operations: Vec::new(),
                 expected_workspace_cursor: None,

@@ -253,6 +253,9 @@ fn normalize_document_read(
     if limit == 0 || limit > super::document::MAX_READ_SECTIONS {
         return Err(invalid("document read limit must be in 1..=128"));
     }
+    let archived = request
+        .archived
+        .unwrap_or(DocumentSearchArchivedInput::Exclude);
     let (selection, normalized_selection) = normalize_document_read_selection(request.selection)?;
     let first_project = match &selection {
         ClosedDocumentReadSelection::Outline(source) => project_of(source.document_path()),
@@ -278,6 +281,7 @@ fn normalize_document_read(
 
     let mut normalized = DocumentReadInput {
         selection: normalized_selection,
+        archived: Some(archived),
         limit: Some(u32::try_from(limit).expect("bounded document read limit")),
         continuation: None,
     };
@@ -317,6 +321,7 @@ fn normalize_document_read(
         closed: ClosedDocumentReadRequest {
             workspace_id,
             selection,
+            archived,
             first_page_digest,
         },
         limit,
@@ -432,15 +437,10 @@ fn normalize_document_read_locator(
 ) -> Result<(ClosedDocumentReadLocator, String), ToolError> {
     let token = LocatorToken::parse(locator).map_err(invalid)?;
     if token.as_str() == "outline" {
-        return Err(invalid(
-            "section selections require a numeric or archived section locator",
-        ));
+        return Err(invalid("section selections require a section_id"));
     }
-    let closed = if let Some(section_id) = token.as_str().strip_prefix('@') {
-        ClosedDocumentReadLocator::Archived(SectionId::parse(section_id).map_err(invalid)?)
-    } else {
-        ClosedDocumentReadLocator::DisplayNumber(token.as_str().to_owned())
-    };
+    let closed =
+        ClosedDocumentReadLocator::Section(SectionId::parse(token.as_str()).map_err(invalid)?);
     Ok((closed, token.as_str().to_owned()))
 }
 
@@ -1221,12 +1221,16 @@ fn render_document_read(
             ResolvedDocumentReadRow::Outline {
                 source_token,
                 locator,
+                parent_section_id,
                 heading,
                 ..
             } => format!(
-                "{} {} {}\n",
+                "{} {} {} {}\n",
                 source_token,
                 locator,
+                parent_section_id
+                    .as_ref()
+                    .map_or_else(|| "root".to_owned(), ToString::to_string),
                 AsciiJsonString::new(heading)
             ),
             ResolvedDocumentReadRow::Section {

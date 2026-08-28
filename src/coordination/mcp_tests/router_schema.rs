@@ -1754,6 +1754,57 @@ async fn router_schemas_are_inlined_closed_and_truthfully_annotated() {
 }
 
 #[tokio::test]
+async fn document_schemas_and_help_expose_one_section_id_selector() {
+    let service = provenance_bound_test_service().await;
+    for name in ["document_read", "document_search"] {
+        let route = service
+            .tool_router
+            .map
+            .get(name)
+            .unwrap_or_else(|| panic!("{name} route"));
+        let input = serde_json::Value::Object(route.attr.input_schema.as_ref().clone());
+        let encoded = serde_json::to_string(&input).expect("document schema JSON");
+        assert!(encoded.contains("section_id"), "{name} section_id schema");
+        assert!(!encoded.contains("locator"), "{name} locator alias");
+        let help = ToolHelpView::new(
+            name.parse().expect("document tool name"),
+            route.attr.clone(),
+        )
+        .compact();
+        assert!(help.contains("section_id"), "{name} section_id help");
+        assert!(!help.contains("locator"), "{name} locator help alias");
+    }
+
+    let read = service
+        .tool_router
+        .map
+        .get("document_read")
+        .expect("document_read route");
+    let read = serde_json::Value::Object(read.attr.input_schema.as_ref().clone());
+    assert!(read["properties"].get("archived").is_some());
+
+    let edit = service
+        .tool_router
+        .map
+        .get("coordinator_edit")
+        .expect("coordinator_edit route");
+    let output = serde_json::Value::Object(
+        edit.attr
+            .output_schema
+            .as_ref()
+            .expect("coordinator_edit output schema")
+            .as_ref()
+            .clone(),
+    );
+    assert!(
+        !serde_json::to_string(&output)
+            .expect("coordinator_edit output JSON")
+            .contains("section_receipt"),
+        "C01 must not add C02-owned edit receipt fields"
+    );
+}
+
+#[tokio::test]
 async fn issue_tools_have_closed_inline_schemas_annotations_and_help() {
     let service = provenance_bound_test_service().await;
     for (name, read_only, structured) in [

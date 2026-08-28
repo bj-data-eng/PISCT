@@ -152,16 +152,13 @@ impl ClosedDocumentReadSource {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum ClosedDocumentReadLocator {
-    DisplayNumber(String),
-    Archived(SectionId),
+    Section(SectionId),
 }
 
 impl ClosedDocumentReadLocator {
     pub(super) fn token(&self) -> Result<LocatorToken, DocumentError> {
         match self {
-            Self::DisplayNumber(number) => LocatorToken::display_number(number)
-                .map_err(|_| DocumentError::InvalidReadBound { field: "locator" }),
-            Self::Archived(section_id) => Ok(LocatorToken::archived(section_id)),
+            Self::Section(section_id) => Ok(LocatorToken::section(section_id)),
         }
     }
 }
@@ -182,6 +179,7 @@ pub(super) enum ClosedDocumentReadSelection {
 pub(super) struct ClosedDocumentReadRequest {
     pub(super) workspace_id: WorkspaceId,
     pub(super) selection: ClosedDocumentReadSelection,
+    pub(super) archived: super::role::DocumentSearchArchivedInput,
     pub(super) first_page_digest: ContentDigest,
 }
 
@@ -191,6 +189,7 @@ pub(super) enum ResolvedDocumentReadRow {
         source: super::role::DocumentSourceInput,
         source_token: SourceToken,
         locator: LocatorToken,
+        parent_section_id: Option<SectionId>,
         heading: String,
     },
     Section {
@@ -1424,15 +1423,13 @@ mod tests {
     }
 
     #[test]
-    fn closed_read_locators_preserve_numeric_and_archived_identity() {
-        let numeric = ClosedDocumentReadLocator::DisplayNumber("01.02".into());
-        assert_eq!(numeric.token().expect("numeric").as_str(), "01.02");
+    fn closed_read_selector_preserves_section_identity() {
         let section_id =
             SectionId::parse("00000000-0000-7000-8000-000000000001").expect("section id");
-        let archived = ClosedDocumentReadLocator::Archived(section_id.clone());
+        let selector = ClosedDocumentReadLocator::Section(section_id.clone());
         assert_eq!(
-            archived.token().expect("archived").as_str(),
-            format!("@{section_id}")
+            selector.token().expect("section selector").as_str(),
+            section_id.to_string()
         );
     }
 

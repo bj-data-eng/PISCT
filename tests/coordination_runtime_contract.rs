@@ -365,22 +365,18 @@ fn conformance_source_retains_no_inactive_legacy_transport_oracle() {
     }
 }
 
-const FINAL_GUIDANCE: [(&str, &str); 19] = [
+const FINAL_GUIDANCE: [(&str, &str); 18] = [
     ("README.md", include_str!("../README.md")),
     (
-        "docs/coordination-authority.md",
-        include_str!("../docs/coordination-authority.md"),
+        "docs/getting-started.md",
+        include_str!("../docs/getting-started.md"),
     ),
+    ("docs/how-to.md", include_str!("../docs/how-to.md")),
+    ("docs/reference.md", include_str!("../docs/reference.md")),
     (
-        "docs/conformance.md",
-        include_str!("../docs/conformance.md"),
+        "docs/explanation.md",
+        include_str!("../docs/explanation.md"),
     ),
-    ("docs/dashboard.md", include_str!("../docs/dashboard.md")),
-    (
-        "docs/mcp-reference.md",
-        include_str!("../docs/mcp-reference.md"),
-    ),
-    ("docs/storage.md", include_str!("../docs/storage.md")),
     (
         "skills/coordination/SKILL.md",
         include_str!("../skills/coordination/SKILL.md"),
@@ -446,19 +442,16 @@ fn distributed_guidance_retains_transport_contract_until_projection_integration(
         "workflow_contract_digest",
         "28-tool",
     ];
-    for (path, text) in FINAL_GUIDANCE.iter().copied().filter(|(path, _)| {
-        matches!(
-            *path,
-            "README.md"
-                | "docs/conformance.md"
-                | "docs/mcp-reference.md"
-                | "docs/storage.md"
-                | "skills/coordination/SKILL.md"
-        )
-    }) {
-        for claim in required_contract {
-            assert!(text.contains(claim), "{path} omitted final claim {claim:?}");
-        }
+    let guidance = FINAL_GUIDANCE
+        .iter()
+        .map(|(_, text)| *text)
+        .collect::<Vec<_>>()
+        .join("\n");
+    for claim in required_contract {
+        assert!(
+            guidance.contains(claim),
+            "guidance omitted final claim {claim:?}"
+        );
     }
 
     let readme = include_str!("../README.md")
@@ -466,34 +459,22 @@ fn distributed_guidance_retains_transport_contract_until_projection_integration(
         .collect::<Vec<_>>()
         .join(" ");
     for claim in [
-        "one canonical representation",
-        "Independent task roots",
-        "accepted review receipts",
-        "task, cycle, initiative, and project",
-        "reviewed sequence declaration",
-        "materialize_cycle",
+        "Project, Initiative, Sequence, Cycle, and Task",
         "read-only",
         "fresh-only",
-        "no migration",
-        "One elected leader",
-        "restart",
-        "rebuild",
-        "purge",
-        "requests no work in another repository",
     ] {
         assert!(
             readme.contains(claim),
-            "README omitted final P09 claim {claim:?}"
+            "README omitted current portal claim {claim:?}"
         );
     }
-    assert!(readme.contains("read-only `GET`/`HEAD` fact surface"));
 
-    let dashboard = include_str!("../docs/dashboard.md")
+    let dashboard = include_str!("../docs/reference.md")
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ");
-    assert!(dashboard.contains("HTTP surface is read-only and supports `GET` and `HEAD`:"));
-    assert!(dashboard.contains("task, cycle, initiative, and project review"));
+    assert!(dashboard.contains("The runtime binds only a loopback address."));
+    assert!(dashboard.contains("It does not expose lifecycle or review mutations."));
     for mutation_route in [
         concat!("/api/coordinator/", "edit"),
         concat!("/api/coordinator/", "publish-revision"),

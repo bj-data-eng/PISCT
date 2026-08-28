@@ -209,9 +209,31 @@ async fn replace_objective_body(
 fn document_read_request(item: DocumentReadItemInput) -> DocumentReadInput {
     DocumentReadInput {
         selection: DocumentReadSelectionInput::Sections { items: vec![item] },
+        archived: None,
         limit: Some(1),
         continuation: None,
     }
+}
+
+fn document_read_request_with_public_section_id(
+    source: &DocumentSourceInput,
+    section_id: &str,
+    archived: Option<DocumentSearchArchivedInput>,
+) -> Result<DocumentReadInput, serde_json::Error> {
+    let mut request = serde_json::json!({
+        "selection": {
+            "kind": "sections",
+            "items": [{
+                "source": source,
+                "section_id": section_id
+            }]
+        },
+        "limit": 1
+    });
+    if let Some(archived) = archived {
+        request["archived"] = serde_json::to_value(archived).expect("archived policy JSON");
+    }
+    serde_json::from_value(request)
 }
 
 fn parse_frame(text: &str) -> (usize, usize, usize, &str, Option<&str>) {
@@ -272,58 +294,90 @@ pub(crate) mod read {
         let canonical_section_id = objective.section_id.clone();
         let heading = objective.heading.clone();
         let generation = before.generation.expect("draft generation");
-        let numeric_locator = copied_draft_selector(&repository, &service, path, "Complete")
-            .await
-            .locator;
-        assert_eq!(numeric_locator, "01", "fixture display locator");
+        let copied = copied_draft_selector(&repository, &service, path, "Complete").await;
+        let returned_section_id = copied.locator.clone();
+        let numeric_locator = "01".to_owned();
         let event_count = service.store.event_count().await.expect("event count");
 
-        for locator in [numeric_locator, format!("@{canonical_section_id}")] {
-            let failure = boundary
-                .edit(
+        let numeric_read = service
+            .document_read(
+                Parameters(document_read_request(DocumentReadItemInput {
+                    source: copied.source.clone(),
+                    locator: numeric_locator.clone(),
+                })),
+                caller_metadata(&repository.canonical_path()),
+            )
+            .await;
+        let public_uuid_read = match document_read_request_with_public_section_id(
+            &copied.source,
+            &canonical_section_id,
+            None,
+        ) {
+            Ok(request) => service
+                .document_read(
+                    Parameters(request),
+                    caller_metadata(&repository.canonical_path()),
+                )
+                .await
+                .map(|_| ())
+                .map_err(|error| format!("{error:?}")),
+            Err(error) => Err(error.to_string()),
+        };
+        let numeric_edit = boundary
+            .edit(
+                caller.workspace_key(),
+                CoordinatorEditRequest {
+                    path: path.into(),
+                    planning_session: None,
+                    expected_generation: generation,
+                    document_operations: vec![DocumentEditInput::Replace {
+                        section_id: numeric_locator,
+                        heading: heading.clone(),
+                        body: "Numeric identities cannot mutate documents.".into(),
+                        section_kind: SectionKindInput::Objective,
+                    }],
+                    dependency_operations: Vec::new(),
+                    sequence_operations: Vec::new(),
+                    expected_workspace_cursor: None,
+                },
+            )
+            .await;
+        assert!(
+            public_uuid_read.is_ok() && numeric_read.is_err() && numeric_edit.is_err(),
+            "UUID-only public selector contract is not active: uuid_read={public_uuid_read:?}, numeric_read_ok={}, numeric_edit_ok={}",
+            numeric_read.is_ok(),
+            numeric_edit.is_ok()
+        );
+        assert_eq!(
+            returned_section_id, canonical_section_id,
+            "public search must return the exact editable section identity"
+        );
+        let failure = numeric_edit
+            .expect_err("numeric section identity must be rejected")
+            .into_failure();
+        assert_eq!(failure.code, "invalid_input");
+        assert!(!failure.retryable);
+        assert_eq!(
+            boundary
+                .read_document(
                     caller.workspace_key(),
-                    CoordinatorEditRequest {
+                    crate::coordination::role::DocumentReadRequest {
                         path: path.into(),
-                        planning_session: None,
-                        expected_generation: generation,
-                        document_operations: vec![DocumentEditInput::Replace {
-                            section_id: locator,
-                            heading: heading.clone(),
-                            body: "Read locators cannot mutate documents.".into(),
-                            section_kind: SectionKindInput::Objective,
-                        }],
-                        dependency_operations: Vec::new(),
-                        sequence_operations: Vec::new(),
-                        expected_workspace_cursor: None,
+                        offset: None,
+                        limit: None,
+                        body_limit_bytes: None,
                     },
                 )
                 .await
-                .expect_err("read-only section locator must be rejected")
-                .into_failure();
-            assert_eq!(failure.code, "invalid_input");
-            assert!(!failure.retryable);
-            assert_eq!(
-                boundary
-                    .read_document(
-                        caller.workspace_key(),
-                        crate::coordination::role::DocumentReadRequest {
-                            path: path.into(),
-                            offset: None,
-                            limit: None,
-                            body_limit_bytes: None,
-                        },
-                    )
-                    .await
-                    .expect("document after rejected locator"),
-                before,
-                "rejected read locator changed document state"
-            );
-            assert_eq!(
-                service.store.event_count().await.expect("event count"),
-                event_count,
-                "rejected read locator wrote an event"
-            );
-        }
+                .expect("document after rejected numeric identity"),
+            before,
+            "rejected numeric identity changed document state"
+        );
+        assert_eq!(
+            service.store.event_count().await.expect("event count"),
+            event_count,
+            "rejected numeric identity wrote an event"
+        );
 
         boundary
             .edit(
@@ -333,7 +387,7 @@ pub(crate) mod read {
                     planning_session: None,
                     expected_generation: generation,
                     document_operations: vec![DocumentEditInput::Replace {
-                        section_id: canonical_section_id.clone(),
+                        section_id: returned_section_id,
                         heading,
                         body: "Canonical section identity mutates documents.".into(),
                         section_kind: SectionKindInput::Objective,
@@ -423,11 +477,49 @@ pub(crate) mod read {
         let (repository, service, _, _) =
             submit_project_fixture(include_bytes!("../../../.pisct/checks.json")).await;
         let path = "P02/I01/S01/C01/T01";
+        let caller = caller_workspace(&repository.canonical_path()).await;
+        let boundary = CoordinationCommandBoundary::new(service.store.clone());
+        let document = boundary
+            .read_document(
+                caller.workspace_key(),
+                crate::coordination::role::DocumentReadRequest {
+                    path: path.into(),
+                    offset: None,
+                    limit: None,
+                    body_limit_bytes: None,
+                },
+            )
+            .await
+            .expect("outline fixture document");
+        let objective = document.sections.first().expect("outline root section");
+        let objective_section_id = objective.section_id.clone();
+        boundary
+            .edit(
+                caller.workspace_key(),
+                CoordinatorEditRequest {
+                    path: path.into(),
+                    planning_session: None,
+                    expected_generation: 0,
+                    document_operations: vec![DocumentEditInput::Insert {
+                        parent_section_id: Some(objective_section_id.clone()),
+                        ordinal: 1,
+                        heading: "Child evidence".into(),
+                        body: "Nested outline child.".into(),
+                        section_kind: SectionKindInput::Evidence,
+                    }],
+                    dependency_operations: Vec::new(),
+                    sequence_operations: Vec::new(),
+                    expected_workspace_cursor: None,
+                },
+            )
+            .await
+            .expect("outline child fixture");
         let item = copied_draft_selector(&repository, &service, path, "Complete").await;
         let mut request = DocumentReadInput {
             selection: DocumentReadSelectionInput::Outline {
                 source: item.source,
             },
+            archived: None,
             limit: Some(1),
             continuation: None,
         };
@@ -441,24 +533,57 @@ pub(crate) mod read {
         let first = &first.content[0].as_text().expect("concise outline").text;
         let mut lines = first.lines();
         let title = lines.next().expect("title outline row");
-        assert!(title.contains(" outline \"Role Operations\""));
+        assert!(title.contains(" outline root \"Role Operations\""));
         assert!(!title.contains("id="));
         let next = lines
             .next()
             .and_then(|line| line.strip_prefix("--next document_read "))
             .expect("outline continuation");
-        request = serde_json::from_str(next).expect("copyable outline continuation");
+        request = serde_json::from_str(next).expect("copyable root outline continuation");
         let second = service
             .document_read(
-                Parameters(request),
+                Parameters(request.clone()),
                 caller_metadata(&repository.canonical_path()),
             )
             .await
             .expect("outline section page");
         let second = &second.content[0].as_text().expect("concise outline").text;
-        assert!(second.contains(" 01 \"Objective\"\n"));
+        let columns = second
+            .lines()
+            .next()
+            .expect("outline row")
+            .split_whitespace()
+            .collect::<Vec<_>>();
+        assert!(columns.len() >= 4);
+        SectionId::parse(columns[1]).expect("outline UUIDv7 section identity");
+        assert_eq!(columns[1], objective_section_id);
+        assert_eq!(columns[2], "root");
         assert!(!second.contains("section_id"));
         assert!(!second.contains("objective]"));
+        let next = second
+            .lines()
+            .nth(1)
+            .and_then(|line| line.strip_prefix("--next document_read "))
+            .expect("copyable child outline continuation");
+        request = serde_json::from_str(next).expect("typed child outline continuation");
+        let third = service
+            .document_read(
+                Parameters(request),
+                caller_metadata(&repository.canonical_path()),
+            )
+            .await
+            .expect("outline child page");
+        let third = &third.content[0].as_text().expect("child outline").text;
+        let columns = third
+            .lines()
+            .next()
+            .expect("child outline row")
+            .split_whitespace()
+            .collect::<Vec<_>>();
+        assert!(columns.len() >= 4);
+        SectionId::parse(columns[1]).expect("child UUIDv7 section identity");
+        assert_eq!(columns[2], objective_section_id);
+        assert!(third.contains(" \"Child evidence\"\n"));
     }
 
     pub(crate) async fn verify_mutable_read_stales_without_disturbing_revision() {
@@ -529,6 +654,7 @@ pub(crate) mod read {
             selection: DocumentReadSelectionInput::Sections {
                 items: vec![item.clone(), item.clone()],
             },
+            archived: None,
             limit: Some(2),
             continuation: None,
         };
@@ -553,16 +679,45 @@ pub(crate) mod read {
                 .contains("@@ ")
         );
 
-        let missing = service
+        let wrong_source =
+            copied_draft_selector(&repository, &service, "P02/I01", "Complete P02/I01").await;
+        let wrong_source = service
             .document_read(
                 Parameters(document_read_request(DocumentReadItemInput {
-                    source: item.source,
-                    locator: "9999".into(),
+                    source: wrong_source.source,
+                    locator: item.locator.clone(),
                 })),
                 caller_metadata(&repository.canonical_path()),
             )
             .await
-            .expect_err("unknown locator is not found")
+            .expect_err("section identity from another document must fail closed")
+            .into_call_tool_result()
+            .expect("wrong-source result");
+        assert_eq!(
+            wrong_source
+                .structured_content
+                .as_ref()
+                .expect("wrong-source failure")["code"],
+            "not_found"
+        );
+        assert!(
+            !wrong_source.content[0]
+                .as_text()
+                .expect("wrong-source failure text")
+                .text
+                .contains("Complete P02/I01")
+        );
+
+        let missing = service
+            .document_read(
+                Parameters(document_read_request(DocumentReadItemInput {
+                    source: item.source,
+                    locator: "00000000-0000-7000-8000-000000000099".into(),
+                })),
+                caller_metadata(&repository.canonical_path()),
+            )
+            .await
+            .expect_err("unknown section identity is not found")
             .into_call_tool_result()
             .expect("not-found result");
         assert_eq!(

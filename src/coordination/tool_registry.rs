@@ -455,7 +455,7 @@ const REVIEWER_VERIFY_USAGE: ToolUsage = ToolUsage::new(
     r#"{"path":"P01/I01/S01/C01/T01","generation":1,"context_digest":"sha256:0000000000000000000000000000000000000000000000000000000000000000"}"#,
 );
 const DOCUMENT_READ_USAGE: ToolUsage = ToolUsage::new(
-    "One copied guarded outline source or 1..=128 copied source/locator section selectors.",
+    "One copied guarded outline source or 1..=128 copied source/section_id selectors with an explicit archived policy.",
     "The caller repository resolves to the owning workspace; mutable guards remain current and immutable revision sources exist.",
     "Returns exact raw UTF-8 body frames or outline rows, with paging only between complete frames and one complete continuation request.",
     "After mutable guards stale, repeat document_search; immutable revisions remain stable. Narrow selection or limits after bounded failures.",
@@ -464,7 +464,7 @@ const DOCUMENT_READ_USAGE: ToolUsage = ToolUsage::new(
 const DOCUMENT_SEARCH_USAGE: ToolUsage = ToolUsage::new(
     "Canonical P/I/S/C/T search scope.",
     "The caller repository resolves to the owning registered workspace and the scope exists.",
-    "Returns ordered line-safe matches with copyable source and locator tokens plus at most one complete continuation request.",
+    "Returns ordered line-safe matches with copyable source and section_id tokens plus at most one complete continuation request.",
     "Narrow the scope, query, result limit, or excerpt bound and retry.",
     r#"{"basis":{"kind":"explicit_revisions","revision_paths":["P01/I01/V01"]},"scope":"P01/I01","query":{"kind":"literal","value":"dependency"},"fields":["body"]}"#,
 );
