@@ -4,7 +4,7 @@
 
 - Cycle ID: `P14-C01`
 - Owning repository: `PISCT`
-- Status: `reviewed`
+- Status: `in_progress`
 - Cycle base: `3d3f0afa45b132e846de3dccdc74367a1bb7c528`
 - Reviewed specification: `plans/specs/p14-mcp-operability-corrections.md`
 - Specification revision: normalized SHA-256
