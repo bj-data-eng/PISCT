@@ -1,6 +1,6 @@
 {
   "name": "pisct",
-  "version": "0.9.0+codex.20260822211523",
+  "version": "0.9.0+codex.20260828031036",
   "description": "Fresh-only standalone MCP 2026-07-28 coordination with exact reviewed PISCT work and read-only dashboard facts.",
   "author": {
     "name": "bj-data-eng",
@@ -20,7 +20,7 @@
   "interface": {
     "displayName": "PISCT",
     "shortDescription": "Coordinate reviewed PISCT paths",
-    "longDescription": "Use the exact fresh-only local v8 coordination plane through stateless MCP 2026-07-28 and RMCP 3.1.2 with fresh request metadata and the compiled 28-tool contract. Inspect bounded eligible work without mutation, checkout one copied selection, consume the frozen prompt, verify, submit one atomic outcome, and inspect again. Independent work roots remain selectable; dependencies wait for accepted reviews. Review task, cycle, initiative, and project boundaries, never a sequence boundary. Directly reuse one closed P/I/S/C/T generation through coordinator_reopen, preserve immutable history and unrelated receipts, reconcile only containing C/I/P ancestors, and complete fresh affected actions through explicit publication. Author reviewed sequence declarations atomically and materialize ready cycles only from the exact inspected guarded request. Copy status and search continuations exactly and preserve each operation's single concise or structured representation. Dashboard state remains bounded read-only presentation with no reopen affordance, never selection or mutation authority. PISCT derives product, language, package, workspace, integration, generator, and hosting facts from the current repository's committed policy, manifests, source, and configured checks.",
+    "longDescription": "Use the fresh-only local v10 coordination plane through stateless MCP 2026-07-28 and RMCP 3.1.2 with request-local authority and the compiled 28-tool contract. Draft and revise project planning through guarded planning sessions without fabricating assignments; reviewed publication reconciles immutable P/I/S/C/T generations while preserving completed work and unaffected evidence. Declarative workflow definitions select task implementation and review, cycle review and publication followed by cleanup, initiative review followed by no-Git-span sprawl review, and project finalization with one SemVer decision before project review, generation, and publication. Materialize ready cycles only from reviewed sequence declarations and exact inspected requests. Direct reopen preserves immutable history and reconciles only affected closure. Verification profiles select task, cycle, initiative, and project gates; every role closes its owned processes, and unknown processes are never kill targets. Status, search, and the loopback dashboard expose bounded read-only facts, never selection or mutation authority. PISCT derives repository-specific product, language, package, workspace, integration, generator, and hosting facts from committed policy, manifests, source, and configured checks.",
     "developerName": "bj-data-eng",
     "category": "Developer Tools",
     "capabilities": [
