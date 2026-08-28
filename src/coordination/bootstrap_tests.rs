@@ -6,11 +6,11 @@ use serde::Serialize;
 
 use super::{
     bootstrap::{BootstrapError, BootstrapPacket, NormalizedBootstrapImport},
-    document::{DocumentDraft, SectionSnapshot, display_numbers},
+    document::{DocumentDraft, SectionSnapshot},
     domain::{
         AuthoredCreateIntent, CanonicalRepositoryRoot, CommandId, ContentDigest, CreateRequestKey,
-        NormalizedCommand, SectionId, SectionKind, Title, WorkspaceAllocationCursor,
-        WorkspaceDisplayLabel, WorkspaceId, WorkspaceProvenanceKey,
+        NormalizedCommand, SectionKind, Title, WorkspaceAllocationCursor, WorkspaceDisplayLabel,
+        WorkspaceId, WorkspaceProvenanceKey,
     },
     path::{HierarchyPath, RevisionPath},
     planning_store::load_revision_by_path,
@@ -19,17 +19,21 @@ use super::{
 };
 
 #[test]
-fn v1_manifest_is_rejected_without_a_compatibility_path() {
-    let mut entries = strict_entries("P01", vec![project_entry("P01")], Vec::new());
-    mutate_manifest(&mut entries, |manifest| {
-        manifest["schema_version"] =
-            serde_json::json!("pisct:coordination:generated-plans-manifest:v1");
-    });
+fn older_manifest_versions_are_rejected_without_a_compatibility_path() {
+    for version in [1, 2] {
+        let mut entries = strict_entries("P01", vec![project_entry("P01")], Vec::new());
+        mutate_manifest(&mut entries, |manifest| {
+            manifest["schema_version"] = serde_json::json!(format!(
+                "pisct:coordination:generated-plans-manifest:v{version}"
+            ));
+        });
 
-    assert!(
-        BootstrapPacket::from_entries("P01-strict-import".into(), path("P01"), entries).is_err(),
-        "manifest v1 must be rejected during read-only packet normalization"
-    );
+        assert!(
+            BootstrapPacket::from_entries("P01-strict-import".into(), path("P01"), entries)
+                .is_err(),
+            "manifest v{version} must be rejected during read-only packet normalization"
+        );
+    }
 }
 
 #[test]
@@ -548,15 +552,16 @@ fn malformed_heading_depth_and_ordinals_are_rejected_before_import() {
 
 #[test]
 fn bootstrap_markdown_rejects_noncanonical_line_endings_and_padding() {
-    let canonical = String::from_utf8(canonical_entries()[0].1.clone()).expect("UTF-8 fixture");
+    let typed = typed_canonical_entries();
+    let canonical = String::from_utf8(typed[0].1.clone()).expect("UTF-8 fixture");
     for noncanonical in [
         canonical.replace('\n', "\r\n"),
         canonical.replace('\n', "\r"),
-        canonical.replacen("\n\n##", "\n##", 1),
+        canonical.replacen("\n\n<!--", "\n<!--", 1),
         canonical.replacen("\n\nBody", "\n\n\nBody", 1),
         format!("{canonical}\n"),
     ] {
-        let mut entries = canonical_entries();
+        let mut entries = typed.clone();
         entries[0].1 = noncanonical.into_bytes();
         assert!(
             packet(entries).is_err(),
@@ -573,7 +578,7 @@ fn missing_manifest_is_reported_for_a_synthetic_folder() {
     fs::create_dir_all(&folder).expect("synthetic bootstrap folder");
     fs::write(
         folder.join("P02-coordination-plane-directive.md"),
-        canonical_entries()[0].1.clone(),
+        typed_canonical_entries()[0].1.clone(),
     )
     .expect("synthetic project document");
     let result = BootstrapPacket::read(&folder);
@@ -583,14 +588,47 @@ fn missing_manifest_is_reported_for_a_synthetic_folder() {
 
 #[test]
 fn canonical_bootstrap_markdown_reconstructs_accepted_bytes_exactly() {
-    let sources = canonical_entries().into_iter().collect::<BTreeMap<_, _>>();
-    let packet = packet(canonical_entries()).expect("canonical packet");
+    let typed = typed_canonical_entries();
+    let sources = typed.clone().into_iter().collect::<BTreeMap<_, _>>();
+    let packet = packet(typed).expect("canonical packet");
     for document in packet.documents() {
         assert_eq!(
             document.canonical_markdown().as_bytes(),
             sources
                 .get(document.relative_path())
                 .expect("source document"),
+        );
+    }
+}
+
+#[test]
+fn generated_conformance_fixtures_are_exact_v3_packets() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    for (relative, project) in [
+        (
+            "tests/conformance/fixtures/repositories/canonical/plans/P01-imported-fixture",
+            "P01",
+        ),
+        (
+            "tests/conformance/fixtures/repositories/publication/plans/P01-strict-import",
+            "P01",
+        ),
+        (
+            "tests/conformance/fixtures/repositories/executor/plans/P02-strict-import",
+            "P02",
+        ),
+    ] {
+        let packet = BootstrapPacket::read(&root.join(relative)).expect("exact v3 fixture packet");
+        assert_eq!(packet.project_path(), &path(project));
+        let manifest: serde_json::Value =
+            serde_json::from_slice(packet.manifest_bytes()).expect("fixture manifest JSON");
+        assert_eq!(
+            manifest["schema_version"],
+            "pisct:coordination:generated-plans-manifest:v3"
+        );
+        assert_eq!(
+            manifest["renderer_version"],
+            "pisct:coordination:planning-renderer:v2"
         );
     }
 }
@@ -997,7 +1035,7 @@ struct TestManifestDocument {
 
 #[derive(Serialize)]
 struct TestManifestSection {
-    number: String,
+    section_id: String,
     kind: SectionKind,
     heading: String,
     body: String,
@@ -1019,7 +1057,7 @@ pub(super) fn strict_packet(
         path(project),
         strict_entries(project, documents, retired),
     )
-    .expect("strict manifest-v2 packet")
+    .expect("strict manifest-v3 packet")
 }
 
 pub(super) fn strict_entries(
@@ -1031,7 +1069,16 @@ pub(super) fn strict_entries(
     let packet = BootstrapPacket::from_entries(folder.clone(), path(project), documents.clone())
         .expect("test documents");
     let manifest = test_manifest(&packet, retired);
-    let mut entries = documents;
+    let mut entries = packet
+        .documents()
+        .iter()
+        .map(|document| {
+            (
+                document.relative_path().to_owned(),
+                document.canonical_markdown().into_bytes(),
+            )
+        })
+        .collect::<Vec<_>>();
     entries.push((
         "manifest.json".into(),
         serde_json::to_vec(&manifest).expect("test manifest JSON"),
@@ -1044,21 +1091,19 @@ fn test_manifest(packet: &BootstrapPacket, retired: Vec<(&str, &str)>) -> TestMa
     let mut documents = Vec::new();
     let mut selections = Vec::new();
     for source in packet.documents() {
-        let mut section_ids = Vec::new();
         let mut snapshots = Vec::new();
         for section in source.sections() {
-            let section_id = SectionId::generate();
             let parent_id = section
                 .parent_index()
-                .and_then(|index| section_ids.get(index).cloned());
+                .and_then(|index| snapshots.get(index))
+                .map(|snapshot: &SectionSnapshot| snapshot.section_id().clone());
             snapshots.push(SectionSnapshot::new(
-                section_id.clone(),
+                section.section_id().clone(),
                 section.placement(parent_id).expect("section placement"),
                 section.content(),
                 false,
                 0,
             ));
-            section_ids.push(section_id);
         }
         let draft =
             DocumentDraft::from_parts(source.title().clone(), 0, snapshots).expect("test draft");
@@ -1069,16 +1114,12 @@ fn test_manifest(packet: &BootstrapPacket, retired: Vec<(&str, &str)>) -> TestMa
         let generated_digest =
             ContentDigest::parse(sha256::digest_hex(source.canonical_markdown().as_bytes()))
                 .expect("generated digest");
-        let numbers = display_numbers(draft.sections()).expect("display numbers");
         let sections = draft
             .ordered_sections()
             .expect("ordered sections")
             .into_iter()
             .map(|section| TestManifestSection {
-                number: numbers
-                    .get(section.section_id())
-                    .expect("section number")
-                    .clone(),
+                section_id: section.section_id().to_string(),
                 kind: section.kind(),
                 heading: section.heading().as_str().to_owned(),
                 body: section.body().as_str().to_owned(),
@@ -1118,8 +1159,8 @@ fn test_manifest(packet: &BootstrapPacket, retired: Vec<(&str, &str)>) -> TestMa
         })
         .collect();
     TestManifest {
-        schema_version: "pisct:coordination:generated-plans-manifest:v2",
-        renderer_version: "pisct:coordination:planning-renderer:v1",
+        schema_version: "pisct:coordination:generated-plans-manifest:v3",
+        renderer_version: "pisct:coordination:planning-renderer:v2",
         project_path: packet.project_path().clone(),
         project_folder,
         snapshot_content_digest: test_snapshot_digest(packet.project_path(), &mut selections),
@@ -1309,7 +1350,7 @@ fn packet(entries: Vec<(String, Vec<u8>)>) -> Result<BootstrapPacket, BootstrapE
 }
 
 pub(super) fn committed_p02_packet() -> BootstrapPacket {
-    BootstrapPacket::from_entries(
+    let synthesized = BootstrapPacket::from_entries(
         "P02-coordination-plane".to_owned(),
         path("P02"),
         [
@@ -1389,7 +1430,13 @@ pub(super) fn committed_p02_packet() -> BootstrapPacket {
         })
         .collect(),
     )
-    .expect("synthetic P02 packet")
+    .expect("synthetic P02 packet");
+    BootstrapPacket::from_entries(
+        "P02-coordination-plane".to_owned(),
+        path("P02"),
+        synthesized.entries(),
+    )
+    .expect("strict P02 packet")
 }
 
 fn packet_for(project: &str) -> Result<BootstrapPacket, BootstrapError> {
@@ -1448,6 +1495,20 @@ fn canonical_entries() -> Vec<(String, Vec<u8>)> {
         )
     })
     .collect()
+}
+
+fn typed_canonical_entries() -> Vec<(String, Vec<u8>)> {
+    packet(canonical_entries())
+        .expect("manifest-less test source normalization")
+        .documents()
+        .iter()
+        .map(|document| {
+            (
+                document.relative_path().to_owned(),
+                document.canonical_markdown().into_bytes(),
+            )
+        })
+        .collect()
 }
 
 fn path(value: &str) -> HierarchyPath {

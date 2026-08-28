@@ -4598,7 +4598,13 @@ async fn planning_review_prompt_includes_the_complete_snapshot_subtree() {
         prompt
             .relevant_sections
             .iter()
-            .map(|section| section.document_path.as_str())
+            .map(|section| {
+                section
+                    .revision_path
+                    .rsplit_once("/V")
+                    .expect("revision path")
+                    .0
+            })
             .collect::<BTreeSet<_>>(),
         BTreeSet::from([
             "P02",
@@ -6376,7 +6382,7 @@ fn assert_direct_dependency_prompt(prompt: &PromptEnvelope) {
     let direct_sections = prompt
         .relevant_sections
         .iter()
-        .filter(|section| section.document_path == "P02/I01/S01/C01/T01")
+        .filter(|section| section.revision_path.starts_with("P02/I01/S01/C01/T01/V"))
         .collect::<Vec<_>>();
     assert_eq!(
         direct_sections

@@ -140,16 +140,7 @@ async fn committed_bootstrap_snapshot_renders_all_markdown_byte_for_byte() {
 #[tokio::test]
 async fn fresh_stores_and_shuffled_packet_order_produce_identical_candidates_and_manifest() {
     let packet = committed_packet();
-    let mut entries = packet
-        .documents()
-        .iter()
-        .map(|document| {
-            (
-                document.relative_path().to_owned(),
-                document.canonical_markdown().into_bytes(),
-            )
-        })
-        .collect::<Vec<_>>();
+    let mut entries = packet.entries();
     entries.reverse();
     let shuffled =
         BootstrapPacket::from_entries("P02-coordination-plane".to_owned(), path("P02"), entries)
@@ -183,7 +174,7 @@ async fn fresh_stores_and_shuffled_packet_order_produce_identical_candidates_and
 }
 
 #[tokio::test]
-async fn archived_sections_are_excluded_and_remaining_sections_are_renumbered() {
+async fn archived_sections_are_excluded_and_remaining_headings_stay_human_readable() {
     let (store, workspace_id) = imported_store(committed_packet()).await;
     publish_archived_root(&store, &workspace_id, true).await;
 
@@ -198,7 +189,7 @@ async fn archived_sections_are_excluded_and_remaining_sections_are_renumbered() 
         .expect("directive");
     let directive = std::str::from_utf8(directive.bytes()).expect("Markdown UTF-8");
     assert!(!directive.contains("Authority And Purpose"));
-    assert!(directive.contains("## 01. Required Authority Model"));
+    assert!(directive.contains("## Required Authority Model"));
     assert!(
         !std::str::from_utf8(manifest_bytes(&candidate))
             .expect("manifest UTF-8")
@@ -372,7 +363,7 @@ async fn renderer_rejects_empty_title_slugs_path_collisions_and_folder_escape() 
 }
 
 #[tokio::test]
-async fn manifest_is_typed_path_ordered_and_excludes_internal_identity_and_runtime_fields() {
+async fn manifest_is_typed_path_ordered_and_excludes_private_identity_and_runtime_fields() {
     let (store, workspace_id) = imported_store(committed_packet()).await;
     let candidate = store
         .render_latest_project_candidate(&workspace_id, &path("P02"))
@@ -383,12 +374,12 @@ async fn manifest_is_typed_path_ordered_and_excludes_internal_identity_and_runti
 
     assert_eq!(
         manifest["schema_version"],
-        "pisct:coordination:generated-plans-manifest:v2"
+        "pisct:coordination:generated-plans-manifest:v3"
     );
     assert_eq!(manifest["retired_allocations"], serde_json::json!([]));
     assert_eq!(
         manifest["renderer_version"],
-        "pisct:coordination:planning-renderer:v1"
+        "pisct:coordination:planning-renderer:v2"
     );
     assert_eq!(manifest["project_path"], "P02");
     assert_eq!(manifest["project_folder"], PROJECT_FOLDER);
@@ -398,8 +389,13 @@ async fn manifest_is_typed_path_ordered_and_excludes_internal_identity_and_runti
     );
     assert!(
         manifest["documents"][0]["sections"][0]
-            .get("number")
+            .get("section_id")
             .is_some()
+    );
+    assert!(
+        manifest["documents"][0]["sections"][0]
+            .get("number")
+            .is_none()
     );
     assert!(
         manifest["documents"][0]["sections"][0]
@@ -421,7 +417,6 @@ async fn manifest_is_typed_path_ordered_and_excludes_internal_identity_and_runti
     let connection = store.database.connect().expect("connection");
     for sql in [
         "SELECT revision_id FROM coordination_document_revisions",
-        "SELECT section_id FROM coordination_revision_sections",
         "SELECT snapshot_id FROM coordination_planning_snapshots",
         "SELECT entity_id FROM coordination_entity_projection",
         "SELECT document_id FROM coordination_document_projection",
@@ -454,7 +449,55 @@ async fn manifest_is_typed_path_ordered_and_excludes_internal_identity_and_runti
 }
 
 #[tokio::test]
-async fn renderer_emits_exact_v2_with_sorted_retired_allocations() {
+async fn generated_plan_sections_use_frozen_uuid_metadata_without_numeric_labels() {
+    let (store, workspace_id) = imported_store(committed_packet()).await;
+    let candidate = store
+        .render_latest_project_candidate(&workspace_id, &path("P02"))
+        .await
+        .expect("candidate");
+    let manifest: serde_json::Value =
+        serde_json::from_slice(manifest_bytes(&candidate)).expect("manifest JSON");
+
+    assert_eq!(
+        manifest["schema_version"],
+        "pisct:coordination:generated-plans-manifest:v3"
+    );
+    assert_eq!(
+        manifest["renderer_version"],
+        "pisct:coordination:planning-renderer:v2"
+    );
+    for document in manifest["documents"].as_array().expect("documents") {
+        for section in document["sections"].as_array().expect("sections") {
+            assert!(section.get("section_id").is_some());
+            assert!(section.get("number").is_none());
+        }
+    }
+    for file in candidate.files().iter().filter(|file| {
+        file.path()
+            .as_str()
+            .rsplit_once('.')
+            .is_some_and(|(_, extension)| extension == "md")
+    }) {
+        let markdown = std::str::from_utf8(file.bytes()).expect("generated Markdown UTF-8");
+        assert!(
+            !markdown.lines().any(|line| {
+                line.starts_with("## ")
+                    && line
+                        .trim_start_matches('#')
+                        .trim_start()
+                        .split_once('.')
+                        .is_some_and(|(prefix, _)| {
+                            prefix.chars().all(|value| value.is_ascii_digit())
+                        })
+            }),
+            "generated Markdown retained numeric heading identity in {}",
+            file.path().as_str()
+        );
+    }
+}
+
+#[tokio::test]
+async fn renderer_emits_exact_v3_with_sorted_retired_allocations() {
     let packet = super::bootstrap_tests::strict_packet(
         "P04",
         vec![super::bootstrap_tests::project_entry("P04")],
@@ -468,13 +511,13 @@ async fn renderer_emits_exact_v2_with_sorted_retired_allocations() {
     let candidate = store
         .render_latest_project_candidate(&workspace_id, &path("P04"))
         .await
-        .expect("manifest-v2 candidate");
+        .expect("manifest-v3 candidate");
     let manifest =
         serde_json::from_slice::<serde_json::Value>(manifest_bytes(&candidate)).expect("manifest");
 
     assert_eq!(
         manifest["schema_version"],
-        "pisct:coordination:generated-plans-manifest:v2"
+        "pisct:coordination:generated-plans-manifest:v3"
     );
     assert_eq!(
         manifest["retired_allocations"],
@@ -798,7 +841,6 @@ fn assert_no_forbidden_manifest_keys(value: &serde_json::Value) {
         "entity_id",
         "document_id",
         "revision_id",
-        "section_id",
         "snapshot_id",
         "cursor",
         "actor",

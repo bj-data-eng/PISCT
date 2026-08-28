@@ -8,13 +8,10 @@ use super::sha256;
 
 use super::{
     bootstrap::{
-        BootstrapError, BootstrapPacket, ManifestDocument, ManifestSection, RetiredAllocation,
-        RetiredDisposition, manifest_for_snapshot, slugify,
+        BootstrapError, BootstrapPacket, BootstrapSection, ManifestDocument, ManifestSection,
+        RetiredAllocation, RetiredDisposition, manifest_for_snapshot, planning_markdown, slugify,
     },
-    document::{
-        CanonicalMarkdownSection, DocumentError, RevisionSnapshot, canonical_markdown,
-        display_numbers,
-    },
+    document::{DocumentError, RevisionSnapshot},
     domain::{ContentDigest, WorkspaceId},
     path::{EntityKind, HierarchyPath},
     role::{
@@ -597,33 +594,42 @@ fn render_document(
     revision: &RevisionSnapshot,
 ) -> Result<RenderedDocument, RenderError> {
     let generated_path = document_path(project, project_folder, revision)?;
-    let numbers = display_numbers(&revision.sections)?;
+    let mut rendered_indexes = BTreeMap::new();
     let mut markdown_sections = Vec::new();
     let mut manifest_sections = Vec::new();
     for section in revision.ordered_sections()? {
         if section.archived() {
             continue;
         }
-        let number = numbers.get(section.section_id()).cloned().ok_or_else(|| {
-            RenderError::Store(CoordinationStoreError::CorruptPlanningData(format!(
-                "active section in '{}' has no ISO 2145 number",
-                revision.revision_path
-            )))
-        })?;
-        markdown_sections.push(CanonicalMarkdownSection {
-            number: number.clone(),
-            heading: section.heading(),
-            body: section.body(),
-        });
+        let parent_index = section
+            .parent_section_id()
+            .map(|parent| {
+                rendered_indexes.get(parent).copied().ok_or_else(|| {
+                    RenderError::Store(CoordinationStoreError::CorruptPlanningData(format!(
+                        "active section in '{}' has no active rendered parent",
+                        revision.revision_path
+                    )))
+                })
+            })
+            .transpose()?;
+        rendered_indexes.insert(section.section_id().clone(), markdown_sections.len());
+        markdown_sections.push(BootstrapSection::for_rendering(
+            section.section_id().clone(),
+            parent_index,
+            section.ordinal().get(),
+            section.heading().clone(),
+            section.body().clone(),
+            section.kind(),
+        ));
         manifest_sections.push(ManifestSection {
-            number,
+            section_id: section.section_id().to_string(),
             kind: section.kind(),
             heading: section.heading().as_str().to_owned(),
             body: section.body().as_str().to_owned(),
         });
     }
     let bytes =
-        canonical_markdown(&revision.entity_path, &revision.title, &markdown_sections).into_bytes();
+        planning_markdown(&revision.entity_path, &revision.title, &markdown_sections).into_bytes();
     let generated_digest = digest(&bytes);
     Ok(RenderedDocument {
         manifest: ManifestDocument {

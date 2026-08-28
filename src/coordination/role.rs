@@ -3029,10 +3029,8 @@ pub struct GitEvidenceReadView {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PromptSection {
-    pub document_path: String,
     pub revision_path: String,
     pub section_id: String,
-    pub number: String,
     pub kind: SectionKindInput,
     pub heading: String,
     pub body: String,

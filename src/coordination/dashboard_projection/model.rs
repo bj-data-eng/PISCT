@@ -5,6 +5,7 @@ use serde_json::Value as JsonValue;
 
 use super::DashboardSnapshotError;
 use crate::coordination::issues::{IssueCurrent, IssueSequence};
+use crate::coordination::role::FrozenSpecificationSectionTarget;
 
 pub(in crate::coordination) const SNAPSHOT_OUTPUT_BYTE_LIMIT: usize = 1024 * 1024;
 
@@ -198,6 +199,7 @@ pub(in crate::coordination) struct DashboardCycleDeclaration {
     pub sequence_path: String,
     #[serde(serialize_with = "serialize_u64_decimal")]
     pub sequence_generation: u64,
+    pub specification_sections: Vec<FrozenSpecificationSectionTarget>,
     pub materialized: bool,
     #[serde(serialize_with = "serialize_optional_u64_decimal")]
     pub cycle_generation: Option<u64>,

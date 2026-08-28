@@ -741,36 +741,6 @@ impl DocumentDraft {
     }
 }
 
-pub(super) struct CanonicalMarkdownSection<'a> {
-    pub(super) number: String,
-    pub(super) heading: &'a Title,
-    pub(super) body: &'a Body,
-}
-
-pub(super) fn canonical_markdown(
-    path: &HierarchyPath,
-    title: &Title,
-    sections: &[CanonicalMarkdownSection<'_>],
-) -> String {
-    let mut output = format!("# {path} {}\n", title.as_str());
-    for section in sections {
-        output.push('\n');
-        let level = section.number.bytes().filter(|byte| *byte == b'.').count() + 2;
-        output.push_str(&"#".repeat(level));
-        output.push(' ');
-        output.push_str(&section.number);
-        output.push_str(". ");
-        output.push_str(section.heading.as_str());
-        output.push('\n');
-        if !section.body.as_str().is_empty() {
-            output.push('\n');
-            output.push_str(section.body.as_str());
-            output.push('\n');
-        }
-    }
-    output
-}
-
 fn validate_document(sections: &[SectionSnapshot]) -> Result<(), DocumentError> {
     if sections.len() > MAX_DOCUMENT_SECTIONS {
         return Err(DocumentError::TooManySections);

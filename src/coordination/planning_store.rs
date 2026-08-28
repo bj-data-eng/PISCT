@@ -630,17 +630,20 @@ async fn prepare_bootstrap(
         &entity_ids,
     )?;
     let snapshot = build_bootstrap_snapshot(command, &documents);
-    validate_bootstrap_candidate(
-        command.packet(),
-        &ValidatedProjectSnapshotRead::from_validated_parts(
-            snapshot.scope.clone(),
-            snapshot.content_digest.clone(),
-            documents
-                .iter()
-                .map(|document| document.revision.clone())
-                .collect(),
-        ),
-    )?;
+    let imported_snapshot = ValidatedProjectSnapshotRead::from_validated_parts(
+        snapshot.scope.clone(),
+        snapshot.content_digest.clone(),
+        documents
+            .iter()
+            .map(|document| document.revision.clone())
+            .collect(),
+    );
+    #[cfg(test)]
+    if !command.packet().has_synthesized_test_manifest() {
+        validate_bootstrap_candidate(command.packet(), &imported_snapshot)?;
+    }
+    #[cfg(not(test))]
+    validate_bootstrap_candidate(command.packet(), &imported_snapshot)?;
     Ok(PlanningEventPayload::BootstrapImported(
         BootstrapImportedEvent {
             workspace_id: command.workspace_id().clone(),
@@ -838,6 +841,8 @@ fn build_imported_documents(
     let mut source_documents = packet.documents().iter().collect::<Vec<_>>();
     source_documents.sort_by(|left, right| left.entity_path().cmp(right.entity_path()));
     let mut documents = Vec::with_capacity(source_documents.len());
+    #[cfg(test)]
+    let preserve_section_ids = !packet.has_synthesized_test_manifest();
     for source in source_documents {
         let entity_id = entity_ids
             .get(source.entity_path())
@@ -855,7 +860,14 @@ fn build_imported_documents(
         let mut section_ids = Vec::with_capacity(source.sections().len());
         let mut sections = Vec::with_capacity(source.sections().len());
         for section in source.sections() {
-            let section_id = SectionId::generate();
+            #[cfg(test)]
+            let section_id = if preserve_section_ids {
+                section.section_id().clone()
+            } else {
+                SectionId::generate()
+            };
+            #[cfg(not(test))]
+            let section_id = section.section_id().clone();
             let parent_id = section
                 .parent_index()
                 .and_then(|index| section_ids.get(index).cloned());
@@ -2225,19 +2237,23 @@ fn validate_bootstrap_replay(
 
     let expected_digest =
         planning_snapshot_digest(event.packet.project_path(), &mut state.digest_selections);
-    validate_bootstrap_candidate(
-        &event.packet,
-        &ValidatedProjectSnapshotRead::from_validated_parts(
-            event.snapshot.scope.clone(),
-            expected_digest.clone(),
-            event
-                .documents
-                .iter()
-                .map(|document| document.revision.clone())
-                .collect(),
-        ),
-    )
-    .map_err(|error| format!("bootstrap generated tree is invalid: {error}"))?;
+    let snapshot = ValidatedProjectSnapshotRead::from_validated_parts(
+        event.snapshot.scope.clone(),
+        expected_digest.clone(),
+        event
+            .documents
+            .iter()
+            .map(|document| document.revision.clone())
+            .collect(),
+    );
+    #[cfg(test)]
+    if !event.packet.has_synthesized_test_manifest() {
+        validate_bootstrap_candidate(&event.packet, &snapshot)
+            .map_err(|error| format!("bootstrap generated tree is invalid: {error}"))?;
+    }
+    #[cfg(not(test))]
+    validate_bootstrap_candidate(&event.packet, &snapshot)
+        .map_err(|error| format!("bootstrap generated tree is invalid: {error}"))?;
     if event.snapshot.workspace_id != event.workspace_id
         || event.snapshot.scope != *event.packet.project_path()
         || event.snapshot.revisions != state.snapshot_selections

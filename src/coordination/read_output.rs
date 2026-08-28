@@ -182,9 +182,8 @@ impl CompactRead for PromptEnvelope {
         for section in &self.relevant_sections {
             let _ = writeln!(
                 output,
-                "evidence {} {} {} {} {} {}",
+                "evidence {} {} {} {} {}",
                 section.revision_path,
-                section.number,
                 enum_token(section.kind),
                 section.section_id,
                 AsciiJsonString::new(&section.heading),

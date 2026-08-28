@@ -198,7 +198,7 @@ pub(super) async fn compile_prompt(
     let objective = sections
         .iter()
         .find(|section| {
-            section.document_path == action.target_path.to_string()
+            section_belongs_to(section, &action.target_path)
                 && matches!(
                     section.kind,
                     SectionKindInput::Objective | SectionKindInput::Purpose
@@ -228,7 +228,7 @@ pub(super) async fn compile_prompt(
     let acceptance = sections
         .iter()
         .filter(|section| {
-            section.document_path == action.target_path.to_string()
+            section_belongs_to(section, &action.target_path)
                 && section.kind == SectionKindInput::Acceptance
         })
         .map(|section| section.body.clone())
@@ -596,32 +596,49 @@ async fn relevant_sections(
             body,
         });
     }
-    let numbers = display_numbers(&raw)?;
+    let order_keys = section_order_keys(&raw)?;
     let mut selected = raw
         .into_iter()
         .map(|section| {
-            let number = numbers
+            let order_key = order_keys
                 .get(&section.section_id)
                 .cloned()
                 .ok_or(PromptError::InvalidSectionGraph)?;
-            Ok(PromptSection {
-                document_path: section.document_path,
-                revision_path: section.revision_path,
-                section_id: section.section_id,
-                number,
-                kind: section.kind.into(),
-                heading: section.heading,
-                body: section.body,
-            })
+            Ok((
+                section.document_path,
+                order_key,
+                PromptSection {
+                    revision_path: section.revision_path,
+                    section_id: section.section_id,
+                    kind: section.kind.into(),
+                    heading: section.heading,
+                    body: section.body,
+                },
+            ))
         })
         .collect::<Result<Vec<_>, PromptError>>()?;
     selected.sort_by(|left, right| {
-        left.document_path
-            .cmp(&right.document_path)
-            .then_with(|| left.number.cmp(&right.number))
-            .then_with(|| left.section_id.cmp(&right.section_id))
+        left.0
+            .cmp(&right.0)
+            .then_with(|| left.1.cmp(&right.1))
+            .then_with(|| left.2.section_id.cmp(&right.2.section_id))
     });
-    Ok(selected)
+    Ok(selected
+        .into_iter()
+        .map(|(_, _, section)| section)
+        .collect())
+}
+
+fn section_belongs_to(section: &PromptSection, path: &HierarchyPath) -> bool {
+    let path = path.to_string();
+    section
+        .revision_path
+        .strip_prefix(&path)
+        .is_some_and(|suffix| {
+            suffix.strip_prefix("/V").is_some_and(|revision| {
+                !revision.is_empty() && revision.bytes().all(|byte| byte.is_ascii_digit())
+            })
+        })
 }
 
 async fn snapshot_task_paths(
@@ -747,7 +764,9 @@ const fn selected_dependency_kind(kind: SectionKind) -> bool {
     )
 }
 
-fn display_numbers(sections: &[RawPromptSection]) -> Result<BTreeMap<String, String>, PromptError> {
+fn section_order_keys(
+    sections: &[RawPromptSection],
+) -> Result<BTreeMap<String, Vec<u32>>, PromptError> {
     let mut by_id = BTreeMap::new();
     for section in sections {
         by_id.insert(section.section_id.clone(), section);
@@ -770,14 +789,7 @@ fn display_numbers(sections: &[RawPromptSection]) -> Result<BTreeMap<String, Str
             parent = parent_section.parent_id.as_ref();
         }
         ordinals.reverse();
-        output.insert(
-            section.section_id.clone(),
-            ordinals
-                .into_iter()
-                .map(|ordinal| format!("{ordinal:02}"))
-                .collect::<Vec<_>>()
-                .join("."),
-        );
+        output.insert(section.section_id.clone(), ordinals);
     }
     Ok(output)
 }

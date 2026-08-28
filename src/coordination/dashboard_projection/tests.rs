@@ -287,7 +287,10 @@ async fn dashboard_projects_final_p09_facts_are_bounded_current_and_read_only() 
         "title": "Awaiting materialization",
         "outcome": "First outcome",
         "repository": "pisct",
-        "specification_sections": ["P09-S04"],
+        "specification_sections": [{
+            "revision_path": "P01/V01",
+            "section_id": "01890f4e-7b6a-7c5d-8e9f-0123456789ab"
+        }],
         "entry_conditions": ["reviewed"],
         "exit_evidence": ["materialized"],
         "handoff": "none"
@@ -297,7 +300,10 @@ async fn dashboard_projects_final_p09_facts_are_bounded_current_and_read_only() 
         "title": "Already materialized",
         "outcome": "Second outcome",
         "repository": "pisct",
-        "specification_sections": ["P09-S04"],
+        "specification_sections": [{
+            "revision_path": "P01/V01",
+            "section_id": "01890f4e-7b6a-7c5d-8e9f-0123456789ab"
+        }],
         "entry_conditions": ["reviewed"],
         "exit_evidence": ["materialized"],
         "handoff": "none"
@@ -406,6 +412,10 @@ async fn dashboard_projects_final_p09_facts_are_bounded_current_and_read_only() 
                 "path": "P01/I01/S01/C01",
                 "sequence_path": "P01/I01/S01",
                 "sequence_generation": "3",
+                "specification_sections": [{
+                    "revision_path": "P01/V01",
+                    "section_id": "01890f4e-7b6a-7c5d-8e9f-0123456789ab"
+                }],
                 "materialized": false,
                 "cycle_generation": null
             },
@@ -413,6 +423,10 @@ async fn dashboard_projects_final_p09_facts_are_bounded_current_and_read_only() 
                 "path": "P01/I01/S01/C02",
                 "sequence_path": "P01/I01/S01",
                 "sequence_generation": "3",
+                "specification_sections": [{
+                    "revision_path": "P01/V01",
+                    "section_id": "01890f4e-7b6a-7c5d-8e9f-0123456789ab"
+                }],
                 "materialized": true,
                 "cycle_generation": "1"
             }
@@ -576,7 +590,10 @@ async fn dashboard_reviewed_cycle_declarations_fail_at_first_excess_row() {
             "title": format!("Cycle {number}"),
             "outcome": "Bounded dashboard projection",
             "repository": "pisct",
-            "specification_sections": ["P09-S04"],
+            "specification_sections": [{
+                "revision_path": "P01/V01",
+                "section_id": "01890f4e-7b6a-7c5d-8e9f-0123456789ab"
+            }],
             "entry_conditions": ["reviewed"],
             "exit_evidence": ["materialized"],
             "handoff": "none"
@@ -643,7 +660,10 @@ async fn dashboard_rejects_projection_disagreement_without_history_inference() {
         "title": "Reviewed cycle",
         "outcome": "Exact current projection",
         "repository": "pisct",
-        "specification_sections": ["P09-S09.2"],
+        "specification_sections": [{
+            "revision_path": "P01/V01",
+            "section_id": "01890f4e-7b6a-7c5d-8e9f-0123456789ab"
+        }],
         "entry_conditions": ["reviewed"],
         "exit_evidence": ["materialized"],
         "handoff": "none"
@@ -653,7 +673,10 @@ async fn dashboard_rejects_projection_disagreement_without_history_inference() {
         "title": "Unreviewed extra cycle",
         "outcome": "Must fail closed",
         "repository": "pisct",
-        "specification_sections": ["P09-S09.2"],
+        "specification_sections": [{
+            "revision_path": "P01/V01",
+            "section_id": "01890f4e-7b6a-7c5d-8e9f-0123456789ab"
+        }],
         "entry_conditions": ["reviewed"],
         "exit_evidence": ["materialized"],
         "handoff": "none"

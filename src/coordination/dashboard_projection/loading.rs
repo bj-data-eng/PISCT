@@ -25,6 +25,7 @@ use crate::coordination::{
         CoordinatorReopenResult, CurrentReconciliationView, MAX_REOPEN_CLOSURE_ROWS,
         MAX_REOPEN_PAYLOAD_BYTES, ReconciliationState, ReseededActionState,
     },
+    sequence::StoredSequenceDeclaration,
     sha256,
     store::CoordinationStoreError,
     transaction_boundary::StoreSql as _,
@@ -2608,6 +2609,7 @@ async fn load_cycle_declarations(
                    candidate.sequence_path, candidate.generation,
                    declaration.cycle_path, declaration.status,
                    declaration.materialized_cycle_generation,
+                   reviewed.value AS reviewed_declaration_json,
                    json_array_length(candidate.candidate_json, '$.declarations')
                        AS reviewed_declaration_count,
                    (
@@ -2652,7 +2654,7 @@ async fn load_cycle_declarations(
     let mut total = 0_usize;
     while let Some(row) = rows.next().await? {
         budget.check()?;
-        let rank = positive_ordinal(row.get::<i64>(10)?, "cycle declaration collection row")?;
+        let rank = positive_ordinal(row.get::<i64>(11)?, "cycle declaration collection row")?;
         if rank > CYCLE_DECLARATIONS_PER_PROJECT.maximum {
             return Err(CYCLE_DECLARATIONS_PER_PROJECT.exceeded());
         }
@@ -2664,8 +2666,8 @@ async fn load_cycle_declarations(
             row.get::<String>(1)?,
             row.get::<i64>(2)?,
         )?;
-        let reviewed_count = positive_ordinal(row.get::<i64>(8)?, "reviewed declaration count")?;
-        let projected_count = positive_ordinal(row.get::<i64>(9)?, "projected declaration count")?;
+        let reviewed_count = positive_ordinal(row.get::<i64>(9)?, "reviewed declaration count")?;
+        let projected_count = positive_ordinal(row.get::<i64>(10)?, "projected declaration count")?;
         if reviewed_count != projected_count {
             return Err(corrupt(
                 "dashboard accepted sequence and current declaration projection disagree",
@@ -2685,6 +2687,19 @@ async fn load_cycle_declarations(
         let cycle_path = row.get::<Option<String>>(5)?.ok_or_else(|| {
             corrupt("dashboard accepted sequence candidate has no exact declaration projection")
         })?;
+        let reviewed_declaration = serde_json::from_str::<StoredSequenceDeclaration>(
+            &row.get::<String>(8)?,
+        )
+        .map_err(|error| {
+            corrupt(format!(
+                "dashboard reviewed cycle declaration is invalid: {error}"
+            ))
+        })?;
+        if reviewed_declaration.path != cycle_path {
+            return Err(corrupt(
+                "dashboard reviewed cycle declaration identity disagrees with its projection",
+            ));
+        }
         let order = parse_dashboard_path(&cycle_path, "reviewed cycle declarations", "cycle path")?;
         if order.kind() != EntityKind::Cycle || order.parent().as_ref() != Some(&sequence) {
             return Err(corrupt(
@@ -2717,6 +2732,7 @@ async fn load_cycle_declarations(
                     row.get::<i64>(4)?,
                     "reviewed sequence generation",
                 )?,
+                specification_sections: reviewed_declaration.specification_sections,
                 materialized,
                 cycle_generation,
             },
@@ -2737,6 +2753,10 @@ async fn load_cycle_declarations(
         }
         field_budget.charge(&candidate.declaration.path)?;
         field_budget.charge(&candidate.declaration.sequence_path)?;
+        for target in &candidate.declaration.specification_sections {
+            field_budget.charge(&target.revision_path)?;
+            field_budget.charge(&target.section_id)?;
+        }
         payloads[candidate.project_index]
             .cycle_declarations
             .push(candidate.declaration);

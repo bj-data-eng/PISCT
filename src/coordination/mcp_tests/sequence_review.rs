@@ -17,6 +17,11 @@ async fn sequence_review_accepts_only_exact_candidate() {
     verify_sequence_review_accepts_only_exact_candidate().await;
 }
 
+#[tokio::test]
+async fn review_prompt_and_generated_plan_emit_no_numeric_section_labels() {
+    verify_sequence_review_accepts_only_exact_candidate().await;
+}
+
 pub(crate) async fn verify_sequence_review_accepts_only_exact_candidate() {
     let (repository, service, workspace_id, project) =
         submit_project_fixture(include_bytes!("../../../.pisct/checks.json")).await;
@@ -136,6 +141,68 @@ pub(crate) async fn verify_sequence_review_accepts_only_exact_candidate() {
         prompt.sequence_candidates.as_slice(),
         std::slice::from_ref(&frozen)
     );
+    let prompt_json = serde_json::to_value(&prompt).expect("planning review prompt JSON");
+    for section in prompt_json["relevant_sections"]
+        .as_array()
+        .expect("prompt sections")
+    {
+        assert!(section.get("revision_path").is_some());
+        assert!(section.get("section_id").is_some());
+        assert!(section.get("number").is_none());
+        assert!(section.get("document_path").is_none());
+    }
+
+    let candidate = service
+        .store
+        .render_latest_project_candidate(&workspace_id, &project)
+        .await
+        .expect("generated project candidate");
+    let manifest_file = candidate
+        .files()
+        .iter()
+        .find(|file| file.path().as_str().ends_with("/manifest.json"))
+        .expect("generated manifest");
+    let manifest: serde_json::Value =
+        serde_json::from_slice(manifest_file.bytes()).expect("generated manifest JSON");
+    assert_eq!(
+        manifest["schema_version"],
+        "pisct:coordination:generated-plans-manifest:v3"
+    );
+    assert_eq!(
+        manifest["renderer_version"],
+        "pisct:coordination:planning-renderer:v2"
+    );
+    for document in manifest["documents"]
+        .as_array()
+        .expect("manifest documents")
+    {
+        for section in document["sections"].as_array().expect("manifest sections") {
+            assert!(section.get("section_id").is_some());
+            assert!(section.get("number").is_none());
+        }
+    }
+    for file in candidate.files().iter().filter(|file| {
+        file.path()
+            .as_str()
+            .rsplit_once('.')
+            .is_some_and(|(_, extension)| extension == "md")
+    }) {
+        let markdown = std::str::from_utf8(file.bytes()).expect("generated Markdown UTF-8");
+        assert!(
+            !markdown.lines().any(|line| {
+                line.starts_with("## ")
+                    && line
+                        .trim_start_matches('#')
+                        .trim_start()
+                        .split_once('.')
+                        .is_some_and(|(prefix, _)| {
+                            prefix.chars().all(|value| value.is_ascii_digit())
+                        })
+            }),
+            "generated Markdown retained numbered headings in {}",
+            file.path().as_str()
+        );
+    }
 
     let target = prompt
         .relevant_sections

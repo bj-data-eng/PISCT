@@ -10,10 +10,7 @@ use serde::{Deserialize, Serialize};
 use super::sha256;
 
 use super::{
-    document::{
-        CanonicalMarkdownSection, DocumentDraft, SectionContent, SectionKind, SectionPlacement,
-        SectionSnapshot, canonical_markdown, display_numbers,
-    },
+    document::{DocumentDraft, SectionContent, SectionKind, SectionPlacement, SectionSnapshot},
     domain::{
         Body, CanonicalRepositoryRoot, CommandId, ContentDigest, SectionId, Title,
         WorkspaceAllocationCursor, WorkspaceDisplayLabel, WorkspaceId, WorkspaceIncarnationId,
@@ -22,8 +19,10 @@ use super::{
     path::{EntityKind, HierarchyPath, RevisionPath},
 };
 
-pub(super) const MANIFEST_SCHEMA_VERSION: &str = "pisct:coordination:generated-plans-manifest:v2";
-pub(super) const RENDERER_VERSION: &str = "pisct:coordination:planning-renderer:v1";
+pub(super) const MANIFEST_SCHEMA_VERSION: &str = "pisct:coordination:generated-plans-manifest:v3";
+pub(super) const RENDERER_VERSION: &str = "pisct:coordination:planning-renderer:v2";
+const SECTION_ID_METADATA_PREFIX: &str = "<!-- pisct:section-id:";
+const SECTION_ID_METADATA_SUFFIX: &str = " -->";
 const SNAPSHOT_DIGEST_FRAME: &[u8] = b"pisct:coordination:planning-snapshot:v1";
 const MAX_PACKET_ENTRIES: usize = 4_096;
 const MAX_PACKET_FILE_BYTES: u64 = 4 * 1024 * 1024;
@@ -62,6 +61,7 @@ pub(super) enum BootstrapError {
     TextOutsideGrammar(String),
     MalformedHeading(String),
     SkippedDepth(String),
+    #[cfg(test)]
     NonContiguousOrdinal(String),
     EmptySections(String),
     NonCanonicalMarkdown(String),
@@ -157,6 +157,7 @@ impl fmt::Display for BootstrapError {
             Self::SkippedDepth(path) => {
                 write!(formatter, "bootstrap heading depth is skipped in '{path}'")
             }
+            #[cfg(test)]
             Self::NonContiguousOrdinal(path) => {
                 write!(
                     formatter,
@@ -251,7 +252,7 @@ pub(super) struct ManifestDocument {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct ManifestSection {
-    pub(super) number: String,
+    pub(super) section_id: String,
     pub(super) kind: SectionKind,
     pub(super) heading: String,
     pub(super) body: String,
@@ -313,6 +314,7 @@ impl GeneratedPlansManifest {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct BootstrapSection {
+    section_id: SectionId,
     parent_index: Option<usize>,
     ordinal: u32,
     heading: Title,
@@ -321,6 +323,28 @@ pub(super) struct BootstrapSection {
 }
 
 impl BootstrapSection {
+    pub(super) fn for_rendering(
+        section_id: SectionId,
+        parent_index: Option<usize>,
+        ordinal: u32,
+        heading: Title,
+        body: Body,
+        kind: SectionKind,
+    ) -> Self {
+        Self {
+            section_id,
+            parent_index,
+            ordinal,
+            heading,
+            body,
+            kind,
+        }
+    }
+
+    pub(super) const fn section_id(&self) -> &SectionId {
+        &self.section_id
+    }
+
     pub(super) fn placement(
         &self,
         parent_id: Option<super::domain::SectionId>,
@@ -365,22 +389,36 @@ impl BootstrapDocument {
     }
 
     pub(super) fn canonical_markdown(&self) -> String {
-        let mut numbers = Vec::with_capacity(self.sections.len());
-        let mut rendered = Vec::with_capacity(self.sections.len());
-        for section in &self.sections {
-            let number = section.parent_index.map_or_else(
-                || format!("{:02}", section.ordinal),
-                |parent| format!("{}.{:02}", numbers[parent], section.ordinal),
-            );
-            numbers.push(number.clone());
-            rendered.push(CanonicalMarkdownSection {
-                number,
-                heading: &section.heading,
-                body: &section.body,
-            });
-        }
-        canonical_markdown(&self.entity_path, &self.title, &rendered)
+        planning_markdown(&self.entity_path, &self.title, &self.sections)
     }
+}
+
+pub(super) fn planning_markdown(
+    path: &HierarchyPath,
+    title: &Title,
+    sections: &[BootstrapSection],
+) -> String {
+    let mut output = format!("# {path} {}\n", title.as_str());
+    let mut depths = Vec::with_capacity(sections.len());
+    for section in sections {
+        let depth = section.parent_index.map_or(1, |parent| depths[parent] + 1);
+        depths.push(depth);
+        output.push('\n');
+        output.push_str(SECTION_ID_METADATA_PREFIX);
+        output.push_str(section.section_id.as_str());
+        output.push_str(SECTION_ID_METADATA_SUFFIX);
+        output.push('\n');
+        output.push_str(&"#".repeat(depth + 1));
+        output.push(' ');
+        output.push_str(section.heading.as_str());
+        output.push('\n');
+        if !section.body.as_str().is_empty() {
+            output.push('\n');
+            output.push_str(section.body.as_str());
+            output.push('\n');
+        }
+    }
+    output
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -391,8 +429,8 @@ pub(super) struct BootstrapPacket {
     documents: Vec<BootstrapDocument>,
     manifest_content: String,
     manifest: GeneratedPlansManifest,
-    // Only the legacy unit-fixture constructor can set this; production packets
-    // always arrive through strict manifest-v2 normalization.
+    // Only the manifest-less unit-fixture constructor can set this; production
+    // packets always arrive through strict manifest-v3 normalization.
     #[cfg(test)]
     #[serde(default)]
     synthesized_test_manifest: bool,
@@ -442,6 +480,13 @@ impl BootstrapPacket {
                 &project_path,
                 entries.clone(),
             )?;
+            entries = documents
+                .iter()
+                .map(|document| {
+                    let rendered = document.canonical_markdown();
+                    (document.relative_path.clone(), rendered.into_bytes())
+                })
+                .collect();
             let manifest = manifest_for_bootstrap_documents(
                 &project_folder_name,
                 &project_path,
@@ -731,17 +776,12 @@ fn manifest_for_bootstrap_documents(
         let generated_digest =
             ContentDigest::parse(sha256::digest_hex(document.normalized_content.as_bytes()))
                 .map_err(|error| BootstrapError::InvalidManifest(error.to_string()))?;
-        let numbers = display_numbers(draft.sections())
-            .map_err(|error| BootstrapError::InvalidManifest(error.to_string()))?;
         let sections = draft
             .ordered_sections()
             .map_err(|error| BootstrapError::InvalidManifest(error.to_string()))?
             .into_iter()
             .map(|section| ManifestSection {
-                number: numbers
-                    .get(section.section_id())
-                    .cloned()
-                    .expect("display numbers cover every ordered section"),
+                section_id: section.section_id().to_string(),
                 kind: section.kind(),
                 heading: section.heading().as_str().to_owned(),
                 body: section.body().as_str().to_owned(),
@@ -806,7 +846,7 @@ fn bootstrap_document_draft(
     let mut section_ids = Vec::with_capacity(document.sections.len());
     let mut sections = Vec::with_capacity(document.sections.len());
     for section in &document.sections {
-        let section_id = SectionId::generate();
+        let section_id = section.section_id.clone();
         let parent_id = section
             .parent_index
             .and_then(|index| section_ids.get(index).cloned());
@@ -863,20 +903,28 @@ fn normalize_documents_for_manifest(
         }
         let content = String::from_utf8(bytes)
             .map_err(|_| BootstrapError::InvalidUtf8(relative_path.clone()))?;
-        let (title, sections) = parse_markdown_document(&relative_path, &entity_path, &content)?;
+        let typed_markdown = content.contains(SECTION_ID_METADATA_PREFIX);
+        let (title, sections) = if typed_markdown {
+            parse_markdown_document(&relative_path, &entity_path, &content)?
+        } else {
+            parse_numbered_test_markdown_document(&relative_path, &entity_path, &content)?
+        };
         if entity_path.kind() != EntityKind::Project
             && file_slug(&relative_path, entity_path.kind())? != slugify(title.as_str())
         {
             return Err(BootstrapError::InvalidFileName(relative_path));
         }
-        let document = BootstrapDocument {
+        let mut document = BootstrapDocument {
             relative_path,
             entity_path,
             title,
             sections,
             normalized_content: content,
         };
-        if document.normalized_content != document.canonical_markdown() {
+        if !typed_markdown {
+            document.normalized_content = document.canonical_markdown();
+        }
+        if typed_markdown && document.normalized_content != document.canonical_markdown() {
             return Err(BootstrapError::NonCanonicalMarkdown(
                 document.relative_path.clone(),
             ));
@@ -884,6 +932,234 @@ fn normalize_documents_for_manifest(
         documents.push(document);
     }
     Ok(documents)
+}
+
+#[cfg(test)]
+fn parse_numbered_test_markdown_document(
+    relative_path: &str,
+    entity_path: &HierarchyPath,
+    content: &str,
+) -> Result<(Title, Vec<BootstrapSection>), BootstrapError> {
+    if content.contains('\r') {
+        return Err(BootstrapError::NonCanonicalMarkdown(
+            relative_path.to_owned(),
+        ));
+    }
+    let lines = content.split('\n').collect::<Vec<_>>();
+    let first = lines.first().ok_or_else(|| BootstrapError::H1Mismatch {
+        relative_path: relative_path.to_owned(),
+        expected: entity_path.clone(),
+    })?;
+    let h1_prefix = format!("# {entity_path} ");
+    let authored_title =
+        first
+            .strip_prefix(&h1_prefix)
+            .ok_or_else(|| BootstrapError::H1Mismatch {
+                relative_path: relative_path.to_owned(),
+                expected: entity_path.clone(),
+            })?;
+    let title = Title::normalize(authored_title.to_owned())
+        .map_err(|_| BootstrapError::NonCanonicalTitle(relative_path.to_owned()))?;
+    if title.as_str() != authored_title {
+        return Err(BootstrapError::NonCanonicalTitle(relative_path.to_owned()));
+    }
+
+    let mut sections = Vec::new();
+    let mut current: Option<TestOpenSection> = None;
+    let mut section_stack: Vec<usize> = Vec::new();
+    let mut section_numbers: Vec<Vec<u32>> = Vec::new();
+    let mut next_ordinal: BTreeMap<Vec<u32>, u32> = BTreeMap::new();
+    let mut in_fence = false;
+    for (index, line) in lines.iter().enumerate().skip(1) {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            in_fence = !in_fence;
+        }
+        let heading = if in_fence {
+            None
+        } else {
+            parse_numbered_test_heading(line, relative_path)?
+        };
+        let Some((depth, number, heading)) = heading else {
+            if current.is_none() && !line.trim().is_empty() {
+                return Err(BootstrapError::TextOutsideGrammar(relative_path.to_owned()));
+            }
+            continue;
+        };
+        if let Some(open) = current.take() {
+            sections.push(finish_test_source_section(
+                relative_path,
+                &open,
+                &lines,
+                index,
+                sections.len(),
+            ));
+        }
+        if depth > section_stack.len() + 1 {
+            return Err(BootstrapError::SkippedDepth(relative_path.to_owned()));
+        }
+        section_stack.truncate(depth.saturating_sub(1));
+        let parent_index = if depth == 1 {
+            None
+        } else {
+            section_stack.get(depth - 2).copied()
+        };
+        let parent_number = parent_index
+            .and_then(|parent| section_numbers.get(parent))
+            .cloned()
+            .unwrap_or_default();
+        if number.get(..number.len().saturating_sub(1)) != Some(parent_number.as_slice()) {
+            return Err(BootstrapError::NonContiguousOrdinal(
+                relative_path.to_owned(),
+            ));
+        }
+        let ordinal = *number
+            .last()
+            .ok_or_else(|| BootstrapError::MalformedHeading(relative_path.to_owned()))?;
+        let expected = next_ordinal.entry(parent_number).or_insert(1);
+        if ordinal != *expected {
+            return Err(BootstrapError::NonContiguousOrdinal(
+                relative_path.to_owned(),
+            ));
+        }
+        *expected += 1;
+        let section_index = sections.len();
+        if section_stack.len() == depth - 1 {
+            section_stack.push(section_index);
+        } else {
+            section_stack[depth - 1] = section_index;
+        }
+        section_numbers.push(number);
+        current = Some(TestOpenSection {
+            heading,
+            parent_index,
+            ordinal,
+            body_start: index + 1,
+        });
+    }
+    if in_fence {
+        return Err(BootstrapError::TextOutsideGrammar(relative_path.to_owned()));
+    }
+    if let Some(open) = current {
+        sections.push(finish_test_source_section(
+            relative_path,
+            &open,
+            &lines,
+            lines.len(),
+            sections.len(),
+        ));
+    }
+    if sections.is_empty() {
+        return Err(BootstrapError::EmptySections(relative_path.to_owned()));
+    }
+    Ok((title, sections))
+}
+
+#[cfg(test)]
+struct TestOpenSection {
+    heading: Title,
+    parent_index: Option<usize>,
+    ordinal: u32,
+    body_start: usize,
+}
+
+#[cfg(test)]
+fn parse_numbered_test_heading(
+    line: &str,
+    relative_path: &str,
+) -> Result<Option<(usize, Vec<u32>, Title)>, BootstrapError> {
+    if !line.starts_with('#') {
+        return Ok(None);
+    }
+    let level = line.bytes().take_while(|byte| *byte == b'#').count();
+    if level < 2 || line.as_bytes().get(level) != Some(&b' ') {
+        return Err(BootstrapError::MalformedHeading(relative_path.to_owned()));
+    }
+    let authored = &line[level + 1..];
+    let (number, heading) = authored
+        .split_once(". ")
+        .ok_or_else(|| BootstrapError::MalformedHeading(relative_path.to_owned()))?;
+    let components = number
+        .split('.')
+        .map(|component| {
+            if component.len() != 2 || !component.bytes().all(|byte| byte.is_ascii_digit()) {
+                return Err(BootstrapError::MalformedHeading(relative_path.to_owned()));
+            }
+            let value = component
+                .parse::<u32>()
+                .map_err(|_| BootstrapError::MalformedHeading(relative_path.to_owned()))?;
+            if value == 0 || format!("{value:02}") != component {
+                return Err(BootstrapError::MalformedHeading(relative_path.to_owned()));
+            }
+            Ok(value)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    if components.len() != level - 1 {
+        return Err(BootstrapError::MalformedHeading(relative_path.to_owned()));
+    }
+    let normalized = Title::normalize(heading.to_owned())
+        .map_err(|_| BootstrapError::NonCanonicalTitle(relative_path.to_owned()))?;
+    if normalized.as_str() != heading {
+        return Err(BootstrapError::NonCanonicalTitle(relative_path.to_owned()));
+    }
+    Ok(Some((level - 1, components, normalized)))
+}
+
+#[cfg(test)]
+fn finish_test_source_section(
+    relative_path: &str,
+    open: &TestOpenSection,
+    lines: &[&str],
+    body_end: usize,
+    section_index: usize,
+) -> BootstrapSection {
+    let mut start = open.body_start;
+    let mut end = body_end;
+    while start < end && lines[start].trim().is_empty() {
+        start += 1;
+    }
+    while end > start && lines[end - 1].trim().is_empty() {
+        end -= 1;
+    }
+    let body = Body::normalize(lines[start..end].join("\n"))
+        .expect("UTF-8 Markdown body contains only permitted controls");
+    BootstrapSection {
+        section_id: deterministic_test_section_id(
+            relative_path,
+            section_index,
+            open.heading.as_str(),
+            body.as_str(),
+        ),
+        parent_index: open.parent_index,
+        ordinal: open.ordinal,
+        heading: open.heading.clone(),
+        body,
+        kind: infer_section_kind(open.heading.as_str()),
+    }
+}
+
+#[cfg(test)]
+fn deterministic_test_section_id(
+    relative_path: &str,
+    section_index: usize,
+    heading: &str,
+    body: &str,
+) -> SectionId {
+    let digest = sha256::digest_hex(
+        format!("{relative_path}\0{section_index}\0{heading}\0{body}").as_bytes(),
+    );
+    let digest = digest
+        .strip_prefix("sha256:")
+        .expect("sha256 helper emits its canonical prefix");
+    let value = format!(
+        "{}-{}-7{}-8{}-{}",
+        &digest[0..8],
+        &digest[8..12],
+        &digest[12..15],
+        &digest[15..18],
+        &digest[18..30],
+    );
+    SectionId::parse(value).expect("derived test section identity is canonical UUIDv7")
 }
 
 fn append_digest_part(output: &mut Vec<u8>, value: &[u8]) {
@@ -1214,28 +1490,41 @@ fn parse_markdown_document(
     let mut sections = Vec::new();
     let mut current: Option<ParsedOpenSection> = None;
     let mut section_stack: Vec<usize> = Vec::new();
-    let mut section_numbers: Vec<Vec<u32>> = Vec::new();
-    let mut next_ordinal: BTreeMap<Vec<u32>, u32> = BTreeMap::new();
+    let mut next_ordinal: BTreeMap<Option<usize>, u32> = BTreeMap::new();
+    let mut pending_section_id: Option<SectionId> = None;
     let mut in_fence = false;
     for (index, line) in lines.iter().enumerate().skip(1) {
         let trimmed = line.trim_start();
         if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
             in_fence = !in_fence;
         }
+        if !in_fence && let Some(section_id) = parse_section_metadata(line, relative_path)? {
+            if pending_section_id.is_some() {
+                return Err(BootstrapError::MalformedHeading(relative_path.to_owned()));
+            }
+            if let Some(open) = current.take() {
+                sections.push(finish_section(&open, &lines, index));
+            }
+            pending_section_id = Some(section_id);
+            continue;
+        }
         let heading = if in_fence {
             None
         } else {
             parse_section_heading(line, relative_path)?
         };
-        let Some((depth, number, heading)) = heading else {
+        let Some((depth, heading)) = heading else {
+            if pending_section_id.is_some() {
+                return Err(BootstrapError::MalformedHeading(relative_path.to_owned()));
+            }
             if current.is_none() && !line.trim().is_empty() {
                 return Err(BootstrapError::TextOutsideGrammar(relative_path.to_owned()));
             }
             continue;
         };
-        if let Some(open) = current.take() {
-            sections.push(finish_section(&open, &lines, index));
-        }
+        let section_id = pending_section_id
+            .take()
+            .ok_or_else(|| BootstrapError::MalformedHeading(relative_path.to_owned()))?;
         if depth > section_stack.len() + 1 {
             return Err(BootstrapError::SkippedDepth(relative_path.to_owned()));
         }
@@ -1245,41 +1534,28 @@ fn parse_markdown_document(
         } else {
             section_stack.get(depth - 2).copied()
         };
-        let parent_number = parent_index
-            .and_then(|parent| section_numbers.get(parent))
-            .cloned()
-            .unwrap_or_default();
-        if number.get(..number.len().saturating_sub(1)) != Some(parent_number.as_slice()) {
-            return Err(BootstrapError::NonContiguousOrdinal(
-                relative_path.to_owned(),
-            ));
-        }
-        let ordinal = *number
-            .last()
-            .ok_or_else(|| BootstrapError::MalformedHeading(relative_path.to_owned()))?;
-        let expected = next_ordinal.entry(parent_number).or_insert(1);
-        if ordinal != *expected {
-            return Err(BootstrapError::NonContiguousOrdinal(
-                relative_path.to_owned(),
-            ));
-        }
-        *expected += 1;
+        let ordinal = next_ordinal.entry(parent_index).or_insert(1);
+        let section_ordinal = *ordinal;
+        *ordinal += 1;
         let section_index = sections.len();
         if section_stack.len() == depth - 1 {
             section_stack.push(section_index);
         } else {
             section_stack[depth - 1] = section_index;
         }
-        section_numbers.push(number.clone());
         current = Some(ParsedOpenSection {
+            section_id,
             heading,
             parent_index,
-            ordinal,
+            ordinal: section_ordinal,
             body_start: index + 1,
         });
     }
     if in_fence {
         return Err(BootstrapError::TextOutsideGrammar(relative_path.to_owned()));
+    }
+    if pending_section_id.is_some() {
+        return Err(BootstrapError::MalformedHeading(relative_path.to_owned()));
     }
     if let Some(open) = current {
         sections.push(finish_section(&open, &lines, lines.len()));
@@ -1292,6 +1568,7 @@ fn parse_markdown_document(
 
 #[derive(Debug)]
 struct ParsedOpenSection {
+    section_id: SectionId,
     heading: Title,
     parent_index: Option<usize>,
     ordinal: u32,
@@ -1301,7 +1578,7 @@ struct ParsedOpenSection {
 fn parse_section_heading(
     line: &str,
     relative_path: &str,
-) -> Result<Option<(usize, Vec<u32>, Title)>, BootstrapError> {
+) -> Result<Option<(usize, Title)>, BootstrapError> {
     if !line.starts_with('#') {
         return Ok(None);
     }
@@ -1310,33 +1587,27 @@ fn parse_section_heading(
         return Err(BootstrapError::MalformedHeading(relative_path.to_owned()));
     }
     let authored = &line[level + 1..];
-    let (number, heading) = authored
-        .split_once(". ")
-        .ok_or_else(|| BootstrapError::MalformedHeading(relative_path.to_owned()))?;
-    let components = number
-        .split('.')
-        .map(|component| {
-            if component.len() != 2 || !component.bytes().all(|byte| byte.is_ascii_digit()) {
-                return Err(BootstrapError::MalformedHeading(relative_path.to_owned()));
-            }
-            let value = component
-                .parse::<u32>()
-                .map_err(|_| BootstrapError::MalformedHeading(relative_path.to_owned()))?;
-            if value == 0 || format!("{value:02}") != component {
-                return Err(BootstrapError::MalformedHeading(relative_path.to_owned()));
-            }
-            Ok(value)
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    if components.len() != level - 1 {
-        return Err(BootstrapError::MalformedHeading(relative_path.to_owned()));
-    }
-    let normalized = Title::normalize(heading.to_owned())
+    let normalized = Title::normalize(authored.to_owned())
         .map_err(|_| BootstrapError::NonCanonicalTitle(relative_path.to_owned()))?;
-    if normalized.as_str() != heading {
+    if normalized.as_str() != authored {
         return Err(BootstrapError::NonCanonicalTitle(relative_path.to_owned()));
     }
-    Ok(Some((level - 1, components, normalized)))
+    Ok(Some((level - 1, normalized)))
+}
+
+fn parse_section_metadata(
+    line: &str,
+    relative_path: &str,
+) -> Result<Option<SectionId>, BootstrapError> {
+    let Some(value) = line
+        .strip_prefix(SECTION_ID_METADATA_PREFIX)
+        .and_then(|value| value.strip_suffix(SECTION_ID_METADATA_SUFFIX))
+    else {
+        return Ok(None);
+    };
+    SectionId::parse(value.to_owned())
+        .map(Some)
+        .map_err(|_| BootstrapError::MalformedHeading(relative_path.to_owned()))
 }
 
 fn finish_section(open: &ParsedOpenSection, lines: &[&str], body_end: usize) -> BootstrapSection {
@@ -1351,6 +1622,7 @@ fn finish_section(open: &ParsedOpenSection, lines: &[&str], body_end: usize) -> 
     let body = Body::normalize(lines[start..end].join("\n"))
         .expect("UTF-8 Markdown body contains only permitted controls");
     BootstrapSection {
+        section_id: open.section_id.clone(),
         parent_index: open.parent_index,
         ordinal: open.ordinal,
         heading: open.heading.clone(),
