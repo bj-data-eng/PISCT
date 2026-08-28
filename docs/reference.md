@@ -1,0 +1,109 @@
+# Reference
+
+## Package
+
+| Field | Value | Source |
+| --- | --- | --- |
+| Package and library | `pisct` | [`Cargo.toml`](../Cargo.toml) |
+| Binary | `pisct-mcp` | [`Cargo.toml`](../Cargo.toml) |
+| Version | 0.9.0 | [`Cargo.toml`](../Cargo.toml) |
+| Rust edition | 2024 | [`Cargo.toml`](../Cargo.toml) |
+| Minimum Rust version | 1.97 | [`Cargo.toml`](../Cargo.toml) |
+| License declaration | MIT | [`Cargo.toml`](../Cargo.toml) |
+| MCP protocol | `2026-07-28` | [`src/coordination/request_workspace.rs`](../src/coordination/request_workspace.rs) |
+| RMCP dependency | 3.1.2 | [`Cargo.toml`](../Cargo.toml) |
+| Database family | `pisct:coordination:v10` | [`src/coordination/schema.rs`](../src/coordination/schema.rs) |
+
+The public Rust front door is [`src/lib.rs`](../src/lib.rs). It exposes runtime
+configuration and ownership, read-only compiled operation discovery, the
+default database-path resolver, and issue types. The development CLI is
+[`src/main.rs`](../src/main.rs).
+
+## CLI
+
+```text
+pisct-mcp --help
+pisct-mcp serve
+pisct-mcp print-path
+pisct-mcp <operation> --help
+```
+
+`serve` owns the stdio MCP session and loopback dashboard until the host closes
+the session or the process fails. An MCP operation name by itself is rejected as
+a CLI command; append `--help` to inspect it.
+
+## Runtime configuration
+
+| Environment variable | Effect | Default |
+| --- | --- | --- |
+| `PISCT_COORDINATION_DB` | Exact local database path override | Platform-local `pisct/coordination.db` |
+| `PISCT_DASHBOARD_ADDR` | Loopback dashboard socket address | `127.0.0.1:0` |
+
+The plugin registration also sets `CODEX_MCP_PROTOCOL_VERSION=2026-07-28`; that
+is host compatibility configuration, not a PISCT data-path option.
+
+## Canonical paths
+
+Entity paths follow strict order and one-indexed canonical numeric codes:
+
+```text
+P01
+P01/I01
+P01/I01/S01
+P01/I01/S01/C01
+P01/I01/S01/C01/T01
+```
+
+Document revision paths append `Vxx` only where a document operation accepts a
+revision. Action selection, prompts, verification, and submission use entity
+paths, never revision paths.
+
+## MCP operations
+
+The compiled registry contains exactly 28 operations. Use `tool_help` or
+`pisct-mcp <operation> --help` for the authoritative live schema.
+
+| Group | Operations |
+| --- | --- |
+| Coordinator | `coordinator_start`, `coordinator_next`, `coordinator_prompt`, `coordinator_create`, `coordinator_reopen`, `coordinator_edit`, `coordinator_publish`, `coordinator_verify`, `coordinator_submit`, `coordinator_status`, `coordinator_generate` |
+| Roles | `worker_prompt`, `worker_verify`, `reviewer_prompt`, `reviewer_verify` |
+| Documents | `document_read`, `document_search` |
+| Issues | `issue_create`, `issue_search`, `issue_read`, `issue_update` |
+| Evidence and utilities | `git_evidence`, `commit_validate`, `dashboard_open`, `tool_help` |
+| Administration | `admin_correct`, `admin_import`, `admin_purge` |
+
+Stateful calls require one trusted Codex workspace and exact returned guards.
+The server accepts no caller-provided shell command.
+
+## Workflow stages and gates
+
+The active lifecycle is declaration-driven in
+[`src/coordination/workflow.rs`](../src/coordination/workflow.rs). Its stages are
+planning draft, planning review, implementation, task review, holistic cycle
+review, cycle publication, cycle cleanup, initiative review, sprawl review,
+project finalization, project review, generated planning snapshot, authorized
+publication, and complete.
+
+Verification profiles are `task_focused`, `cycle_unit`, `initiative_full`, and
+`project_finalization`. Concrete commands, roles, dispositions, timeouts, and
+output limits are registered in
+[`.pisct/checks.json`](../.pisct/checks.json).
+
+## Dashboard
+
+The runtime binds only a loopback address. `dashboard_open` returns its canonical
+URL. The HTTP surface provides the dashboard assets, health, current snapshot,
+bounded document reads, search, and status. It does not expose lifecycle or
+review mutations.
+
+## Repository structure
+
+| Path | Responsibility |
+| --- | --- |
+| `src/coordination/` | Domain, lifecycle, MCP, persistence, Git, verification, process, and dashboard implementation |
+| `tests/` | Runtime, transport, dashboard, and conformance tests |
+| `checks/` | Repository-owned validation entry points |
+| `skills/` | Namespaced Codex skill source distributed by the plugin |
+| `agent-profiles/` | PISCT worker and reviewer role profiles |
+| `assets/` | Dashboard and plugin presentation assets |
+| `plans/` | Planning source and generated coordination snapshots |
