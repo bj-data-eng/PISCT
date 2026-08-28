@@ -4,7 +4,7 @@
 
 - Cycle ID: `P14-C02`
 - Owning repository: `PISCT`
-- Status: `complete`
+- Status: `in_progress`
 - Cycle base: `8547631a3138c87caec0009fd700f4bf258eecdf`
 - Reviewed specification: `plans/specs/p14-mcp-operability-corrections.md`
 - Specification revision: normalized SHA-256
@@ -231,39 +231,53 @@
   and focused router tests; raw conformance requests and generated-plan fixtures
   for sequence edit/review/direct reopen; descriptor/compact-help expectations;
   runtime-contract assertions for v11 and the unchanged 28-operation inventory.
-- RED evidence: on the T3 source, run the real focused and full `fast` conformance
-  runners and capture every remaining prose declaration, numeric prompt/manifest,
-  stale descriptor/help, or v10 expectation before editing fixtures.
+- RED evidence: on the T3 source, run the focused unit/runtime commands and the
+  exact scoped conformance runners listed below; capture every remaining prose
+  declaration, numeric prompt/manifest, stale descriptor/help, or v10 expectation
+  before editing fixtures. Run the C04 probes separately under their diagnostic
+  classification in Completion.
 - Acceptance:
   - direct, test-built, and raw release requests use typed declaration targets and
     frozen target readback; no positive fixture contains a prose/numeric selector;
   - all 28 operation names remain exact, schema/help exposes no compatibility
     input, descriptor and compact-help fingerprints are derived from current
     source, and result framing remains within the one-MiB ceiling;
-  - generated lifecycle, reviewed-sequence, and direct-reopen transports complete
-    on exact v11 and agree with prompt/renderer/status/dashboard/replay outputs;
+  - generated lifecycle, reviewed-sequence, structured-planning-review, and the
+    pre-restart direct-reopen transport complete on exact v11 and agree with
+    prompt/renderer/status/dashboard/replay outputs;
   - focused integration failures are fixed only within C02; any C03-C09 defect is
-    recorded and left to its reviewed owner rather than absorbed here.
+    recorded and left to its reviewed owner rather than absorbed here; the exact
+    C04 restart/rebuild failure is a diagnostic handoff, not a C02 green gate.
 - Exact commands:
   - `cargo test --offline --locked mcp_tests::sequence_edit`
   - `cargo test --offline --locked mcp_tests::sequence_review`
   - `cargo test --offline --locked mcp_tests::router_schema`
   - `cargo test --offline --locked --test coordination_runtime_contract`
   - `PISCT_CONFORMANCE_SCENARIO=reviewed-sequence-publication-availability cargo test --offline --locked --test mcp_conformance fast -- --exact --nocapture`
-  - `cargo test --offline --locked --test mcp_conformance fast -- --exact --nocapture`
+  - `PISCT_CONFORMANCE_SCENARIO=structured-planning-review-transport cargo test --offline --locked --test mcp_conformance fast -- --exact --nocapture`
+  - `PISCT_CONFORMANCE_SCENARIO=generated-lifecycle-model cargo test --offline --locked --test mcp_conformance comprehensive -- --ignored --exact --nocapture`
   - `cargo fmt --check`
 - Dependency: T3 clean-reviewed.
 - Intended commit: `test(conformance): close typed binding transport parity`.
+- Review invalidation: this completion-boundary revision invalidates T4's prior
+  task review. Before cycle completion, rerun the current T4 green commands and
+  C04 diagnostic probes, then obtain a fresh task review over T4's complete
+  ordered implementation range against this exact semantic plan revision. T1,
+  T2, and T3 remain current because their contracts and gates are unchanged.
 
 ## Completion
 
-Cycle acceptance requires four clean task reviews over their exact ordered ranges,
-status `complete`, a clean holistic review over the exact cycle range, and this
-affected-system gate on the reviewed head:
+Cycle acceptance requires four current clean task reviews over their exact ordered
+ranges, including the repeated T4 review required above, status `complete`, a
+clean holistic review over the exact cycle range, and this affected-system gate
+on the reviewed head:
 
 ```sh
 cargo fmt --check
-cargo test --offline --locked sequence
+cargo test --offline --locked sequence -- \
+  --skip coordination::direct_reopen_tests::sequence::accepted_reopened_sequence_preserves_historical_reopen_authority \
+  --skip coordination::direct_reopen_tests::reclosure::sequence_only_reclosure_accepts_i_p_then_generates_and_publishes \
+  --skip coordination::direct_reopen_tests::sequence::sequence_reopen_copies_exact_reviewed_graph
 cargo test --offline --locked document_tests
 cargo test --offline --locked prompt
 cargo test --offline --locked renderer
@@ -275,7 +289,8 @@ cargo test --offline --locked mcp_tests::sequence_review
 cargo test --offline --locked mcp_tests::router_schema
 cargo test --offline --locked --test coordination_runtime_contract
 PISCT_CONFORMANCE_SCENARIO=reviewed-sequence-publication-availability cargo test --offline --locked --test mcp_conformance fast -- --exact --nocapture
-cargo test --offline --locked --test mcp_conformance fast -- --exact --nocapture
+PISCT_CONFORMANCE_SCENARIO=structured-planning-review-transport cargo test --offline --locked --test mcp_conformance fast -- --exact --nocapture
+PISCT_CONFORMANCE_SCENARIO=generated-lifecycle-model cargo test --offline --locked --test mcp_conformance comprehensive -- --ignored --exact --nocapture
 cargo clippy --offline --locked --all-targets -- -F unsafe-code -D warnings
 cargo build --offline --locked --release --bin pisct-mcp
 git diff --check 8547631a3138c87caec0009fd700f4bf258eecdf..HEAD
@@ -287,6 +302,20 @@ test -z "$pisct_c02_disallowed"
 test -n "$(git ls-files --cached --others --exclude-standard -- '*.rs' | sed -n '1p')"
 if git ls-files -z --cached --others --exclude-standard -- '*.rs' | xargs -0 rg -n --pcre2 '#!?\s*\[\s*(?:unsafe\s*\(|no_mangle\b|export_name\b|link_section\b|naked\b)|(?:allow|expect)\s*\([^)]*\b(?:unsafe_code|unsafe_op_in_unsafe_fn)\b|\bunsafe\s*(?:\{|fn\b|trait\b|impl\b|extern\b)|\bstatic\s+mut\b|\bextern\s*(?:"[^"]*")?\s*\{'; then exit 1; else pisct_c02_unsafe_status=$?; test "$pisct_c02_unsafe_status" -eq 1; fi
 ```
+
+C02 also runs these mandatory C04 handoff probes after the green gate:
+
+```sh
+cargo test --offline --locked sequence
+PISCT_CONFORMANCE_SCENARIO=direct-pisct-reopen-transport cargo test --offline --locked --test mcp_conformance fast -- --exact --nocapture
+```
+
+Until C04, only the three named historical reopen tests may fail with
+`sequence authority is newer than the document generation`, and the raw restart
+may fail after its pre-restart calls with `sequence authority and projection
+differ`. Both probes must reap every process. An earlier, additional, or changed
+failure blocks C02; the exact expected C04 failure does not. The initiative gate
+runs the unfiltered repository and conformance suites after C04 resolves them.
 
 The complete repository gate remains initiative-level; this cycle runs the unit
 and focused integration systems it changes. After publication/readback, confirm
