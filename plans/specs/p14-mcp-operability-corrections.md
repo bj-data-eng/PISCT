@@ -5,7 +5,9 @@
 Make the installed PISCT coordination surface usable for ordinary coordinator
 planning revisions, issue intake, and dashboard observation without private
 database access, source-only identities, embedded-browser assumptions, or
-manual page refreshes.
+manual page refreshes. Make every bounded local MCP operation return promptly,
+remain cancellable, and make distributed worker/reviewer profile availability
+truthful and fail-closed at the host boundary.
 
 The correction preserves the P/I/S/C/T hierarchy, the declarative lifecycle,
 all 28 MCP operation names, request-local workspace authority, append-only
@@ -30,6 +32,11 @@ P14 corrects:
 - the distinction between returning a dashboard URL and opening it in the
   system browser; and
 - live dashboard refresh while preserving local viewing state.
+- installed custom-agent profile validation and exact host-unavailable dispatch;
+- bounded verification behavior when a profile selects no configured checks;
+- retryable stale-state and input-specific administrative error semantics; and
+- millisecond-scale local command completion without retained locks after client
+  timeout or cancellation.
 
 P14 does not change path grammar, add or rename MCP operations, grant reviewers
 write authority, weaken stale guards, retain numbered document-section selectors,
@@ -43,11 +50,14 @@ must not be used as a substitute for this reviewed planning packet.
 
 ## P14-S02 Evidence and defect register
 
-Evidence base: repository `main` at
-`4c42d1a7ccca2ec1d3bfaf1efd1ef7ebaf35308d`, installed plugin
+Reviewed baseline: repository `main` at
+`1691090ceec1a8b081fa2b1f80d1cb9f09fc2ed2`, installed plugin
 `pisct/0.9.0+codex.20260828035442`, coordination catalog
 `pisct:coordination:v10`, and workflow digest
 `sha256:4ea7509734f026ff6b52925d20501a4f782dcc2f9f2a6436cbdaa76f10891fdc`.
+Commit `4c42d1a7ccca2ec1d3bfaf1efd1ef7ebaf35308d` is historical evidence only:
+it is the documentation rebuild before the later P14 revisions, distribution
+corrections, and tracked smoke-fixture baseline.
 
 | ID | State | Observed behavior | Required behavior | Impact/resolution |
 | --- | --- | --- | --- | --- |
@@ -60,6 +70,12 @@ Evidence base: repository `main` at
 | `P14-D07` | resolved at `83fc8a0bf1cfcb445af6d99d838592d361ce2e61` | Plugin startup used `cargo run`'s debug profile, producing an approximately 2.4 GB build footprint and exceeding practical startup behavior. | The plugin builds/runs the optimized release binary with a bounded first-build allowance. | `.mcp.json` now uses `cargo run --release --offline --locked --quiet` and a 600-second startup timeout. Retain as distribution regression history. |
 | `P14-D08` | resolved at `f855a76ff221aff0d1e3bd6a68fbea5f33d4176e` | Codex initialized with its stable default MCP protocol while PISCT admitted only `2026-07-28`; no plugin opt-in was set, so initialization failed after installation. | The plugin explicitly selects the protocol version its server declares and implements. | `.mcp.json` now sets `CODEX_MCP_PROTOCOL_VERSION=2026-07-28`. Retain as protocol-admission regression history. |
 | `P14-D09` | open | Sequence declarations accept `specification_sections` as arbitrary normalized strings. During P03 authoring, labels such as `P03-S01` were accepted even though `S01` canonically means Sequence 01 and the labels resolve to no document-section identity. | A declaration binds exact server-owned specification sections from the candidate planning documents and rejects missing, ambiguous, cross-project, archived, or stale targets atomically. | Planning dependencies can appear precise while having no referential integrity. Combined with P14-D01, coordinators cannot discover the UUIDv7 identities needed to author a real binding. |
+| `P14-D10` | external blocker | All nine `agent-profiles/pisct-*.toml` files exist in source and the installed plugin cache, but every exact profile dispatch is rejected as an unknown `agent_type`; current Codex plugin manifests register skills, MCP, apps, and hooks but no agent roles. | PISCT validates and ships the nine source profiles, reports their host-unavailable state exactly, and never substitutes a generic role. Callable installation requires a Codex-owned plugin profile-registration capability that does not exist in the reviewed host baseline. | The documented worker, review, adjudication, and sprawl workflow cannot execute through its required authority boundaries until the host adds that capability. P14 records but cannot implement the host change. |
+| `P14-D11` | open | `reviewer_verify` and `coordinator_verify` on the planning-review assignment returned `incomplete` with `required_check_count=0`, an empty omission list, and no submission despite selecting no checks. Coordinator verification also accepted a reviewer assignment instead of rejecting the role boundary. | A role-specific verifier rejects the wrong role. For the correct role, a profile with no applicable checks returns a closed, explicit not-applicable/pass result that can satisfy its gate; `incomplete` is reserved for named missing evidence. | Review completion is impossible or ambiguous even when repository policy configures no checks for that action. |
+| `P14-D12` | open | Replaying a cycle-materialization request after another allocation advanced the workspace cursor returned nonretryable `authorization_denied`. Fresh inspection and retry then succeeded. | A stale allocation cursor is a typed retryable stale-state result with the exact inspect/retry recovery; authorization denial is reserved for an invalid authority boundary. | Normal allocation races are misclassified as permanent authority failures. |
+| `P14-D13` | open with external host blocker | A planning-session `coordinator_edit` containing a task dependency exceeded the 120-second transport timeout while the outer command held the global planning-transition mutex and the dependency primitive tried to reacquire it. Cancellation left the server future alive, later mutations queued indefinitely, and reads still returned in 17–28 ms. On an independent fresh database, the first document-only planning edit also failed to return within six seconds. Terminating the installed process left Codex's plugin transport closed rather than reconnecting in-session. | No edit path reacquires a non-reentrant guard it already owns or blocks on hidden background work. Local control meets the exact 500/750 ms deadlines, observes cancellation, rolls back, releases every guard, and permits later calls. A fresh server reopens durable state. In-session Codex transport rebind remains external blocker `P14-EXT02`. | A single schema-valid edit can permanently disable planning mutation and force an application restart; even an otherwise empty fresh plane cannot reliably author its first planning document. |
+| `P14-D14` | open | `admin_import` for a missing source path returned retryable `backend_error` with an operating-system message. | Missing, malformed, wrong-kind, or unreadable import inputs return closed input-specific errors; only genuinely transient storage/runtime failures are retryable backend errors. | Automation cannot distinguish a corrected request from a retry and receives an unstable host diagnostic as the public contract. |
+| `P14-D15` | open | After two reviewed cycles were materialized and their cycle documents were legitimately edited, restarting the exact release server rejected durable event 29 as `corrupt_ledger: materialized cycle entity or document diverges`. | Every accepted event sequence reopens and rebuilds deterministically after later valid mutations. Historical materialization validation distinguishes immutable entity identity from the document's legitimate later generation and sequence. | Accepted coordination state is usable only for the lifetime of one process; a restart converts ordinary planning progress into an unrecoverable ledger-admission failure. |
 
 ### P14-S02.1 Reproduction details
 
@@ -112,11 +128,116 @@ to mean specification sections. The plane accepted and hashed them even though
 candidate's document-section records. The pending P03 review reservation was
 administratively released when the ambiguity was discovered.
 
+For `P14-D10`, fresh exact-profile dispatches of `pisct-worker`, every planning,
+task, holistic, root-integration, instruction, and sprawl reviewer, the sprawl
+sub-reviewer, and the adjudicator all failed before agent creation with
+`unknown agent_type`. The same host lists the installed PISCT skills but lists
+only the transition-time Surgeist custom profiles as callable agent types.
+Source ships nine PISCT profile TOMLs, while `.codex-plugin/plugin.json` has no
+profile registration field or generated host-registration artifact.
+The reviewed Codex source confirms that plugin manifests admit `skills`,
+`mcpServers`, `apps`, `hooks`, and `interface`, while custom agent roles are
+discovered from repository `.codex/agents/*.toml` or explicit `[agents.*]`
+configuration. Plugin installation does not project a plugin-relative profile
+directory into either source, and PISCT has no authority to edit global Codex
+configuration as an install side effect. This is external blocker
+`P14-EXT01`, not an unspecified PISCT implementation task.
+
+For `P14-D11`, direct planning-review prompt retrieval succeeded, proving the
+assignment and MCP role were current. Both verification entry points returned
+the same zero-check `incomplete` bundle. The coordinator entry point did not
+reject the reviewer role. A synthetic clean planning submission was used only
+to continue the adversarial smoke; it is not valid review evidence.
+
+For `P14-D12`, materializing `P03/I01/S01/C01` advanced the allocation cursor.
+The already-inspected request for `P03/I02/S01/C01` then failed as
+nonretryable authorization denial. Reinspection produced a new cursor and the
+otherwise identical allocation succeeded, isolating stale-state
+classification rather than authority as the cause.
+
+For `P14-D13`, `mcp.rs::coordinator_edit` acquires
+`planning_transition_guard` before dispatch. Its dependency branch reaches
+`lifecycle.rs::edit_document_and_action_dependencies`, which acquires the same
+Tokio mutex again. The mutex is not reentrant. The timed-out MCP request
+remained alive after client cancellation while holding the outer guard. A
+subsequent document-only edit waited more than 31 seconds and was terminated;
+its draft remained generation zero. Read calls remained fast, proving the
+database itself was responsive. A separate optimized server against a fresh
+database completed create/start/prompt immediately but its first document-only
+planning edit also produced no response within six seconds, proving the
+ordinary edit boundary has another liveness failure beyond the dependency
+branch's proven recursive acquisition. The exact installed `pisct-mcp serve`
+process was terminated and reaped, after which the already-bound Codex tool
+transport returned `Transport closed` in 11 ms and did not recreate the server.
+
+For `P14-D14`, a missing import file was a complete deterministic input error,
+but `admin_import` surfaced it as retryable backend failure rather than a
+closed missing-input result.
+
+For `P14-D15`, the exact optimized binary reopened the same durable database
+after the wedged process was reaped and failed in 48 ms at event 29. The
+materialization historical validator reads the current entity/document
+projection and requires document generation zero plus the materialization event
+sequence. Later accepted cycle-document edits legitimately advance both fields,
+so restart validation compares final mutable projection state with an earlier
+event's initial state and falsely declares corruption. This is a replay/projection
+validation mismatch, not a SQLite failure.
+
 The plane issue UUIDs created during diagnosis are trace evidence:
 
 - `01a046a0-47ae-7910-ae55-d3e9f3033cb0` for `P14-D01`;
 - `01a046a0-47ae-7910-ae55-d417035c02db` for `P14-D02`; and
 - `01a046a0-47ae-7910-ae55-d44ffc738729` for `P14-D03`.
+
+### P14-S02.2 Completed adversarial smoke coverage
+
+The v10 smoke project `P03` reached two initiatives, one sequence per
+initiative, and five ordered cycle declarations per sequence. Its accepted
+planning decision was synthetic and is evidence only. Two first cycles and one
+task per cycle materialized before edit deadlock and restart corruption made
+further lifecycle closure impossible. A fresh temporary plane repeated project,
+initiative, and sequence creation and reproduced the first-edit stall without
+reusing P03 state.
+
+Every public operation received at least one real request:
+
+| Surface | Operations exercised | Result class |
+| --- | --- | --- |
+| coordination | `coordinator_start`, `coordinator_next`, `coordinator_prompt`, `coordinator_create`, `coordinator_reopen`, `coordinator_edit`, `coordinator_publish`, `coordinator_verify`, `coordinator_submit`, `coordinator_status`, `coordinator_generate` | success, modeled rejection, stale retry, role rejection, deadlock, and synthetic continuation paths observed |
+| role | `worker_prompt`, `worker_verify`, `reviewer_prompt`, `reviewer_verify` | prompt success, role mismatch, unavailable profile, and zero-check incomplete behavior observed |
+| document | `document_read`, `document_search` | bounded reads succeeded and exposed numeric/non-mutable locators |
+| issue | `issue_create`, `issue_search`, `issue_read`, `issue_update` | create/read/update and stale guard succeeded; empty search and file-reference defects reproduced |
+| evidence and utility | `git_evidence`, `commit_validate`, `dashboard_open`, `tool_help` | empty Git evidence, valid commit syntax, URL return, and authoritative help readback observed |
+| administration | `admin_correct`, `admin_import`, `admin_purge` | reservation recovery and purge preview succeeded; missing import was misclassified; no purge executed |
+
+All nine exact installed profile identities were dispatched and all nine were
+rejected as unknown. No generic fallback counts as profile success. The tracked
+fixture baseline is commit
+`1691090ceec1a8b081fa2b1f80d1cb9f09fc2ed2`; the stalled lifecycle prevented
+valid worker checkout/submission and Git-span attribution, which is the observed
+product outcome rather than omitted smoke coverage.
+
+No verification suite, destructive purge, publication push, generated-plan
+apply, or unauthorized corrective source change was performed. All temporary
+role-owned server processes were terminated and reaped. The original durable
+database remains byte-preserved as failure evidence.
+
+### P14-S02.3 External platform blockers
+
+The reviewed Codex source baseline is
+`6be2a6ca952ac9f70676ce4dd07fda27175aa9dd`. `P14-EXT01` is the absence of a
+plugin-to-agent-role registration path: the plugin manifest parser has no agent
+field, custom-role discovery reads repository `.codex/agents` or explicit
+configuration, and spawn rejects names absent from that host registry.
+
+`P14-EXT02` is the absence of an in-session MCP process restart/rebind interface
+available to the plugin server. Once Codex observes EOF from the configured
+stdio child, PISCT cannot write a response on that closed channel or ask the
+host to recreate it. Neither blocker authorizes PISCT to edit Codex, global user
+configuration, a target repository, or installed plugin cache. P14 completes
+its owned work by preserving exact fail-closed diagnostics and server restart
+correctness; callable profiles and transparent in-session rebind remain host
+work at this baseline.
 
 ## P14-S03 Document identity contract
 
@@ -336,7 +457,102 @@ released on unload; tests must prove no overlapping fetch and no duplicate loop.
 The polling interval and backoff bounds are asset constants. They are not MCP
 schema, persistence, or public Rust API.
 
-## P14-S07 Public contract and compatibility
+## P14-S07 Profile, runtime, and public contracts
+
+### P14-S07.1 Installed profile registration
+
+`agent-profiles/` remains the one PISCT-owned source set for worker, planning
+reviewer, task reviewer, holistic reviewer, adjudicator, root-integration
+reviewer, instruction reviewer, sprawl reviewer, and sprawl sub-reviewer.
+Plugin validation proves the set is exact and that each TOML preserves its
+model, reasoning effort, sandbox, focused skill, MCP prompt/verify entry point,
+read/write boundary, process cleanup, and delegation rule.
+
+The reviewed Codex host has no plugin-manifest field or plugin-loader path for
+agent profiles. It discovers repository-local `.codex/agents/*.toml` and
+explicit `[agents.*]` configuration only. PISCT does not copy profiles into a
+target repository, edit global Codex configuration, add an installer hook, or
+claim generic fallback as profile execution. Its workflow and plugin metadata
+state the exact host-unavailable blocker when dispatch rejects a shipped name.
+
+`P14-EXT01` blocks callable installed profiles until Codex owns a plugin-relative
+agent-profile registration capability. That future host contract must preserve
+plugin namespacing and expose the exact registered names through the same agent
+registry used by `spawn_agent`. P14 contains no speculative host patch or local
+parallel registry.
+
+### P14-S07.2 Local latency, cancellation, and recovery
+
+PISCT commands perform bounded local validation, SQLite/Turso transactions, Git
+reads, or already-configured process work. Two hard constants own timing:
+`LOCAL_CONTROL_DEADLINE_MS = 500` from complete request admission through the
+server's final response write attempt, and `LOCAL_E2E_DEADLINE_MS = 750` from a
+local release client's request write through its complete response read. Any
+breach is a concrete performance/liveness failure, never ordinary background
+work described as “in flight.”
+
+The deadlines apply to all 25 operations other than `coordinator_verify`,
+`worker_verify`, and `reviewer_verify`, covering every legal operation variant
+and at least one malformed, stale, or inapplicable path per operation. The
+release conformance fixture runs 1,000 total requests with 32 in flight and
+requires every individual request to meet the 750 ms deadline. Maximum-bound
+cases include a 10,000-line body below the one-MiB request limit, 128 edit
+operations, 512 stored sections, 4,096 search/graph candidates, a 64-MiB import
+packet, 512 Git-evidence commits with 1,024 changed paths per admitted commit,
+and maximum bounded result pages where applicable. A case uses only the limits
+owned by its operation; inapplicable maxima are not fabricated.
+
+For the three verification operations, request validation, policy selection,
+process spawn, and post-process persistence each meet the 500 ms control
+deadline. Only the configured repository subprocess interval may exceed it and
+remains bounded by that check's declared timeout. Cancellation is observed
+within 500 ms; owned subprocess termination/reaping retains its existing bounded
+cleanup deadline and is reported separately from command correctness.
+
+Lock ownership is single-layer and explicit. A command boundary may hold a
+planning-transition guard and call only `_under_planning_transition` primitives
+that never reacquire it, or delegate acquisition wholly to the primitive. The
+same rule applies to writer and repository-mutation guards. Lock order is fixed,
+covered by concurrent adversarial tests, and contains no recursive acquisition.
+
+Every wait for a lock, transaction, subprocess, or response observes request
+cancellation. Cancellation rolls back the active transaction, terminates and
+reaps only request-owned subprocesses, releases all guards, and leaves the next
+request able to complete. A client timeout cannot leave an orphaned mutation
+future. A newly launched server reopens the durable ledger and serves an
+independent client. Rebinding Codex's already-closed plugin transport is
+`P14-EXT02`: the reviewed host exposes no restart/rebind interface to PISCT, so
+P14 reports the immediate transport blocker and requires the existing host
+restart rather than promising server-owned recovery or adding a supervisor.
+
+Startup validation and projection rebuild are prefix-correct. A historical
+event is validated against the state at its event prefix or against immutable
+identity fields only; it is never compared to a later mutable projection as if
+no valid successor event existed. Later document edits may advance generation,
+content, title, and last-event sequence without invalidating the entity and
+document identities established by materialization. Reopening after every
+accepted event prefix yields the same current projection and receipts.
+
+### P14-S07.3 Verification and error classification
+
+Worker and reviewer verification entry points require their exact assignment
+role. Coordinator verification accepts only coordinator-owned verification
+actions. Wrong-role calls fail before executing or persisting checks.
+
+Each verification profile has a closed empty-applicability result. When no
+check applies, the verifier records why and returns gate-satisfying
+`not_applicable` evidence. When required named checks are missing, it returns
+`incomplete` with those exact omissions. Empty omissions and zero required
+checks cannot produce `incomplete`.
+
+Stale generations, cursors, contexts, and retry tokens use retryable stale-state
+errors with exact current-inspection recovery. Authority errors identify a real
+scope, role, repository, or capability violation and are nonretryable until
+authority changes. Administrative file inputs distinguish missing, malformed,
+wrong-kind, unreadable, and transient backend failure without exposing unrelated
+absolute host paths.
+
+### P14-S07.4 Compatibility
 
 The MCP tool count and names remain exact. Changes are additive or corrective:
 
@@ -349,8 +565,13 @@ The MCP tool count and names remain exact. Changes are additive or corrective:
   planning renderers emit no numbered section headings;
 - issue search maps valid empty results to success;
 - issue reference errors become path-specific and source-authoritative;
-- dashboard guidance gains explicit external-presentation routing; and
-- dashboard assets refresh existing snapshot data automatically.
+- dashboard guidance gains explicit external-presentation routing;
+- dashboard assets refresh existing snapshot data automatically;
+- shipped exact PISCT profiles are validated as a complete source set and their
+  current host-unavailable state is reported without fallback;
+- verification exposes role-correct zero-applicability evidence;
+- stale and administrative failures have actionable typed classification; and
+- command cancellation cannot strand coordination locks or the host transport.
 
 The concise text grammar change is behavior-breaking for closed consumers even
 though the operations retain no structured output schema. Update the compiled
@@ -395,6 +616,16 @@ project finalization under existing versioning authority.
 | explicit dashboard open request | system browser launch or exact blocker | no plane write |
 | dashboard refresh success | current view updated, selection retained | none |
 | dashboard refresh failure | last good view retained and marked stale | none |
+| exact PISCT profile dispatch on reviewed host | exact `P14-EXT01` host-capability blocker; no generic fallback | none |
+| missing, duplicate, or invalid shipped profile source | PISCT plugin validation fails closed | none |
+| wrong-role verification call | role error before check selection | none |
+| correct role with no applicable checks | explicit gate-satisfying not-applicable evidence | evidence only as owned by that boundary |
+| stale allocation cursor | retryable stale result with inspect/retry recovery | none |
+| missing import source | closed missing-input error | none |
+| cancelled request while waiting or mutating | rollback, owned-process cleanup, all guards released | none retained |
+| non-verification request within declared bounds | server control ≤500 ms and local release round trip ≤750 ms | operation-specific |
+| request after prior cancellation | meets the same independent 500/750 ms deadline | operation-specific |
+| restart after materialization followed by document edits | ledger admits and rebuilds the exact current projection | none beyond deterministic rebuild |
 
 ## P14-S09 Code and proof outline
 
@@ -426,8 +657,24 @@ Named proof obligations:
 - `issue_reference_error_names_rejected_input_and_reason`;
 - `dashboard_open_guidance_routes_explicit_open_to_system_browser`;
 - `dashboard_refresh_never_overlaps_requests`;
-- `dashboard_refresh_preserves_selection_and_last_good_state`; and
-- `dashboard_visibility_and_backoff_use_one_refresh_loop`.
+- `dashboard_refresh_preserves_selection_and_last_good_state`;
+- `dashboard_visibility_and_backoff_use_one_refresh_loop`;
+- `shipped_pisct_profile_source_set_is_exact_and_valid`;
+- `unavailable_host_profile_dispatch_fails_without_generic_fallback`;
+- `verification_rejects_wrong_assignment_role`;
+- `zero_applicable_checks_return_explicit_gate_satisfying_evidence`;
+- `stale_materialization_cursor_is_retryable_and_recoverable`;
+- `admin_import_classifies_missing_source_as_input_error`;
+- `planning_edit_never_recursively_acquires_transition_guard`;
+- `cancelled_edit_releases_all_guards_and_rolls_back`;
+- `all_non_verification_operations_meet_500ms_control_deadline`;
+- `release_transport_1000_request_contention_meets_750ms_each`;
+- `verification_control_segments_meet_500ms_around_configured_process`;
+- `maximum_bounded_payload_variants_meet_local_deadlines`;
+- `concurrent_bounded_edits_complete_without_head_of_line_stall`;
+- `fresh_server_reopens_durable_ledger_after_runtime_loss`;
+- `restart_after_materialized_cycle_document_edits_preserves_ledger`; and
+- `every_accepted_event_prefix_rebuilds_to_its_exact_projection`.
 
 Transport tests exercise the compiled MCP schemas and actual public calls rather
 than private service IDs. Dashboard tests use deterministic fake time/fetch and
@@ -457,7 +704,23 @@ P14 is complete only when:
 8. all 28 MCP operation names, the P/I/S/C/T grammar, declarative lifecycle,
    request-local authority, immutable history, and read-only dashboard boundary
    remain intact;
-9. focused and complete repository gates required by the eventual cycle plans
+9. every shipped PISCT profile source is valid and exact, unavailable host
+   dispatch reports `P14-EXT01`, and no generic role is accepted as coverage;
+10. verification rejects wrong-role calls, represents zero applicability without
+   an impossible incomplete state, and classifies stale and administrative
+   failures with exact recovery semantics;
+11. every non-verification operation and variant meets the 500 ms server and
+   750 ms release round-trip deadlines, including the specified 1,000-request
+   contention and maximum-bound payload cases; verification control segments
+   meet 500 ms around only their configured repository-process interval;
+12. adversarial concurrent, cancelled, stale, and large bounded requests complete
+   without recursive locking, retained guards, orphaned mutation futures, or
+   transport-wide head-of-line blocking;
+13. restart and rebuild after every accepted event prefix preserve later valid
+   document generations and exact current state without false corruption;
+14. server restart reopens durable state while in-session Codex transport rebind
+   remains explicit external blocker `P14-EXT02` rather than PISCT-owned work;
+15. focused and complete repository gates required by the eventual cycle plans
    pass without network acquisition; and
-10. installed skills, `no-mcp/`, unrelated plans, dependencies, features, MSRV,
+16. installed skills, `no-mcp/`, unrelated plans, dependencies, features, MSRV,
    versions, migrations, and public Rust front-door ownership remain unchanged.
