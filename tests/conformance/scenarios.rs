@@ -1012,6 +1012,37 @@ fn response_text<'a>(
         .ok_or_else(|| scenario.decorate(format!("{label} omitted concise text: {result}")))
 }
 
+fn copied_search_section_id(
+    scenario: &LifecycleScenario,
+    result: &Value,
+    label: &str,
+) -> Result<String, String> {
+    assert_single_text_result(scenario, result, label);
+    let text = response_text(scenario, result, label)?;
+    let rows = text
+        .lines()
+        .filter(|line| !line.starts_with("--next "))
+        .collect::<Vec<_>>();
+    if rows.len() != 1 {
+        return Err(scenario.decorate(format!(
+            "{label} returned {} rows instead of one: {text:?}",
+            rows.len()
+        )));
+    }
+    let section_id = rows[0]
+        .split_whitespace()
+        .nth(1)
+        .ok_or_else(|| scenario.decorate(format!("{label} omitted its section_id")))?;
+    let parsed = uuid::Uuid::parse_str(section_id)
+        .map_err(|error| scenario.decorate(format!("{label} section_id is invalid: {error}")))?;
+    if parsed.get_version_num() != 7 || parsed.to_string() != section_id {
+        return Err(scenario.decorate(format!(
+            "{label} section_id is not canonical UUIDv7: {section_id}"
+        )));
+    }
+    Ok(section_id.to_owned())
+}
+
 fn continuation_request(text: &str, tool: &str) -> Result<Value, String> {
     let prefix = format!("--next {tool} ");
     let line = text
@@ -1131,9 +1162,9 @@ fn unique_draft_body(
             .next()
             .ok_or_else(|| scenario.decorate("draft search row omitted its source"))?,
     )?;
-    let locator = columns
+    let section_id = columns
         .next()
-        .ok_or_else(|| scenario.decorate("draft search row omitted its locator"))?;
+        .ok_or_else(|| scenario.decorate("draft search row omitted its section_id"))?;
     if columns.next().is_none() {
         return Err(scenario.decorate("draft search row omitted its preview"));
     }
@@ -1142,7 +1173,7 @@ fn unique_draft_body(
         json!({
             "selection": {
                 "kind": "sections",
-                "items": [{"source": source, "locator": locator}]
+                "items": [{"source": source, "section_id": section_id}]
             },
             "limit": 1
         }),
@@ -2210,6 +2241,32 @@ fn run_fast_strict_import_and_exclusivity() {
     )
     .expect("full import provenance");
 
+    let imported_search = scenario
+        .call(
+            "document_search",
+            json!({
+                "basis": {
+                    "kind": "explicit_revisions",
+                    "revision_paths": ["P01/V01"]
+                },
+                "scope": "P01",
+                "query": {
+                    "kind": "literal",
+                    "value": "Prove strict manifest v2 import through MCP."
+                },
+                "fields": ["body"],
+                "section_kinds": null,
+                "archived": "exclude",
+                "limit": 1
+            }),
+        )
+        .expect("imported immutable revision search");
+    let imported_section_id = copied_search_section_id(
+        &scenario,
+        &imported_search,
+        "imported immutable revision search",
+    )
+    .expect("imported immutable revision section_id");
     let imported_revision = scenario
         .call(
             "document_read",
@@ -2218,7 +2275,7 @@ fn run_fast_strict_import_and_exclusivity() {
                     "kind": "sections",
                     "items": [{
                         "source": {"kind": "revision", "revision_path": "P01/V01"},
-                        "locator": "01"
+                        "section_id": imported_section_id
                     }]
                 },
                 "limit": 1
@@ -3232,13 +3289,39 @@ fn run_fast_unbound_same_workspace_edit_and_revision_remain_local() {
             .and_then(Value::as_u64),
         Some(1)
     );
+    let revision_search = scenario
+        .call(
+            "document_search",
+            json!({
+                "basis": {
+                    "kind": "explicit_revisions",
+                    "revision_paths": ["P01/V01"]
+                },
+                "scope": "P01",
+                "query": {
+                    "kind": "literal",
+                    "value": "Remain in the unbound caller workspace."
+                },
+                "fields": ["body"],
+                "section_kinds": null,
+                "archived": "exclude",
+                "limit": 1
+            }),
+        )
+        .expect("unbound same-workspace revision search");
+    let revision_section_id = copied_search_section_id(
+        &scenario,
+        &revision_search,
+        "unbound same-workspace revision search",
+    )
+    .expect("unbound same-workspace revision section_id");
     let revision = scenario
         .call(
             "document_read",
             json!({
                 "selection": {"kind": "sections", "items": [{
                     "source": {"kind": "revision", "revision_path": "P01/V01"},
-                    "locator": "01"
+                    "section_id": revision_section_id
                 }]},
                 "limit": 1
             }),
@@ -4187,10 +4270,34 @@ fn run_fast_authorized_cross_workspace_actor_target() {
             .and_then(Value::as_u64),
         Some(3)
     );
+    let revision_search = scenario
+        .call_from(
+            &target_repository,
+            "document_search",
+            json!({
+                "basis": {
+                    "kind": "explicit_revisions",
+                    "revision_paths": ["P01/V01"]
+                },
+                "scope": "P01",
+                "query": {
+                    "kind": "literal",
+                    "value": "Author only the bound target workspace."
+                },
+                "fields": ["body"],
+                "section_kinds": null,
+                "archived": "exclude",
+                "limit": 1
+            }),
+        )
+        .expect("bound target revision search");
+    let revision_section_id =
+        copied_search_section_id(&scenario, &revision_search, "bound target revision search")
+            .expect("bound target revision section_id");
     let revision_request = json!({
         "selection": {"kind":"sections","items":[{
             "source":{"kind":"revision","revision_path":"P01/V01"},
-            "locator":"01"
+            "section_id": revision_section_id
         }]},
         "limit":1
     });
@@ -5578,15 +5685,15 @@ fn concise_document_snapshot(
             .ok_or_else(|| scenario.decorate("document snapshot omitted source"))?,
     )
     .map_err(|error| scenario.decorate(error))?;
-    let locator = columns
+    let section_id = columns
         .next()
-        .ok_or_else(|| scenario.decorate("document snapshot omitted locator"))?;
+        .ok_or_else(|| scenario.decorate("document snapshot omitted section_id"))?;
     scenario.call(
         "document_read",
         json!({
             "selection": {
                 "kind": "sections",
-                "items": [{"source": source, "locator": locator}]
+                "items": [{"source": source, "section_id": section_id}]
             },
             "limit": 1
         }),
