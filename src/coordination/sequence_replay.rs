@@ -220,6 +220,60 @@ async fn sequence_ledger_replays_exact_projection() {
 }
 
 #[tokio::test]
+async fn v11_replay_and_rebuild_preserve_only_typed_section_targets() {
+    let family = TestDatabaseFamily::new("typed-targets");
+    let store = CoordinationStore::open_isolated(&family.database)
+        .await
+        .unwrap();
+    let (workspace, sequence) = import_sequence(&store, "P09", "typed-targets").await;
+    author_graph(&store, &workspace, &sequence).await;
+    let connection = store.database.connect().unwrap();
+    let mut rows = connection
+        .sql_query(
+            "SELECT fact_json FROM coordination_sequence_events
+             WHERE workspace_id = ? AND kind = 'edited' ORDER BY sequence LIMIT 1",
+            vec![Value::Text(workspace.to_string())],
+        )
+        .await
+        .unwrap();
+    let fact = serde_json::from_str::<serde_json::Value>(
+        &rows
+            .next()
+            .await
+            .unwrap()
+            .unwrap()
+            .get::<String>(0)
+            .unwrap(),
+    )
+    .unwrap();
+    let target = &fact["declarations"][0]["specification_sections"][0];
+    assert!(
+        target.is_object(),
+        "sequence authority retained authored prose"
+    );
+    for field in [
+        "revision_path",
+        "section_id",
+        "path",
+        "document_id",
+        "generation",
+        "basis_digest",
+        "section_digest",
+    ] {
+        assert!(target.get(field).is_some(), "typed binding omitted {field}");
+    }
+    drop(rows);
+    drop(connection);
+    let before = sequence_projection_bytes(&store).await;
+    drop(store);
+    let reopened = CoordinationStore::open_isolated(&family.database)
+        .await
+        .expect("complete typed v11 ledger reopens");
+    reopened.rebuild_projections().await.unwrap();
+    assert_eq!(sequence_projection_bytes(&reopened).await, before);
+}
+
+#[tokio::test]
 async fn sequence_rebuild_rejects_corrupt_graph_or_status() {
     for (label, corruption) in [
         (
@@ -368,6 +422,34 @@ async fn author_graph_results(
     sequence: &HierarchyPath,
 ) -> Vec<SequenceEditResult> {
     let cursor = store.workspace_cursor(workspace).await.unwrap();
+    let project = sequence.parent().unwrap().parent().unwrap();
+    let connection = store.database.connect().unwrap();
+    let mut rows = connection
+        .sql_query(
+            "SELECT section.section_id
+             FROM coordination_document_sections section
+             JOIN coordination_document_projection document
+               ON document.document_id = section.document_id
+             JOIN coordination_entity_projection entity ON entity.entity_id = document.entity_id
+             WHERE entity.workspace_id = ? AND entity.canonical_path = ?
+               AND section.archived = 0
+             ORDER BY section.ordinal, section.section_id LIMIT 1",
+            vec![
+                Value::Text(workspace.to_string()),
+                Value::Text(project.to_string()),
+            ],
+        )
+        .await
+        .unwrap();
+    let specification_section_id = rows
+        .next()
+        .await
+        .unwrap()
+        .unwrap()
+        .get::<String>(0)
+        .unwrap();
+    drop(rows);
+    drop(connection);
     let first = store
         .edit_sequence(
             workspace,
@@ -377,8 +459,8 @@ async fn author_graph_results(
             edits(
                 sequence,
                 vec![
-                    declaration("First"),
-                    declaration("Second"),
+                    declaration("First", &project, &specification_section_id),
+                    declaration("Second", &project, &specification_section_id),
                     operation(serde_json::json!({
                         "operation": "add_predecessor",
                         "cycle_path": format!("{sequence}/C02"),
@@ -406,7 +488,7 @@ async fn author_graph_results(
                     "title": "Second revised",
                     "outcome": "Outcome",
                     "repository": "pisct",
-                    "specification_sections": ["P09-S09.2"],
+                    "specification_sections": [{"path":project.to_string(),"section_id":specification_section_id}],
                     "entry_conditions": ["Reviewed plan"],
                     "exit_evidence": ["Focused tests"],
                     "handoff": "Candidate"
@@ -428,13 +510,13 @@ fn edits(sequence: &HierarchyPath, operations: Vec<SequenceEditInput>) -> Normal
         .unwrap()
 }
 
-fn declaration(title: &str) -> SequenceEditInput {
+fn declaration(title: &str, project: &HierarchyPath, section_id: &str) -> SequenceEditInput {
     operation(serde_json::json!({
         "operation": "declare_cycle",
         "title": title,
         "outcome": "Outcome",
         "repository": "pisct",
-        "specification_sections": ["P09-S09.2"],
+        "specification_sections": [{"path":project.to_string(),"section_id":section_id}],
         "entry_conditions": ["Reviewed plan"],
         "exit_evidence": ["Focused tests"],
         "handoff": "Candidate"

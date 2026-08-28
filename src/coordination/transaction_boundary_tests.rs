@@ -210,12 +210,36 @@ pub(crate) async fn verify_sequence_edit_interruption_rolls_back_event_allocatio
     let sequence = HierarchyPath::parse("P09/I01/S01").unwrap();
     let cursor = store.workspace_cursor(&workspace_id).await.unwrap();
     let before = sequence_transaction_census(&store, &workspace_id, &sequence).await;
+    let connection = store.database.connect().unwrap();
+    let mut rows = connection
+        .sql_query(
+            "SELECT section.section_id
+             FROM coordination_document_sections section
+             JOIN coordination_document_projection document
+               ON document.document_id = section.document_id
+             JOIN coordination_entity_projection entity ON entity.entity_id = document.entity_id
+             WHERE entity.workspace_id = ? AND entity.canonical_path = 'P09'
+               AND section.archived = 0
+             ORDER BY section.ordinal LIMIT 1",
+            vec![turso::Value::Text(workspace_id.to_string())],
+        )
+        .await
+        .unwrap();
+    let specification_section_id = rows
+        .next()
+        .await
+        .unwrap()
+        .unwrap()
+        .get::<String>(0)
+        .unwrap();
+    drop(rows);
+    drop(connection);
     let operation = serde_json::from_value::<SequenceEditInput>(serde_json::json!({
         "operation": "declare_cycle",
         "title": "Atomic",
         "outcome": "Outcome",
         "repository": "pisct",
-        "specification_sections": ["P09-S09.2"],
+        "specification_sections": [{"path":"P09","section_id":specification_section_id}],
         "entry_conditions": ["Reviewed plan"],
         "exit_evidence": ["Focused tests"],
         "handoff": "Candidate"

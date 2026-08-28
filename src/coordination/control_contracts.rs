@@ -3,8 +3,9 @@ use std::{collections::BTreeSet, fmt};
 use serde::Serialize;
 
 use super::{
-    domain::GitObjectId,
-    path::{EntityKind, HierarchyPath},
+    domain::{GitObjectId, SectionId},
+    path::{EntityKind, HierarchyPath, RevisionPath},
+    role::FrozenSpecificationSectionTarget,
     role::control_contract::{
         AvailableCycleInput, BoundaryFindingInput, ChangesRequestedReviewReportInput,
         CheckoutSelectionInput, CleanReviewReportInput, CoordinatorCreateRequest,
@@ -322,7 +323,7 @@ pub(super) struct MaterializationAffordance {
     title: String,
     outcome: String,
     repository: String,
-    specification_sections: Vec<String>,
+    specification_sections: Vec<FrozenSpecificationSectionTarget>,
     entry_conditions: Vec<String>,
     exit_evidence: Vec<String>,
     handoff: String,
@@ -699,8 +700,7 @@ impl MaterializationAffordance {
         let title = text("title", input.title)?;
         let outcome = text("outcome", input.outcome)?;
         let repository = text("repository", input.repository)?;
-        let specification_sections =
-            text_list("specification_sections", input.specification_sections)?;
+        let specification_sections = frozen_specification_targets(input.specification_sections)?;
         let entry_conditions = text_list("entry_conditions", input.entry_conditions)?;
         let exit_evidence = text_list("exit_evidence", input.exit_evidence)?;
         let handoff = text("handoff", input.handoff)?;
@@ -715,7 +715,7 @@ impl MaterializationAffordance {
             title: &'a str,
             outcome: &'a str,
             repository: &'a str,
-            specification_sections: &'a [String],
+            specification_sections: &'a [FrozenSpecificationSectionTarget],
             entry_conditions: &'a [String],
             exit_evidence: &'a [String],
             handoff: &'a str,
@@ -895,6 +895,44 @@ fn text_list(field: &'static str, authored: Vec<String>) -> Result<Vec<String>, 
         normalized.push(value);
     }
     Ok(normalized)
+}
+
+fn frozen_specification_targets(
+    authored: Vec<FrozenSpecificationSectionTarget>,
+) -> Result<Vec<FrozenSpecificationSectionTarget>, ControlModelError> {
+    const FIELD: &str = "specification_sections";
+    if authored.is_empty() {
+        return Err(ControlModelError::EmptyList { field: FIELD });
+    }
+    if authored.len() > MAX_AUTHORED_LIST_ITEMS {
+        return Err(ControlModelError::TooManyItems { field: FIELD });
+    }
+    let mut seen = BTreeSet::new();
+    for target in &authored {
+        let revision = RevisionPath::parse(&target.revision_path).map_err(|_| {
+            ControlModelError::InvalidPath {
+                field: FIELD,
+                path: target.revision_path.clone(),
+            }
+        })?;
+        if !matches!(
+            revision.document().kind(),
+            EntityKind::Project | EntityKind::Initiative
+        ) || SectionId::parse(target.section_id.clone()).is_err()
+        {
+            return Err(ControlModelError::InvalidPath {
+                field: FIELD,
+                path: format!("{}#{}", target.revision_path, target.section_id),
+            });
+        }
+        if !seen.insert((target.revision_path.clone(), target.section_id.clone())) {
+            return Err(ControlModelError::Duplicate {
+                field: FIELD,
+                value: format!("{}#{}", target.revision_path, target.section_id),
+            });
+        }
+    }
+    Ok(authored)
 }
 
 #[test]
@@ -1316,7 +1354,10 @@ fn materialization_affordance_binds_complete_availability_basis() {
         title: "Cycle ten".to_owned(),
         outcome: "Outcome".to_owned(),
         repository: "pisct".to_owned(),
-        specification_sections: vec!["P09-S09.2".to_owned()],
+        specification_sections: vec![FrozenSpecificationSectionTarget::frozen(
+            "P01/V01".to_owned(),
+            "01991f29-7c00-7000-8000-000000000001".to_owned(),
+        )],
         entry_conditions: vec!["Reviewed sequence".to_owned()],
         exit_evidence: vec!["Published main".to_owned()],
         handoff: "Candidate".to_owned(),

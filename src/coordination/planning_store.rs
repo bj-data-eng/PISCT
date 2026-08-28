@@ -25,7 +25,7 @@ use super::{
     path::{EntityKind, HierarchyPath, RevisionPath},
     renderer::{render_sequence_candidate_markdown, validate_bootstrap_candidate},
     search::ValidatedProjectSnapshotRead,
-    sequence::FrozenSequenceCandidate,
+    sequence::{FrozenSequenceCandidate, StoredSequenceDeclaration},
     store::{
         AllocationDisposition, AllocationHistoryRecord, CoordinationStoreError,
         insert_allocation_history,
@@ -327,21 +327,29 @@ async fn prepare_revision(
             )
             .await
             .map_err(sequence_candidate_error)?;
+            let declarations = revalidate_sequence_bindings(
+                connection,
+                command.workspace_id(),
+                graph.declarations,
+            )
+            .await
+            .map_err(sequence_candidate_error)?;
             let markdown = render_sequence_candidate_markdown(
                 command.path(),
                 command.expected_document_generation(),
                 &revision_path,
                 &graph.sequence_digest,
-                &graph.declarations,
+                &declarations,
                 &graph.edges,
             );
             Some(
-                FrozenSequenceCandidate::new(
+                FrozenSequenceCandidate::new_bound(
                     command.path().clone(),
                     command.expected_document_generation(),
                     revision_path.clone(),
-                    graph.declarations,
+                    declarations,
                     graph.edges,
+                    graph.sequence_digest,
                     markdown,
                 )
                 .map_err(|error| DocumentError::InvalidSequenceCandidate(error.to_string()))?,
@@ -367,6 +375,89 @@ async fn prepare_revision(
             sequence_candidate,
         },
     ))
+}
+
+async fn revalidate_sequence_bindings(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    declarations: Vec<StoredSequenceDeclaration>,
+) -> Result<Vec<StoredSequenceDeclaration>, super::lifecycle::LifecycleError> {
+    for declaration in &declarations {
+        if declaration.specification_sections.is_empty()
+            || declaration
+                .specification_sections
+                .iter()
+                .any(|target| !target.has_binding())
+        {
+            return Err(
+                super::sequence::SequenceModelError::InvalidFrozenCandidate {
+                    path: declaration.path.clone(),
+                }
+                .into(),
+            );
+        }
+        for target in &declaration.specification_sections {
+            let binding = crate::coordination::sequence::StoredSpecificationSectionBinding::from_stored_target(
+                target.clone(),
+            )?;
+            let target_path = HierarchyPath::parse(&binding.path)?;
+            let section_id = SectionId::parse(binding.section_id.clone())?;
+            let (document_id, draft) =
+                load_document(connection, workspace_id, &target_path).await?;
+            let section = draft
+                .sections()
+                .iter()
+                .find(|section| section.section_id() == &section_id && !section.archived());
+            let current_basis = draft
+                .content_digest()
+                .map_err(CoordinationStoreError::from)?;
+            let current_section_digest = section
+                .map(|section| {
+                    super::lifecycle::sequence::specification_section_digest(
+                        section.parent_section_id().map(ToString::to_string),
+                        section.ordinal().get(),
+                        section.heading().as_str(),
+                        section.body().as_str(),
+                        section.kind(),
+                        section.archived(),
+                    )
+                })
+                .transpose()?;
+            let mut rows = connection
+                .sql_query(
+                    "SELECT revision_path, content_digest
+                     FROM coordination_document_revisions
+                     WHERE workspace_id = ? AND document_id = ?
+                     ORDER BY revision_number DESC LIMIT 1",
+                    vec![
+                        Value::Text(workspace_id.to_string()),
+                        Value::Text(document_id.to_string()),
+                    ],
+                )
+                .await?;
+            let revision = rows.next().await?;
+            if binding.document_id != document_id.to_string()
+                || binding.generation != draft.generation()
+                || binding.basis_digest != current_basis.as_str()
+                || current_section_digest.as_deref() != Some(binding.section_digest.as_str())
+                || revision.as_ref().is_none_or(|row| {
+                    row.get::<String>(0).ok().as_deref()
+                        != Some(binding.source_revision_path.as_str())
+                        || row.get::<String>(1).ok().as_deref()
+                            != Some(binding.basis_digest.as_str())
+                })
+            {
+                return Err(
+                    super::sequence::SequenceModelError::UnresolvedSpecificationSectionTarget {
+                        path: binding.path,
+                        section_id: binding.section_id,
+                    }
+                    .into(),
+                );
+            }
+        }
+    }
+    Ok(declarations)
 }
 
 fn sequence_candidate_error(error: super::lifecycle::LifecycleError) -> CoordinationStoreError {

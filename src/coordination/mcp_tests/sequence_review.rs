@@ -24,6 +24,7 @@ pub(crate) async fn verify_sequence_review_accepts_only_exact_candidate() {
     let creation = planning_context_for(&service, &repository, &workspace_id, &project).await;
     let planning_guard = creation.authorization;
     let cursor = service.store.workspace_cursor(&workspace_id).await.unwrap();
+    let specification_section_id = specification_section(&service, &workspace_id).await;
 
     service
         .coordinator_edit(
@@ -33,7 +34,10 @@ pub(crate) async fn verify_sequence_review_accepts_only_exact_candidate() {
                 expected_generation: 0,
                 document_operations: Vec::new(),
                 dependency_operations: Vec::new(),
-                sequence_operations: vec![declaration("Reviewed declaration")],
+                sequence_operations: vec![declaration(
+                    "Reviewed declaration",
+                    &specification_section_id,
+                )],
                 expected_workspace_cursor: Some(cursor),
             }),
             caller_metadata(&repository.canonical_path()),
@@ -199,7 +203,10 @@ pub(crate) async fn verify_sequence_review_accepts_only_exact_candidate() {
                 expected_generation: 1,
                 document_operations: Vec::new(),
                 dependency_operations: Vec::new(),
-                sequence_operations: vec![revise_declaration("P02/I01/S01/C02")],
+                sequence_operations: vec![revise_declaration(
+                    "P02/I01/S01/C02",
+                    &specification_section_id,
+                )],
                 expected_workspace_cursor: None,
             }),
             caller_metadata(&repository.canonical_path()),
@@ -341,13 +348,13 @@ pub(crate) async fn verify_sequence_review_accepts_only_exact_candidate() {
     assert_eq!(reread.sequence_candidate.unwrap(), frozen);
 }
 
-fn declaration(title: &str) -> SequenceEditInput {
+fn declaration(title: &str, section_id: &str) -> SequenceEditInput {
     serde_json::from_value(serde_json::json!({
         "operation": "declare_cycle",
         "title": title,
         "outcome": "Implement the bounded cycle",
         "repository": "pisct",
-        "specification_sections": ["P09-S09.2"],
+        "specification_sections": [{"path":"P02","section_id":section_id}],
         "entry_conditions": ["Reviewed sequence"],
         "exit_evidence": ["Published candidate"],
         "handoff": "Next declaration"
@@ -355,19 +362,46 @@ fn declaration(title: &str) -> SequenceEditInput {
     .unwrap()
 }
 
-fn revise_declaration(path: &str) -> SequenceEditInput {
+fn revise_declaration(path: &str, section_id: &str) -> SequenceEditInput {
     serde_json::from_value(serde_json::json!({
         "operation": "revise_cycle",
         "path": path,
         "title": "Semantically revised declaration",
         "outcome": "Implement the revised bounded cycle",
         "repository": "pisct",
-        "specification_sections": ["P09-S09.2"],
+        "specification_sections": [{"path":"P02","section_id":section_id}],
         "entry_conditions": ["Rejected candidate retained"],
         "exit_evidence": ["Replacement candidate accepted"],
         "handoff": "Next declaration"
     }))
     .unwrap()
+}
+
+async fn specification_section(
+    service: &CoordinationService,
+    workspace_id: &WorkspaceId,
+) -> String {
+    let connection = service.store.database.connect().unwrap();
+    let mut rows = connection
+        .sql_query(
+            "SELECT section.section_id
+             FROM coordination_document_sections section
+             JOIN coordination_document_projection document
+               ON document.document_id = section.document_id
+             JOIN coordination_entity_projection entity ON entity.entity_id = document.entity_id
+             WHERE section.workspace_id = ? AND entity.canonical_path = 'P02'
+               AND section.archived = 0
+             ORDER BY section.ordinal LIMIT 1",
+            vec![Value::Text(workspace_id.to_string())],
+        )
+        .await
+        .unwrap();
+    rows.next()
+        .await
+        .unwrap()
+        .unwrap()
+        .get::<String>(0)
+        .unwrap()
 }
 
 async fn latest_revision(

@@ -529,10 +529,12 @@ fn distributed_guidance_retains_transport_contract_until_projection_integration(
 }
 
 #[test]
-fn schema_source_declares_fresh_v10_family_without_a_v9_alias() {
+fn schema_source_declares_fresh_v11_family_without_a_v10_alias() {
     let schema = include_str!("../src/coordination/schema.rs");
-    assert!(schema.contains("const CANONICAL_SCHEMA_IDENTITY: &str = \"pisct:coordination:v10\";"));
-    assert!(!schema.contains("const CANONICAL_SCHEMA_IDENTITY: &str = \"pisct:coordination:v9\";"));
+    assert!(schema.contains("const CANONICAL_SCHEMA_IDENTITY: &str = \"pisct:coordination:v11\";"));
+    assert!(
+        !schema.contains("const CANONICAL_SCHEMA_IDENTITY: &str = \"pisct:coordination:v10\";")
+    );
 }
 
 #[test]

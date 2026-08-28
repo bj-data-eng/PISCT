@@ -834,9 +834,9 @@ pub(super) mod control_contract {
 
     use super::{
         ActionInput, AssignmentStateInput, CoordinatorCreateKind, CoordinatorCreateReference,
-        FindingSeverityInput, LifecycleStageInput, RepositoryBasisView, RoleInput,
-        WorkspaceProvenanceKey, deserialize_public_cursor, deserialize_public_positive,
-        deserialize_required_option,
+        FindingSeverityInput, FrozenSpecificationSectionTarget, LifecycleStageInput,
+        RepositoryBasisView, RoleInput, WorkspaceProvenanceKey, deserialize_public_cursor,
+        deserialize_public_positive, deserialize_required_option,
     };
 
     pub(crate) const MAX_PUBLIC_PAYLOAD_BYTES: usize = 1_048_576;
@@ -1154,7 +1154,7 @@ pub(super) mod control_contract {
         #[schemars(length(min = 1, max = 2_048))]
         pub(crate) repository: String,
         #[schemars(length(min = 1, max = 128))]
-        pub(crate) specification_sections: Vec<String>,
+        pub(crate) specification_sections: Vec<FrozenSpecificationSectionTarget>,
         #[schemars(length(min = 1, max = 128))]
         pub(crate) entry_conditions: Vec<String>,
         #[schemars(length(min = 1, max = 128))]
@@ -1365,7 +1365,7 @@ pub(super) mod control_contract {
         pub(crate) title: String,
         pub(crate) outcome: String,
         pub(crate) repository: String,
-        pub(crate) specification_sections: Vec<String>,
+        pub(crate) specification_sections: Vec<FrozenSpecificationSectionTarget>,
         pub(crate) entry_conditions: Vec<String>,
         pub(crate) exit_evidence: Vec<String>,
         pub(crate) handoff: String,
@@ -2100,6 +2100,118 @@ impl SequenceTextInput {
     }
 }
 
+/// Authored current-document target for a sequence declaration. Transaction-owned
+/// guards are resolved by the server and cannot be supplied by the client.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SpecificationSectionInput {
+    pub path: String,
+    pub section_id: String,
+}
+
+/// Frozen immutable specification target exposed after candidate publication.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FrozenSpecificationSectionTarget {
+    pub revision_path: String,
+    pub section_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
+    pub(crate) path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
+    pub(crate) document_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
+    pub(crate) generation: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
+    pub(crate) basis_digest: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
+    pub(crate) section_digest: Option<String>,
+}
+
+impl FrozenSpecificationSectionTarget {
+    pub(crate) fn frozen(revision_path: String, section_id: String) -> Self {
+        Self {
+            revision_path,
+            section_id,
+            path: None,
+            document_id: None,
+            generation: None,
+            basis_digest: None,
+            section_digest: None,
+        }
+    }
+
+    pub(crate) fn clear_binding(&mut self) {
+        self.path = None;
+        self.document_id = None;
+        self.generation = None;
+        self.basis_digest = None;
+        self.section_digest = None;
+    }
+
+    pub(crate) fn has_binding(&self) -> bool {
+        self.path.is_some()
+            && self.document_id.is_some()
+            && self.generation.is_some()
+            && self.basis_digest.is_some()
+            && self.section_digest.is_some()
+    }
+
+    pub(crate) fn has_any_binding(&self) -> bool {
+        self.path.is_some()
+            || self.document_id.is_some()
+            || self.generation.is_some()
+            || self.basis_digest.is_some()
+            || self.section_digest.is_some()
+    }
+}
+
+impl PartialEq for FrozenSpecificationSectionTarget {
+    fn eq(&self, other: &Self) -> bool {
+        self.revision_path == other.revision_path && self.section_id == other.section_id
+    }
+}
+
+impl Eq for FrozenSpecificationSectionTarget {}
+
+impl PartialOrd for FrozenSpecificationSectionTarget {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for FrozenSpecificationSectionTarget {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        (&self.revision_path, &self.section_id).cmp(&(&other.revision_path, &other.section_id))
+    }
+}
+
+#[cfg(test)]
+impl From<&str> for FrozenSpecificationSectionTarget {
+    fn from(value: &str) -> Self {
+        let project = value.split('-').next().unwrap_or("P09");
+        Self {
+            revision_path: format!("{project}/V01"),
+            section_id: "00000000-0000-7000-8000-000000000001".to_owned(),
+            path: Some(project.to_owned()),
+            document_id: Some("00000000-0000-7000-8000-000000000002".to_owned()),
+            generation: Some(1),
+            basis_digest: Some(crate::coordination::sha256::digest_hex(b"basis")),
+            section_digest: Some(crate::coordination::sha256::digest_hex(value.as_bytes())),
+        }
+    }
+}
+
+impl std::borrow::Borrow<str> for FrozenSpecificationSectionTarget {
+    fn borrow(&self) -> &str {
+        &self.revision_path
+    }
+}
+
 /// Authored sequence edits. The operation is normalized into the private
 /// sequence model before any graph can be constructed or mutated.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -2110,7 +2222,7 @@ pub enum SequenceEditInput {
         outcome: SequenceTextInput,
         repository: SequenceTextInput,
         #[schemars(length(min = 1, max = 128))]
-        specification_sections: Vec<SequenceTextInput>,
+        specification_sections: Vec<SpecificationSectionInput>,
         #[schemars(length(min = 1, max = 128))]
         entry_conditions: Vec<SequenceTextInput>,
         #[schemars(length(min = 1, max = 128))]
@@ -2123,7 +2235,7 @@ pub enum SequenceEditInput {
         outcome: SequenceTextInput,
         repository: SequenceTextInput,
         #[schemars(length(min = 1, max = 128))]
-        specification_sections: Vec<SequenceTextInput>,
+        specification_sections: Vec<SpecificationSectionInput>,
         #[schemars(length(min = 1, max = 128))]
         entry_conditions: Vec<SequenceTextInput>,
         #[schemars(length(min = 1, max = 128))]

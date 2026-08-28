@@ -17,11 +17,13 @@ pub(crate) async fn verify_dependency_and_sequence_edit_batch_is_rejected_withou
         submit_project_fixture(include_bytes!("../../../.pisct/checks.json")).await;
     let cursor = service.store.workspace_cursor(&workspace_id).await.unwrap();
     let (section_id, heading) = sequence_section(&service, &workspace_id).await;
+    let specification_section_id = specification_section(&service, &workspace_id).await;
     let mut request = sequence_request(
         0,
         cursor,
         "Must not be declared",
         &section_id,
+        &specification_section_id,
         &heading,
         "This document edit must not commit",
     );
@@ -54,11 +56,13 @@ pub(crate) async fn verify_sequence_edit_route_returns_exact_receipt_and_closed_
         submit_project_fixture(include_bytes!("../../../.pisct/checks.json")).await;
     let cursor = service.store.workspace_cursor(&workspace_id).await.unwrap();
     let (section_id, heading) = sequence_section(&service, &workspace_id).await;
+    let specification_section_id = specification_section(&service, &workspace_id).await;
     let request = sequence_request(
         0,
         cursor,
         "Declared through MCP",
         &section_id,
+        &specification_section_id,
         &heading,
         "Document and sequence edit committed together",
     );
@@ -104,6 +108,7 @@ pub(crate) async fn verify_sequence_edit_route_returns_exact_receipt_and_closed_
                 cursor,
                 "Must roll back",
                 &section_id,
+                &specification_section_id,
                 &heading,
                 "This stale edit must not commit",
             )),
@@ -127,6 +132,7 @@ fn sequence_request(
     expected_workspace_cursor: u64,
     title: &str,
     section_id: &str,
+    specification_section_id: &str,
     heading: &str,
     body: &str,
 ) -> CoordinatorEditRequest {
@@ -146,7 +152,7 @@ fn sequence_request(
             "title": title,
             "outcome": "Implement the bounded cycle",
             "repository": "pisct",
-            "specification_sections": ["P09-S09.2"],
+            "specification_sections": [{"path":"P02","section_id":specification_section_id}],
             "entry_conditions": ["Reviewed sequence"],
             "exit_evidence": ["Published candidate"],
             "handoff": "Next declaration"
@@ -154,6 +160,33 @@ fn sequence_request(
         "expected_workspace_cursor": expected_workspace_cursor
     }))
     .unwrap()
+}
+
+async fn specification_section(
+    service: &CoordinationService,
+    workspace_id: &WorkspaceId,
+) -> String {
+    let connection = service.store.database.connect().unwrap();
+    let mut rows = connection
+        .sql_query(
+            "SELECT section.section_id
+             FROM coordination_document_sections section
+             JOIN coordination_document_projection document
+               ON document.document_id = section.document_id
+             JOIN coordination_entity_projection entity ON entity.entity_id = document.entity_id
+             WHERE section.workspace_id = ? AND entity.canonical_path = 'P02'
+               AND section.archived = 0
+             ORDER BY section.ordinal LIMIT 1",
+            vec![turso::Value::Text(workspace_id.to_string())],
+        )
+        .await
+        .unwrap();
+    rows.next()
+        .await
+        .unwrap()
+        .unwrap()
+        .get::<String>(0)
+        .unwrap()
 }
 
 async fn sequence_section(

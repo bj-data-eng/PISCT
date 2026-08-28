@@ -913,28 +913,28 @@ async fn replay_rejects_each_valid_command_and_payload_mismatch_before_mutation(
 }
 
 #[tokio::test]
-async fn schema_base_catalog_sequence_and_review_graph_contract_are_exact_v10() {
+async fn schema_base_catalog_sequence_and_review_graph_contract_are_exact_v11() {
     let store = CoordinationStore::open_memory_isolated()
         .await
-        .expect("exact-v10 store");
+        .expect("exact-v11 store");
     let connection = store.database.connect().expect("catalog connection");
     let metadata = text_pairs(
         &connection,
         "SELECT key, value FROM coordination_schema_metadata ORDER BY key",
     )
     .await;
-    assert_eq!(metadata.len(), 3, "exact v10 has three metadata rows");
+    assert_eq!(metadata.len(), 3, "exact v11 has three metadata rows");
     let digest = catalog_digest(&connection).await;
     assert_eq!(
         digest, "sha256:79842b1989042b5137c1512f40b0398c6f14856c9216a51126306ea42058bad6",
-        "compiled exact-v10 catalog digest drifted"
+        "compiled exact-v11 catalog digest drifted"
     );
     assert_eq!(metadata[0], ("schema_contract_digest".to_owned(), digest));
     assert_eq!(
         metadata[1],
         (
             "schema_identity".to_owned(),
-            "pisct:coordination:v10".to_owned()
+            "pisct:coordination:v11".to_owned()
         )
     );
     assert_eq!(
@@ -1174,10 +1174,10 @@ async fn schema_base_catalog_sequence_and_review_graph_contract_are_exact_v10() 
 }
 
 #[tokio::test]
-async fn canonical_v10_catalog_excludes_obsolete_parent_session_authority() {
+async fn canonical_v11_catalog_excludes_obsolete_parent_session_authority() {
     let contract = CanonicalSchemaContract::compiled()
         .await
-        .expect("compiled exact-v10 catalog");
+        .expect("compiled exact-v11 catalog");
     let catalog = serde_json::to_string(contract.objects()).expect("catalog JSON");
     assert!(
         !catalog.contains("parent_reauthoring") && !catalog.contains("reauthoring"),
@@ -1334,7 +1334,7 @@ async fn schema_exact_c02_catalog_contains_bounded_issue_storage() {
             ),
             (
                 "schema_identity".to_owned(),
-                "pisct:coordination:v10".to_owned(),
+                "pisct:coordination:v11".to_owned(),
             ),
             (
                 "workflow_contract_digest".to_owned(),

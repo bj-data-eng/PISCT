@@ -446,6 +446,20 @@ pub(super) async fn prepare_sequence_reopen(
         || candidate.sequence_digest != graph.sequence_digest
         || candidate.declarations != graph.declarations
         || candidate.edges != graph.edges
+        || !graph
+            .declarations
+            .iter()
+            .zip(&candidate.declarations)
+            .all(|(draft, frozen)| {
+                draft.specification_sections == frozen.specification_sections
+                    && draft.specification_sections.iter().all(
+                        crate::coordination::role::FrozenSpecificationSectionTarget::has_binding,
+                    )
+                    && frozen
+                        .specification_sections
+                        .iter()
+                        .all(|target| !target.has_any_binding())
+            })
     {
         return Err(LifecycleError::Corrupt(
             "accepted sequence reopen candidate and graph diverge".into(),
@@ -554,7 +568,7 @@ pub(super) async fn prepare_sequence_reopen(
             .ok_or(super::reopen_contracts::ReopenModelError::GenerationOverflow)?,
         accepted_revision_path: candidate.revision_path,
         sequence_digest: candidate.sequence_digest,
-        declarations: candidate.declarations,
+        declarations: graph.declarations,
         edges: candidate.edges,
         declaration_states: states,
     })
@@ -824,6 +838,18 @@ pub(super) async fn insert_frozen_candidate(
         &candidate.edges,
     );
     candidate.validate(&expected)?;
+    let graph = validated_current_graph(
+        connection,
+        workspace_id,
+        &candidate.sequence_path,
+        candidate.generation,
+    )
+    .await?;
+    if !graph_is_absent(&graph) && !candidate_matches_graph(&graph, candidate) {
+        return Err(LifecycleError::Corrupt(
+            "frozen sequence candidate diverges from typed draft authority".into(),
+        ));
+    }
     let candidate_json = serde_json::to_string(candidate)?;
     let inserted = connection
         .sql_execute(
@@ -872,6 +898,40 @@ pub(super) async fn insert_frozen_candidate(
         }
     }
     Ok(())
+}
+
+fn graph_is_absent(graph: &ValidatedSequenceGraph) -> bool {
+    graph.generation == 0
+        && graph.sequence_digest.is_empty()
+        && graph.declarations.is_empty()
+        && graph.edges.is_empty()
+}
+
+fn candidate_matches_graph(
+    graph: &ValidatedSequenceGraph,
+    candidate: &FrozenSequenceCandidate,
+) -> bool {
+    let targets_match =
+        graph
+            .declarations
+            .iter()
+            .zip(&candidate.declarations)
+            .all(|(draft, frozen)| {
+                draft.specification_sections == frozen.specification_sections
+                    && draft.specification_sections.iter().all(
+                        crate::coordination::role::FrozenSpecificationSectionTarget::has_binding,
+                    )
+                    && frozen
+                        .specification_sections
+                        .iter()
+                        .all(|target| !target.has_binding())
+            });
+    graph.generation == candidate.generation
+        && graph.sequence_digest == candidate.sequence_digest
+        && graph.declarations.len() == candidate.declarations.len()
+        && graph.declarations == candidate.declarations
+        && graph.edges == candidate.edges
+        && targets_match
 }
 
 pub(super) async fn snapshot_candidates(
@@ -2146,6 +2206,7 @@ async fn validate_candidate_projection(
         )
         .await?;
     let mut accepted = BTreeSet::new();
+    let mut authority_checks = Vec::new();
     while let Some(row) = rows.next().await? {
         let sequence_path = row.get::<String>(1)?;
         let generation = from_i64(row.get::<i64>(2)?).map_err(as_corrupt)?;
@@ -2185,6 +2246,27 @@ async fn validate_candidate_projection(
             return Err(corrupt(
                 0,
                 "sequence has more than one current accepted candidate",
+            ));
+        }
+        authority_checks.push((row.get::<String>(0)?, candidate));
+    }
+    drop(rows);
+    for (workspace_id, candidate) in authority_checks {
+        let workspace_id = WorkspaceId::parse(workspace_id)
+            .map_err(LifecycleError::from)
+            .map_err(as_corrupt)?;
+        let graph = validated_current_graph(
+            connection,
+            &workspace_id,
+            &candidate.sequence_path,
+            candidate.generation,
+        )
+        .await
+        .map_err(as_corrupt)?;
+        if graph_is_absent(&graph) || !candidate_matches_graph(&graph, &candidate) {
+            return Err(corrupt(
+                0,
+                "frozen sequence candidate diverges from typed draft authority",
             ));
         }
     }

@@ -85,10 +85,14 @@ pub(super) fn render_sequence_candidate_markdown(
     output
 }
 
-fn append_numbered_values(output: &mut String, heading: &str, values: &[String]) {
+fn append_numbered_values<T: std::borrow::Borrow<str>>(
+    output: &mut String,
+    heading: &str,
+    values: &[T],
+) {
     output.push_str(&format!("#### {heading}\n\n"));
     for (index, value) in values.iter().enumerate() {
-        output.push_str(&format!("{}. {}\n", index + 1, json_text(value)));
+        output.push_str(&format!("{}. {}\n", index + 1, json_text(value.borrow())));
     }
     output.push('\n');
 }

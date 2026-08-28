@@ -7,7 +7,7 @@ use turso::{Builder, Connection, Error as TursoError, Value};
 
 use super::sha256;
 
-pub(super) const CANONICAL_SCHEMA_IDENTITY: &str = "pisct:coordination:v10";
+pub(super) const CANONICAL_SCHEMA_IDENTITY: &str = "pisct:coordination:v11";
 pub(super) const PROJECTION_SCHEMA_IDENTITY: &str = "pisct:coordination:projection:v1";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

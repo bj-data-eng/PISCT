@@ -6,8 +6,9 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use super::{
+    domain::{DocumentId, SectionId},
     path::{EntityKind, HierarchyPath, RevisionPath},
-    role::SequenceEditInput,
+    role::{FrozenSpecificationSectionTarget, SequenceEditInput, SpecificationSectionInput},
     sha256,
 };
 
@@ -49,6 +50,21 @@ pub(super) enum SequenceModelError {
     DuplicateListItem {
         field: &'static str,
         value: String,
+    },
+    InvalidSpecificationSectionCount {
+        observed: usize,
+    },
+    InvalidSpecificationSectionTarget {
+        path: String,
+        section_id: String,
+    },
+    DuplicateSpecificationSectionTarget {
+        path: String,
+        section_id: String,
+    },
+    UnresolvedSpecificationSectionTarget {
+        path: String,
+        section_id: String,
     },
     InvalidSequencePath {
         path: String,
@@ -150,6 +166,22 @@ impl fmt::Display for SequenceModelError {
                     "{field} contains duplicate normalized entry '{value}'"
                 )
             }
+            Self::InvalidSpecificationSectionCount { observed } => write!(
+                formatter,
+                "specification_sections has {observed} entries; expected 1..={MAX_SEQUENCE_LIST_ITEMS}"
+            ),
+            Self::InvalidSpecificationSectionTarget { path, section_id } => write!(
+                formatter,
+                "specification section target '{{path:{path},section_id:{section_id}}}' is invalid"
+            ),
+            Self::DuplicateSpecificationSectionTarget { path, section_id } => write!(
+                formatter,
+                "specification section target '{path}#{section_id}' occurs more than once"
+            ),
+            Self::UnresolvedSpecificationSectionTarget { path, section_id } => write!(
+                formatter,
+                "specification section target '{path}#{section_id}' is unresolved or stale"
+            ),
             Self::InvalidSequencePath { path } => {
                 write!(formatter, "'{path}' is not a canonical sequence path")
             }
@@ -307,7 +339,7 @@ pub(super) struct AuthoredCycleDeclaration {
     pub(super) title: String,
     pub(super) outcome: String,
     pub(super) repository: String,
-    pub(super) specification_sections: Vec<String>,
+    pub(super) specification_sections: Vec<StoredSpecificationSectionBinding>,
     pub(super) entry_conditions: Vec<String>,
     pub(super) exit_evidence: Vec<String>,
     pub(super) handoff: String,
@@ -359,7 +391,7 @@ pub(super) struct NormalizedCycleDeclaration {
     title: SequenceText,
     outcome: SequenceText,
     repository: SequenceText,
-    specification_sections: SequenceTextList,
+    specification_sections: Vec<StoredSpecificationSectionBinding>,
     entry_conditions: SequenceTextList,
     exit_evidence: SequenceTextList,
     handoff: SequenceText,
@@ -370,7 +402,7 @@ pub(super) struct NormalizedDeclarationFields {
     title: SequenceText,
     outcome: SequenceText,
     repository: SequenceText,
-    specification_sections: SequenceTextList,
+    specification_sections: Vec<StoredSpecificationSectionBinding>,
     entry_conditions: SequenceTextList,
     exit_evidence: SequenceTextList,
     handoff: SequenceText,
@@ -381,7 +413,7 @@ impl NormalizedDeclarationFields {
         title: String,
         outcome: String,
         repository: String,
-        specification_sections: Vec<String>,
+        specification_sections: Vec<StoredSpecificationSectionBinding>,
         entry_conditions: Vec<String>,
         exit_evidence: Vec<String>,
         handoff: String,
@@ -390,10 +422,27 @@ impl NormalizedDeclarationFields {
             title: SequenceText::normalize("title", title)?,
             outcome: SequenceText::normalize("outcome", outcome)?,
             repository: SequenceText::normalize("repository", repository)?,
-            specification_sections: SequenceTextList::normalize(
-                "specification_sections",
-                specification_sections,
-            )?,
+            specification_sections: validate_specification_bindings(specification_sections, true)?,
+            entry_conditions: SequenceTextList::normalize("entry_conditions", entry_conditions)?,
+            exit_evidence: SequenceTextList::normalize("exit_evidence", exit_evidence)?,
+            handoff: SequenceText::normalize("handoff", handoff)?,
+        })
+    }
+
+    fn normalize_input(
+        title: String,
+        outcome: String,
+        repository: String,
+        specification_sections: Vec<SpecificationSectionInput>,
+        entry_conditions: Vec<String>,
+        exit_evidence: Vec<String>,
+        handoff: String,
+    ) -> Result<Self, SequenceModelError> {
+        Ok(Self {
+            title: SequenceText::normalize("title", title)?,
+            outcome: SequenceText::normalize("outcome", outcome)?,
+            repository: SequenceText::normalize("repository", repository)?,
+            specification_sections: normalize_specification_sections(specification_sections)?,
             entry_conditions: SequenceTextList::normalize("entry_conditions", entry_conditions)?,
             exit_evidence: SequenceTextList::normalize("exit_evidence", exit_evidence)?,
             handoff: SequenceText::normalize("handoff", handoff)?,
@@ -533,14 +582,11 @@ impl NormalizedSequenceEdit {
                 exit_evidence,
                 handoff,
             } => Ok(Self::DeclareCycle {
-                declaration: NormalizedDeclarationFields::normalize(
+                declaration: NormalizedDeclarationFields::normalize_input(
                     title.into_string(),
                     outcome.into_string(),
                     repository.into_string(),
-                    specification_sections
-                        .into_iter()
-                        .map(super::role::SequenceTextInput::into_string)
-                        .collect(),
+                    specification_sections,
                     entry_conditions
                         .into_iter()
                         .map(super::role::SequenceTextInput::into_string)
@@ -563,14 +609,11 @@ impl NormalizedSequenceEdit {
                 handoff,
             } => Ok(Self::ReviseCycle {
                 path: SequenceCyclePath::parse(sequence, "path", &path)?,
-                declaration: NormalizedDeclarationFields::normalize(
+                declaration: NormalizedDeclarationFields::normalize_input(
                     title.into_string(),
                     outcome.into_string(),
                     repository.into_string(),
-                    specification_sections
-                        .into_iter()
-                        .map(super::role::SequenceTextInput::into_string)
-                        .collect(),
+                    specification_sections,
                     entry_conditions
                         .into_iter()
                         .map(super::role::SequenceTextInput::into_string)
@@ -634,19 +677,241 @@ impl NormalizedSequenceEdits {
             .map(|path| path.0.to_string())
             .collect()
     }
+
+    pub(super) fn specification_targets(&self) -> Vec<(String, String)> {
+        let mut targets = BTreeSet::new();
+        for operation in &self.0 {
+            let fields = match operation {
+                NormalizedSequenceEdit::DeclareCycle { declaration }
+                | NormalizedSequenceEdit::ReviseCycle { declaration, .. } => declaration,
+                _ => continue,
+            };
+            for binding in &fields.specification_sections {
+                targets.insert((binding.path.clone(), binding.section_id.clone()));
+            }
+        }
+        targets.into_iter().collect()
+    }
+
+    pub(super) fn resolve_specification_target(
+        &mut self,
+        resolved: StoredSpecificationSectionBinding,
+    ) {
+        for operation in &mut self.0 {
+            let fields = match operation {
+                NormalizedSequenceEdit::DeclareCycle { declaration }
+                | NormalizedSequenceEdit::ReviseCycle { declaration, .. } => declaration,
+                _ => continue,
+            };
+            for binding in &mut fields.specification_sections {
+                if binding.path == resolved.path && binding.section_id == resolved.section_id {
+                    *binding = resolved.clone();
+                }
+            }
+        }
+    }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct StoredSequenceDeclaration {
     pub(super) path: String,
     pub(super) title: String,
     pub(super) outcome: String,
     pub(super) repository: String,
-    pub(super) specification_sections: Vec<String>,
+    pub(super) specification_sections: Vec<FrozenSpecificationSectionTarget>,
     pub(super) entry_conditions: Vec<String>,
     pub(super) exit_evidence: Vec<String>,
     pub(super) handoff: String,
+}
+
+impl PartialEq for StoredSequenceDeclaration {
+    fn eq(&self, other: &Self) -> bool {
+        self.path == other.path
+            && self.title == other.title
+            && self.outcome == other.outcome
+            && self.repository == other.repository
+            && self.specification_sections == other.specification_sections
+            && self.entry_conditions == other.entry_conditions
+            && self.exit_evidence == other.exit_evidence
+            && self.handoff == other.handoff
+    }
+}
+
+impl Eq for StoredSequenceDeclaration {}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct StoredSpecificationSectionBinding {
+    pub(super) path: String,
+    pub(super) document_id: String,
+    pub(super) section_id: String,
+    pub(super) generation: u64,
+    pub(super) basis_digest: String,
+    pub(super) section_digest: String,
+    pub(super) source_revision_path: String,
+}
+
+impl StoredSpecificationSectionBinding {
+    fn unresolved(input: SpecificationSectionInput) -> Result<Self, SequenceModelError> {
+        let path = HierarchyPath::parse(&input.path).map_err(|_| {
+            SequenceModelError::InvalidSpecificationSectionTarget {
+                path: input.path.clone(),
+                section_id: input.section_id.clone(),
+            }
+        })?;
+        let section_id = SectionId::parse(input.section_id.clone()).map_err(|_| {
+            SequenceModelError::InvalidSpecificationSectionTarget {
+                path: input.path,
+                section_id: input.section_id.clone(),
+            }
+        })?;
+        if !matches!(path.kind(), EntityKind::Project | EntityKind::Initiative) {
+            return Err(SequenceModelError::InvalidSpecificationSectionTarget {
+                path: path.to_string(),
+                section_id: section_id.to_string(),
+            });
+        }
+        Ok(Self {
+            path: path.to_string(),
+            document_id: String::new(),
+            section_id: section_id.to_string(),
+            generation: 0,
+            basis_digest: String::new(),
+            section_digest: String::new(),
+            source_revision_path: String::new(),
+        })
+    }
+
+    pub(super) fn is_resolved(&self) -> bool {
+        !self.document_id.is_empty()
+            && !self.basis_digest.is_empty()
+            && !self.section_digest.is_empty()
+            && !self.source_revision_path.is_empty()
+    }
+
+    pub(super) fn frozen_target(&self) -> FrozenSpecificationSectionTarget {
+        let mut target = FrozenSpecificationSectionTarget::frozen(
+            self.source_revision_path.clone(),
+            self.section_id.clone(),
+        );
+        target.path = Some(self.path.clone());
+        target.document_id = Some(self.document_id.clone());
+        target.generation = Some(self.generation);
+        target.basis_digest = Some(self.basis_digest.clone());
+        target.section_digest = Some(self.section_digest.clone());
+        target
+    }
+
+    pub(super) fn from_stored_target(
+        target: FrozenSpecificationSectionTarget,
+    ) -> Result<Self, SequenceModelError> {
+        let FrozenSpecificationSectionTarget {
+            revision_path,
+            section_id,
+            path,
+            document_id,
+            generation,
+            basis_digest,
+            section_digest,
+        } = target;
+        let invalid_path = path.clone().unwrap_or_default();
+        let invalid_section_id = section_id.clone();
+        let invalid = || SequenceModelError::InvalidSpecificationSectionTarget {
+            path: invalid_path.clone(),
+            section_id: invalid_section_id.clone(),
+        };
+        Ok(Self {
+            path: path.ok_or_else(&invalid)?,
+            document_id: document_id.ok_or_else(&invalid)?,
+            section_id,
+            generation: generation.ok_or_else(&invalid)?,
+            basis_digest: basis_digest.ok_or_else(&invalid)?,
+            section_digest: section_digest.ok_or_else(&invalid)?,
+            source_revision_path: revision_path,
+        })
+    }
+}
+
+#[cfg(test)]
+impl From<&str> for StoredSpecificationSectionBinding {
+    fn from(value: &str) -> Self {
+        let project = value.split('-').next().unwrap_or("P09");
+        Self {
+            path: project.to_owned(),
+            document_id: "00000000-0000-7000-8000-000000000002".to_owned(),
+            section_id: "00000000-0000-7000-8000-000000000001".to_owned(),
+            generation: 1,
+            basis_digest: sha256::digest_hex(b"basis"),
+            section_digest: sha256::digest_hex(value.as_bytes()),
+            source_revision_path: format!("{project}/V01"),
+        }
+    }
+}
+
+fn normalize_specification_sections(
+    inputs: Vec<SpecificationSectionInput>,
+) -> Result<Vec<StoredSpecificationSectionBinding>, SequenceModelError> {
+    if inputs.is_empty() || inputs.len() > MAX_SEQUENCE_LIST_ITEMS {
+        return Err(SequenceModelError::InvalidSpecificationSectionCount {
+            observed: inputs.len(),
+        });
+    }
+    let bindings = inputs
+        .into_iter()
+        .map(StoredSpecificationSectionBinding::unresolved)
+        .collect::<Result<Vec<_>, _>>()?;
+    validate_specification_bindings(bindings, false)
+}
+
+fn validate_specification_bindings(
+    bindings: Vec<StoredSpecificationSectionBinding>,
+    require_resolved: bool,
+) -> Result<Vec<StoredSpecificationSectionBinding>, SequenceModelError> {
+    if bindings.is_empty() || bindings.len() > MAX_SEQUENCE_LIST_ITEMS {
+        return Err(SequenceModelError::InvalidSpecificationSectionCount {
+            observed: bindings.len(),
+        });
+    }
+    let mut seen = BTreeSet::new();
+    for binding in &bindings {
+        let path = HierarchyPath::parse(&binding.path).map_err(|_| {
+            SequenceModelError::InvalidSpecificationSectionTarget {
+                path: binding.path.clone(),
+                section_id: binding.section_id.clone(),
+            }
+        })?;
+        if !matches!(path.kind(), EntityKind::Project | EntityKind::Initiative)
+            || SectionId::parse(binding.section_id.clone()).is_err()
+            || (require_resolved
+                && (!binding.is_resolved()
+                    || DocumentId::parse(binding.document_id.clone()).is_err()
+                    || RevisionPath::parse(&binding.source_revision_path).is_err()
+                    || !valid_digest(&binding.basis_digest)
+                    || !valid_digest(&binding.section_digest)))
+        {
+            return Err(SequenceModelError::InvalidSpecificationSectionTarget {
+                path: binding.path.clone(),
+                section_id: binding.section_id.clone(),
+            });
+        }
+        if !seen.insert((binding.path.clone(), binding.section_id.clone())) {
+            return Err(SequenceModelError::DuplicateSpecificationSectionTarget {
+                path: binding.path.clone(),
+                section_id: binding.section_id.clone(),
+            });
+        }
+    }
+    Ok(bindings)
+}
+
+fn valid_digest(value: &str) -> bool {
+    value.strip_prefix("sha256:").is_some_and(|hex| {
+        hex.len() == 64
+            && hex
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -678,11 +943,52 @@ impl FrozenSequenceCandidate {
         markdown: String,
     ) -> Result<Self, SequenceModelError> {
         let digest = validate_stored_graph(&sequence_path, declarations.clone(), edges.clone())?;
+        Self::new_bound(
+            sequence_path,
+            generation,
+            revision_path,
+            declarations,
+            edges,
+            digest.as_str().to_owned(),
+            markdown,
+        )
+    }
+
+    pub(super) fn new_bound(
+        sequence_path: HierarchyPath,
+        generation: u64,
+        revision_path: RevisionPath,
+        mut declarations: Vec<StoredSequenceDeclaration>,
+        edges: Vec<StoredSequenceEdge>,
+        sequence_digest: String,
+        markdown: String,
+    ) -> Result<Self, SequenceModelError> {
+        validate_stored_graph(&sequence_path, declarations.clone(), edges.clone())?;
+        if !valid_digest(&sequence_digest) {
+            return Err(SequenceModelError::InvalidFrozenCandidate {
+                path: sequence_path.to_string(),
+            });
+        }
+        for declaration in &mut declarations {
+            if declaration.specification_sections.is_empty()
+                || declaration
+                    .specification_sections
+                    .iter()
+                    .any(|target| !target.has_binding())
+            {
+                return Err(SequenceModelError::InvalidFrozenCandidate {
+                    path: sequence_path.to_string(),
+                });
+            }
+            for target in &mut declaration.specification_sections {
+                target.clear_binding();
+            }
+        }
         Ok(Self {
             sequence_path,
             generation,
             revision_path,
-            sequence_digest: digest.as_str().to_owned(),
+            sequence_digest,
             declarations,
             edges,
             markdown,
@@ -690,12 +996,17 @@ impl FrozenSequenceCandidate {
     }
 
     pub(super) fn validate(&self, expected_markdown: &str) -> Result<(), SequenceModelError> {
-        let digest = validate_stored_graph(
-            &self.sequence_path,
-            self.declarations.clone(),
-            self.edges.clone(),
-        )?;
-        if digest.as_str() != self.sequence_digest || self.markdown != expected_markdown {
+        if !valid_digest(&self.sequence_digest)
+            || self.markdown != expected_markdown
+            || self.declarations.iter().any(|declaration| {
+                declaration.specification_sections.is_empty()
+                    || declaration.specification_sections.iter().any(|target| {
+                        RevisionPath::parse(&target.revision_path).is_err()
+                            || SectionId::parse(target.section_id.clone()).is_err()
+                            || target.has_any_binding()
+                    })
+            })
+        {
             return Err(SequenceModelError::InvalidFrozenCandidate {
                 path: self.sequence_path.to_string(),
             });
@@ -734,7 +1045,11 @@ pub(super) fn apply_authoring_edits(
                     title: stored.title,
                     outcome: stored.outcome,
                     repository: stored.repository,
-                    specification_sections: stored.specification_sections,
+                    specification_sections: stored
+                        .specification_sections
+                        .into_iter()
+                        .map(StoredSpecificationSectionBinding::from_stored_target)
+                        .collect::<Result<Vec<_>, _>>()?,
                     entry_conditions: stored.entry_conditions,
                     exit_evidence: stored.exit_evidence,
                     handoff: stored.handoff,
@@ -880,7 +1195,11 @@ pub(super) fn validate_stored_graph(
                     title: stored.title,
                     outcome: stored.outcome,
                     repository: stored.repository,
-                    specification_sections: stored.specification_sections,
+                    specification_sections: stored
+                        .specification_sections
+                        .into_iter()
+                        .map(StoredSpecificationSectionBinding::from_stored_target)
+                        .collect::<Result<Vec<_>, _>>()?,
                     entry_conditions: stored.entry_conditions,
                     exit_evidence: stored.exit_evidence,
                     handoff: stored.handoff,
@@ -904,9 +1223,8 @@ impl From<&NormalizedCycleDeclaration> for StoredSequenceDeclaration {
             repository: value.repository.0.clone(),
             specification_sections: value
                 .specification_sections
-                .0
                 .iter()
-                .map(|value| value.0.clone())
+                .map(StoredSpecificationSectionBinding::frozen_target)
                 .collect(),
             entry_conditions: value
                 .entry_conditions
@@ -1265,7 +1583,10 @@ mod tests {
             "title": "Cycle",
             "outcome": "Outcome",
             "repository": "pisct",
-            "specification_sections": [" P09-S09.2 ", "P09-S09.2"],
+            "specification_sections": [
+                {"path":"P09","section_id":"00000000-0000-7000-8000-000000000001"},
+                {"path":"P09","section_id":"00000000-0000-7000-8000-000000000001"}
+            ],
             "entry_conditions": ["Reviewed plan"],
             "exit_evidence": ["Focused tests pass"],
             "handoff": "Candidate"
@@ -1274,10 +1595,7 @@ mod tests {
             AuthoredSequenceEdits::new(vec![duplicate_list])
                 .unwrap()
                 .normalize(&sequence_path()),
-            Err(SequenceModelError::DuplicateListItem {
-                field: "specification_sections",
-                ..
-            })
+            Err(SequenceModelError::DuplicateSpecificationSectionTarget { .. })
         ));
 
         let all_five = vec![
@@ -1325,7 +1643,7 @@ mod tests {
                 "title": title,
                 "outcome": "Outcome",
                 "repository": "pisct",
-                "specification_sections": large,
+                "specification_sections": [{"path":"P09","section_id":"00000000-0000-7000-8000-000000000001"}],
                 "entry_conditions": large,
                 "exit_evidence": large,
                 "handoff": "Candidate"
@@ -1337,6 +1655,42 @@ mod tests {
                 .normalize(&sequence_path()),
             Err(SequenceModelError::RequestTooLarge { .. })
         ));
+    }
+
+    #[test]
+    fn sequence_declaration_rejects_unresolved_specification_section_text() {
+        let typed = serde_json::json!({
+            "operation": "declare_cycle",
+            "title": "Cycle",
+            "outcome": "Outcome",
+            "repository": "pisct",
+            "specification_sections": [{
+                "path": "P09",
+                "section_id": "01991f29-7c00-7000-8000-000000000001"
+            }],
+            "entry_conditions": ["Reviewed plan"],
+            "exit_evidence": ["Focused tests pass"],
+            "handoff": "Candidate"
+        });
+        assert!(
+            serde_json::from_value::<SequenceEditInput>(typed).is_ok(),
+            "typed project-local section targets must be the authored declaration contract"
+        );
+
+        let prose = serde_json::json!({
+            "operation": "declare_cycle",
+            "title": "Cycle",
+            "outcome": "Outcome",
+            "repository": "pisct",
+            "specification_sections": ["P09-S09.2"],
+            "entry_conditions": ["Reviewed plan"],
+            "exit_evidence": ["Focused tests pass"],
+            "handoff": "Candidate"
+        });
+        assert!(
+            serde_json::from_value::<SequenceEditInput>(prose).is_err(),
+            "unresolved prose must not deserialize as a declaration target"
+        );
     }
 
     #[test]
@@ -1498,7 +1852,18 @@ mod tests {
                     title: format!("Cycle {index}"),
                     outcome: "Outcome".into(),
                     repository: "pisct".into(),
-                    specification_sections: large.clone(),
+                    specification_sections: large
+                        .iter()
+                        .map(|value| StoredSpecificationSectionBinding {
+                            path: "P09".into(),
+                            document_id: DocumentId::generate().to_string(),
+                            section_id: SectionId::generate().to_string(),
+                            generation: 1,
+                            basis_digest: sha256::digest_hex(b"basis"),
+                            section_digest: sha256::digest_hex(value.as_bytes()),
+                            source_revision_path: "P09/V01".into(),
+                        })
+                        .collect(),
                     entry_conditions: large.clone(),
                     exit_evidence: large.clone(),
                     handoff: "Candidate".into(),
@@ -1522,7 +1887,7 @@ mod tests {
             "title": "Cycle",
             "outcome": "Outcome",
             "repository": "pisct",
-            "specification_sections": ["P09-S09.2"],
+            "specification_sections": [{"path":"P09","section_id":"00000000-0000-7000-8000-000000000001"}],
             "entry_conditions": ["Reviewed plan"],
             "exit_evidence": ["Focused tests pass"],
             "handoff": "Candidate"

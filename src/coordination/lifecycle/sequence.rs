@@ -10,7 +10,7 @@ use crate::coordination::{
     role::SequenceEditResult,
     sequence::{
         NormalizedSequenceEdits, StoredSequenceDeclaration, StoredSequenceEdge,
-        apply_authoring_edits,
+        StoredSpecificationSectionBinding, apply_authoring_edits,
     },
     store::{
         AllocationDisposition, AllocationHistoryRecord, CoordinationStore, execute_in_transaction,
@@ -183,6 +183,7 @@ async fn edit_sequence_in_transaction(
     edits: &NormalizedSequenceEdits,
     document_command: Option<&NormalizedCommand>,
 ) -> Result<SequenceEditResult, LifecycleError> {
+    let mut edits = edits.clone();
     let (document_generation, sequence_entity_id) =
         sequence_document_state(connection, workspace_id, path).await?;
     if document_generation != expected_generation {
@@ -212,9 +213,10 @@ async fn edit_sequence_in_transaction(
         connection,
         workspace_id,
         path,
-        edits,
+        &edits,
     )
     .await?;
+    resolve_specification_bindings(connection, workspace_id, path, &mut edits).await?;
     let allocated_paths = allocate_paths(
         connection,
         workspace_id,
@@ -228,7 +230,7 @@ async fn edit_sequence_in_transaction(
         path,
         current.declarations,
         current.edges,
-        edits,
+        &edits,
         &allocated_paths,
     )?;
     let generation = expected_generation
@@ -323,7 +325,7 @@ async fn edit_sequence_in_transaction(
             path,
             expected_generation,
             expected_workspace_cursor,
-            operations: edits,
+            operations: &edits,
             document_command,
         },
         &payload,
@@ -331,6 +333,143 @@ async fn edit_sequence_in_transaction(
     )
     .await?;
     Ok(result)
+}
+
+async fn resolve_specification_bindings(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    sequence: &HierarchyPath,
+    edits: &mut NormalizedSequenceEdits,
+) -> Result<(), LifecycleError> {
+    let initiative = sequence
+        .parent()
+        .ok_or_else(|| LifecycleError::Corrupt("sequence has no owning initiative".into()))?;
+    let project = initiative
+        .parent()
+        .ok_or_else(|| LifecycleError::Corrupt("sequence initiative has no project".into()))?;
+    for (authored_path, authored_section_id) in edits.specification_targets() {
+        let target_path = HierarchyPath::parse(&authored_path).map_err(|_| {
+            crate::coordination::sequence::SequenceModelError::InvalidSpecificationSectionTarget {
+                path: authored_path.clone(),
+                section_id: authored_section_id.clone(),
+            }
+        })?;
+        if target_path != project && target_path != initiative {
+            return Err(
+                crate::coordination::sequence::SequenceModelError::InvalidSpecificationSectionTarget {
+                    path: authored_path,
+                    section_id: authored_section_id,
+                }
+                .into(),
+            );
+        }
+        let section_id = crate::coordination::domain::SectionId::parse(authored_section_id)?;
+        let (document_id, draft) = crate::coordination::planning_store::load_document(
+            connection,
+            workspace_id,
+            &target_path,
+        )
+        .await?;
+        let section = draft
+            .sections()
+            .iter()
+            .find(|section| section.section_id() == &section_id && !section.archived())
+            .ok_or_else(|| {
+                crate::coordination::sequence::SequenceModelError::UnresolvedSpecificationSectionTarget {
+                    path: target_path.to_string(),
+                    section_id: section_id.to_string(),
+                }
+            })?;
+        let basis_digest = draft
+            .content_digest()
+            .map_err(crate::coordination::store::CoordinationStoreError::from)?;
+        let section_digest = specification_section_digest(
+            section.parent_section_id().map(ToString::to_string),
+            section.ordinal().get(),
+            section.heading().as_str(),
+            section.body().as_str(),
+            section.kind(),
+            section.archived(),
+        )?;
+        let mut rows = connection
+            .sql_query(
+                "SELECT revision.revision_path, revision.content_digest,
+                        section.parent_section_id, section.ordinal, section.heading,
+                        section.body, section.section_kind, section.archived
+                 FROM coordination_document_revisions revision
+                 JOIN coordination_revision_sections section
+                   ON section.revision_id = revision.revision_id
+                  AND section.section_id = ?
+                 WHERE revision.workspace_id = ? AND revision.document_id = ?
+                 ORDER BY revision.revision_number DESC LIMIT 1",
+                vec![
+                    Value::Text(section_id.to_string()),
+                    Value::Text(workspace_id.to_string()),
+                    Value::Text(document_id.to_string()),
+                ],
+            )
+            .await?;
+        let row = rows.next().await?.ok_or_else(|| {
+            crate::coordination::sequence::SequenceModelError::UnresolvedSpecificationSectionTarget {
+                path: target_path.to_string(),
+                section_id: section_id.to_string(),
+            }
+        })?;
+        let source_revision_path = RevisionPath::parse(&row.get::<String>(0)?)?;
+        let revision_digest = row.get::<String>(1)?;
+        let revision_section_digest = specification_section_digest(
+            row.get::<Option<String>>(2)?,
+            u32::try_from(row.get::<i64>(3)?).map_err(|_| {
+                LifecycleError::Corrupt("revision section ordinal is out of range".into())
+            })?,
+            &row.get::<String>(4)?,
+            &row.get::<String>(5)?,
+            row.get::<String>(6)?,
+            row.get::<i64>(7)? != 0,
+        )?;
+        if source_revision_path.document() != &target_path
+            || revision_digest != basis_digest.as_str()
+            || revision_section_digest != section_digest
+        {
+            return Err(
+                crate::coordination::sequence::SequenceModelError::UnresolvedSpecificationSectionTarget {
+                    path: target_path.to_string(),
+                    section_id: section_id.to_string(),
+                }
+                .into(),
+            );
+        }
+        edits.resolve_specification_target(StoredSpecificationSectionBinding {
+            path: target_path.to_string(),
+            document_id: document_id.to_string(),
+            section_id: section_id.to_string(),
+            generation: draft.generation(),
+            basis_digest: basis_digest.as_str().to_owned(),
+            section_digest,
+            source_revision_path: source_revision_path.to_string(),
+        });
+    }
+    Ok(())
+}
+
+pub(in crate::coordination) fn specification_section_digest<K: serde::Serialize>(
+    parent_section_id: Option<String>,
+    ordinal: u32,
+    heading: &str,
+    body: &str,
+    kind: K,
+    archived: bool,
+) -> Result<String, LifecycleError> {
+    let bytes = serde_json::to_vec(&serde_json::json!({
+        "framing": "pisct:coordination:specification-section-binding:v1",
+        "parent_section_id": parent_section_id,
+        "ordinal": ordinal,
+        "heading": heading,
+        "body": body,
+        "kind": kind,
+        "archived": archived,
+    }))?;
+    Ok(crate::coordination::sha256::digest_hex(&bytes))
 }
 
 pub(super) async fn apply_sequence_edited(
@@ -672,9 +811,10 @@ mod tests {
 
     use crate::coordination::{
         bootstrap_tests::{child_entry, project_entry, strict_packet},
+        command_boundary::{CoordinationCommandBoundary, PublishDocumentRevision},
         document::{
             DocumentEditBatch, DocumentEditOperation, NormalizedEditDocument, SectionContent,
-            SectionKind,
+            SectionKind, SectionPlacement,
         },
         domain::{Body, CanonicalRepositoryRoot, CommandId, NormalizedCommand, SectionId, Title},
         lifecycle::LifecycleError,
@@ -687,11 +827,11 @@ mod tests {
 
     #[tokio::test]
     async fn sequence_edit_batch_is_atomic_and_allocates_in_order() {
-        let (store, workspace_id, sequence) = sequence_fixture().await;
+        let (store, workspace_id, sequence, section_id) = sequence_fixture().await;
         let cursor = store.workspace_cursor(&workspace_id).await.unwrap();
         let edits = authored_edits(vec![
-            declaration("First"),
-            declaration("Second"),
+            declaration("First", &section_id),
+            declaration("Second", &section_id),
             edit(serde_json::json!({
                 "operation": "add_predecessor",
                 "cycle_path": "P09/I01/S01/C02",
@@ -750,7 +890,7 @@ mod tests {
                 &sequence,
                 2,
                 Some(cursor + 2),
-                authored_edits(vec![declaration("Third")]),
+                authored_edits(vec![declaration("Third", &section_id)]),
                 None,
                 Vec::new(),
                 Vec::new(),
@@ -763,7 +903,7 @@ mod tests {
 
     #[tokio::test]
     async fn sequence_edit_stale_or_invalid_graph_writes_nothing() {
-        let (store, workspace_id, sequence) = sequence_fixture().await;
+        let (store, workspace_id, sequence, section_id) = sequence_fixture().await;
         let cursor = store.workspace_cursor(&workspace_id).await.unwrap();
         let before = mutation_census(&store, &workspace_id, &sequence).await;
         let stale = store
@@ -772,7 +912,7 @@ mod tests {
                 &sequence,
                 0,
                 Some(cursor + 1),
-                authored_edits(vec![declaration("Stale")]),
+                authored_edits(vec![declaration("Stale", &section_id)]),
                 None,
                 Vec::new(),
                 Vec::new(),
@@ -791,7 +931,10 @@ mod tests {
                 &sequence,
                 0,
                 Some(cursor),
-                authored_edits(vec![declaration("First"), declaration("Second")]),
+                authored_edits(vec![
+                    declaration("First", &section_id),
+                    declaration("Second", &section_id),
+                ]),
                 None,
                 Vec::new(),
                 Vec::new(),
@@ -834,6 +977,94 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn sequence_binding_rejects_non_specification_document_paths() {
+        for path in ["P09/I01/S01", "P09/I01/S01/C01", "P09/I01/S01/C01/T01"] {
+            let input = AuthoredSequenceEdits::new(vec![declaration_for(
+                "Non-specification owner",
+                path,
+                &SectionId::generate().to_string(),
+            )])
+            .unwrap();
+            assert!(matches!(
+                input.normalize(&HierarchyPath::parse("P09/I01/S01").unwrap()),
+                Err(SequenceModelError::InvalidSpecificationSectionTarget { .. })
+            ));
+        }
+
+        for target in ["unknown", "wrong_owner", "cross_project"] {
+            let (store, workspace_id, sequence, current_section_id) = sequence_fixture().await;
+            let (path, section_id) = match target {
+                "unknown" => ("P09", SectionId::generate().to_string()),
+                "wrong_owner" => ("P09/I01", current_section_id),
+                "cross_project" => ("P10", current_section_id),
+                _ => unreachable!(),
+            };
+            let cursor = store.workspace_cursor(&workspace_id).await.unwrap();
+            let before = mutation_census(&store, &workspace_id, &sequence).await;
+            let error = store
+                .edit_sequence(
+                    &workspace_id,
+                    &sequence,
+                    0,
+                    Some(cursor),
+                    authored_edits(vec![declaration_for("Invalid target", path, &section_id)]),
+                    None,
+                    Vec::new(),
+                    Vec::new(),
+                )
+                .await
+                .expect_err("invalid binding target must reject the complete batch");
+            assert!(
+                matches!(
+                    error,
+                    LifecycleError::Sequence(
+                        SequenceModelError::InvalidSpecificationSectionTarget { .. }
+                            | SequenceModelError::UnresolvedSpecificationSectionTarget { .. }
+                    )
+                ),
+                "unexpected target rejection: {error}"
+            );
+            assert_eq!(
+                mutation_census(&store, &workspace_id, &sequence).await,
+                before
+            );
+        }
+
+        let (store, workspace_id, sequence, section_id) = sequence_fixture().await;
+        apply_project_race(
+            &store,
+            &workspace_id,
+            "archive",
+            &SectionId::parse(section_id.clone()).unwrap(),
+        )
+        .await;
+        let before = mutation_census(&store, &workspace_id, &sequence).await;
+        let error = store
+            .edit_sequence(
+                &workspace_id,
+                &sequence,
+                0,
+                Some(store.workspace_cursor(&workspace_id).await.unwrap()),
+                authored_edits(vec![declaration("Archived target", &section_id)]),
+                None,
+                Vec::new(),
+                Vec::new(),
+            )
+            .await
+            .expect_err("archived binding target must reject the complete batch");
+        assert!(matches!(
+            error,
+            LifecycleError::Sequence(
+                SequenceModelError::UnresolvedSpecificationSectionTarget { .. }
+            )
+        ));
+        assert_eq!(
+            mutation_census(&store, &workspace_id, &sequence).await,
+            before
+        );
+    }
+
+    #[tokio::test]
     async fn live_sequence_edit_rejects_missing_or_extra_projection_rows_without_writes() {
         for corruption in [
             "edge_missing",
@@ -841,7 +1072,7 @@ mod tests {
             "declaration_missing",
             "declaration_extra",
         ] {
-            let (store, workspace_id, sequence) = sequence_fixture().await;
+            let (store, workspace_id, sequence, section_id) = sequence_fixture().await;
             let cursor = store.workspace_cursor(&workspace_id).await.unwrap();
             store
                 .edit_sequence(
@@ -850,8 +1081,8 @@ mod tests {
                     0,
                     Some(cursor),
                     authored_edits(vec![
-                        declaration("First"),
-                        declaration("Second"),
+                        declaration("First", &section_id),
+                        declaration("Second", &section_id),
                         edit(serde_json::json!({
                             "operation": "add_predecessor",
                             "cycle_path": "P09/I01/S01/C02",
@@ -876,14 +1107,17 @@ mod tests {
                         "title": "Unrelated revision",
                         "outcome": "Outcome",
                         "repository": "pisct",
-                        "specification_sections": ["P09-S09.2"],
+                        "specification_sections": [{"path":"P09","section_id":section_id}],
                         "entry_conditions": ["Reviewed plan"],
                         "exit_evidence": ["Focused tests"],
                         "handoff": "Candidate"
                     }))]),
                 )
             } else {
-                (Some(cursor + 2), authored_edits(vec![declaration("Third")]))
+                (
+                    Some(cursor + 2),
+                    authored_edits(vec![declaration("Third", &section_id)]),
+                )
             };
 
             let error = store
@@ -918,7 +1152,7 @@ mod tests {
 
     #[tokio::test]
     async fn dependency_and_sequence_edit_batch_is_rejected_without_writes() {
-        let (store, workspace_id, sequence) = sequence_fixture().await;
+        let (store, workspace_id, sequence, section_id) = sequence_fixture().await;
         let cursor = store.workspace_cursor(&workspace_id).await.unwrap();
         let document_command = sequence_document_edit(&store, &workspace_id, &sequence).await;
         let before = mutation_census(&store, &workspace_id, &sequence).await;
@@ -929,7 +1163,7 @@ mod tests {
                 &sequence,
                 0,
                 Some(cursor),
-                authored_edits(vec![declaration("Must not be declared")]),
+                authored_edits(vec![declaration("Must not be declared", &section_id)]),
                 Some(&document_command),
                 vec![HierarchyPath::parse("P09/I01/S01/C01/T01").unwrap()],
                 Vec::new(),
@@ -950,7 +1184,7 @@ mod tests {
 
     #[tokio::test]
     async fn sequence_declarations_never_create_cycle_work() {
-        let (store, workspace_id, sequence) = sequence_fixture().await;
+        let (store, workspace_id, sequence, section_id) = sequence_fixture().await;
         let cursor = store.workspace_cursor(&workspace_id).await.unwrap();
         store
             .edit_sequence(
@@ -958,7 +1192,7 @@ mod tests {
                 &sequence,
                 0,
                 Some(cursor),
-                authored_edits(vec![declaration("Reserved only")]),
+                authored_edits(vec![declaration("Reserved only", &section_id)]),
                 None,
                 Vec::new(),
                 Vec::new(),
@@ -1012,10 +1246,226 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn sequence_binding_stales_after_any_bound_source_generation_change() {
+        assert_source_races_rejected(&["insert", "replace", "move", "archive", "restore"]).await;
+    }
+
+    #[tokio::test]
+    async fn candidate_publication_rejects_archive_replace_move_and_revision_races() {
+        assert_source_races_rejected(&["archive", "replace", "move", "source_revision"]).await;
+    }
+
+    async fn assert_source_races_rejected(races: &[&str]) {
+        for race in races {
+            let (store, workspace_id, sequence, section_id) = sequence_fixture().await;
+            let cursor = store.workspace_cursor(&workspace_id).await.unwrap();
+            let bound_section = project_section_ids(&store, &workspace_id).await.remove(0);
+            store
+                .edit_sequence(
+                    &workspace_id,
+                    &sequence,
+                    0,
+                    Some(cursor),
+                    authored_edits(vec![declaration("Bound cycle", &section_id)]),
+                    None,
+                    Vec::new(),
+                    Vec::new(),
+                )
+                .await
+                .expect("baseline declaration binds in the test oracle");
+
+            apply_project_race(&store, &workspace_id, race, &bound_section).await;
+            let connection = store.database.connect().unwrap();
+            let before = scalar(
+                &connection,
+                "SELECT COUNT(*) FROM coordination_sequence_candidate_projection WHERE workspace_id = ?",
+                &workspace_id,
+            )
+            .await;
+            drop(connection);
+
+            CoordinationCommandBoundary::new(store.clone())
+                .publish_revision_in_workspace(
+                    &workspace_id,
+                    PublishDocumentRevision::new(sequence.to_string(), 1),
+                )
+                .await
+                .expect_err("a bound source race must require a fresh sequence rebind");
+
+            let connection = store.database.connect().unwrap();
+            assert_eq!(
+                scalar(
+                    &connection,
+                    "SELECT COUNT(*) FROM coordination_sequence_candidate_projection WHERE workspace_id = ?",
+                    &workspace_id,
+                )
+                .await,
+                before,
+                "{race} race wrote a sequence candidate"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn candidate_publication_freezes_revision_section_targets() {
+        let (store, workspace_id, sequence, section_id) = sequence_fixture().await;
+        let cursor = store.workspace_cursor(&workspace_id).await.unwrap();
+        store
+            .edit_sequence(
+                &workspace_id,
+                &sequence,
+                0,
+                Some(cursor),
+                authored_edits(vec![declaration("Frozen target", &section_id)]),
+                None,
+                Vec::new(),
+                Vec::new(),
+            )
+            .await
+            .unwrap();
+        CoordinationCommandBoundary::new(store.clone())
+            .publish_revision_in_workspace(
+                &workspace_id,
+                PublishDocumentRevision::new(sequence.to_string(), 1),
+            )
+            .await
+            .unwrap();
+        let connection = store.database.connect().unwrap();
+        let mut rows = connection
+            .sql_query(
+                "SELECT candidate_json
+                 FROM coordination_sequence_candidate_projection
+                 WHERE workspace_id = ? AND sequence_path = ? LIMIT 1",
+                vec![
+                    Value::Text(workspace_id.to_string()),
+                    Value::Text(sequence.to_string()),
+                ],
+            )
+            .await
+            .unwrap();
+        let candidate = serde_json::from_str::<serde_json::Value>(
+            &rows
+                .next()
+                .await
+                .unwrap()
+                .unwrap()
+                .get::<String>(0)
+                .unwrap(),
+        )
+        .unwrap();
+        let target = candidate["declarations"][0]["specification_sections"][0]
+            .as_object()
+            .expect("frozen target object");
+        assert_eq!(target.len(), 2);
+        assert_eq!(target["revision_path"], "P09/V01");
+        assert_eq!(target["section_id"], section_id);
+    }
+
+    async fn project_section_ids(
+        store: &CoordinationStore,
+        workspace_id: &crate::coordination::domain::WorkspaceId,
+    ) -> Vec<SectionId> {
+        let connection = store.database.connect().unwrap();
+        let mut rows = connection
+            .sql_query(
+                "SELECT section.section_id
+                 FROM coordination_document_sections section
+                 JOIN coordination_document_projection document
+                   ON document.document_id = section.document_id
+                 JOIN coordination_entity_projection entity ON entity.entity_id = document.entity_id
+                 WHERE section.workspace_id = ? AND entity.canonical_path = 'P09'
+                   AND section.archived = 0
+                 ORDER BY section.ordinal, section.section_id",
+                vec![Value::Text(workspace_id.to_string())],
+            )
+            .await
+            .unwrap();
+        let mut sections = Vec::new();
+        while let Some(row) = rows.next().await.unwrap() {
+            sections.push(SectionId::parse(row.get::<String>(0).unwrap()).unwrap());
+        }
+        assert!(
+            !sections.is_empty(),
+            "project fixture needs one active section"
+        );
+        sections
+    }
+
+    async fn apply_project_race(
+        store: &CoordinationStore,
+        workspace_id: &crate::coordination::domain::WorkspaceId,
+        race: &str,
+        bound_section: &SectionId,
+    ) {
+        if race == "source_revision" {
+            CoordinationCommandBoundary::new(store.clone())
+                .publish_revision_in_workspace(
+                    workspace_id,
+                    PublishDocumentRevision::new("P09".into(), 0),
+                )
+                .await
+                .unwrap();
+            return;
+        }
+        let operation = match race {
+            "insert" => DocumentEditOperation::Insert {
+                section_id: SectionId::generate(),
+                placement: SectionPlacement::root(2).unwrap(),
+                content: SectionContent::new(
+                    Title::normalize("Inserted race").unwrap(),
+                    Body::normalize("Inserted after binding").unwrap(),
+                    SectionKind::Narrative,
+                ),
+            },
+            "replace" => DocumentEditOperation::Replace {
+                section_id: bound_section.clone(),
+                content: SectionContent::new(
+                    Title::normalize("Replaced race").unwrap(),
+                    Body::normalize("Replaced after binding").unwrap(),
+                    SectionKind::Narrative,
+                ),
+            },
+            "move" => DocumentEditOperation::Move {
+                section_id: bound_section.clone(),
+                placement: SectionPlacement::root(1).unwrap(),
+            },
+            "archive" | "restore" => DocumentEditOperation::Archive {
+                section_id: bound_section.clone(),
+            },
+            _ => unreachable!(),
+        };
+        let command = NormalizedCommand::EditDocument(NormalizedEditDocument::new(
+            CommandId::generate(),
+            workspace_id.clone(),
+            store.core_workspace_cursor(workspace_id).await.unwrap(),
+            HierarchyPath::parse("P09").unwrap(),
+            DocumentEditBatch::new(0, vec![operation]).unwrap(),
+        ));
+        store.execute(&command).await.unwrap();
+        if race == "restore" {
+            let command = NormalizedCommand::EditDocument(NormalizedEditDocument::new(
+                CommandId::generate(),
+                workspace_id.clone(),
+                store.core_workspace_cursor(workspace_id).await.unwrap(),
+                HierarchyPath::parse("P09").unwrap(),
+                DocumentEditBatch::new(
+                    1,
+                    vec![DocumentEditOperation::Restore {
+                        section_id: bound_section.clone(),
+                    }],
+                )
+                .unwrap(),
+            ));
+            store.execute(&command).await.unwrap();
+        }
+    }
+
     async fn sequence_fixture() -> (
         CoordinationStore,
         crate::coordination::domain::WorkspaceId,
         HierarchyPath,
+        String,
     ) {
         let store = CoordinationStore::open_memory_isolated().await.unwrap();
         let workspace_id = store
@@ -1042,10 +1492,12 @@ mod tests {
             )
             .await
             .unwrap();
+        let section_id = project_section_ids(&store, &workspace_id).await[0].to_string();
         (
             store,
             workspace_id,
             HierarchyPath::parse("P09/I01/S01").unwrap(),
+            section_id,
         )
     }
 
@@ -1126,13 +1578,17 @@ mod tests {
             .unwrap()
     }
 
-    fn declaration(title: &str) -> SequenceEditInput {
+    fn declaration(title: &str, section_id: &str) -> SequenceEditInput {
+        declaration_for(title, "P09", section_id)
+    }
+
+    fn declaration_for(title: &str, path: &str, section_id: &str) -> SequenceEditInput {
         edit(serde_json::json!({
             "operation": "declare_cycle",
             "title": title,
             "outcome": "Outcome",
             "repository": "pisct",
-            "specification_sections": ["P09-S09.2"],
+            "specification_sections": [{"path":path,"section_id":section_id}],
             "entry_conditions": ["Reviewed plan"],
             "exit_evidence": ["Focused tests"],
             "handoff": "Candidate"
