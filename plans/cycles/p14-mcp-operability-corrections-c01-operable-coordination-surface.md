@@ -82,10 +82,12 @@
   `concise_output.rs`, MCP schema/help/tool registry, and exact focused document
   unit/MCP/runtime-contract tests. The request-filter test and every positive raw
   document-read or continuation fixture in the existing conformance scenario
-  module own exact production-wire parity. Guarded edit command and `lifecycle.rs`
-  routing may change only when the fixed public state matrix exposes a C01-owned
-  defect. Do not edit prompt, renderer, sequence, event, replay, database-family,
-  dashboard, issue, or verification code.
+  module own exact production-wire parity. The conformance contract fixture owns
+  source-derived descriptor and compact-help expectations for the two changed
+  document commands. Guarded edit command and `lifecycle.rs` routing may change
+  only when the fixed public state matrix exposes a C01-owned defect. Do not edit
+  prompt, renderer, sequence, event, replay, database-family, dashboard, issue, or
+  verification code.
 - Intended outcome: section search rows, outline rows, body frames, section-read
   requests, and continuations use lowercase UUIDv7 `section_id`; title rows use
   `outline`; outline rows expose parent UUID or `root`; numeric, heading, and body
@@ -130,7 +132,8 @@
     second selector, and add no C02-owned receipt or renderer field;
   - direct, test-built, and raw release-transport requests share the exact
     `section_id` wire contract; every positive raw read copies a public
-    search-derived UUID, and `locator` remains only in explicit rejection input.
+    search-derived UUID, `locator` remains only in explicit rejection input, and
+    descriptor and compact-help expectations match the changed public commands.
 - Exact commands:
   - `cargo test --offline --locked document`
   - `cargo test --offline --locked read_output`
@@ -173,7 +176,7 @@ cargo clippy --offline --locked --all-targets -- -F unsafe-code -D warnings
 cargo build --offline --locked --release --bin pisct-mcp
 git diff --check 3d3f0afa45b132e846de3dccdc74367a1bb7c528..HEAD
 pisct_c01_paths=$(git diff --name-only 3d3f0afa45b132e846de3dccdc74367a1bb7c528..HEAD) || exit 1
-pisct_c01_disallowed=$(printf '%s\n' "$pisct_c01_paths" | rg -v '^(plans/(cycles/p14-mcp-operability-corrections-c01-operable-coordination-surface|sequences/p14-mcp-operability-corrections)\.md|src/coordination/(command_boundary|concise_output|document|document_tests|direct_reopen_tests|lifecycle|mcp|mcp_filter_tests|read_output|role|search|tests|tool_registry)\.rs|src/coordination/mcp_tests/(document_tools|planning_session|router_schema)\.rs|tests/(coordination_runtime_contract|conformance/scenarios)\.rs)$')
+pisct_c01_disallowed=$(printf '%s\n' "$pisct_c01_paths" | rg -v '^(plans/(cycles/p14-mcp-operability-corrections-c01-operable-coordination-surface|sequences/p14-mcp-operability-corrections)\.md|src/coordination/(command_boundary|concise_output|document|document_tests|direct_reopen_tests|lifecycle|mcp|mcp_filter_tests|read_output|role|search|tests|tool_registry)\.rs|src/coordination/mcp_tests/(document_tools|planning_session|router_schema)\.rs|tests/(coordination_runtime_contract|conformance/(contract|scenarios))\.rs)$')
 pisct_c01_inventory_status=$?
 test "$pisct_c01_inventory_status" -eq 0 -o "$pisct_c01_inventory_status" -eq 1
 test -z "$pisct_c01_disallowed"
