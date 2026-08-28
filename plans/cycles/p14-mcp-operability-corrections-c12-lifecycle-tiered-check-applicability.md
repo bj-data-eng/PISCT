@@ -78,7 +78,7 @@
     and verification-result behavior remain exact;
   - no product test is skipped, ignored, reclassified, or edited.
 - Exact commands:
-  - `cargo test --offline --locked repository_policy_reserves_all_targets_for_initiative_full -- --exact --nocapture`
+  - `cargo test --offline --locked coordination::check_policy::tests::repository_policy_reserves_all_targets_for_initiative_full -- --exact --nocapture`
   - `cargo test --offline --locked check_policy`
   - `cargo test --offline --locked verification_profile`
   - `cargo fmt --all -- --check`
@@ -93,7 +93,7 @@ Cycle acceptance requires a clean task review over the exact task range, status
 `complete`, a clean holistic review over the exact cycle range, and:
 
 ```sh
-cargo test --offline --locked repository_policy_reserves_all_targets_for_initiative_full -- --exact --nocapture
+cargo test --offline --locked coordination::check_policy::tests::repository_policy_reserves_all_targets_for_initiative_full -- --exact --nocapture
 cargo test --offline --locked check_policy
 cargo test --offline --locked verification_profile
 cargo fmt --all -- --check
