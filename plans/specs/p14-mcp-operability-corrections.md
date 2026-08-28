@@ -9,7 +9,8 @@ manual page refreshes.
 
 The correction preserves the P/I/S/C/T hierarchy, the declarative lifecycle,
 all 28 MCP operation names, request-local workspace authority, append-only
-history, immutable planning revisions, and the loopback read-only dashboard.
+history within the new fresh family, immutable planning revisions, and the
+loopback read-only dashboard.
 It changes only the public result and error contracts needed to complete already
 authorized operations and the dashboard's presentation behavior.
 
@@ -31,7 +32,7 @@ P14 corrects:
 - live dashboard refresh while preserving local viewing state.
 
 P14 does not change path grammar, add or rename MCP operations, grant reviewers
-write authority, weaken stale guards, make display locators mutation authority,
+write authority, weaken stale guards, retain numbered document-section selectors,
 add server push, add a process supervisor, introduce a dependency or feature,
 migrate an older database family, modify installed skills or `no-mcp/`, or
 rewrite the P13 lifecycle.
@@ -50,7 +51,7 @@ Evidence base: repository `main` at
 
 | ID | State | Observed behavior | Required behavior | Impact/resolution |
 | --- | --- | --- | --- | --- |
-| `P14-D01` | open | `document_search` and `document_read` return ordinal locators such as `01`; `coordinator_edit` replace/move/archive requires a canonical UUIDv7 `section_id`. The only successful tests obtain that identity through private state. | Every authorized section read exposes the stable canonical section identity needed by the public edit schema, while retaining a readable locator. | A coordinator cannot revise existing planning through the 28-tool surface. This blocks the standing `planning_update` capability promised by P13. |
+| `P14-D01` | open | `document_search` and `document_read` return ordinal locators such as `01`; `coordinator_edit` replace/move/archive requires a canonical UUIDv7 `section_id`. The only successful tests obtain that identity through private state. | The built-in UUIDv7 section identity is the sole public section selector for read, edit, review, and planning references; no numbered section locator exists. | A coordinator cannot revise existing planning through the 28-tool surface. This blocks the standing `planning_update` capability promised by P13. |
 | `P14-D02` | open | An issue search with no matches returns `not_found` and no current issue cursor. | A valid search with zero matches returns an empty deterministic page and the current cursor. Missing identity remains `not_found` for exact issue reads. | Search-before-create cannot acquire its required mutation guard in an empty scope. |
 | `P14-D03` | open | `issue_create` rejected existing tracked repository paths as nonexistent and did not identify which path/root check failed. | File references resolve against the request-authorized worktree root; Git-object references use canonical repository identity. Rejection identifies the offending reference and reason without disclosing unrelated host paths. | Real MCP admission stores the Git common directory as repository identity, but file preflight treats it as the worktree and looks below `.git`; direct store tests incorrectly supply `CARGO_MANIFEST_DIR` and miss the mismatch. |
 | `P14-D04` | open | `dashboard_open` correctly returned a loopback URL, but current agent use opened that URL in Codex's embedded browser. The surface and guidance do not clearly distinguish URL retrieval from an explicit external-browser launch. | URL-only requests return the URL. An explicit open/show request uses the already-present system default browser facility and never the Codex embedded panel. | The dashboard opens in an unsuitable presentation surface despite valid server behavior. |
@@ -58,6 +59,7 @@ Evidence base: repository `main` at
 | `P14-D06` | resolved at `50353f581e5dc22ab2b943afbf8159662d5b462a` | The distributed plugin description still advertised the v8 workflow after the v10 declarative planning/sprawl/finalization cutover. | Installed metadata describes the compiled contract generation and lifecycle accurately. | The cachebuster and long description were updated to v10 before installation. Retain as regression history; no P14 implementation work remains. |
 | `P14-D07` | resolved at `83fc8a0bf1cfcb445af6d99d838592d361ce2e61` | Plugin startup used `cargo run`'s debug profile, producing an approximately 2.4 GB build footprint and exceeding practical startup behavior. | The plugin builds/runs the optimized release binary with a bounded first-build allowance. | `.mcp.json` now uses `cargo run --release --offline --locked --quiet` and a 600-second startup timeout. Retain as distribution regression history. |
 | `P14-D08` | resolved at `f855a76ff221aff0d1e3bd6a68fbea5f33d4176e` | Codex initialized with its stable default MCP protocol while PISCT admitted only `2026-07-28`; no plugin opt-in was set, so initialization failed after installation. | The plugin explicitly selects the protocol version its server declares and implements. | `.mcp.json` now sets `CODEX_MCP_PROTOCOL_VERSION=2026-07-28`. Retain as protocol-admission regression history. |
+| `P14-D09` | open | Sequence declarations accept `specification_sections` as arbitrary normalized strings. During P03 authoring, labels such as `P03-S01` were accepted even though `S01` canonically means Sequence 01 and the labels resolve to no document-section identity. | A declaration binds exact server-owned specification sections from the candidate planning documents and rejects missing, ambiguous, cross-project, archived, or stale targets atomically. | Planning dependencies can appear precise while having no referential integrity. Combined with P14-D01, coordinators cannot discover the UUIDv7 identities needed to author a real binding. |
 
 ### P14-S02.1 Reproduction details
 
@@ -102,6 +104,14 @@ first-build timeout, and P14-D08 opted the Codex MCP client into the server's
 sole supported protocol. They remain in the register so later packaging changes
 cannot repeat them, but they allocate no current implementation scope.
 
+For `P14-D09`, P03 sequence authoring supplied human labels beginning with `S`
+to mean specification sections. The plane accepted and hashed them even though
+`Sxx` is the canonical sequence path component. Current normalization treats
+`specification_sections` as a bounded text list; tests use free strings such as
+`P09-S09.2`, and no publish or review boundary resolves them against the
+candidate's document-section records. The pending P03 review reservation was
+administratively released when the ambiguity was discovered.
+
 The plane issue UUIDs created during diagnosis are trace evidence:
 
 - `01a046a0-47ae-7910-ae55-d3e9f3033cb0` for `P14-D01`;
@@ -113,34 +123,36 @@ The plane issue UUIDs created during diagnosis are trace evidence:
 ### P14-S03.1 Stable mutation identity
 
 Document search and read retain one concise-text representation and no
-structured output schema. Every section-bearing row or frame adds one canonical
-ASCII identity token `id:<lowercase-uuidv7>` immediately after its existing
-locator token. Title rows use the exact sentinel `id:-` because `outline` has no
+structured output schema. The built-in lowercase UUIDv7 `section_id` replaces
+the numbered locator everywhere; it is not duplicated by another identity or
+display-number field. Title rows use `outline` because a document title is not a
 section. The grammars become:
 
 ```text
-search:  <source-token> <locator-token> <identity-token> <json-string-excerpt>\n
-outline: <source-token> <locator-token> <identity-token> <json-string-heading>\n
-body:    @@ <source-token> <locator-token> <identity-token> <start>..<end>/<total> <json-string-heading>\n
+search section: <source-token> <section-id> <json-string-excerpt>\n
+search title:   <source-token> outline <json-string-excerpt>\n
+outline title:  <source-token> outline root <json-string-title>\n
+outline section:<source-token> <section-id> <parent-section-id|root> <json-string-heading>\n
+body:           @@ <source-token> <section-id> <start>..<end>/<total> <json-string-heading>\n
 ```
 
 The following body bytes and framing newline remain exactly as defined by the
-existing counted-body contract. `locator-token` remains the readable lookup
-selector (`outline`, active display number, or archived `@<section_uuid>`).
-`identity-token` is the stable section identity copied, without the `id:`
-prefix, into `coordinator_edit.section_id`; it never replaces the guarded edit
-request or authorizes mutation by itself.
+existing counted-body contract. Outline order remains authored document order;
+the explicit parent identity preserves hierarchy without ordinal encoding.
 
-Search and read continuations continue to use locator/rank/source ordering and
-existing request shapes. Their basis/request digests bind the revised rendering
-contract, but they do not carry a second semantic identity selector. Exact
-response accounting charges the identity token and its separating space for
-every emitted row or frame. Page reduction, body chunking, and the one-MiB
-ceiling otherwise remain unchanged.
+Public request and continuation fields named `locator` become `section_id` for
+section selection and body continuation. Search continuation ordering binds the
+rank, source, section identity, and server-owned document order. The identity is
+copied unchanged into `coordinator_edit.section_id` and every typed planning
+reference. Archived sections retain the same identity and are selected only
+when the request's archived policy permits them; they receive no alternate
+`@uuid` syntax.
 
-The server must not accept a numeric locator as a mutation identity or infer a
-section from heading/body text. Such selectors are unstable under insertion,
-move, duplicate headings, and revision changes.
+Basis/request digests bind the revised request and rendering contract. Exact
+response accounting charges each UUID and parent token. Page reduction, body
+chunking, and the one-MiB ceiling otherwise remain unchanged. Numeric locators,
+`S01`-style authored section labels, headings, and body text never identify a
+section.
 
 ### P14-S03.2 Guard composition
 
@@ -162,8 +174,8 @@ public round trip is:
 
 ```text
 coordinator_prompt(planning)
--> document_search/read on the returned draft basis
--> coordinator_edit with returned section_id and session guards
+-> document_search/read on the returned draft basis using section_id
+-> coordinator_edit with the same section_id and session guards
 -> document_search/read showing the new immutable draft generation
 ```
 
@@ -184,6 +196,46 @@ Returning an unpublished session archives session-only allocations as already
 specified, but the next valid planning prompt must produce a usable session and
 publicly discoverable identities. It must not strand the project in
 `planning_draft` without a canonical next operation.
+
+### P14-S03.4 Typed specification-section bindings
+
+`specification_sections` ceases to be authored prose. Each declaration input is
+the closed object `{path,section_id}` where `path` is either the exact project
+document or the declaring sequence's owning initiative document and
+`section_id` is the lowercase UUIDv7 returned by document authoring or readback.
+Sequence, cycle, task, sibling-initiative, and external-project documents are
+not specification owners and cannot be targeted.
+
+During the sequence-edit transaction, the server resolves every target and
+captures a server-owned binding containing document identity, exact draft
+generation, draft basis digest, section identity, and section content/placement
+digest. The request does not author those guards. Duplicate targets,
+title/outline targets, archived sections, wrong-owner paths, stale drafts, and
+unknown identities reject the entire edit batch without allocation or mutation.
+
+Every insert receipt returns its server-generated `{path,section_id,generation}`
+so a coordinator can author a later sequence edit without reading private
+state. Replace, move, archive, and restore receipts identify their affected
+sections using the same shape. No client supplies a new section identity.
+
+Candidate publication requires each bound source document to be included as a
+revision produced from the exact captured generation and basis. It revalidates
+the section as active with the exact captured content/placement digest, then
+atomically freezes `{revision_path,section_id}`. Any intervening insert,
+replace, move, archive, restore, source revision, or draft-basis change makes
+the declaration stale; the coordinator must rebind it through a fresh guarded
+sequence edit. There is no subjective “same meaning” comparison.
+
+Planning-review prompts, available-cycle results, generated plans,
+status/dashboard projections, replay, and renderers carry the frozen target
+rather than authored prose. `PromptSection` removes `number`; its only section
+reference is `{revision_path,section_id}` alongside kind, heading, and body.
+Prompt ordering may use server-owned document order internally but serializes no
+ordinal. Generated Markdown never prefixes a heading with a section number; if
+round-trip identity is required, it emits the section UUID in renderer-owned
+metadata rather than inventing another label. A heading remains human prose and
+never becomes identity. The sequence digest covers ordered typed targets and
+captured source bindings.
 
 ## P14-S04 Issue read and reference contract
 
@@ -288,8 +340,13 @@ schema, persistence, or public Rust API.
 
 The MCP tool count and names remain exact. Changes are additive or corrective:
 
-- document read/search retain concise text and add the exact `id:<uuidv7>` token
-  to their row/body-frame grammar;
+- document read/search replace numeric locator request/result fields with the
+  built-in UUIDv7 `section_id` and expose parent identity in outline rows;
+- sequence declaration inputs replace free-text specification-section labels
+  with guarded `{path,section_id}` targets, and accepted/readback surfaces use
+  frozen `{revision_path,section_id}` targets;
+- review prompt/readback schemas remove numeric section fields, and generated
+  planning renderers emit no numbered section headings;
 - issue search maps valid empty results to success;
 - issue reference errors become path-specific and source-authoritative;
 - dashboard guidance gains explicit external-presentation routing; and
@@ -301,19 +358,33 @@ catalog/contract digest and use the repository's breaking-commit convention.
 Plugin cachebuster/version synchronization remains project-finalization work;
 do not create a second output representation for compatibility.
 
-Persistence changes are allowed only when necessary to expose identity already
-owned by the ledger/projection. No new database family or migration is expected.
-Dependencies, features, MSRV, package/plugin versions, public Rust front-door
-modules, and `unsafe` policy remain unchanged.
+P14 introduces the exact next fresh database family
+`pisct:coordination:v11`. It stores typed draft bindings and frozen revision
+targets directly; no persisted declaration field accepts a legacy string label.
+There is no migration, compatibility decoder, alias, reset, or best-effort
+resolution. A v10, partial-v11, extra-object, or digest-mismatched store is
+rejected byte-preserved before MCP publication. The live P03 reproduction and
+all other v10 state remain evidence only and are not imported.
+
+Append-only history, immutable candidates, replay, rebuild, retry, purge, and
+readback guarantees apply inside v11. Because a v11 server never admits v10
+records, legacy numeric/prose labels cannot reappear through status, dashboard,
+candidate, available-cycle, generated-plan, or renderer paths. Dependencies,
+features, MSRV, public Rust front-door modules, and `unsafe` policy remain
+unchanged. Package/plugin version and cachebuster synchronization occurs only at
+project finalization under existing versioning authority.
 
 ## P14-S08 Error and behavior matrix
 
 | Case | Result | Write |
 | --- | --- | --- |
-| mutable section read | locator plus canonical `section_id` | none |
-| immutable revision read | locator plus canonical `section_id`; mutation still rejected by source/generation guard | none |
+| mutable section read | canonical `section_id` selector | none |
+| immutable revision read | canonical `section_id` selector; immutable source remains read-only | none |
 | edit with current returned ID and guards | new draft generation/receipt | one atomic batch |
-| edit with locator, malformed ID, stale ID, or wrong source | closed specific error | none |
+| edit with numeric label, malformed ID, archived/stale ID, or wrong project/generation | closed specific error | none |
+| sequence declaration with current project-local section targets | declaration stores typed targets; publication freezes revision targets | one atomic batch |
+| sequence declaration with prose, missing, archived, duplicate, stale, or cross-project target | closed specific error | none |
+| bound specification source changes before candidate publication | stale binding; coordinator must rebind against current draft | none from publication |
 | planning prompt in drafting-capable returned/withdrawn/review-return state | usable drafting session or exact modeled blocker | only session event when specified |
 | prompt/edit while candidate review remains current | prompt/status or eligible withdrawal only; edit is action-unavailable | none from rejected edit |
 | valid issue search, zero matches | empty success page plus current cursor | none |
@@ -336,9 +407,18 @@ Named proof obligations:
 
 - `public_document_read_exposes_editable_section_identity`;
 - `public_section_identity_round_trips_through_guarded_replace_move_archive`;
-- `locator_never_authorizes_document_mutation`;
+- `numeric_section_labels_are_rejected_across_read_edit_and_declaration`;
 - `planning_update_round_trip_from_each_drafting_capable_state`;
 - `candidate_review_remains_immutable_until_withdrawal_or_review_return`;
+- `section_insert_receipt_supplies_sequence_binding_identity`;
+- `sequence_declaration_rejects_unresolved_specification_section_text`;
+- `candidate_publication_freezes_revision_section_targets`;
+- `sequence_binding_rejects_non_specification_document_paths`;
+- `sequence_binding_stales_after_any_bound_source_generation_change`;
+- `candidate_publication_rejects_archive_replace_move_and_revision_races`;
+- `review_prompt_and_generated_plan_emit_no_numeric_section_labels`;
+- `v11_rejects_v10_sequence_string_records_byte_preserved`;
+- `v11_replay_and_rebuild_preserve_only_typed_section_targets`;
 - `returned_or_withdrawn_session_has_canonical_next_operation`;
 - `empty_issue_search_returns_cursor_and_no_rows`;
 - `exact_missing_issue_read_remains_not_found`;
@@ -362,19 +442,22 @@ P14 is complete only when:
 1. an authorized coordinator can discover stable section identities and revise
    planning through public MCP operations in every specified drafting-capable
    state while candidate review remains immutable;
-2. stale, cross-source, and locator-based document mutation still fail closed;
-3. empty issue search returns a usable current cursor and exact missing issue
+2. stale, archived, cross-project, wrong-generation, and numeric-label document
+   mutation still fail closed;
+3. sequence declarations bind exact candidate section records and cannot accept
+   plausible free-text labels or stale/cross-project identities;
+4. empty issue search returns a usable current cursor and exact missing issue
    read retains `not_found`;
-4. valid repository file references succeed and invalid references produce
+5. valid repository file references succeed and invalid references produce
    actionable, bounded errors;
-5. URL-only and explicit external dashboard-open intent are unambiguous in
+6. URL-only and explicit external dashboard-open intent are unambiguous in
    source-owned PISCT guidance;
-6. a visible dashboard refreshes without overlap, retains selection and last
+7. a visible dashboard refreshes without overlap, retains selection and last
    good state, pauses while hidden, and recovers from transient failure;
-7. all 28 MCP operation names, the P/I/S/C/T grammar, declarative lifecycle,
+8. all 28 MCP operation names, the P/I/S/C/T grammar, declarative lifecycle,
    request-local authority, immutable history, and read-only dashboard boundary
    remain intact;
-8. focused and complete repository gates required by the eventual cycle plans
+9. focused and complete repository gates required by the eventual cycle plans
    pass without network acquisition; and
-9. installed skills, `no-mcp/`, unrelated plans, dependencies, features, MSRV,
+10. installed skills, `no-mcp/`, unrelated plans, dependencies, features, MSRV,
    versions, migrations, and public Rust front-door ownership remain unchanged.
