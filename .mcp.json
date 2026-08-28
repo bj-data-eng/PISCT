@@ -4,6 +4,7 @@
       "command": "cargo",
       "args": [
         "run",
+        "--release",
         "--offline",
         "--locked",
         "--quiet",
@@ -19,6 +20,7 @@
         "PISCT_COORDINATION_DB",
         "PISCT_DASHBOARD_ADDR"
       ],
+      "startup_timeout_sec": 600,
       "tool_timeout_sec": 120
     }
   }
