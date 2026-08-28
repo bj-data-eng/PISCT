@@ -195,8 +195,8 @@ pub(crate) const EXPECTED_TOOLS: [ExpectedTool; 28] = [
         false,
         true,
         false,
-        0x784f_6258_df87_488c,
-        0x00b7_7fec_e491_6c4b,
+        0x4607_4978_d353_6866,
+        0xfe14_f642_e54e_a980,
     ),
     expected_tool(
         "document_search",
@@ -204,8 +204,8 @@ pub(crate) const EXPECTED_TOOLS: [ExpectedTool; 28] = [
         false,
         true,
         false,
-        0x27f1_70e7_5f25_b259,
-        0x05dc_7fe9_8a81_72cb,
+        0x94c1_5044_3c71_ed07,
+        0x8f48_a6e9_97d0_656c,
     ),
     expected_tool(
         "git_evidence",
