@@ -94,13 +94,13 @@ use super::{
         CoordinatorCreateResult as AllocatedCreateResult, CoordinatorCreationContext,
         CoordinatorEditRequest, CoordinatorEditResult, CoordinatorGenerateRequest,
         CoordinatorPromptRequest, CoordinatorPromptResult, CoordinatorPublishOperation,
-        CoordinatorPublishRequest, CoordinatorStartRequest, CoordinatorSubmitRequest,
-        DashboardInfo, DashboardOpenResult, DocumentReadInput, DocumentSearchInput,
-        DocumentSectionView, DocumentView, GenerationApplyBasis, GenerationMode, GenerationResult,
-        GitEvidenceRequest, ImportResult, OpenDashboardRequest, OperationResult, PromptEnvelope,
-        PromptRequest, PublicationPreparationView, PublicationTargetInput, PurgePreview,
-        RepositoryBasisView, RoleInput, StatusRequest, SubmissionOutcome, VerifyRequest,
-        WorkspaceStatusView,
+        CoordinatorPublishRequest, CoordinatorPublishResult, CoordinatorStartRequest,
+        CoordinatorSubmitRequest, DashboardInfo, DashboardOpenResult, DocumentReadInput,
+        DocumentSearchInput, DocumentSectionView, DocumentView, GenerationApplyBasis,
+        GenerationMode, GenerationResult, GitEvidenceRequest, ImportResult, OpenDashboardRequest,
+        OperationResult, PromptEnvelope, PromptRequest, PublicationPreparationView,
+        PublicationTargetInput, PurgePreview, RepositoryBasisView, RoleInput, StatusRequest,
+        SubmissionOutcome, VerifyRequest, WorkspaceStatusView,
         control_contract::{
             AllocationReceipt, AssignmentStateView, AssignmentSummaryView, AvailableCycleView,
             BoundaryChangesReportInput, ChangesRequestedReviewReportInput, CheckoutAffordanceView,
@@ -2273,7 +2273,7 @@ impl CoordinationService {
         &self,
         Parameters(request): Parameters<CoordinatorPublishRequest>,
         metadata: CallerMetadata,
-    ) -> Result<Json<OperationResult>, ToolError> {
+    ) -> Result<Json<CoordinatorPublishResult>, ToolError> {
         let caller = CallerWorkspace::resolve(&metadata)
             .await
             .map_err(caller_workspace_error)?;
@@ -4647,7 +4647,7 @@ impl CoordinationService {
         &self,
         request: CoordinatorPublishRequest,
         caller: &CallerWorkspace,
-    ) -> Result<OperationResult, ToolError> {
+    ) -> Result<CoordinatorPublishResult, ToolError> {
         let decision = PublicationDecision::select(request.command);
         match decision {
             PublicationDecision::DocumentRevision {
@@ -4656,12 +4656,13 @@ impl CoordinationService {
             } => {
                 let document_path = parse_path(&path)?;
                 let workspace_id = self.resolve_workspace(caller, &document_path).await?;
-                CoordinationCommandBoundary::new(self.store.clone())
+                let result = CoordinationCommandBoundary::new(self.store.clone())
                     .publish_revision_in_workspace(
                         &workspace_id,
                         PublishDocumentRevision::new(path, expected_generation),
                     )
-                    .await
+                    .await?;
+                Ok(result.into())
             }
             PublicationDecision::PlanningSnapshot {
                 path,
@@ -4710,7 +4711,7 @@ impl CoordinationService {
                     .workspace_cursor(&workspace_id)
                     .await
                     .map_err(tool_error)?;
-                Ok(operation_result(&path, "planning_snapshot", cursor))
+                Ok(operation_result(&path, "planning_snapshot", cursor).into())
             }
             PublicationDecision::PlanningResolution {
                 path,
@@ -4742,7 +4743,7 @@ impl CoordinationService {
                     .map_err(tool_error)?;
                 let mut result = operation_result(&project, "planning_resolution", cursor);
                 result.detail = link.link_digest;
-                Ok(result)
+                Ok(result.into())
             }
             PublicationDecision::PreparePush {
                 path,
@@ -4808,7 +4809,8 @@ impl CoordinationService {
                         prepared_operation_digest: prepared.prepared_digest().as_str().to_owned(),
                         expected_head: prepared.expected_head().as_str().to_owned(),
                     }),
-                })
+                }
+                .into())
             }
             PublicationDecision::AttestPush {
                 path,
@@ -4890,7 +4892,8 @@ impl CoordinationService {
                     detail: "publication recorded".into(),
                     review_report: None,
                     publication_preparation: None,
-                })
+                }
+                .into())
             }
         }
     }

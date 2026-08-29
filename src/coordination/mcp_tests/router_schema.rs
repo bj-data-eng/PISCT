@@ -517,6 +517,34 @@ fn object_schema_with_property<'a>(
     }
 }
 
+fn object_schemas_with_property<'a>(
+    value: &'a serde_json::Value,
+    property: &str,
+    matches: &mut Vec<&'a serde_json::Value>,
+) {
+    if value.get("type").and_then(serde_json::Value::as_str) == Some("object")
+        && value
+            .get("properties")
+            .and_then(serde_json::Value::as_object)
+            .is_some_and(|properties| properties.contains_key(property))
+    {
+        matches.push(value);
+    }
+    match value {
+        serde_json::Value::Object(object) => {
+            for nested in object.values() {
+                object_schemas_with_property(nested, property, matches);
+            }
+        }
+        serde_json::Value::Array(values) => {
+            for nested in values {
+                object_schemas_with_property(nested, property, matches);
+            }
+        }
+        _ => {}
+    }
+}
+
 fn contains_string_enum(value: &serde_json::Value, expected: &BTreeSet<&str>) -> bool {
     match value {
         serde_json::Value::Object(object) => {
@@ -1844,6 +1872,60 @@ async fn router_schemas_are_inlined_closed_and_truthfully_annotated() {
         object_property_names(planning)
     );
     assert_eq!(planning["additionalProperties"], false);
+
+    let snapshot = object_schema_with_property(&publish_schema, "repository_basis_digest")
+        .expect("planning snapshot publication input");
+    assert_eq!(snapshot["properties"]["revisions"]["type"], "array");
+    assert_eq!(
+        snapshot["properties"]["revisions"]["items"]["type"],
+        "string"
+    );
+
+    let publish_output = serde_json::Value::Object(
+        publish
+            .attr
+            .output_schema
+            .as_ref()
+            .expect("coordinator_publish output schema")
+            .as_ref()
+            .clone(),
+    );
+    let revision_receipt = object_schema_with_property(&publish_output, "revision_path")
+        .expect("document revision publication receipt");
+    assert_eq!(
+        object_property_names(revision_receipt),
+        BTreeSet::from([
+            "context_digest",
+            "detail",
+            "operation",
+            "path",
+            "publication_preparation",
+            "review_report",
+            "revision_path",
+            "workspace_cursor",
+        ])
+    );
+    assert_eq!(revision_receipt["additionalProperties"], false);
+    assert_eq!(
+        required_property_names(revision_receipt),
+        BTreeSet::from([
+            "detail",
+            "operation",
+            "path",
+            "revision_path",
+            "workspace_cursor",
+        ])
+    );
+    let mut operation_receipts = Vec::new();
+    object_schemas_with_property(&publish_output, "workspace_cursor", &mut operation_receipts);
+    assert_eq!(operation_receipts.len(), 2);
+    assert_eq!(
+        operation_receipts
+            .iter()
+            .filter(|schema| schema["properties"].get("revision_path").is_some())
+            .count(),
+        1
+    );
 }
 
 #[tokio::test]

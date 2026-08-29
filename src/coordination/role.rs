@@ -2841,6 +2841,36 @@ pub struct OperationResult {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct DocumentRevisionPublishResult {
+    #[serde(flatten)]
+    pub result: OperationResult,
+    pub revision_path: String,
+}
+
+/// Closed publication receipt union. Immutable document publication returns
+/// the exact allocated revision path; every other operation returns the
+/// ordinary operation receipt.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(untagged)]
+pub enum CoordinatorPublishResult {
+    DocumentRevision(DocumentRevisionPublishResult),
+    Operation(OperationResult),
+}
+
+impl From<DocumentRevisionPublishResult> for CoordinatorPublishResult {
+    fn from(result: DocumentRevisionPublishResult) -> Self {
+        Self::DocumentRevision(result)
+    }
+}
+
+impl From<OperationResult> for CoordinatorPublishResult {
+    fn from(result: OperationResult) -> Self {
+        Self::Operation(result)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct DocumentSectionReceipt {
     pub path: String,
     pub section_id: String,

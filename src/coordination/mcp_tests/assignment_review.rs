@@ -2287,7 +2287,11 @@ async fn advance_two_cycle_initiative_to_sprawl(
                         caller,
                     )
                     .await
-                    .expect("publication prepare")
+                    .expect("publication prepare");
+                let CoordinatorPublishResult::Operation(prepared) = prepared else {
+                    panic!("publication prepare returned a document revision receipt");
+                };
+                let prepared = prepared
                     .publication_preparation
                     .expect("publication preparation");
                 service
@@ -2685,7 +2689,11 @@ async fn advance_to_cycle_cleanup(
                     caller,
                 )
                 .await
-                .expect("publication prepare")
+                .expect("publication prepare");
+            let CoordinatorPublishResult::Operation(prepared) = prepared else {
+                panic!("publication prepare returned a document revision receipt");
+            };
+            let prepared = prepared
                 .publication_preparation
                 .expect("publication preparation");
             service

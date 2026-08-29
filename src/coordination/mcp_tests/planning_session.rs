@@ -984,6 +984,7 @@ async fn publish_candidate_fixture() -> (
     .await
     .expect("initiative allocation");
     let initiative = HierarchyPath::parse("P01/I01").expect("initiative path");
+    let mut revisions = Vec::new();
     for path in [&project, &initiative] {
         service
             .coordinator_edit(
@@ -1006,7 +1007,7 @@ async fn publish_candidate_fixture() -> (
             )
             .await
             .expect("planning draft edit");
-        service
+        let result = service
             .publish(
                 CoordinatorPublishRequest {
                     command: CoordinatorPublishOperation::DocumentRevision {
@@ -1018,6 +1019,10 @@ async fn publish_candidate_fixture() -> (
             )
             .await
             .expect("planning revision");
+        let CoordinatorPublishResult::DocumentRevision(receipt) = result else {
+            panic!("document publication returned an ordinary operation receipt");
+        };
+        revisions.push(receipt.revision_path);
     }
     service
         .publish(
@@ -1028,7 +1033,7 @@ async fn publish_candidate_fixture() -> (
                     generation: session.generation,
                     context_digest: session.context_digest.clone(),
                     repository_basis_digest: session.repository_basis_digest.clone(),
-                    revisions: vec!["P01/V01".into(), "P01/I01/V01".into()],
+                    revisions,
                 },
             },
             &caller,

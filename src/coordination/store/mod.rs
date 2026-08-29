@@ -30,7 +30,7 @@ use super::{
         WorkspaceDisplayLabel, WorkspaceId, WorkspaceIncarnationId, WorkspaceProvenanceKey,
     },
     git_journal::GitJournalError,
-    path::HierarchyPath,
+    path::{HierarchyPath, RevisionPath},
     planning_store::{
         PlanningEventPayload, apply_planning_event, prepare_planning_event,
         record_planning_allocations, validate_planning_replay,
@@ -1888,7 +1888,43 @@ pub(super) async fn published_snapshot_for_result(
     Ok((snapshot.snapshot_id, snapshot.content_digest))
 }
 
+pub(super) async fn published_revision_for_result(
+    connection: &Connection,
+    result: &CommandResult,
+) -> Result<RevisionPath, CoordinationStoreError> {
+    let mut rows = connection
+        .sql_query(
+            "SELECT payload_json FROM coordination_events WHERE sequence = ? LIMIT 1",
+            vec![Value::Integer(to_i64(result.event.sequence)?)],
+        )
+        .await?;
+    let row = rows
+        .next()
+        .await?
+        .ok_or_else(|| CoordinationStoreError::CorruptLedger {
+            sequence: result.event.sequence,
+            reason: "revision command result references a missing event".into(),
+        })?;
+    let payload: StoredEventPayload = serde_json::from_str(&row.get::<String>(0)?)?;
+    let StoredEventPayload::Planning(PlanningEventPayload::RevisionPublished(revision)) = payload
+    else {
+        return Err(CoordinationStoreError::CorruptLedger {
+            sequence: result.event.sequence,
+            reason: "revision command result references a non-revision event".into(),
+        });
+    };
+    Ok(revision.revision.revision_path)
+}
+
 impl CoordinationStore {
+    pub(super) async fn published_revision_for_result(
+        &self,
+        result: &CommandResult,
+    ) -> Result<RevisionPath, CoordinationStoreError> {
+        let connection = self.database.connect()?;
+        published_revision_for_result(&connection, result).await
+    }
+
     pub async fn snapshot(&self) -> Result<ProjectionSnapshot, CoordinationStoreError> {
         projection_snapshot(&self.database).await
     }

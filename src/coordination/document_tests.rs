@@ -1089,8 +1089,16 @@ async fn revisions_are_store_allocated_immutable_and_digest_repeatable() {
     let first = store.execute(&first_command).await.expect("V01");
     let retry = store.execute(&first_command).await.expect("exact retry");
     assert_eq!(retry, first);
+    assert_eq!(
+        store
+            .published_revision_for_result(&first)
+            .await
+            .expect("V01 receipt")
+            .to_string(),
+        "P02/V01"
+    );
     assert_eq!(store.event_count().await.expect("event count"), 4);
-    store
+    let second = store
         .execute(&publish_revision(
             &workspace_id,
             4,
@@ -1100,6 +1108,31 @@ async fn revisions_are_store_allocated_immutable_and_digest_repeatable() {
         ))
         .await
         .expect("V02");
+    assert_eq!(
+        store
+            .published_revision_for_result(&second)
+            .await
+            .expect("V02 receipt")
+            .to_string(),
+        "P02/V02"
+    );
+    store
+        .rebuild_projections()
+        .await
+        .expect("projection replay");
+    let delayed_retry = store
+        .execute(&first_command)
+        .await
+        .expect("delayed exact V01 retry");
+    assert_eq!(delayed_retry, first);
+    assert_eq!(
+        store
+            .published_revision_for_result(&delayed_retry)
+            .await
+            .expect("replayed V01 receipt")
+            .to_string(),
+        "P02/V01"
+    );
 
     let connection = store.database.connect().expect("connection");
     let v01 = load_revision_by_path(

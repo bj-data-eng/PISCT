@@ -574,8 +574,10 @@ async fn mcp_document_publication_remains_available_while_dashboard_route_is_rea
     let (http_service, http_caller) = publication_service().await;
     let response = dashboard_publication(&http_service, http_caller.workspace_key(), 1).await;
     assert!(response.starts_with("HTTP/1.1 404 Not Found\r\n"));
-    assert_eq!(mcp_result.path, "P02");
-    assert_eq!(mcp_result.operation, "document_revision");
+    let mcp_result = serde_json::to_value(mcp_result).expect("serialize MCP publication receipt");
+    assert_eq!(mcp_result["path"], "P02");
+    assert_eq!(mcp_result["operation"], "document_revision");
+    assert_eq!(mcp_result["revision_path"], "P02/V02");
 }
 
 #[tokio::test]

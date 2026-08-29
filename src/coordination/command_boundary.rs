@@ -32,10 +32,11 @@ use super::{
         DocumentBodyContinuationInput, DocumentEditInput, DocumentEditResult,
         DocumentReadContinuationInput, DocumentReadInput, DocumentReadItemInput,
         DocumentReadRequest, DocumentReadSelectionInput, DocumentReadView,
-        DocumentSearchArchivedInput, DocumentSearchBasisInput, DocumentSearchInput,
-        DocumentSearchQueryInput, DocumentSearchView, DocumentSectionReceipt, DocumentSourceInput,
-        DocumentView, GitEvidenceContinuationInput, GitEvidenceReadView, GitEvidenceRequest,
-        OperationResult, ReviewPageInput, SectionKindInput, StatusRequest, StatusView,
+        DocumentRevisionPublishResult, DocumentSearchArchivedInput, DocumentSearchBasisInput,
+        DocumentSearchInput, DocumentSearchQueryInput, DocumentSearchView, DocumentSectionReceipt,
+        DocumentSourceInput, DocumentView, GitEvidenceContinuationInput, GitEvidenceReadView,
+        GitEvidenceRequest, OperationResult, ReviewPageInput, SectionKindInput, StatusRequest,
+        StatusView,
         control_contract::{
             CoordinatorStatusRequest, CoordinatorStatusResult, RecoveryStatusRequest,
             ReviewRecordsStatusRequest, ScopeStatusRequest, WorkspaceStatusRequest,
@@ -1786,7 +1787,7 @@ impl CoordinationCommandBoundary {
         &self,
         workspace_key: &str,
         request: PublishDocumentRevision,
-    ) -> Result<OperationResult, ToolError> {
+    ) -> Result<DocumentRevisionPublishResult, ToolError> {
         let path = parse_path(&request.path)?;
         let workspace_id = self.resolve_workspace(workspace_key, &path).await?;
         self.publish_revision_resolved(&workspace_id, path, request.expected_generation)
@@ -1797,7 +1798,7 @@ impl CoordinationCommandBoundary {
         &self,
         workspace_id: &WorkspaceId,
         request: PublishDocumentRevision,
-    ) -> Result<OperationResult, ToolError> {
+    ) -> Result<DocumentRevisionPublishResult, ToolError> {
         let path = parse_path(&request.path)?;
         self.require_project_registered(workspace_id, &path).await?;
         self.publish_revision_resolved(workspace_id, path, request.expected_generation)
@@ -1809,7 +1810,7 @@ impl CoordinationCommandBoundary {
         workspace_id: &WorkspaceId,
         path: HierarchyPath,
         expected_generation: u64,
-    ) -> Result<OperationResult, ToolError> {
+    ) -> Result<DocumentRevisionPublishResult, ToolError> {
         let cursor = self
             .store
             .core_workspace_cursor(workspace_id)
@@ -1822,23 +1823,32 @@ impl CoordinationCommandBoundary {
             path.clone(),
             expected_generation,
         ));
-        self.store
+        let command_result = self
+            .store
             .execute(&command)
             .await
             .map_err(super::mcp::command_error)?;
+        let revision_path = self
+            .store
+            .published_revision_for_result(&command_result)
+            .await
+            .map_err(tool_error)?;
         let cursor = self
             .store
             .workspace_cursor(workspace_id)
             .await
             .map_err(tool_error)?;
-        Ok(OperationResult {
-            path: path.to_string(),
-            operation: "document_revision".into(),
-            workspace_cursor: cursor,
-            context_digest: None,
-            detail: "accepted".into(),
-            review_report: None,
-            publication_preparation: None,
+        Ok(DocumentRevisionPublishResult {
+            result: OperationResult {
+                path: path.to_string(),
+                operation: "document_revision".into(),
+                workspace_cursor: cursor,
+                context_digest: None,
+                detail: "accepted".into(),
+                review_report: None,
+                publication_preparation: None,
+            },
+            revision_path: revision_path.to_string(),
         })
     }
 
