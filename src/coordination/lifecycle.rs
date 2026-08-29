@@ -49,8 +49,8 @@ use super::{
     document::NormalizedPublishSnapshot,
     domain::{
         ActionKind, AssignmentId, CanonicalRepositoryRoot, ContentDigest, ContextDigest,
-        CoordinationRole, CoordinatorCreateAuthorization, DocumentRevisionId, EntityId, EventId,
-        FrozenCoordinatorAuthority, FrozenWorkspaceAuthority, GitObjectId, LifecycleStage,
+        CoordinationRole, CoordinatorCreateAuthorization, DocumentId, DocumentRevisionId, EntityId,
+        EventId, FrozenCoordinatorAuthority, FrozenWorkspaceAuthority, GitObjectId, LifecycleStage,
         NormalizedCommand, PlanningSnapshotId, RepositoryId, WorkspaceAllocationCursor,
         WorkspaceDisplayLabel, WorkspaceId, WorkspaceIncarnationId, WorkspaceProvenanceKey,
     },
@@ -5515,6 +5515,63 @@ async fn session_allocated_paths(
     Ok(paths)
 }
 
+#[derive(Debug)]
+struct PlanningReturnArchiveTarget {
+    document_id: DocumentId,
+    section_count: u64,
+}
+
+async fn planning_return_archive_target(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    path: &HierarchyPath,
+) -> Result<PlanningReturnArchiveTarget, LifecycleError> {
+    let mut rows = connection
+        .sql_query(
+            "SELECT document.document_id, COUNT(section.section_id),
+                    (SELECT COUNT(*) FROM coordination_document_sections all_sections
+                     WHERE all_sections.document_id = document.document_id)
+             FROM coordination_entity_projection entity
+             JOIN coordination_document_projection document
+               ON document.workspace_id = entity.workspace_id
+              AND document.entity_id = entity.entity_id
+             LEFT JOIN coordination_document_sections section
+               ON section.workspace_id = document.workspace_id
+              AND section.document_id = document.document_id
+             WHERE entity.workspace_id = ? AND entity.canonical_path = ?
+               AND entity.archived = 0
+             GROUP BY document.document_id
+             LIMIT 2",
+            vec![
+                Value::Text(workspace_id.to_string()),
+                Value::Text(path.to_string()),
+            ],
+        )
+        .await?;
+    let row = rows.next().await?.ok_or_else(|| {
+        LifecycleError::Corrupt(format!(
+            "planning return path '{path}' has no exact mutable document source"
+        ))
+    })?;
+    let section_count = from_i64(row.get::<i64>(1)?)?;
+    let all_workspace_section_count = from_i64(row.get::<i64>(2)?)?;
+    if section_count != all_workspace_section_count {
+        return Err(LifecycleError::Corrupt(format!(
+            "planning return path '{path}' has sections outside its exact workspace source"
+        )));
+    }
+    let target = PlanningReturnArchiveTarget {
+        document_id: DocumentId::parse(row.get::<String>(0)?)?,
+        section_count,
+    };
+    if rows.next().await?.is_some() {
+        return Err(LifecycleError::Corrupt(format!(
+            "planning return path '{path}' has an ambiguous mutable document source"
+        )));
+    }
+    Ok(target)
+}
+
 fn planning_session_return_basis(
     session: &PlanningSessionRecord,
     archived_paths: &[HierarchyPath],
@@ -9876,7 +9933,9 @@ async fn apply_role_payload(
                 ));
             }
             for path in archived_paths {
-                connection
+                let archive_target =
+                    planning_return_archive_target(connection, workspace_id, path).await?;
+                let archived_entity_count = connection
                     .sql_execute(
                         "UPDATE coordination_entity_projection
                          SET archived = 1, last_sequence = ?
@@ -9888,25 +9947,29 @@ async fn apply_role_payload(
                         ],
                     )
                     .await?;
-                connection
+                if archived_entity_count != 1 {
+                    return Err(LifecycleError::Corrupt(format!(
+                        "planning return expected one active entity for '{path}', updated {archived_entity_count}"
+                    )));
+                }
+                let archived_section_count = connection
                     .sql_execute(
                         "UPDATE coordination_document_sections
                          SET archived = 1, last_sequence = ?
-                         WHERE workspace_id = ? AND document_id = (
-                           SELECT document.document_id
-                           FROM coordination_document_projection document
-                           JOIN coordination_entity_projection entity
-                             ON entity.entity_id = document.entity_id
-                           WHERE entity.workspace_id = ? AND entity.canonical_path = ?
-                         )",
+                         WHERE workspace_id = ? AND document_id = ?",
                         vec![
                             Value::Integer(to_i64(event_sequence)?),
                             Value::Text(workspace_id.to_string()),
-                            Value::Text(workspace_id.to_string()),
-                            Value::Text(path.to_string()),
+                            Value::Text(archive_target.document_id.to_string()),
                         ],
                     )
                     .await?;
+                if archived_section_count != archive_target.section_count {
+                    return Err(LifecycleError::Corrupt(format!(
+                        "planning return expected to archive {} sections for '{path}', updated {archived_section_count}",
+                        archive_target.section_count
+                    )));
+                }
             }
             if let Some(advance) = lifecycle_resume {
                 insert_lifecycle_advance(
@@ -12464,7 +12527,7 @@ async fn apply_planning_session_recorded(
             )
             .await?;
     } else {
-        connection
+        let deleted = connection
             .sql_execute(
                 "DELETE FROM coordination_planning_session_projection
                  WHERE workspace_id = ? AND project_path = ? AND session_id = ?",
@@ -12475,6 +12538,12 @@ async fn apply_planning_session_recorded(
                 ],
             )
             .await?;
+        if deleted != 1 {
+            return Err(LifecycleError::Corrupt(format!(
+                "terminal planning session '{}' removed {deleted} current projections",
+                session.session_id
+            )));
+        }
     }
     Ok(())
 }
@@ -16380,5 +16449,188 @@ mod declarative_workflow_tests {
                     .stage()
             )
         );
+    }
+}
+
+#[cfg(test)]
+mod mutable_planning_return_tests {
+    use super::*;
+    use crate::coordination::{
+        domain::{AuthoredCreateIntent, CreateRequestKey, Title, WorkspaceDisplayLabel},
+        role_tests::{accept_initial_imported_planning, lifecycle_store},
+    };
+
+    #[tokio::test]
+    async fn planning_session_return_rejects_mismatched_document_source_atomically() {
+        let (store, workspace_id, project, repository) = lifecycle_store().await;
+        accept_initial_imported_planning(&store, &workspace_id, &project, &repository).await;
+        let repository_identity = repository
+            .path()
+            .join(".git")
+            .canonicalize()
+            .expect("canonical repository identity");
+        let runtime = store
+            .workspace_for_repository(&repository_identity.to_string_lossy())
+            .await
+            .expect("workspace lookup")
+            .expect("registered workspace");
+        let worktree = CanonicalRepositoryRoot::normalize(
+            repository
+                .path()
+                .canonicalize()
+                .expect("canonical worktree")
+                .to_string_lossy(),
+        )
+        .expect("normalized worktree");
+        let session = store
+            .open_planning_session(
+                &workspace_id,
+                &project,
+                runtime.canonical_repository(),
+                &worktree,
+            )
+            .await
+            .expect("planning session");
+        let context = ContextDigest::parse(&session.context_digest).expect("session context");
+        let workspace_title = Title::normalize("Planning return test").expect("workspace title");
+        let display_label = WorkspaceDisplayLabel::for_repository(
+            workspace_title.as_str(),
+            runtime.canonical_repository(),
+        )
+        .expect("workspace display label");
+        let mut allocated_paths = Vec::new();
+
+        for authored_title in ["First session allocation", "Second session allocation"] {
+            let title = Title::normalize(authored_title).expect("allocation title");
+            let expected_cursor = WorkspaceAllocationCursor::new(
+                store
+                    .workspace_cursor(&workspace_id)
+                    .await
+                    .expect("workspace cursor"),
+            )
+            .expect("bounded workspace cursor");
+            let authorization = store
+                .resolve_planning_create_authorization(
+                    runtime.provenance_key(),
+                    runtime.canonical_repository(),
+                    &worktree,
+                    &workspace_id,
+                    &session.session_id,
+                    &project,
+                    session.generation,
+                    &context,
+                    &project,
+                    expected_cursor,
+                )
+                .await
+                .expect("planning create authorization");
+            let request_key = CreateRequestKey::derive(
+                runtime.canonical_repository(),
+                Some(&project),
+                &title,
+                expected_cursor,
+                Some((&project, session.generation, &context)),
+            )
+            .expect("create request key");
+            let result = store
+                .create(AuthoredCreateIntent {
+                    request_key,
+                    parent: Some(project.clone()),
+                    title,
+                    expected_cursor,
+                    actor_provenance: runtime.provenance_key().clone(),
+                    actor_repository: runtime.canonical_repository().clone(),
+                    workspace_title: workspace_title.clone(),
+                    display_label: display_label.clone(),
+                    authorization: Some(authorization),
+                })
+                .await
+                .expect("planning allocation");
+            allocated_paths.push(HierarchyPath::parse(&result.path).expect("allocated path"));
+        }
+
+        let connection = store.database.connect().expect("corruption connection");
+        let affected = connection
+            .sql_execute(
+                "UPDATE coordination_document_projection
+                 SET workspace_id = ?
+                 WHERE workspace_id = ? AND entity_id = (
+                     SELECT entity_id FROM coordination_entity_projection
+                     WHERE workspace_id = ? AND canonical_path = ?
+                 )",
+                vec![
+                    Value::Text(WorkspaceId::generate().to_string()),
+                    Value::Text(workspace_id.to_string()),
+                    Value::Text(workspace_id.to_string()),
+                    Value::Text(allocated_paths[1].to_string()),
+                ],
+            )
+            .await
+            .expect("mismatched document source fixture");
+        assert_eq!(affected, 1);
+        drop(connection);
+
+        let before = store
+            .planning_state_bytes()
+            .await
+            .expect("state before planning return");
+        let role_events_before = role_event_count(&store).await;
+        let error = store
+            .return_planning_session(
+                &workspace_id,
+                &project,
+                &session.session_id,
+                session.generation,
+                &context,
+                runtime.canonical_repository(),
+                &worktree,
+            )
+            .await
+            .expect_err("mismatched document source must reject planning return");
+        assert!(matches!(error, LifecycleError::Corrupt(_)));
+        assert_eq!(role_event_count(&store).await, role_events_before);
+        assert_eq!(
+            store
+                .planning_state_bytes()
+                .await
+                .expect("state after rejected planning return"),
+            before,
+            "a late archive-source mismatch must roll back earlier path mutations"
+        );
+
+        let connection = store.database.connect().expect("archive state connection");
+        for path in allocated_paths {
+            let mut rows = connection
+                .sql_query(
+                    "SELECT archived FROM coordination_entity_projection
+                     WHERE workspace_id = ? AND canonical_path = ? LIMIT 1",
+                    vec![
+                        Value::Text(workspace_id.to_string()),
+                        Value::Text(path.to_string()),
+                    ],
+                )
+                .await
+                .expect("archive state query");
+            assert_eq!(
+                rows.next()
+                    .await
+                    .expect("archive state row")
+                    .expect("allocated entity")
+                    .get::<i64>(0)
+                    .expect("archive flag"),
+                0
+            );
+        }
+    }
+
+    async fn role_event_count(store: &CoordinationStore) -> u64 {
+        let connection = store.database.connect().expect("role event connection");
+        scalar_u64(
+            &connection,
+            "SELECT COUNT(*) FROM coordination_role_events",
+            Vec::<Value>::new(),
+        )
+        .await
+        .expect("role event count")
     }
 }

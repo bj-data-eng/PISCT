@@ -1186,24 +1186,48 @@ async fn apply_document_edit(
     event: &DocumentEditedEvent,
     event_sequence: u64,
 ) -> Result<(), CoordinationStoreError> {
-    connection
+    let (resolved_document_id, _) =
+        load_document(connection, &event.workspace_id, &event.path).await?;
+    if resolved_document_id != event.document_id {
+        return Err(CoordinationStoreError::CorruptPlanningData(format!(
+            "document '{}' is not the mutable source for workspace '{}' and path '{}'",
+            event.document_id, event.workspace_id, event.path
+        )));
+    }
+    let affected = connection
         .sql_execute(
             "UPDATE coordination_document_projection
              SET generation = ?, title = ?, last_sequence = ?
-             WHERE document_id = ? AND workspace_id = ?",
+             WHERE document_id = ? AND workspace_id = ?
+               AND entity_id = (
+                   SELECT entity_id FROM coordination_entity_projection
+                   WHERE workspace_id = ? AND canonical_path = ? AND archived = 0
+               )",
             vec![
                 Value::Integer(to_i64(event.draft.generation())?),
                 Value::Text(event.draft.title().as_str().to_owned()),
                 Value::Integer(to_i64(event_sequence)?),
                 Value::Text(event.document_id.to_string()),
                 Value::Text(event.workspace_id.to_string()),
+                Value::Text(event.workspace_id.to_string()),
+                Value::Text(event.path.to_string()),
             ],
         )
         .await?;
+    if affected != 1 {
+        return Err(CoordinationStoreError::CorruptPlanningData(format!(
+            "document '{}' is not the exact mutable source for workspace '{}' and path '{}'",
+            event.document_id, event.workspace_id, event.path
+        )));
+    }
     connection
         .sql_execute(
-            "DELETE FROM coordination_document_sections WHERE document_id = ?",
-            vec![Value::Text(event.document_id.to_string())],
+            "DELETE FROM coordination_document_sections
+             WHERE workspace_id = ? AND document_id = ?",
+            vec![
+                Value::Text(event.workspace_id.to_string()),
+                Value::Text(event.document_id.to_string()),
+            ],
         )
         .await?;
     insert_draft_sections(
@@ -1906,9 +1930,11 @@ pub(super) async fn load_document(
             "SELECT document.document_id, document.title, document.generation
              FROM coordination_entity_projection entity
              JOIN coordination_document_projection document
-               ON document.entity_id = entity.entity_id
+               ON document.workspace_id = entity.workspace_id
+              AND document.entity_id = entity.entity_id
              WHERE entity.workspace_id = ? AND entity.canonical_path = ?
-             LIMIT 1",
+               AND entity.archived = 0
+             LIMIT 2",
             vec![
                 Value::Text(workspace_id.to_string()),
                 Value::Text(path.to_string()),
@@ -1919,10 +1945,15 @@ pub(super) async fn load_document(
         .next()
         .await?
         .ok_or_else(|| CoordinationStoreError::UnknownEntity(path.clone()))?;
+    if rows.next().await?.is_some() {
+        return Err(CoordinationStoreError::CorruptPlanningData(format!(
+            "document source for workspace '{workspace_id}' and path '{path}' is ambiguous"
+        )));
+    }
     let document_id = DocumentId::parse(row.get::<String>(0)?)?;
     let title = Title::normalize(row.get::<String>(1)?)?;
     let generation = from_i64(row.get::<i64>(2)?)?;
-    let sections = load_draft_sections(connection, &document_id).await?;
+    let sections = load_draft_sections(connection, workspace_id, &document_id).await?;
     Ok((
         document_id,
         DocumentDraft::from_parts(title, generation, sections)?,
@@ -1931,6 +1962,7 @@ pub(super) async fn load_document(
 
 async fn load_draft_sections(
     connection: &Connection,
+    workspace_id: &WorkspaceId,
     document_id: &DocumentId,
 ) -> Result<Vec<SectionSnapshot>, CoordinationStoreError> {
     let mut rows = connection
@@ -1938,9 +1970,12 @@ async fn load_draft_sections(
             "SELECT section_id, parent_section_id, ordinal, heading, body,
                     section_kind, archived, last_sequence
              FROM coordination_document_sections
-             WHERE document_id = ?
+             WHERE workspace_id = ? AND document_id = ?
              ORDER BY parent_section_id, ordinal, section_id",
-            vec![Value::Text(document_id.to_string())],
+            vec![
+                Value::Text(workspace_id.to_string()),
+                Value::Text(document_id.to_string()),
+            ],
         )
         .await?;
     let mut sections = Vec::new();

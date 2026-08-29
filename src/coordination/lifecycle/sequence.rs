@@ -810,6 +810,7 @@ mod tests {
     use turso::Value;
 
     use crate::coordination::{
+        bootstrap::BootstrapPacket,
         bootstrap_tests::{child_entry, project_entry, strict_packet},
         command_boundary::{CoordinationCommandBoundary, PublishDocumentRevision},
         document::{
@@ -819,8 +820,12 @@ mod tests {
         domain::{Body, CanonicalRepositoryRoot, CommandId, NormalizedCommand, SectionId, Title},
         lifecycle::LifecycleError,
         path::HierarchyPath,
+        planning_store::load_document,
         role::SequenceEditInput,
-        sequence::{AuthoredSequenceEdits, SequenceModelError},
+        sequence::{
+            AuthoredSequenceEdits, SequenceModelError, StoredSequenceDeclaration,
+            StoredSpecificationSectionBinding,
+        },
         store::CoordinationStore,
         transaction_boundary::StoreSql as _,
     };
@@ -1062,6 +1067,152 @@ mod tests {
             mutation_census(&store, &workspace_id, &sequence).await,
             before
         );
+    }
+
+    #[tokio::test]
+    async fn sequence_edit_binding_with_equal_section_ids_stays_in_its_workspace_source() {
+        let store = CoordinationStore::open_memory_isolated().await.unwrap();
+        let packet = sequence_packet();
+        let left_workspace = store
+            .import_test_packet(
+                packet.clone(),
+                CanonicalRepositoryRoot::normalize("/test/repositories/sequence-source-left")
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let right_workspace = store
+            .import_test_packet(
+                packet,
+                CanonicalRepositoryRoot::normalize("/test/repositories/sequence-source-right")
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let left_section = project_section_ids(&store, &left_workspace).await[0].clone();
+        let right_section = project_section_ids(&store, &right_workspace).await[0].clone();
+        assert_eq!(left_section, right_section);
+        let sequence = HierarchyPath::parse("P09/I01/S01").unwrap();
+
+        for (workspace_id, section_id, title) in [
+            (&left_workspace, &left_section, "Left cycle"),
+            (&right_workspace, &right_section, "Right cycle"),
+        ] {
+            let other_workspace = if workspace_id == &left_workspace {
+                &right_workspace
+            } else {
+                &left_workspace
+            };
+            let other_before = declaration_projection_json(&store, other_workspace).await;
+            let (expected_document_id, expected_basis_digest, expected_section_digest) =
+                expected_project_binding(&store, workspace_id, section_id).await;
+            store
+                .edit_sequence(
+                    workspace_id,
+                    &sequence,
+                    0,
+                    Some(store.workspace_cursor(workspace_id).await.unwrap()),
+                    authored_edits(vec![declaration(title, &section_id.to_string())]),
+                    None,
+                    Vec::new(),
+                    Vec::new(),
+                )
+                .await
+                .unwrap();
+            let connection = store.database.connect().unwrap();
+            assert_eq!(
+                scalar(
+                    &connection,
+                    "SELECT COUNT(*) FROM coordination_sequence_declaration_projection
+                     WHERE workspace_id = ?",
+                    workspace_id,
+                )
+                .await,
+                1
+            );
+            let declaration_json = declaration_projection_json(&store, workspace_id)
+                .await
+                .expect("workspace declaration");
+            let declaration: StoredSequenceDeclaration =
+                serde_json::from_str(&declaration_json).expect("stored declaration");
+            let binding = StoredSpecificationSectionBinding::from_stored_target(
+                declaration.specification_sections[0].clone(),
+            )
+            .expect("stored specification binding");
+            assert_eq!(
+                binding.document_id, expected_document_id,
+                "the declaration must bind its workspace's exact mutable document"
+            );
+            assert_eq!(binding.section_id, section_id.to_string());
+            assert_eq!(binding.basis_digest, expected_basis_digest);
+            assert_eq!(binding.section_digest, expected_section_digest);
+            assert_eq!(
+                declaration_projection_json(&store, other_workspace).await,
+                other_before,
+                "editing one workspace must leave the opposite projection byte-identical"
+            );
+        }
+    }
+
+    async fn expected_project_binding(
+        store: &CoordinationStore,
+        workspace_id: &crate::coordination::domain::WorkspaceId,
+        section_id: &SectionId,
+    ) -> (String, String, String) {
+        let connection = store.database.connect().expect("binding connection");
+        let (document_id, draft) = load_document(
+            &connection,
+            workspace_id,
+            &HierarchyPath::parse("P09").expect("project path"),
+        )
+        .await
+        .expect("project document");
+        let section = draft
+            .sections()
+            .iter()
+            .find(|candidate| candidate.section_id() == section_id)
+            .expect("project section");
+        let basis_digest = draft.content_digest().expect("draft digest");
+        let section_digest = super::specification_section_digest(
+            section.parent_section_id().map(ToString::to_string),
+            section.ordinal().get(),
+            section.heading().as_str(),
+            section.body().as_str(),
+            section.kind(),
+            section.archived(),
+        )
+        .expect("section digest");
+        (
+            document_id.to_string(),
+            basis_digest.as_str().to_owned(),
+            section_digest,
+        )
+    }
+
+    async fn declaration_projection_json(
+        store: &CoordinationStore,
+        workspace_id: &crate::coordination::domain::WorkspaceId,
+    ) -> Option<String> {
+        let connection = store.database.connect().expect("declaration connection");
+        let mut rows = connection
+            .sql_query(
+                "SELECT declaration_json
+                 FROM coordination_sequence_declaration_projection
+                 WHERE workspace_id = ? ORDER BY cycle_path LIMIT 2",
+                vec![Value::Text(workspace_id.to_string())],
+            )
+            .await
+            .expect("declaration query");
+        let value = rows
+            .next()
+            .await
+            .expect("declaration row")
+            .map(|row| row.get::<String>(0).expect("declaration JSON"));
+        assert!(
+            rows.next().await.expect("declaration uniqueness").is_none(),
+            "fixture expects at most one declaration per workspace"
+        );
+        value
     }
 
     #[tokio::test]
@@ -1470,24 +1621,7 @@ mod tests {
         let store = CoordinationStore::open_memory_isolated().await.unwrap();
         let workspace_id = store
             .import_test_packet(
-                strict_packet(
-                    "P09",
-                    vec![
-                        project_entry("P09"),
-                        child_entry("P09/I01", "Initiative"),
-                        child_entry("P09/I01/S01", "Sequence"),
-                    ],
-                    vec![
-                        ("P01", "archived"),
-                        ("P02", "archived"),
-                        ("P03", "archived"),
-                        ("P04", "archived"),
-                        ("P05", "archived"),
-                        ("P06", "archived"),
-                        ("P07", "archived"),
-                        ("P08", "archived"),
-                    ],
-                ),
+                sequence_packet(),
                 CanonicalRepositoryRoot::normalize("/test/repositories/sequence-edit").unwrap(),
             )
             .await
@@ -1498,6 +1632,27 @@ mod tests {
             workspace_id,
             HierarchyPath::parse("P09/I01/S01").unwrap(),
             section_id,
+        )
+    }
+
+    fn sequence_packet() -> BootstrapPacket {
+        strict_packet(
+            "P09",
+            vec![
+                project_entry("P09"),
+                child_entry("P09/I01", "Initiative"),
+                child_entry("P09/I01/S01", "Sequence"),
+            ],
+            vec![
+                ("P01", "archived"),
+                ("P02", "archived"),
+                ("P03", "archived"),
+                ("P04", "archived"),
+                ("P05", "archived"),
+                ("P06", "archived"),
+                ("P07", "archived"),
+                ("P08", "archived"),
+            ],
         )
     }
 

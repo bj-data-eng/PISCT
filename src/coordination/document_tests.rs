@@ -420,6 +420,308 @@ async fn indirect_section_receipts_failed_batch_writes_nothing() {
     assert!(draft.sections().iter().all(|section| !section.archived()));
 }
 
+#[tokio::test]
+async fn document_search_and_edit_reject_wrong_workspace_section_source_without_writes() {
+    let store = CoordinationStore::open_memory_isolated()
+        .await
+        .expect("store");
+    let packet = strict_packet(
+        "P02",
+        vec![import_entry("P02", "Coordination Plane")],
+        vec![("P01", "archived")],
+    );
+    let left_workspace = store
+        .import_test_packet(
+            packet.clone(),
+            CanonicalRepositoryRoot::normalize("/workspace/section-source-left")
+                .expect("left repository"),
+        )
+        .await
+        .expect("left import");
+    let right_workspace = store
+        .import_test_packet(
+            packet,
+            CanonicalRepositoryRoot::normalize("/workspace/section-source-right")
+                .expect("right repository"),
+        )
+        .await
+        .expect("right import");
+    let left = store
+        .read_document(&left_workspace, &path("P02"), 0, 10, 1024)
+        .await
+        .expect("left document");
+    let right = store
+        .read_document(&right_workspace, &path("P02"), 0, 10, 1024)
+        .await
+        .expect("right document");
+    let section_id = left.sections()[0].section_id().clone();
+    assert_eq!(right.sections()[0].section_id(), &section_id);
+    let left_search = store
+        .search_document_page(&closed_draft_search(
+            left_workspace.clone(),
+            "P02",
+            "Objective",
+            [DocumentSearchFieldInput::Heading],
+        ))
+        .await
+        .expect("left search");
+    let right_search = store
+        .search_document_page(&closed_draft_search(
+            right_workspace.clone(),
+            "P02",
+            "Objective",
+            [DocumentSearchFieldInput::Heading],
+        ))
+        .await
+        .expect("right search");
+    assert_eq!(left_search.matches.len(), 1);
+    assert_eq!(right_search.matches.len(), 1);
+    assert_eq!(left_search.matches[0].locator, section_id.to_string());
+    assert_eq!(right_search.matches[0].locator, section_id.to_string());
+    assert_ne!(left_search.basis_digest, right_search.basis_digest);
+    let mut cross_workspace_continuation = closed_draft_search(
+        right_workspace.clone(),
+        "P02",
+        "Objective",
+        [DocumentSearchFieldInput::Heading],
+    );
+    cross_workspace_continuation.continuation_basis_digest = Some(left_search.basis_digest.clone());
+    cross_workspace_continuation.after = Some(left_search.matches[0].position());
+    assert!(matches!(
+        store
+            .search_document_page(&cross_workspace_continuation)
+            .await,
+        Err(CoordinationStoreError::SearchBasisStale)
+    ));
+
+    let wrong_workspace = WorkspaceId::generate();
+    let connection = store.database.connect().expect("fixture connection");
+    let affected = connection
+        .sql_execute(
+            "UPDATE coordination_document_sections
+             SET workspace_id = ?
+             WHERE workspace_id = ? AND section_id = ?",
+            vec![
+                Value::Text(wrong_workspace.to_string()),
+                Value::Text(right_workspace.to_string()),
+                Value::Text(section_id.to_string()),
+            ],
+        )
+        .await
+        .expect("wrong-workspace source fixture");
+    assert_eq!(affected, 1);
+    drop(connection);
+
+    let state_before = store
+        .planning_state_bytes()
+        .await
+        .expect("state before rejected edit");
+    let events_before = store.event_count().await.expect("event count before edit");
+    let right_sequence = store
+        .core_workspace_cursor(&right_workspace)
+        .await
+        .expect("right workspace sequence");
+    let edit = edit_command(
+        CommandId::generate(),
+        &right_workspace,
+        right_sequence,
+        "P02",
+        0,
+        vec![DocumentEditOperation::Replace {
+            section_id: section_id.clone(),
+            content: SectionContent::new(
+                Title::normalize("Wrong workspace replacement").expect("heading"),
+                Body::normalize("Must not be written").expect("body"),
+                SectionKind::Objective,
+            ),
+        }],
+    );
+    assert!(matches!(
+        store.execute(&edit).await,
+        Err(CoordinationStoreError::Document(
+            super::document::DocumentError::UnknownSection(_)
+        ))
+    ));
+    assert_eq!(
+        store
+            .planning_state_bytes()
+            .await
+            .expect("state after rejected edit"),
+        state_before
+    );
+    assert_eq!(
+        store.event_count().await.expect("event count after edit"),
+        events_before
+    );
+
+    let read = SectionReadRequest::new(
+        right_workspace.clone(),
+        SectionDocumentSelector::Draft(path("P02")),
+        section_id.clone(),
+        1024,
+    )
+    .expect("section read request");
+    assert!(matches!(
+        store.read_section(&read).await,
+        Err(CoordinationStoreError::Document(
+            super::document::DocumentError::UnknownSection(_)
+        ))
+    ));
+    let search = store
+        .search_documents(
+            &DocumentSearchRequest::new(right_workspace, path("P02"), "Objective", 20, 128, false)
+                .expect("search request"),
+        )
+        .await
+        .expect("wrong-workspace source is invisible");
+    assert!(search.matches().is_empty());
+
+    let left_read = SectionReadRequest::new(
+        left_workspace,
+        SectionDocumentSelector::Draft(path("P02")),
+        section_id,
+        1024,
+    )
+    .expect("left section read request");
+    assert!(store.read_section(&left_read).await.is_ok());
+}
+
+#[tokio::test]
+async fn transaction_boundary_document_edit_rejects_same_workspace_cross_lineage_section_collision_atomically()
+ {
+    let (store, workspace_id) =
+        store_with_imported_hierarchy(vec![("P02/I01", "Initiative")]).await;
+    let project = store
+        .read_document(&workspace_id, &path("P02"), 0, 10, 1024)
+        .await
+        .expect("project document");
+    let project_section = project.sections()[0].section_id().clone();
+    let wrong_document = SectionReadRequest::new(
+        workspace_id.clone(),
+        SectionDocumentSelector::Draft(path("P02/I01")),
+        project_section.clone(),
+        1024,
+    )
+    .expect("wrong-document section request");
+    assert!(matches!(
+        store.read_section(&wrong_document).await,
+        Err(CoordinationStoreError::Document(
+            super::document::DocumentError::UnknownSection(_)
+        ))
+    ));
+    let before = store
+        .planning_state_bytes()
+        .await
+        .expect("state before collision");
+    let event_count = store
+        .event_count()
+        .await
+        .expect("event count before collision");
+
+    let collision = edit_command(
+        CommandId::generate(),
+        &workspace_id,
+        event_count,
+        "P02/I01",
+        0,
+        vec![insert(
+            project_section,
+            None,
+            2,
+            "Cross-lineage collision",
+            "Must not be inserted",
+        )],
+    );
+    assert!(store.execute(&collision).await.is_err());
+    assert_eq!(
+        store
+            .planning_state_bytes()
+            .await
+            .expect("state after collision"),
+        before
+    );
+    assert_eq!(
+        store
+            .event_count()
+            .await
+            .expect("event count after collision"),
+        event_count
+    );
+}
+
+#[tokio::test]
+async fn document_edit_rejects_event_document_rebound_to_another_path_atomically() {
+    let (store, workspace_id) =
+        store_with_imported_hierarchy(vec![("P02/I01", "Initiative")]).await;
+    let (project_document_id, _) = load_document(
+        &store.database.connect().expect("project source connection"),
+        &workspace_id,
+        &path("P02"),
+    )
+    .await
+    .expect("project document source");
+    let initiative = store
+        .read_document(&workspace_id, &path("P02/I01"), 0, 10, 1024)
+        .await
+        .expect("initiative draft");
+    let initiative_section = initiative.sections()[0].section_id().clone();
+    let expected_workspace_sequence = store.event_count().await.expect("import event count");
+    store
+        .execute(&edit_command(
+            CommandId::generate(),
+            &workspace_id,
+            expected_workspace_sequence,
+            "P02/I01",
+            0,
+            vec![DocumentEditOperation::Replace {
+                section_id: initiative_section,
+                content: SectionContent::new(
+                    Title::normalize("Edited initiative").expect("heading"),
+                    Body::normalize("Exact event source").expect("body"),
+                    SectionKind::Evidence,
+                ),
+            }],
+        ))
+        .await
+        .expect("initiative edit");
+
+    let edit_sequence = store.event_count().await.expect("edit event count");
+    let before = store
+        .planning_state_bytes()
+        .await
+        .expect("projection before rebound replay");
+    let mut payload = serde_json::from_str::<serde_json::Value>(
+        &store
+            .event_payload(edit_sequence)
+            .await
+            .expect("document edit payload"),
+    )
+    .expect("document edit payload JSON");
+    assert_eq!(payload["planning_event"], "document_edited");
+    payload["document_id"] = serde_json::json!(project_document_id.to_string());
+    store
+        .replace_event_payload(
+            edit_sequence,
+            serde_json::to_string(&payload).expect("rebound event JSON"),
+        )
+        .await
+        .expect("replace event document source");
+
+    assert!(matches!(
+        store.rebuild_projections().await,
+        Err(CoordinationStoreError::CorruptLedger { sequence, .. })
+            if sequence == edit_sequence
+    ));
+    assert_eq!(
+        store
+            .planning_state_bytes()
+            .await
+            .expect("projection after rejected rebound replay"),
+        before,
+        "rejected rebound replay must not partially replace projections"
+    );
+}
+
 fn insert_input(
     parent_section_id: Option<String>,
     ordinal: u32,
