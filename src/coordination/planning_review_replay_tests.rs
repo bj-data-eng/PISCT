@@ -18,7 +18,7 @@ use super::{
     },
     role_tests::{
         checkout_lifecycle_action, lifecycle_store, lifecycle_store_isolated,
-        reserve_lifecycle_git_assignment,
+        record_not_applicable_lifecycle_verification, reserve_lifecycle_git_assignment,
     },
     transaction_boundary::StoreSql as _,
 };
@@ -56,21 +56,52 @@ fn clean_report() -> NormalizedPlanningReviewReport {
     .expect("present clean report")
 }
 
+async fn complete_planning_review_assignment(
+    store: &super::store::CoordinationStore,
+    workspace_id: &WorkspaceId,
+    project: &HierarchyPath,
+    repository: &super::role_tests::PolicyRepository,
+    action: &super::lifecycle::ActionRecord,
+    context: &ContextDigest,
+) {
+    let (checked_out, frozen) = store
+        .current_action_for_request(workspace_id, project, action.generation, context)
+        .await
+        .expect("checked-out planning review");
+    record_not_applicable_lifecycle_verification(
+        store,
+        workspace_id,
+        repository,
+        &checked_out,
+        &frozen,
+    )
+    .await;
+    store
+        .transition_assignment(
+            workspace_id,
+            project,
+            action.generation,
+            context,
+            SubmissionOutcome::Completed,
+        )
+        .await
+        .expect("planning review completion");
+}
+
 #[tokio::test]
 async fn role_event_decode_batches_causal_allocation_authority_queries() {
     let (store, workspace_id, project, repository) = lifecycle_store().await;
     let action = store.next_action(&workspace_id, &project).await.unwrap();
     let context = checkout_lifecycle_action(&store, &repository, action.clone(), 719).await;
-    store
-        .transition_assignment(
-            &workspace_id,
-            &project,
-            action.generation,
-            &context,
-            SubmissionOutcome::Completed,
-        )
-        .await
-        .unwrap();
+    complete_planning_review_assignment(
+        &store,
+        &workspace_id,
+        &project,
+        &repository,
+        &action,
+        &context,
+    )
+    .await;
     store
         .transition_structured_planning_review(
             &workspace_id,
@@ -115,16 +146,15 @@ async fn role_event_read_keeps_causal_authority_and_receipt_event_in_one_snapsho
     let (store, workspace_id, project, repository) = lifecycle_store().await;
     let action = store.next_action(&workspace_id, &project).await.unwrap();
     let context = checkout_lifecycle_action(&store, &repository, action.clone(), 720).await;
-    store
-        .transition_assignment(
-            &workspace_id,
-            &project,
-            action.generation,
-            &context,
-            SubmissionOutcome::Completed,
-        )
-        .await
-        .expect("planning review assignment completes before its decision");
+    complete_planning_review_assignment(
+        &store,
+        &workspace_id,
+        &project,
+        &repository,
+        &action,
+        &context,
+    )
+    .await;
     let before = read_role_events(&store.database)
         .await
         .expect("pre-write role ledger")
@@ -178,16 +208,15 @@ async fn cancelled_role_event_snapshot_releases_writer_without_lock_leakage() {
     let (store, workspace_id, project, repository) = lifecycle_store().await;
     let action = store.next_action(&workspace_id, &project).await.unwrap();
     let context = checkout_lifecycle_action(&store, &repository, action.clone(), 721).await;
-    store
-        .transition_assignment(
-            &workspace_id,
-            &project,
-            action.generation,
-            &context,
-            SubmissionOutcome::Completed,
-        )
-        .await
-        .expect("planning review assignment completes before cancellation");
+    complete_planning_review_assignment(
+        &store,
+        &workspace_id,
+        &project,
+        &repository,
+        &action,
+        &context,
+    )
+    .await;
 
     let checkpoint = RoleLedgerReadCheckpoint::new();
     let reader_checkpoint = checkpoint.clone();
@@ -387,16 +416,15 @@ async fn structured_review_event_commits_report_and_reconciliation_atomically() 
         .await
         .expect("planning review action");
     let context = checkout_lifecycle_action(&store, &repository, action.clone(), 701).await;
-    store
-        .transition_assignment(
-            &workspace_id,
-            &project,
-            action.generation,
-            &context,
-            SubmissionOutcome::Completed,
-        )
-        .await
-        .expect("planning review completion");
+    complete_planning_review_assignment(
+        &store,
+        &workspace_id,
+        &project,
+        &repository,
+        &action,
+        &context,
+    )
+    .await;
     let result = store
         .transition_structured_planning_review(
             &workspace_id,
@@ -446,16 +474,15 @@ async fn structured_review_retry_recovers_exact_receipt_before_state_validation(
         .await
         .expect("planning review action");
     let context = checkout_lifecycle_action(&store, &repository, action.clone(), 702).await;
-    store
-        .transition_assignment(
-            &workspace_id,
-            &project,
-            action.generation,
-            &context,
-            SubmissionOutcome::Completed,
-        )
-        .await
-        .expect("planning review completion");
+    complete_planning_review_assignment(
+        &store,
+        &workspace_id,
+        &project,
+        &repository,
+        &action,
+        &context,
+    )
+    .await;
     let first = store
         .transition_structured_planning_review(
             &workspace_id,
@@ -559,16 +586,15 @@ async fn structured_review_retry_uses_the_historical_allocation_cursor_after_lat
         let action = store.next_action(&workspace_id, &project).await.unwrap();
         let context = checkout_lifecycle_action(&store, &repository, action.clone(), 715).await;
         let report = if outcome == SubmissionOutcome::Accepted {
-            store
-                .transition_assignment(
-                    &workspace_id,
-                    &project,
-                    action.generation,
-                    &context,
-                    SubmissionOutcome::Completed,
-                )
-                .await
-                .unwrap();
+            complete_planning_review_assignment(
+                &store,
+                &workspace_id,
+                &project,
+                &repository,
+                &action,
+                &context,
+            )
+            .await;
             clean_report()
         } else {
             let (_, frozen) = store
@@ -675,16 +701,15 @@ async fn structured_review_retry_uses_causal_cursor_when_later_event_id_sorts_fi
     let (store, workspace_id, project, repository) = lifecycle_store_isolated(&database).await;
     let action = store.next_action(&workspace_id, &project).await.unwrap();
     let context = checkout_lifecycle_action(&store, &repository, action.clone(), 717).await;
-    store
-        .transition_assignment(
-            &workspace_id,
-            &project,
-            action.generation,
-            &context,
-            SubmissionOutcome::Completed,
-        )
-        .await
-        .unwrap();
+    complete_planning_review_assignment(
+        &store,
+        &workspace_id,
+        &project,
+        &repository,
+        &action,
+        &context,
+    )
+    .await;
     let report = clean_report();
     let committed = store
         .transition_structured_planning_review(
@@ -900,16 +925,15 @@ async fn structured_review_retry_rejects_a_coherent_nonhistorical_cursor_without
     let (store, workspace_id, project, repository) = lifecycle_store_isolated(&database).await;
     let action = store.next_action(&workspace_id, &project).await.unwrap();
     let context = checkout_lifecycle_action(&store, &repository, action.clone(), 716).await;
-    store
-        .transition_assignment(
-            &workspace_id,
-            &project,
-            action.generation,
-            &context,
-            SubmissionOutcome::Completed,
-        )
-        .await
-        .unwrap();
+    complete_planning_review_assignment(
+        &store,
+        &workspace_id,
+        &project,
+        &repository,
+        &action,
+        &context,
+    )
+    .await;
     store
         .transition_structured_planning_review(
             &workspace_id,
@@ -1051,16 +1075,15 @@ async fn planning_canonical_submission_receipt_corruption_fails_live_restart_and
         let action = store.next_action(&workspace_id, &project).await.unwrap();
         let context = checkout_lifecycle_action(&store, &repository, action.clone(), 713).await;
         let report = if outcome == SubmissionOutcome::Accepted {
-            store
-                .transition_assignment(
-                    &workspace_id,
-                    &project,
-                    action.generation,
-                    &context,
-                    SubmissionOutcome::Completed,
-                )
-                .await
-                .unwrap();
+            complete_planning_review_assignment(
+                &store,
+                &workspace_id,
+                &project,
+                &repository,
+                &action,
+                &context,
+            )
+            .await;
             clean_report()
         } else {
             let (_, frozen) = store
@@ -1118,16 +1141,15 @@ async fn planning_canonical_submission_receipt_corruption_fails_live_restart_and
     let (store, workspace_id, project, repository) = lifecycle_store_isolated(&database).await;
     let action = store.next_action(&workspace_id, &project).await.unwrap();
     let context = checkout_lifecycle_action(&store, &repository, action.clone(), 714).await;
-    store
-        .transition_assignment(
-            &workspace_id,
-            &project,
-            action.generation,
-            &context,
-            SubmissionOutcome::Completed,
-        )
-        .await
-        .unwrap();
+    complete_planning_review_assignment(
+        &store,
+        &workspace_id,
+        &project,
+        &repository,
+        &action,
+        &context,
+    )
+    .await;
     let committed = store
         .transition_structured_planning_review(
             &workspace_id,
@@ -1209,16 +1231,15 @@ async fn structured_review_reducer_boundaries_roll_back_without_partial_state() 
             )
             .await
         } else {
-            store
-                .transition_assignment(
-                    &workspace_id,
-                    &project,
-                    action.generation,
-                    &context,
-                    SubmissionOutcome::Completed,
-                )
-                .await
-                .expect("planning review completion");
+            complete_planning_review_assignment(
+                &store,
+                &workspace_id,
+                &project,
+                &repository,
+                &action,
+                &context,
+            )
+            .await;
             clean_report()
         };
         let before_counts = report_row_counts(&store).await;
