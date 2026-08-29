@@ -407,7 +407,11 @@ async fn issue_search_without_authorized_match_returns_empty_current_page() {
     )
     .await
     .expect("authorized zero-match search is an empty current page");
-    assert_eq!(no_match, "--cursor 0\n");
+    assert_eq!(
+        no_match,
+        "--cursor 0\n--retry issue_search {\"scope\":\"P01\",\"include_descendants\":true,\"query\":\"absent literal\",\"sort\":\"relevance\",\"limit\":128}\n"
+    );
+    assert!(!no_match.contains("--next issue_search "));
 }
 
 #[tokio::test]
@@ -476,12 +480,12 @@ async fn issue_search_continuation_stales_after_any_mutation() {
     let recovery = error
         .fresh_recovery()
         .expect("stale search has one safe recovery");
-    assert!(recovery.starts_with("--next issue_search {"));
+    assert!(recovery.starts_with("--retry issue_search {"));
     assert!(recovery.ends_with('\n'));
     assert_eq!(recovery.lines().count(), 1);
     let recovery_json = recovery
         .trim_end()
-        .strip_prefix("--next issue_search ")
+        .strip_prefix("--retry issue_search ")
         .expect("recovery framing");
     let recovery_value: Value = serde_json::from_str(recovery_json).expect("recovery JSON");
     assert!(recovery_value.get("issue_cursor").is_none());

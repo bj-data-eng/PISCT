@@ -39,6 +39,7 @@ pub(super) enum IssueFileReferenceError {
     Join(tokio::task::JoinError),
     Missing,
     OutsideAuthorizedWorktree,
+    NestedRepository,
     WrongKind,
     Inspection(std::io::Error),
 }
@@ -50,6 +51,7 @@ impl IssueFileReferenceError {
             Self::OutsideAuthorizedWorktree => {
                 Some("path resolves outside the authorized worktree")
             }
+            Self::NestedRepository => Some("path belongs to a nested or different Git repository"),
             Self::WrongKind => Some("path is not a file in the authorized worktree"),
             Self::Join(_) | Self::Inspection(_) => None,
         }
@@ -63,6 +65,9 @@ impl fmt::Display for IssueFileReferenceError {
             Self::Missing => formatter.write_str("path is missing from the authorized worktree"),
             Self::OutsideAuthorizedWorktree => {
                 formatter.write_str("path resolves outside the authorized worktree")
+            }
+            Self::NestedRepository => {
+                formatter.write_str("path belongs to a nested or different Git repository")
             }
             Self::WrongKind => formatter.write_str("path is not a file in the authorized worktree"),
             Self::Inspection(error) => {
@@ -214,6 +219,18 @@ pub(super) async fn validate_issue_file_reference(
         };
         if !candidate.starts_with(&root) {
             return Err(IssueFileReferenceError::OutsideAuthorizedWorktree);
+        }
+        let mut ancestor = candidate.parent();
+        while let Some(directory) = ancestor {
+            if directory == root {
+                break;
+            }
+            match directory.join(".git").symlink_metadata() {
+                Ok(_) => return Err(IssueFileReferenceError::NestedRepository),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(IssueFileReferenceError::Inspection(error)),
+            }
+            ancestor = directory.parent();
         }
         let metadata = candidate
             .metadata()

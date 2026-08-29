@@ -2036,7 +2036,7 @@ impl CoordinationService {
     }
 
     #[tool(
-        description = "Search complete current issue meaning under one authorized P/I/S/C/T scope as one deterministic concise page with a copyable continuation.",
+        description = "Search complete current issue meaning under one authorized P/I/S/C/T scope as one deterministic concise page with a copyable empty-page retry or continuation.",
         annotations(
             read_only_hint = true,
             destructive_hint = false,
@@ -3080,9 +3080,45 @@ impl CoordinationService {
         caller: &CallerWorkspace,
         path: &HierarchyPath,
     ) -> Result<super::lifecycle::WorkspaceRuntime, ToolError> {
-        self.resolve_workspace_runtime(caller, path)
+        if self
+            .store
+            .workspace_for_identity(caller.provenance_key(), caller.repository_directory())
             .await
-            .map_err(issue_authority_error)
+            .map_err(issue_lifecycle_error)?
+            .is_none()
+        {
+            return Err(issue_failure(
+                "stale_workspace",
+                "caller repository has no active issue workspace mapping",
+                true,
+                None,
+                None,
+            ));
+        }
+        let runtime = self
+            .resolve_workspace_runtime(caller, path)
+            .await
+            .map_err(issue_scope_authority_error)?;
+        let connection = self
+            .store
+            .database
+            .connect()
+            .map_err(|error| issue_lifecycle_error(LifecycleError::Backend(error)))?;
+        let attachment =
+            super::issue_storage::resolve_attachment(&connection, runtime.workspace_id(), path)
+                .await
+                .map_err(issue_lifecycle_error)?;
+        let repository = super::issue_storage::resolve_attachment_repository(
+            &connection,
+            runtime.workspace_id(),
+            &attachment.canonical_path,
+        )
+        .await
+        .map_err(issue_lifecycle_error)?;
+        if &repository != caller.repository_directory() {
+            return Err(issue_not_found());
+        }
+        Ok(runtime)
     }
 
     async fn resolve_issue_create_authority(
@@ -3163,7 +3199,7 @@ impl CoordinationService {
         }
         let runtime = self.resolve_issue_path_authority(caller, &path).await?;
         if runtime.workspace_id() != &workspace_id {
-            return Err(issue_authorization_denied());
+            return Err(issue_not_found());
         }
         Ok(runtime)
     }
@@ -6660,6 +6696,16 @@ fn issue_authority_error(error: ToolError) -> ToolError {
     }
 }
 
+fn issue_scope_authority_error(error: ToolError) -> ToolError {
+    let failure = error.into_failure();
+    match failure.code {
+        "backend_error" | "corrupt_ledger" => {
+            issue_failure(failure.code, failure.message, failure.retryable, None, None)
+        }
+        _ => issue_not_found(),
+    }
+}
+
 fn require_same_issue_runtime(
     selected: Option<&super::lifecycle::WorkspaceRuntime>,
     candidate: &super::lifecycle::WorkspaceRuntime,
@@ -6668,7 +6714,7 @@ fn require_same_issue_runtime(
         selected.workspace_id() != candidate.workspace_id()
             || selected.incarnation_id() != candidate.incarnation_id()
     }) {
-        return Err(issue_authorization_denied());
+        return Err(issue_not_found());
     }
     Ok(())
 }
@@ -6743,7 +6789,7 @@ fn issue_lifecycle_error(error: LifecycleError) -> ToolError {
         error @ LifecycleError::IssueResponseTooLarge { .. } => {
             issue_failure("response_too_large", error, false, None, None)
         }
-        LifecycleError::UnknownIssue(_) => issue_not_found(),
+        LifecycleError::UnknownIssue(_) | LifecycleError::UnknownScope(_) => issue_not_found(),
         LifecycleError::AuthorizationDenied(_) => issue_authorization_denied(),
         error @ LifecycleError::Issue(
             IssueModelError::InvalidTransition { .. } | IssueModelError::NoOpEdit,

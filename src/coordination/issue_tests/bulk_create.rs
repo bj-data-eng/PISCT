@@ -372,7 +372,7 @@ async fn issue_create_invalid_reference_cursor_overflow_and_interruption_write_n
             },
         )
         .await,
-        Err(LifecycleError::Issue(_))
+        Err(LifecycleError::UnknownIssue(_))
     ));
     assert_eq!(issue_counts(&store).await, before);
 

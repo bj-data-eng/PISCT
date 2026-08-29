@@ -6,7 +6,7 @@ use serde::Serialize;
 
 use super::concise_output::{
     AsciiJsonString, ConciseOutputBuilder, ConciseOutputError, ContinuationLine,
-    MAX_CONCISE_RESPONSE_BYTES, ResponseByteBudget,
+    MAX_CONCISE_RESPONSE_BYTES, ResponseByteBudget, RetryLine,
 };
 use super::issues::{
     IssueCommentCount, IssueCursor, IssueId, IssuePriority, IssueRevision, IssueSearchPosition,
@@ -55,7 +55,18 @@ pub(super) fn render_issue_search(
 ) -> Result<String, ConciseOutputError> {
     let cursor_line = format!("--cursor {}\n", cursor.get());
     let mut output = String::new();
-    let mut suffix = cursor_line.clone();
+    let retry = ordered_remaining.is_empty().then(|| {
+        RetryLine::for_serializable(
+            "issue_search",
+            &request.first_request(),
+            ResponseByteBudget::maximum(),
+        )
+    });
+    let retry = retry.transpose()?;
+    let mut suffix = format!(
+        "{cursor_line}{}",
+        retry.as_ref().map_or("", RetryLine::as_str)
+    );
     let page_len = request.limit().min(ordered_remaining.len());
     for (index, row) in ordered_remaining.iter().take(page_len).enumerate() {
         let rendered = format!(
@@ -114,7 +125,7 @@ pub(super) fn render_issue_search(
 pub(super) fn render_issue_search_recovery(
     request: &NormalizedIssueSearch,
 ) -> Result<String, ConciseOutputError> {
-    ContinuationLine::for_serializable(
+    RetryLine::for_serializable(
         "issue_search",
         &request.first_request(),
         ResponseByteBudget::maximum(),

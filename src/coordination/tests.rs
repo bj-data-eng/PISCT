@@ -100,7 +100,18 @@ fn repository_relative_paths_remain_confined_to_root() {
             .is_err()
     );
 
-    for escaped in ["/outside", "../outside", "checks/../outside", "./checks"] {
+    for escaped in [
+        "/outside",
+        "../outside",
+        "checks/../outside",
+        "./checks",
+        "checks//verify",
+        "checks/verify/",
+        r"checks\\verify",
+        r"checks\verify\",
+        "checks/\0verify",
+        "checks/\nverify",
+    ] {
         assert!(RepositoryRelativePath::normalize(escaped).is_err());
         let serialized = serde_json::to_string(escaped).expect("path fixture");
         assert!(serde_json::from_str::<RepositoryRelativePath>(&serialized).is_err());

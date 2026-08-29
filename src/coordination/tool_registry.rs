@@ -478,7 +478,7 @@ const ISSUE_CREATE_USAGE: ToolUsage = ToolUsage::new(
 const ISSUE_SEARCH_USAGE: ToolUsage = ToolUsage::new(
     "One existing canonical P/I/S/C/T scope, optionally including parsed descendants.",
     "Trusted request-local caller metadata authorizes the scope; filters are closed literal predicates and later pages repeat the returned issue cursor and after value.",
-    "Returns one deterministic concise current-issue page, one cursor line, and at most one complete copyable continuation without a structured mirror.",
+    "Returns one deterministic concise current-issue page and one cursor line; an empty page adds one normalized first-page retry, while a nonterminal page adds at most one copyable continuation.",
     "Restart with the supplied first-page recovery after stale_generation; otherwise correct invalid filters or narrow the bounded request.",
     r#"{"scope":"P01/I01","include_descendants":true,"sort":"updated_desc","limit":32}"#,
 );

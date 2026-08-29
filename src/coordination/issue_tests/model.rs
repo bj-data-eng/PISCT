@@ -138,6 +138,27 @@ fn issue_values_normalize_exact_bounds_and_closed_unions() {
         }
     }
 
+    let bounded_reference_error = NormalizedIssueCreate::try_from(
+        serde_json::from_value::<IssueCreateRequest>(json!({
+            "expected_issue_cursor": 0,
+            "rows": [{
+                "path": "P09",
+                "title": "bounded reference error",
+                "body": "body",
+                "priority": "normal",
+                "labels": [],
+                "attributes": {},
+                "references": [{"kind": "file", "path": "\u{0}".repeat(2_048)}]
+            }]
+        }))
+        .expect("bounded reference error wire"),
+    )
+    .expect_err("control-heavy reference must fail");
+    let bounded_reference_error = bounded_reference_error.to_string();
+    assert!(bounded_reference_error.len() < 320);
+    assert!(bounded_reference_error.contains("file"));
+    assert!(bounded_reference_error.contains("truncated sha256:"));
+
     assert!(
         serde_json::from_value::<IssueCreateRequest>(json!({
             "expected_issue_cursor": 0, "rows": [], "format": "json"

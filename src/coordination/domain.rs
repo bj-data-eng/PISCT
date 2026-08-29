@@ -773,6 +773,10 @@ impl RepositoryRelativePath {
         if authored.is_empty()
             || path.is_absolute()
             || authored != path.to_string_lossy()
+            || matches!(authored.as_bytes().last(), Some(b'/' | b'\\'))
+            || authored.contains("//")
+            || authored.contains("\\\\")
+            || authored.chars().any(char::is_control)
             || path.components().any(|component| {
                 matches!(
                     component,

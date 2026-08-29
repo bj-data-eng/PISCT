@@ -29,6 +29,12 @@ pub(super) struct IssueReferenceAuthority {
     repository_directory: CanonicalRepositoryRoot,
 }
 
+#[derive(Debug, Clone, Copy)]
+struct AuthorizedAttachmentRepository<'a> {
+    worktree_root: &'a CanonicalRepositoryRoot,
+    repository_directory: &'a CanonicalRepositoryRoot,
+}
+
 impl IssueReferenceAuthority {
     pub(super) fn from_observation(observation: &RepositoryObservation) -> Self {
         Self {
@@ -45,6 +51,20 @@ impl IssueReferenceAuthority {
             worktree_root: repository.clone(),
             repository_directory: repository,
         }
+    }
+
+    fn authorize_attachment<'a>(
+        &'a self,
+        repository: &'a CanonicalRepositoryRoot,
+        attachment: &HierarchyPath,
+    ) -> Result<AuthorizedAttachmentRepository<'a>, LifecycleError> {
+        if self.repository_directory != *repository {
+            return Err(LifecycleError::UnknownScope(attachment.clone()));
+        }
+        Ok(AuthorizedAttachmentRepository {
+            worktree_root: &self.worktree_root,
+            repository_directory: repository,
+        })
     }
 }
 
@@ -233,17 +253,25 @@ impl CoordinationStore {
 
         let mut attachments = Vec::with_capacity(create.rows().len());
         for row in create.rows() {
-            attachments.push(
+            let attachment =
                 issue_storage::resolve_attachment(&transaction, actor.workspace_id(), row.path())
-                    .await?,
-            );
+                    .await?;
+            let attachment_repository = issue_storage::resolve_attachment_repository(
+                &transaction,
+                actor.workspace_id(),
+                &attachment.canonical_path,
+            )
+            .await?;
+            let authorized_repository = reference_authority
+                .authorize_attachment(&attachment_repository, &attachment.canonical_path)?;
             validate_references(
                 &transaction,
                 actor.workspace_id(),
-                reference_authority,
+                &authorized_repository,
                 row.content().references().iter(),
             )
             .await?;
+            attachments.push(attachment);
         }
 
         let role_event_id = EventId::generate();
@@ -350,6 +378,14 @@ impl CoordinationStore {
             let stored =
                 issue_storage::read_final_issue(&transaction, actor.workspace_id(), row.issue_id())
                     .await?;
+            let attachment_repository = issue_storage::resolve_attachment_repository(
+                &transaction,
+                actor.workspace_id(),
+                &stored.attachment.canonical_path,
+            )
+            .await?;
+            let authorized_repository = reference_authority
+                .authorize_attachment(&attachment_repository, &stored.attachment.canonical_path)?;
             if stored.current.revision() != row.expected_revision() {
                 return Err(LifecycleError::StaleIssueRevision {
                     issue_cursor: cursor.get(),
@@ -364,7 +400,7 @@ impl CoordinationStore {
                     validate_references(
                         &transaction,
                         actor.workspace_id(),
-                        reference_authority,
+                        &authorized_repository,
                         references.iter(),
                     )
                     .await?;
@@ -459,28 +495,39 @@ fn update_result<'a>(
 async fn validate_references<'a>(
     connection: &turso::Connection,
     workspace_id: &WorkspaceId,
-    authority: &IssueReferenceAuthority,
+    authority: &AuthorizedAttachmentRepository<'_>,
     references: impl Iterator<Item = &'a IssueReference>,
 ) -> Result<(), LifecycleError> {
     for reference in references {
         match reference {
             IssueReference::Issue { issue_id } => {
-                let valid = issue_storage::issue_exists(connection, workspace_id, issue_id).await?;
-                if !valid {
-                    return Err(super::issues::IssueModelError::InvalidReference {
-                        reason: "referenced issue does not exist in the actor workspace",
-                    }
-                    .into());
-                }
+                let referenced =
+                    issue_storage::read_final_issue(connection, workspace_id, issue_id).await?;
+                let repository = issue_storage::resolve_attachment_repository(
+                    connection,
+                    workspace_id,
+                    &referenced.attachment.canonical_path,
+                )
+                .await?;
+                authority
+                    .require_same_repository(&repository, &referenced.attachment.canonical_path)?;
             }
             IssueReference::Hierarchy { path } => {
                 let path = HierarchyPath::parse(path)?;
-                issue_storage::resolve_attachment(connection, workspace_id, &path).await?;
+                let referenced =
+                    issue_storage::resolve_attachment(connection, workspace_id, &path).await?;
+                let repository = issue_storage::resolve_attachment_repository(
+                    connection,
+                    workspace_id,
+                    &referenced.canonical_path,
+                )
+                .await?;
+                authority.require_same_repository(&repository, &referenced.canonical_path)?;
             }
             IssueReference::File { path, .. } => {
                 let path = RepositoryRelativePath::normalize(path.clone())?;
                 if let Err(error) = super::git_adapter::validate_issue_file_reference(
-                    &authority.worktree_root,
+                    authority.worktree_root,
                     &path,
                 )
                 .await
@@ -494,7 +541,7 @@ async fn validate_references<'a>(
             IssueReference::Commit { object_id } => {
                 let object_id = GitObjectId::parse(object_id.clone())?;
                 if !super::git_adapter::issue_commit_exists(
-                    &authority.repository_directory,
+                    authority.repository_directory,
                     &object_id,
                 )
                 .await
@@ -513,12 +560,22 @@ async fn validate_references<'a>(
     Ok(())
 }
 
+impl AuthorizedAttachmentRepository<'_> {
+    fn require_same_repository(
+        &self,
+        repository: &CanonicalRepositoryRoot,
+        attachment: &HierarchyPath,
+    ) -> Result<(), LifecycleError> {
+        if self.repository_directory != repository {
+            return Err(LifecycleError::UnknownScope(attachment.clone()));
+        }
+        Ok(())
+    }
+}
+
 fn rejected_reference(kind: &'static str, value: &str, reason: &'static str) -> LifecycleError {
     super::issues::IssueModelError::RejectedReference {
-        reference: format!(
-            "{kind} {}",
-            serde_json::to_string(value).expect("normalized reference value is serializable")
-        ),
+        reference: super::issues::issue_reference_label(kind, value),
         reason,
     }
     .into()
@@ -530,7 +587,7 @@ fn reference_backend_failure(
     _error: &impl std::error::Error,
 ) -> LifecycleError {
     LifecycleError::IssueReferenceBackend(format!(
-        "cannot inspect {kind} {} in the request-authorized repository",
-        serde_json::to_string(value).expect("normalized reference value is serializable")
+        "cannot inspect {} in the request-authorized repository",
+        super::issues::issue_reference_label(kind, value)
     ))
 }

@@ -775,13 +775,16 @@ impl TryFrom<IssueReferenceInput> for IssueReference {
                 line_start,
                 line_end,
             } => {
+                let reference = issue_reference_label("file", &path);
                 let path = RepositoryRelativePath::normalize(path).map_err(|_| {
-                    IssueModelError::InvalidReference {
-                        reason: "file path is not canonical repository-relative UTF-8",
+                    IssueModelError::RejectedReference {
+                        reference: reference.clone(),
+                        reason: "path is not strict canonical repository-relative UTF-8",
                     }
                 })?;
                 if line_end.is_some() && line_start.is_none() {
-                    return Err(IssueModelError::InvalidReference {
+                    return Err(IssueModelError::RejectedReference {
+                        reference,
                         reason: "file line_end requires line_start",
                     });
                 }
@@ -789,7 +792,8 @@ impl TryFrom<IssueReferenceInput> for IssueReference {
                     || line_end.is_some_and(|value| value == 0 || value > MAX_SIGNED_STORAGE_VALUE)
                     || matches!((line_start, line_end), (Some(start), Some(end)) if start > end)
                 {
-                    return Err(IssueModelError::InvalidReference {
+                    return Err(IssueModelError::RejectedReference {
+                        reference,
                         reason: "file line range must be positive, ordered, and i64-safe",
                     });
                 }
@@ -799,14 +803,18 @@ impl TryFrom<IssueReferenceInput> for IssueReference {
                     line_end,
                 }
             }
-            IssueReferenceInput::Commit { object_id } => Self::Commit {
-                object_id: GitObjectId::parse(object_id)
-                    .map_err(|_| IssueModelError::InvalidReference {
-                        reason: "commit object_id is not canonical lowercase hexadecimal",
-                    })?
-                    .as_str()
-                    .to_owned(),
-            },
+            IssueReferenceInput::Commit { object_id } => {
+                let reference = issue_reference_label("commit", &object_id);
+                Self::Commit {
+                    object_id: GitObjectId::parse(object_id)
+                        .map_err(|_| IssueModelError::RejectedReference {
+                            reference,
+                            reason: "object_id is not canonical lowercase hexadecimal",
+                        })?
+                        .as_str()
+                        .to_owned(),
+                }
+            }
             IssueReferenceInput::Issue { issue_id } => Self::Issue {
                 issue_id: IssueId::parse(issue_id)?,
             },
@@ -830,6 +838,33 @@ impl TryFrom<IssueReferenceInput> for IssueReference {
             }
         })
     }
+}
+
+pub(super) fn issue_reference_label(kind: &'static str, value: &str) -> String {
+    const PREFIX_BYTES: usize = 128;
+    let encoded = serde_json::to_string(value).expect("authored reference is serializable");
+    if encoded.len() <= PREFIX_BYTES {
+        return format!("{kind} {encoded}");
+    }
+    let mut end = PREFIX_BYTES.min(value.len());
+    while !value.is_char_boundary(end) {
+        end -= 1;
+    }
+    let prefix = loop {
+        let prefix = serde_json::to_string(&value[..end])
+            .expect("authored reference prefix is serializable");
+        if prefix.len() <= PREFIX_BYTES || end == 0 {
+            break prefix;
+        }
+        end = value[..end]
+            .char_indices()
+            .next_back()
+            .map_or(0, |(index, _)| index);
+    };
+    format!(
+        "{kind} {prefix} (truncated sha256:{})",
+        sha256::digest_hex(value.as_bytes())
+    )
 }
 
 impl From<&IssueReference> for IssueReferenceInput {

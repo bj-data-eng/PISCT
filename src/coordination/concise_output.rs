@@ -384,6 +384,34 @@ impl ContinuationLine {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct RetryLine(String);
+
+impl RetryLine {
+    pub(super) fn for_serializable(
+        tool: &str,
+        request: &(impl Serialize + ?Sized),
+        budget: ResponseByteBudget,
+    ) -> Result<Self, ConciseOutputError> {
+        if !is_closed_ascii_token(tool) {
+            return Err(ConciseOutputError::InvalidToken("tool"));
+        }
+        let request = ascii_json(request)?;
+        let line = format!("--retry {tool} {request}\n");
+        if !line.is_ascii() || line[..line.len() - 1].contains('\n') {
+            return Err(ConciseOutputError::InvalidToken("retry"));
+        }
+        if !budget.fits(line.len()) {
+            return Err(ConciseOutputError::ResponseTooLarge);
+        }
+        Ok(Self(line))
+    }
+
+    pub(super) fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct BodyFrame(String);
 
 impl BodyFrame {

@@ -413,6 +413,59 @@ pub(super) async fn resolve_attachment(
     Ok(attachment)
 }
 
+pub(super) async fn resolve_attachment_repository(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    path: &HierarchyPath,
+) -> Result<CanonicalRepositoryRoot, LifecycleError> {
+    let project = super::lifecycle::project_of(path);
+    let mut rows = connection
+        .sql_query(
+            "SELECT binding.execution_workspace_id,
+                    binding.execution_incarnation,
+                    binding.execution_provenance_key,
+                    runtime.canonical_repository,
+                    repository.workspace_id,
+                    repository.canonical_root
+             FROM coordination_entity_projection project
+             JOIN coordination_project_repository_projection binding
+               ON binding.project_entity_id = project.entity_id
+             JOIN coordination_workspace_runtime runtime
+               ON runtime.workspace_id = binding.execution_workspace_id
+              AND runtime.incarnation = binding.execution_incarnation
+              AND runtime.provenance_key = binding.execution_provenance_key
+             JOIN coordination_repository_projection repository
+               ON repository.repository_id = binding.repository_id
+             WHERE project.workspace_id = ? AND project.canonical_path = ?
+               AND project.kind = 'project'
+             LIMIT 2",
+            vec![
+                Value::Text(workspace_id.to_string()),
+                Value::Text(project.to_string()),
+            ],
+        )
+        .await?;
+    let row = rows.next().await?.ok_or_else(|| {
+        LifecycleError::Corrupt("issue attachment project has no current repository binding".into())
+    })?;
+    let execution_workspace = WorkspaceId::parse(row.get::<String>(0)?)?;
+    let _execution_incarnation = WorkspaceIncarnationId::parse(row.get::<String>(1)?)?;
+    let execution_provenance = WorkspaceProvenanceKey::parse(row.get::<String>(2)?)?;
+    let canonical_repository = CanonicalRepositoryRoot::normalize(row.get::<String>(3)?)?;
+    let repository_workspace = WorkspaceId::parse(row.get::<String>(4)?)?;
+    let repository_root = CanonicalRepositoryRoot::normalize(row.get::<String>(5)?)?;
+    if rows.next().await?.is_some()
+        || execution_workspace != repository_workspace
+        || execution_provenance != WorkspaceProvenanceKey::for_repository(&canonical_repository)
+        || repository_root != canonical_repository
+    {
+        return Err(LifecycleError::Corrupt(
+            "issue attachment project repository binding is ambiguous or inconsistent".into(),
+        ));
+    }
+    Ok(canonical_repository)
+}
+
 pub(super) async fn read_cursor(
     connection: &Connection,
     workspace_id: &WorkspaceId,

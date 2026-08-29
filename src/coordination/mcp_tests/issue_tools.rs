@@ -330,10 +330,20 @@ async fn empty_issue_search_returns_cursor_and_exact_missing_read_remains_not_fo
         .expect("empty issue search is a successful page");
     assert!(empty.structured_content.is_none());
     assert_eq!(empty.content.len(), 1);
+    let empty_text = &empty.content[0].as_text().expect("search text").text;
     assert_eq!(
-        empty.content[0].as_text().expect("search text").text,
-        "--cursor 0\n"
+        empty_text,
+        "--cursor 0\n--retry issue_search {\"scope\":\"P01\",\"include_descendants\":true,\"sort\":\"updated_desc\",\"limit\":32}\n"
     );
+    assert!(!empty_text.contains("--next issue_search "));
+    let retry: IssueSearchRequest = serde_json::from_str(
+        empty_text
+            .lines()
+            .find_map(|line| line.strip_prefix("--retry issue_search "))
+            .expect("copyable first-page retry"),
+    )
+    .expect("typed first-page retry");
+    assert_eq!((retry.issue_cursor, retry.after), (None, None));
 
     let missing = failure(
         service
@@ -534,6 +544,81 @@ async fn issue_reference_resolves_against_authorized_repository_root() {
         assert!(!message.contains(foreign.root.to_string_lossy().as_ref()));
     }
 
+    let nested = primary.join("nested-repository");
+    fs::create_dir_all(&nested).expect("nested repository directory");
+    git(&nested, &["init", "-b", "main"]);
+    git(&nested, &["config", "user.name", "PISCT Nested Test"]);
+    git(
+        &nested,
+        &["config", "user.email", "pisct-nested@example.invalid"],
+    );
+    fs::write(
+        nested.join("nested-evidence.txt"),
+        "nested repository evidence\n",
+    )
+    .expect("nested repository evidence");
+    git(&nested, &["add", "--all"]);
+    git(&nested, &["commit", "-m", "nested evidence"]);
+    repository.commit_all("track nested repository boundary");
+    let mut nested_row = create_row(
+        "P01",
+        "Nested repository evidence",
+        "Must not cross a repository boundary",
+    );
+    nested_row.references = vec![IssueReferenceInput::File {
+        path: "nested-repository/nested-evidence.txt".into(),
+        line_start: None,
+        line_end: None,
+    }];
+    let rejected = failure(
+        service
+            .issue_create(
+                Parameters(IssueCreateRequest {
+                    expected_issue_cursor: 4,
+                    rows: vec![nested_row],
+                }),
+                caller_metadata(&primary),
+            )
+            .await
+            .expect_err("nested repository reference"),
+    );
+    assert_eq!(rejected["code"], "invalid_input", "{rejected}");
+    let message = rejected["message"].as_str().expect("bounded message");
+    assert!(message.contains("nested-repository/nested-evidence.txt"));
+    assert!(message.contains("nested or different Git repository"));
+    assert!(!message.contains(primary.to_string_lossy().as_ref()));
+
+    for path in [
+        "nested-repository//nested-evidence.txt",
+        "nested-repository/",
+        "nested-repository/\0evidence.txt",
+        "nested-repository/\nevidence.txt",
+    ] {
+        let mut row = create_row("P01", "Noncanonical evidence", "Strict path grammar");
+        row.references = vec![IssueReferenceInput::File {
+            path: path.into(),
+            line_start: None,
+            line_end: None,
+        }];
+        let rejected = failure(
+            service
+                .issue_create(
+                    Parameters(IssueCreateRequest {
+                        expected_issue_cursor: 4,
+                        rows: vec![row],
+                    }),
+                    caller_metadata(&primary),
+                )
+                .await
+                .expect_err("noncanonical repository-relative reference"),
+        );
+        assert_eq!(rejected["code"], "invalid_input");
+        let message = rejected["message"].as_str().expect("bounded message");
+        assert!(message.contains(&serde_json::to_string(path).expect("authored path JSON label")));
+        assert!(message.contains("strict canonical repository-relative"));
+        assert!(!message.contains(primary.to_string_lossy().as_ref()));
+    }
+
     let mut missing_commit = create_row("P01", "Missing commit", "Exact Git rejection");
     missing_commit.references = vec![IssueReferenceInput::Commit {
         object_id: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(),
@@ -558,6 +643,286 @@ async fn issue_reference_resolves_against_authorized_repository_root() {
     assert!(!message.contains(linked.to_string_lossy().as_ref()));
 
     repository.remove_worktree(&linked);
+}
+
+#[tokio::test]
+async fn issue_reference_authority_is_attachment_local_and_batch_atomic() {
+    let (primary, service, workspace_id) = issue_service_fixture().await;
+    let follower = SubmitRepository::new();
+    follower.write_policy(include_bytes!("../../../.pisct/checks.json"));
+    follower.commit_all("foreign issue-reference fixture");
+    let follower_caller = caller_workspace(&follower.canonical_path()).await;
+    let follower_workspace = service
+        .create_test_project(&follower_caller)
+        .await
+        .expect("follower project workspace");
+
+    let connection = service.store.database.connect().expect("connection");
+    let mut rows = connection
+        .sql_query(
+            "SELECT binding.repository_id, binding.execution_workspace_id,
+                    binding.execution_incarnation, binding.execution_provenance_key
+             FROM coordination_entity_projection project
+             JOIN coordination_project_repository_projection binding
+               ON binding.project_entity_id = project.entity_id
+             WHERE project.workspace_id = ? AND project.canonical_path = 'P01'",
+            vec![Value::Text(follower_workspace.to_string())],
+        )
+        .await
+        .expect("follower repository binding query");
+    let row = rows
+        .next()
+        .await
+        .expect("follower binding row query")
+        .expect("follower binding");
+    let binding = [
+        row.get::<String>(0).expect("repository identity"),
+        row.get::<String>(1).expect("execution workspace"),
+        row.get::<String>(2).expect("execution incarnation"),
+        row.get::<String>(3).expect("execution provenance"),
+    ];
+    assert!(rows.next().await.expect("unique binding query").is_none());
+    drop(rows);
+    let project_entity_id = uuid::Uuid::now_v7().to_string();
+    connection
+        .sql_execute(
+            "INSERT INTO coordination_entity_projection (
+                entity_id, workspace_id, kind, parent_entity_id, owner_key,
+                canonical_path, numeric_code, title, archived, last_sequence
+             ) VALUES (?, ?, 'project', NULL, ?, 'P02', 2,
+                       'Foreign-bound project', 0, 1)",
+            vec![
+                Value::Text(project_entity_id.clone()),
+                Value::Text(workspace_id.to_string()),
+                Value::Text("workspace".into()),
+            ],
+        )
+        .await
+        .expect("foreign-bound project fixture");
+    connection
+        .sql_execute(
+            "INSERT INTO coordination_project_repository_projection (
+                project_entity_id, repository_id, execution_workspace_id,
+                execution_incarnation, execution_provenance_key
+             ) VALUES (?, ?, ?, ?, ?)",
+            vec![
+                Value::Text(project_entity_id),
+                Value::Text(binding[0].clone()),
+                Value::Text(binding[1].clone()),
+                Value::Text(binding[2].clone()),
+                Value::Text(binding[3].clone()),
+            ],
+        )
+        .await
+        .expect("foreign-bound repository projection");
+    drop(connection);
+
+    fs::write(primary.root.join("primary-evidence.txt"), "primary\n").expect("primary evidence");
+    fs::write(follower.root.join("follower-evidence.txt"), "follower\n")
+        .expect("follower evidence");
+    let primary_head = primary.head();
+    let follower_head = follower.head();
+    assert_ne!(
+        primary_head, follower_head,
+        "repository fixtures must diverge"
+    );
+    let mut primary_row = create_row("P01", "Primary row", "Would otherwise be valid");
+    primary_row.references = vec![IssueReferenceInput::File {
+        path: "primary-evidence.txt".into(),
+        line_start: None,
+        line_end: None,
+    }];
+    let mut foreign_row = create_row("P02", "Foreign row", "Wrong request repository");
+    foreign_row.references = vec![IssueReferenceInput::File {
+        path: "primary-evidence.txt".into(),
+        line_start: None,
+        line_end: None,
+    }];
+    let rejected = failure(
+        service
+            .issue_create(
+                Parameters(IssueCreateRequest {
+                    expected_issue_cursor: 0,
+                    rows: vec![primary_row, foreign_row],
+                }),
+                caller_metadata(&primary.canonical_path()),
+            )
+            .await
+            .expect_err("mixed-repository issue batch"),
+    );
+    assert_eq!(rejected["code"], "not_found");
+    let connection = service.store.database.connect().expect("count connection");
+    let mut rows = connection
+        .sql_query(
+            "SELECT COUNT(*) FROM coordination_issue_current WHERE workspace_id = ?",
+            vec![Value::Text(workspace_id.to_string())],
+        )
+        .await
+        .expect("issue count query");
+    assert_eq!(
+        rows.next()
+            .await
+            .expect("issue count row query")
+            .expect("issue count row")
+            .get::<i64>(0)
+            .expect("issue count"),
+        0,
+        "mixed repository batch must not partially write"
+    );
+    drop(rows);
+    drop(connection);
+
+    let mut authorized_row = create_row("P02", "Authorized foreign row", "Follower evidence");
+    authorized_row.references = vec![
+        IssueReferenceInput::File {
+            path: "follower-evidence.txt".into(),
+            line_start: None,
+            line_end: None,
+        },
+        IssueReferenceInput::Commit {
+            object_id: follower_head,
+        },
+    ];
+    let created: IssueCreateResult = structured(
+        service
+            .issue_create(
+                Parameters(IssueCreateRequest {
+                    expected_issue_cursor: 0,
+                    rows: vec![authorized_row],
+                }),
+                caller_metadata(&follower.canonical_path()),
+            )
+            .await
+            .expect("per-row attachment repository authority"),
+    );
+    assert_eq!(created.issue_cursor, 1);
+    let foreign_issue_id = created.items[0].summary.issue_id.clone();
+
+    let mut foreign_hierarchy = create_row(
+        "P01",
+        "Foreign hierarchy reference",
+        "Exact hierarchy remains authority scoped",
+    );
+    foreign_hierarchy.references = vec![IssueReferenceInput::Hierarchy { path: "P02".into() }];
+    let rejected = failure(
+        service
+            .issue_create(
+                Parameters(IssueCreateRequest {
+                    expected_issue_cursor: 1,
+                    rows: vec![foreign_hierarchy],
+                }),
+                caller_metadata(&primary.canonical_path()),
+            )
+            .await
+            .expect_err("foreign hierarchy reference"),
+    );
+    assert_eq!(rejected["code"], "not_found");
+
+    let mut foreign_issue = create_row(
+        "P01",
+        "Foreign issue reference",
+        "Exact issue remains authority scoped",
+    );
+    foreign_issue.references = vec![IssueReferenceInput::Issue {
+        issue_id: foreign_issue_id.clone(),
+    }];
+    let rejected = failure(
+        service
+            .issue_create(
+                Parameters(IssueCreateRequest {
+                    expected_issue_cursor: 1,
+                    rows: vec![foreign_issue],
+                }),
+                caller_metadata(&primary.canonical_path()),
+            )
+            .await
+            .expect_err("foreign issue reference"),
+    );
+    assert_eq!(rejected["code"], "not_found");
+
+    let mut wrong_commit = create_row("P02", "Wrong repository commit", "Foreign Git object");
+    let wrong_commit_id = primary_head.clone();
+    wrong_commit.references = vec![IssueReferenceInput::Commit {
+        object_id: primary_head,
+    }];
+    let rejected = failure(
+        service
+            .issue_create(
+                Parameters(IssueCreateRequest {
+                    expected_issue_cursor: 1,
+                    rows: vec![wrong_commit],
+                }),
+                caller_metadata(&follower.canonical_path()),
+            )
+            .await
+            .expect_err("commit from a different attachment repository"),
+    );
+    assert_eq!(rejected["code"], "invalid_input");
+    let message = rejected["message"]
+        .as_str()
+        .expect("bounded commit message");
+    assert!(message.contains(&wrong_commit_id));
+    assert!(message.contains("commit does not exist"));
+    assert!(!message.contains(primary.root.to_string_lossy().as_ref()));
+    assert!(!message.contains(follower.root.to_string_lossy().as_ref()));
+
+    for rejected in [
+        service
+            .issue_search(
+                Parameters(IssueSearchRequest {
+                    scope: "P02".into(),
+                    include_descendants: false,
+                    query: None,
+                    states: None,
+                    priorities: None,
+                    labels_all: None,
+                    labels_any: None,
+                    attributes: None,
+                    sort: IssueSearchSortInput::UpdatedDesc,
+                    limit: 8,
+                    issue_cursor: None,
+                    after: None,
+                }),
+                caller_metadata(&primary.canonical_path()),
+            )
+            .await
+            .expect_err("foreign hierarchy identity"),
+        service
+            .issue_read(
+                Parameters(IssueReadRequest {
+                    issue_id: foreign_issue_id.clone(),
+                    activity_after: None,
+                    limit: 8,
+                    issue_cursor: None,
+                }),
+                caller_metadata(&primary.canonical_path()),
+            )
+            .await
+            .expect_err("foreign issue identity"),
+        service
+            .issue_update(
+                Parameters(IssueUpdateRequest {
+                    expected_issue_cursor: 1,
+                    rows: vec![IssueUpdateRowInput {
+                        issue_id: foreign_issue_id,
+                        expected_revision: 1,
+                        actions: vec![IssueUpdateActionInput::Comment {
+                            body: "Must remain foreign".into(),
+                        }],
+                    }],
+                }),
+                caller_metadata(&primary.canonical_path()),
+            )
+            .await
+            .expect_err("foreign issue mutation identity"),
+    ] {
+        let failure = failure(rejected);
+        assert_eq!(failure["code"], "not_found");
+        assert_eq!(
+            failure["message"],
+            "issue does not exist in the authorized workspace"
+        );
+    }
 }
 
 #[tokio::test]
@@ -843,7 +1208,7 @@ pub(crate) async fn verify_issue_public_pages_copy_guards_without_mirrors() {
                         }],
                     }],
                 }),
-                metadata.clone(),
+                caller_metadata(&follower.canonical_path()),
             )
             .await
             .expect("advance issue cursor"),
@@ -851,13 +1216,16 @@ pub(crate) async fn verify_issue_public_pages_copy_guards_without_mirrors() {
     assert_eq!(advanced.issue_cursor, 3);
     let stale_search = failure(
         service
-            .issue_search(Parameters(next_search), metadata)
+            .issue_search(
+                Parameters(next_search),
+                caller_metadata(&follower.canonical_path()),
+            )
             .await
             .expect_err("stale search continuation"),
     );
     assert_eq!(stale_search["code"], "stale_generation");
     assert!(stale_search["recovery"].as_str().is_some_and(|recovery| {
-        recovery.starts_with("--next issue_search {") && recovery.ends_with("}\n")
+        recovery.starts_with("--retry issue_search {") && recovery.ends_with("}\n")
     }));
     assert_eq!(
         stale_search
