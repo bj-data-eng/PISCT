@@ -1951,6 +1951,23 @@ pub(super) mod reclosure {
         assert_eq!(generation.action, StoredActionKind::Generate);
         let generation_context =
             checkout_lifecycle_action(&store, &repository, generation.clone(), 2_110).await;
+        let (checked_out, frozen) = store
+            .current_action_for_request(
+                &workspace,
+                &generation.target_path,
+                generation.generation,
+                &generation_context,
+            )
+            .await
+            .expect("checked-out fresh generation");
+        record_not_applicable_lifecycle_verification(
+            &store,
+            &workspace,
+            &repository,
+            &checked_out,
+            &frozen,
+        )
+        .await;
         store
             .transition_assignment(
                 &workspace,
@@ -1978,6 +1995,23 @@ pub(super) mod reclosure {
         assert_eq!(publication.action, StoredActionKind::Publish);
         let publication_context =
             checkout_lifecycle_action(&store, &repository, publication.clone(), 2_107).await;
+        let (checked_out, frozen) = store
+            .current_action_for_request(
+                &workspace,
+                &publication.target_path,
+                publication.generation,
+                &publication_context,
+            )
+            .await
+            .expect("checked-out explicit publication");
+        record_not_applicable_lifecycle_verification(
+            &store,
+            &workspace,
+            &repository,
+            &checked_out,
+            &frozen,
+        )
+        .await;
         store
             .transition_assignment(
                 &workspace,
