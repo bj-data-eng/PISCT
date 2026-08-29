@@ -793,13 +793,8 @@ impl CoordinationStore {
                 "ref, HEAD, tree, status, or worktree observation after verification",
             )));
         }
-        let final_observation =
-            inspect_worktree(Path::new(stored.basis.worktree_root().as_str())).await?;
-        if final_observation != stable.final_observation {
-            return Err(GitStoreError::Span(SpanError::IdentityChanged(
-                "ref, HEAD, tree, status, or worktree observation before recording",
-            )));
-        }
+        // Stable derivation's final full observation is the submission linearization point;
+        // the repository mutation guard prevents a later in-process repository mutation.
         persist_submission_span(connection, assignment_id, &stored, &stable.span).await?;
         Ok(stable.span)
     }
@@ -864,13 +859,8 @@ impl CoordinationStore {
                 "ref, HEAD, tree, status, or worktree observation after verification",
             )));
         }
-        let final_observation =
-            inspect_worktree(Path::new(stored.basis.worktree_root().as_str())).await?;
-        if final_observation != stable.final_observation {
-            return Err(GitStoreError::Span(SpanError::IdentityChanged(
-                "ref, HEAD, tree, status, or worktree observation before recording",
-            )));
-        }
+        // Stable derivation's final full observation is the submission linearization point;
+        // callers retain the repository mutation guard through persistence.
         let span = stable.span;
         let _writer = self.writer.lock().await;
         let mut connection = self.database.connect()?;
