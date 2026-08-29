@@ -1905,6 +1905,23 @@ pub(super) async fn accept_initial_imported_planning(
     assert_eq!(action.action, StoredActionKind::Review);
     assert_eq!(action.stage, LifecycleStage::PlanningReview);
     let context = checkout_lifecycle_action(store, repository, action.clone(), 0).await;
+    let (checked_out, frozen) = store
+        .current_action_for_request(
+            workspace_id,
+            &action.target_path,
+            action.generation,
+            &context,
+        )
+        .await
+        .expect("checked-out initial imported planning review");
+    record_not_applicable_lifecycle_verification(
+        store,
+        workspace_id,
+        repository,
+        &checked_out,
+        &frozen,
+    )
+    .await;
     store
         .transition_assignment(
             workspace_id,
