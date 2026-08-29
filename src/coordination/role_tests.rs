@@ -1633,24 +1633,27 @@ pub(super) async fn complete_project(
             .record_assignment_checkout(action.clone(), frozen.clone(), authority)
             .await
             .expect("assignment checkout");
+        let (checked_out, checked_out_frozen) = store
+            .current_action_for_request(workspace, &action.target_path, action.generation, &context)
+            .await
+            .expect("checked-out lifecycle action");
         if action.role == CoordinationRole::Worker {
-            let checked_out = store
-                .current_action_for_request(
-                    workspace,
-                    &action.target_path,
-                    action.generation,
-                    &context,
-                )
-                .await
-                .expect("checked-out lifecycle action")
-                .0;
             record_passed_lifecycle_verification_with_id(
                 store,
                 workspace,
                 repository,
                 &checked_out,
-                &frozen,
+                &checked_out_frozen,
                 "worker-task-review-only",
+            )
+            .await;
+        } else {
+            record_not_applicable_lifecycle_verification(
+                store,
+                workspace,
+                repository,
+                &checked_out,
+                &checked_out_frozen,
             )
             .await;
         }
@@ -2128,6 +2131,54 @@ pub(super) async fn record_passed_lifecycle_verification_with_id(
         .record_verification_bundle(workspace_id, action, frozen, &bundle, &observation)
         .await
         .expect("RES-03 persisted verification evidence");
+}
+
+pub(super) async fn record_not_applicable_lifecycle_verification(
+    store: &CoordinationStore,
+    workspace_id: &WorkspaceId,
+    repository: &PolicyRepository,
+    action: &super::lifecycle::ActionRecord,
+    frozen: &FrozenAssignmentContext,
+) {
+    let workflow = super::workflow::active_workflow().expect("workflow");
+    let mut bundle = VerificationBundle {
+        workspace_id: workspace_id.to_string(),
+        path: action.target_path.to_string(),
+        generation: action.generation,
+        context_digest: frozen.context_digest.as_str().to_owned(),
+        planning_snapshot_digest: frozen.snapshot_digest.as_str().to_owned(),
+        policy_blob: frozen.policy_blob_id.clone(),
+        policy_digest: frozen.policy_digest.as_str().to_owned(),
+        workflow_contract_digest: workflow.contract_digest().expect("workflow digest"),
+        verification_profile: workflow
+            .action_verification_profile(action.stage, action.target_path.kind())
+            .expect("action verification profile")
+            .as_str()
+            .to_owned(),
+        repository_basis: frozen.repository_basis.clone(),
+        role: action.role.into(),
+        stage: action.stage.into(),
+        results: Vec::new(),
+        omitted_checks: Vec::new(),
+        selected_passed: false,
+        required_check_count: 0,
+        required_gate: RequiredGateOutcome::NotApplicable,
+        bundle_digest: String::new(),
+    };
+    bundle.bundle_digest = super::verification::verification_bundle_digest(&bundle)
+        .expect("not-applicable verification bundle digest");
+    let observation = inspect_worktree(
+        repository
+            .path()
+            .canonicalize()
+            .expect("not-applicable canonical worktree"),
+    )
+    .await
+    .expect("not-applicable Git observation");
+    store
+        .record_verification_bundle(workspace_id, action, frozen, &bundle, &observation)
+        .await
+        .expect("persisted not-applicable verification evidence");
 }
 
 async fn role_event_count(store: &CoordinationStore) -> usize {
