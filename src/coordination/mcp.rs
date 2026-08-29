@@ -350,6 +350,12 @@ pub(super) struct AuthorityToolFailure {
     #[serde(flatten)]
     failure: ToolFailure,
     #[serde(skip_serializing_if = "Option::is_none")]
+    requested_cursor: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    current_cursor: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    recovery: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     actor_workspace: Option<WorkspaceProvenanceKey>,
     #[serde(skip_serializing_if = "Option::is_none")]
     target_workspace: Option<WorkspaceProvenanceKey>,
@@ -1894,9 +1900,10 @@ impl CoordinationService {
             .materialize_cycle(command, actor.frozen_authority(), target.frozen_authority())
             .await
             .map_err(|error| {
-                create_lifecycle_error(
+                materialize_cycle_error(
                     error,
-                    Some(&path),
+                    &path,
+                    &sequence_path,
                     Some(actor_provenance),
                     Some(target_provenance),
                 )
@@ -2690,7 +2697,7 @@ impl CoordinationService {
     }
 
     #[tool(
-        description = "Idempotently validate and apply one strict manifest-v2 packet plus retired allocation evidence in one atomic transaction, using the exact caller workspace allocation cursor.",
+        description = "Idempotently load and apply one bounded strict manifest-v3 packet plus retired allocation evidence in one atomic transaction, using the exact caller workspace allocation cursor. Missing, malformed, wrong-kind, and unreadable sources are nonretryable input errors; transient runtime or resource failures are retryable.",
         output_schema = read_output_schema::<ImportResult>(),
         annotations(
             read_only_hint = false,
@@ -2707,9 +2714,14 @@ impl CoordinationService {
         let caller = CallerWorkspace::resolve(&metadata)
             .await
             .map_err(caller_workspace_error)?;
-        let project_folder =
-            canonical_project_folder(caller.worktree_root(), &request.project_folder)?;
-        let packet = BootstrapPacket::read(&project_folder).map_err(import_packet_error)?;
+        let worktree_root = caller.worktree_root().to_path_buf();
+        let project_folder = request.project_folder.clone();
+        let packet = tokio::task::spawn_blocking(move || {
+            read_import_packet(&worktree_root, &project_folder)
+        })
+        .await
+        .map_err(import_runtime_error)?
+        .map_err(import_source_error)?;
         let expected_workspace_cursor =
             WorkspaceAllocationCursor::new(request.expected_workspace_cursor).map_err(invalid)?;
         let title = Title::normalize(caller.workspace_title()).map_err(invalid)?;
@@ -4867,7 +4879,66 @@ fn require_repository_basis_worktree(
     Ok(())
 }
 
-fn canonical_project_folder(worktree_root: &Path, authored: &str) -> Result<PathBuf, ToolError> {
+#[derive(Debug)]
+enum ImportSourceFailure {
+    Missing { label: String },
+    Malformed { label: String, detail: String },
+    WrongKind { label: String, detail: String },
+    Unreadable { label: String },
+    TooLarge { label: String, detail: String },
+    Backend { label: String },
+}
+
+impl ImportSourceFailure {
+    const fn code(&self) -> &'static str {
+        match self {
+            Self::Missing { .. } => "missing_input",
+            Self::Malformed { .. } => "malformed_input",
+            Self::WrongKind { .. } => "wrong_input_kind",
+            Self::Unreadable { .. } => "unreadable_input",
+            Self::TooLarge { .. } => "input_too_large",
+            Self::Backend { .. } => "backend_error",
+        }
+    }
+
+    const fn retryable(&self) -> bool {
+        matches!(self, Self::Backend { .. })
+    }
+
+    fn public_message(&self) -> String {
+        match self {
+            Self::Missing { label } => format!("bootstrap input '{label}' does not exist"),
+            Self::Malformed { label, detail } => {
+                format!("bootstrap input '{label}' is malformed: {detail}")
+            }
+            Self::WrongKind { label, detail } => {
+                format!("bootstrap input '{label}' has the wrong file kind: {detail}")
+            }
+            Self::Unreadable { label } => format!("bootstrap input '{label}' is not readable"),
+            Self::TooLarge { label, detail } => {
+                format!("bootstrap input '{label}' is too large: {detail}")
+            }
+            Self::Backend { label } => format!(
+                "bootstrap input '{}' could not be read because a runtime or resource is temporarily unavailable",
+                label
+            ),
+        }
+    }
+}
+
+fn read_import_packet(
+    worktree_root: &Path,
+    authored: &str,
+) -> Result<BootstrapPacket, ImportSourceFailure> {
+    let project_folder = validated_project_folder(worktree_root, authored)?;
+    BootstrapPacket::read(&project_folder)
+        .map_err(|error| classify_bootstrap_error(error, &project_folder, authored))
+}
+
+fn validated_project_folder(
+    worktree_root: &Path,
+    authored: &str,
+) -> Result<PathBuf, ImportSourceFailure> {
     const MAX_PROJECT_FOLDER_BYTES: usize = 4_096;
 
     if authored.is_empty()
@@ -4875,50 +4946,154 @@ fn canonical_project_folder(worktree_root: &Path, authored: &str) -> Result<Path
         || authored.chars().any(char::is_control)
         || authored.contains('\\')
     {
-        return Err(invalid("bootstrap project folder is invalid"));
+        return Err(ImportSourceFailure::Malformed {
+            label: "project_folder".into(),
+            detail: "the authored folder is invalid".into(),
+        });
     }
     let authored_path = Path::new(authored);
     if authored_path.is_absolute() {
-        return Err(invalid(
-            "bootstrap project folder must be a direct child of caller plans/",
-        ));
+        return Err(invalid_import_folder_shape());
     }
     let mut components = authored_path.components();
     let Some(std::path::Component::Normal(plans_component)) = components.next() else {
-        return Err(invalid(
-            "bootstrap project folder must be a direct child of caller plans/",
-        ));
+        return Err(invalid_import_folder_shape());
     };
     let Some(std::path::Component::Normal(folder_component)) = components.next() else {
-        return Err(invalid(
-            "bootstrap project folder must be a direct child of caller plans/",
-        ));
+        return Err(invalid_import_folder_shape());
     };
     if plans_component != "plans" || components.next().is_some() {
-        return Err(invalid(
-            "bootstrap project folder must be a direct child of caller plans/",
-        ));
+        return Err(invalid_import_folder_shape());
     }
     let folder = folder_component
         .to_str()
-        .ok_or_else(|| invalid("bootstrap project folder is not UTF-8"))?;
+        .ok_or_else(|| ImportSourceFailure::Malformed {
+            label: "project_folder".into(),
+            detail: "the authored folder is not UTF-8".into(),
+        })?;
     if authored != format!("plans/{folder}") {
-        return Err(invalid(
-            "bootstrap project folder must be lexically normalized",
-        ));
+        return Err(ImportSourceFailure::Malformed {
+            label: "project_folder".into(),
+            detail: "the authored folder must be lexically normalized".into(),
+        });
     }
 
     let plans = worktree_root.join("plans");
-    let plans_metadata = std::fs::symlink_metadata(&plans).map_err(import_io_error)?;
+    let plans_metadata = std::fs::symlink_metadata(&plans)
+        .map_err(|error| classify_import_io(error, "plans/".into()))?;
     if plans_metadata.file_type().is_symlink() || !plans_metadata.is_dir() {
-        return Err(invalid("caller plans/ must be a real directory"));
+        return Err(ImportSourceFailure::WrongKind {
+            label: "plans/".into(),
+            detail: "expected a real directory".into(),
+        });
     }
     let candidate = plans.join(folder_component);
-    let metadata = std::fs::symlink_metadata(&candidate).map_err(import_io_error)?;
+    let metadata = std::fs::symlink_metadata(&candidate)
+        .map_err(|error| classify_import_io(error, authored.to_owned()))?;
     if metadata.file_type().is_symlink() || !metadata.is_dir() {
-        return Err(invalid("bootstrap project folder must be a real directory"));
+        return Err(ImportSourceFailure::WrongKind {
+            label: authored.into(),
+            detail: "expected a real directory".into(),
+        });
     }
     Ok(candidate)
+}
+
+fn invalid_import_folder_shape() -> ImportSourceFailure {
+    ImportSourceFailure::Malformed {
+        label: "project_folder".into(),
+        detail: "expected one direct child of caller plans/".into(),
+    }
+}
+
+fn classify_import_io(error: std::io::Error, label: String) -> ImportSourceFailure {
+    match error.kind() {
+        std::io::ErrorKind::NotFound => ImportSourceFailure::Missing { label },
+        std::io::ErrorKind::PermissionDenied => ImportSourceFailure::Unreadable { label },
+        std::io::ErrorKind::IsADirectory | std::io::ErrorKind::NotADirectory => {
+            ImportSourceFailure::WrongKind {
+                label,
+                detail: "the filesystem object has an incompatible kind".into(),
+            }
+        }
+        std::io::ErrorKind::InvalidData | std::io::ErrorKind::InvalidInput => {
+            ImportSourceFailure::Malformed {
+                label,
+                detail: "the filesystem rejected invalid input data".into(),
+            }
+        }
+        std::io::ErrorKind::Interrupted
+        | std::io::ErrorKind::WouldBlock
+        | std::io::ErrorKind::TimedOut => ImportSourceFailure::Backend { label },
+        _ => ImportSourceFailure::Backend { label },
+    }
+}
+
+fn classify_bootstrap_error(
+    error: BootstrapError,
+    project_folder: &Path,
+    authored: &str,
+) -> ImportSourceFailure {
+    match error {
+        BootstrapError::Read { path, source } => {
+            classify_import_io(source, import_path_label(project_folder, authored, &path))
+        }
+        BootstrapError::Symlink(path) => ImportSourceFailure::WrongKind {
+            label: import_path_label(project_folder, authored, &path),
+            detail: "symlinks are not importable".into(),
+        },
+        BootstrapError::NonUtf8Path(_) => ImportSourceFailure::Malformed {
+            label: "non-UTF-8 bootstrap entry".into(),
+            detail: "all import paths must be UTF-8".into(),
+        },
+        BootstrapError::MissingManifest => ImportSourceFailure::Missing {
+            label: "manifest.json".into(),
+        },
+        error @ (BootstrapError::TooManyEntries
+        | BootstrapError::FileTooLarge(_)
+        | BootstrapError::PacketTooLarge) => ImportSourceFailure::TooLarge {
+            label: authored.into(),
+            detail: bounded_import_text(&error.to_string()),
+        },
+        error => ImportSourceFailure::Malformed {
+            label: authored.into(),
+            detail: bounded_import_text(&error.to_string()),
+        },
+    }
+}
+
+fn import_path_label(project_folder: &Path, authored: &str, path: &Path) -> String {
+    if path == project_folder {
+        return authored.to_owned();
+    }
+    path.strip_prefix(project_folder)
+        .ok()
+        .and_then(Path::to_str)
+        .filter(|relative| {
+            !relative.is_empty()
+                && relative.len() <= 4_096
+                && !relative.chars().any(char::is_control)
+        })
+        .map(|relative| relative.replace(std::path::MAIN_SEPARATOR, "/"))
+        .unwrap_or_else(|| "bootstrap entry".into())
+}
+
+fn bounded_import_text(text: &str) -> String {
+    const MAX_PUBLIC_IMPORT_DETAIL_BYTES: usize = 4_096;
+
+    if text.len() <= MAX_PUBLIC_IMPORT_DETAIL_BYTES {
+        return text.to_owned();
+    }
+    let mut end = MAX_PUBLIC_IMPORT_DETAIL_BYTES;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}...", &text[..end])
+}
+
+#[cfg(test)]
+fn canonical_project_folder(worktree_root: &Path, authored: &str) -> Result<PathBuf, ToolError> {
+    validated_project_folder(worktree_root, authored).map_err(import_source_error)
 }
 
 pub(super) fn parse_path(value: &str) -> Result<HierarchyPath, ToolError> {
@@ -5827,6 +6002,36 @@ fn create_failure(
             expected_generation,
             observed_generation,
         },
+        requested_cursor: None,
+        current_cursor: None,
+        recovery: None,
+        actor_workspace,
+        target_workspace,
+    }))
+}
+
+fn stale_sequence_cursor_failure(
+    requested_cursor: u64,
+    current_cursor: u64,
+    path: &HierarchyPath,
+    owning_sequence: &HierarchyPath,
+    actor_workspace: Option<WorkspaceProvenanceKey>,
+    target_workspace: Option<WorkspaceProvenanceKey>,
+) -> ToolError {
+    ToolError::Authority(Box::new(AuthorityToolFailure {
+        failure: ToolFailure {
+            code: "stale_generation",
+            message: format!(
+                "sequence allocation cursor is stale: requested {requested_cursor}, current {current_cursor}"
+            ),
+            retryable: true,
+            path: Some(path.to_string()),
+            expected_generation: None,
+            observed_generation: None,
+        },
+        requested_cursor: Some(requested_cursor),
+        current_cursor: Some(current_cursor),
+        recovery: Some(inspect_recovery(owning_sequence)),
         actor_workspace,
         target_workspace,
     }))
@@ -6021,6 +6226,28 @@ fn create_lifecycle_error(
             None,
             (actor_workspace, target_workspace),
         ),
+    }
+}
+
+fn materialize_cycle_error(
+    error: LifecycleError,
+    path: &HierarchyPath,
+    owning_sequence: &HierarchyPath,
+    actor_workspace: Option<WorkspaceProvenanceKey>,
+    target_workspace: Option<WorkspaceProvenanceKey>,
+) -> ToolError {
+    match error {
+        LifecycleError::StaleSequenceCursor { expected, observed } => {
+            stale_sequence_cursor_failure(
+                expected,
+                observed,
+                path,
+                owning_sequence,
+                actor_workspace,
+                target_workspace,
+            )
+        }
+        error => create_lifecycle_error(error, Some(path), actor_workspace, target_workspace),
     }
 }
 
@@ -6477,6 +6704,9 @@ pub(super) fn authority_error(
             expected_generation: None,
             observed_generation: None,
         },
+        requested_cursor: None,
+        current_cursor: None,
+        recovery: None,
         actor_workspace,
         target_workspace,
     }))
@@ -6660,17 +6890,9 @@ pub(super) fn sequence_edit_error(error: LifecycleError, path: &HierarchyPath) -
             Some(expected),
             (None, None),
         ),
-        LifecycleError::StaleSequenceCursor { expected, observed } => create_failure(
-            "stale_generation",
-            format!(
-                "sequence allocation cursor is stale: requested {expected}, current {observed}"
-            ),
-            true,
-            Some(path),
-            Some(expected),
-            Some(observed),
-            (None, None),
-        ),
+        LifecycleError::StaleSequenceCursor { expected, observed } => {
+            stale_sequence_cursor_failure(expected, observed, path, path, None, None)
+        }
         error => dependency_edit_error(error, path),
     }
 }
@@ -6719,11 +6941,19 @@ pub(super) fn command_error(error: CoordinationStoreError) -> ToolError {
     store_error(error)
 }
 
-fn import_packet_error(error: BootstrapError) -> ToolError {
-    match error {
-        BootstrapError::Read { .. } => backend_tool_error(error),
-        error => invalid(error),
-    }
+fn import_source_error(error: ImportSourceFailure) -> ToolError {
+    ToolError::Domain(ToolFailure {
+        code: error.code(),
+        message: error.public_message(),
+        retryable: error.retryable(),
+        path: None,
+        expected_generation: None,
+        observed_generation: None,
+    })
+}
+
+fn import_runtime_error(_: tokio::task::JoinError) -> ToolError {
+    backend_tool_error("bootstrap import reader did not complete")
 }
 
 fn import_store_error(error: CoordinationStoreError) -> ToolError {
@@ -6782,8 +7012,9 @@ fn import_store_error(error: CoordinationStoreError) -> ToolError {
     }
 }
 
+#[cfg(test)]
 fn import_io_error(error: std::io::Error) -> ToolError {
-    backend_tool_error(error)
+    import_source_error(classify_import_io(error, "bootstrap input".into()))
 }
 
 fn backend_tool_error(error: impl ToString) -> ToolError {

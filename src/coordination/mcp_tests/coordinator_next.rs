@@ -218,12 +218,20 @@ async fn inspect(
     repository: &SubmitRepository,
     scope: &HierarchyPath,
 ) -> serde_json::Value {
+    inspect_at_path(service, &repository.canonical_path(), scope).await
+}
+
+async fn inspect_at_path(
+    service: &CoordinationService,
+    repository_path: &std::path::Path,
+    scope: &HierarchyPath,
+) -> serde_json::Value {
     let result = service
         .coordinator_next(
             Parameters(CoordinatorNextRequest::Inspect {
                 scope: scope.to_string(),
             }),
-            caller_metadata(&repository.canonical_path()),
+            caller_metadata(repository_path),
         )
         .await
         .expect("inspect legal work");
@@ -290,6 +298,118 @@ pub(crate) async fn verify_inspect_returns_all_independent_tasks_and_ready_cycle
             .collect::<Vec<_>>(),
         ["P02/I01/S01/C02", "P02/I01/S01/C03"]
     );
+}
+
+#[tokio::test]
+async fn stale_materialization_cursor_is_retryable_and_recovers_from_sequence_inspection() {
+    let (store, workspace_id, _project, repository, _actor) =
+        crate::coordination::direct_reopen_tests::accepted_sequence_fixture(false).await;
+    let service = CoordinationService::from_store(
+        store,
+        CoordinationServiceConfig {
+            dashboard: DashboardInfo {
+                dashboard_url: "http://127.0.0.1:1/dashboard".into(),
+                binding: "127.0.0.1:1".into(),
+                local_only: true,
+            },
+        },
+    )
+    .expect("coordination service");
+    let repository_path = repository.path().canonicalize().expect("repository path");
+    let sequence = HierarchyPath::parse("P02/I01/S01").expect("sequence path");
+    let inspected = inspect_at_path(&service, &repository_path, &sequence).await;
+    let available = inspected["available_cycles"]
+        .as_array()
+        .expect("available cycles");
+    let stale_request = serde_json::from_value::<CoordinatorCreateRequest>(
+        available[0]["materialize_request"].clone(),
+    )
+    .expect("materialization request");
+    let requested_cursor = service
+        .store
+        .workspace_cursor(&workspace_id)
+        .await
+        .expect("requested workspace cursor");
+
+    service
+        .coordinator_create(
+            Parameters(CoordinatorCreateRequest::Allocate {
+                parent: None,
+                title: "Independent cursor advance".into(),
+                expected_workspace_cursor: requested_cursor,
+                authorization: None,
+            }),
+            caller_metadata(&repository_path),
+        )
+        .await
+        .expect("independent allocation advances cursor");
+    let current_cursor = service
+        .store
+        .workspace_cursor(&workspace_id)
+        .await
+        .expect("current workspace cursor");
+    let events_before_stale = service.store.event_count().await.expect("event count");
+    let mutations_before_stale = mutation_census(&service).await;
+
+    let stale = match service
+        .coordinator_create(Parameters(stale_request), caller_metadata(&repository_path))
+        .await
+    {
+        Err(error) => error,
+        Ok(_) => panic!("stale second materialization must fail"),
+    };
+    let stale = tool_failure_json(stale);
+    assert_eq!(stale["code"], "stale_generation");
+    assert_eq!(stale["retryable"], true);
+    assert_eq!(stale["path"], "P02/I01/S01/C02");
+    assert_eq!(stale["requested_cursor"], requested_cursor);
+    assert_eq!(stale["current_cursor"], current_cursor);
+    assert_eq!(
+        stale["recovery"],
+        serde_json::json!({"mode": "inspect", "scope": "P02/I01/S01"})
+    );
+    assert!(stale.get("expected_generation").is_none());
+    assert!(stale.get("observed_generation").is_none());
+    assert_eq!(
+        service.store.event_count().await.expect("event count"),
+        events_before_stale,
+        "stale materialization must not append an event"
+    );
+    assert_eq!(
+        mutation_census(&service).await,
+        mutations_before_stale,
+        "stale materialization must not partially mutate role or sequence state"
+    );
+    assert_eq!(
+        service
+            .store
+            .workspace_cursor(&workspace_id)
+            .await
+            .expect("workspace cursor after stale request"),
+        current_cursor
+    );
+
+    let refreshed = inspect_at_path(&service, &repository_path, &sequence).await;
+    let retry_request = refreshed["available_cycles"]
+        .as_array()
+        .expect("refreshed cycles")
+        .iter()
+        .find(|cycle| cycle["path"] == "P02/I01/S01/C02")
+        .and_then(|cycle| cycle.get("materialize_request"))
+        .cloned()
+        .expect("fresh C02 materialization request");
+    let retry_request = serde_json::from_value::<CoordinatorCreateRequest>(retry_request)
+        .expect("typed fresh materialization request");
+    let retry = service
+        .coordinator_create(Parameters(retry_request), caller_metadata(&repository_path))
+        .await
+        .expect("fresh inspected materialization retry")
+        .0;
+    let CoordinatorCreateResult::CycleMaterialized(retry) = retry else {
+        panic!("materialization retry returned allocation receipt");
+    };
+    assert_eq!(retry.path, "P02/I01/S01/C02");
+    assert_eq!(retry.workspace_cursor, current_cursor + 1);
 }
 
 #[tokio::test]

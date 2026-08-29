@@ -463,7 +463,10 @@ async fn invalid_packet_does_not_register_a_missing_workspace() {
         Err(error) => error.into_failure(),
         Ok(_) => panic!("invalid manifest must fail before transaction"),
     };
-    assert_eq!((failure.code, failure.retryable), ("invalid_input", false));
+    assert_eq!(
+        (failure.code, failure.retryable),
+        ("malformed_input", false)
+    );
     assert_eq!(
         service.store.event_count().await.expect("event count"),
         0,
@@ -482,6 +485,172 @@ async fn invalid_packet_does_not_register_a_missing_workspace() {
             .expect("workspace lookup")
             .is_none()
     );
+}
+
+#[tokio::test]
+async fn admin_import_classifies_missing_and_wrong_kind_sources_without_host_paths() {
+    let repository = SubmitRepository::new();
+    repository.write_policy(include_bytes!("../../../.pisct/checks.json"));
+    repository.commit_all("import error fixture");
+    let service = provenance_bound_test_service().await;
+    let repository_path = repository.canonical_path();
+
+    let missing = match service
+        .admin_import(
+            Parameters(AdminImportRequest {
+                project_folder: "plans/P01-missing".into(),
+                expected_workspace_cursor: 0,
+            }),
+            caller_metadata(&repository_path),
+        )
+        .await
+    {
+        Err(error) => error,
+        Ok(_) => panic!("missing plans directory must fail"),
+    };
+    let missing = tool_failure_json(missing);
+    assert_eq!(missing["code"], "missing_input");
+    assert_eq!(missing["retryable"], false);
+    assert_eq!(
+        missing["message"],
+        "bootstrap input 'plans/' does not exist"
+    );
+    assert!(
+        !missing["message"]
+            .as_str()
+            .expect("missing message")
+            .contains(&repository_path.to_string_lossy().to_string())
+    );
+
+    fs::create_dir_all(repository.root.join("plans")).expect("plans directory");
+    fs::write(
+        repository.root.join("plans/P01-regular-file"),
+        "not a directory\n",
+    )
+    .expect("wrong-kind import source");
+    repository.commit_all("wrong-kind import fixture");
+    let wrong_kind = match service
+        .admin_import(
+            Parameters(AdminImportRequest {
+                project_folder: "plans/P01-regular-file".into(),
+                expected_workspace_cursor: 0,
+            }),
+            caller_metadata(&repository_path),
+        )
+        .await
+    {
+        Err(error) => error,
+        Ok(_) => panic!("regular file project source must fail"),
+    };
+    let wrong_kind = tool_failure_json(wrong_kind);
+    assert_eq!(wrong_kind["code"], "wrong_input_kind");
+    assert_eq!(wrong_kind["retryable"], false);
+    assert_eq!(
+        wrong_kind["message"],
+        "bootstrap input 'plans/P01-regular-file' has the wrong file kind: expected a real directory"
+    );
+    assert_eq!(service.store.event_count().await.expect("event count"), 0);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn admin_import_rejects_project_and_nested_symlinks_as_wrong_kind() {
+    use std::os::unix::fs::symlink;
+
+    let repository = SubmitRepository::new();
+    repository.write_policy(include_bytes!("../../../.pisct/checks.json"));
+    let plans = repository.root.join("plans");
+    let target = repository.root.join("import-target");
+    fs::create_dir_all(&plans).expect("plans directory");
+    fs::create_dir_all(&target).expect("symlink target");
+    symlink(&target, plans.join("P01-project-link")).expect("project symlink");
+    repository.commit_all("project symlink fixture");
+    let service = provenance_bound_test_service().await;
+
+    let project_link = match service
+        .admin_import(
+            Parameters(AdminImportRequest {
+                project_folder: "plans/P01-project-link".into(),
+                expected_workspace_cursor: 0,
+            }),
+            caller_metadata(&repository.canonical_path()),
+        )
+        .await
+    {
+        Err(error) => error,
+        Ok(_) => panic!("project symlink must fail"),
+    };
+    let project_link = tool_failure_json(project_link);
+    assert_eq!(project_link["code"], "wrong_input_kind");
+    assert_eq!(project_link["retryable"], false);
+
+    fs::remove_file(plans.join("P01-project-link")).expect("remove project symlink");
+    let entries = super::super::super::bootstrap_tests::strict_entries(
+        "P01",
+        vec![super::super::super::bootstrap_tests::project_entry("P01")],
+        Vec::new(),
+    );
+    repository.write_project_entries("P01-nested-link", entries);
+    symlink(&target, plans.join("P01-nested-link/initiatives")).expect("nested symlink");
+    repository.commit_all("nested symlink fixture");
+    let nested_link = match service
+        .admin_import(
+            Parameters(AdminImportRequest {
+                project_folder: "plans/P01-nested-link".into(),
+                expected_workspace_cursor: 0,
+            }),
+            caller_metadata(&repository.canonical_path()),
+        )
+        .await
+    {
+        Err(error) => error,
+        Ok(_) => panic!("nested symlink must fail"),
+    };
+    let nested_link = tool_failure_json(nested_link);
+    assert_eq!(nested_link["code"], "wrong_input_kind");
+    assert_eq!(nested_link["retryable"], false);
+    assert_eq!(
+        nested_link["message"],
+        "bootstrap input 'initiatives' has the wrong file kind: symlinks are not importable"
+    );
+    assert_eq!(service.store.event_count().await.expect("event count"), 0);
+}
+
+#[tokio::test]
+async fn admin_import_classifies_missing_manifest_as_missing_input() {
+    let repository = SubmitRepository::new();
+    repository.write_policy(include_bytes!("../../../.pisct/checks.json"));
+    let mut entries = super::super::super::bootstrap_tests::strict_entries(
+        "P01",
+        vec![super::super::super::bootstrap_tests::project_entry("P01")],
+        Vec::new(),
+    );
+    entries.retain(|(path, _)| path != "manifest.json");
+    repository.write_project_entries("P01-strict-import", entries);
+    repository.commit_all("manifest-less packet");
+    let service = provenance_bound_test_service().await;
+
+    let failure = match service
+        .admin_import(
+            Parameters(AdminImportRequest {
+                project_folder: "plans/P01-strict-import".into(),
+                expected_workspace_cursor: 0,
+            }),
+            caller_metadata(&repository.canonical_path()),
+        )
+        .await
+    {
+        Err(error) => error,
+        Ok(_) => panic!("missing manifest must fail"),
+    };
+    let failure = tool_failure_json(failure);
+    assert_eq!(failure["code"], "missing_input");
+    assert_eq!(failure["retryable"], false);
+    assert_eq!(
+        failure["message"],
+        "bootstrap input 'manifest.json' does not exist"
+    );
+    assert_eq!(service.store.event_count().await.expect("event count"), 0);
 }
 
 #[tokio::test]
@@ -1873,7 +2042,7 @@ fn bootstrap_project_folder_is_confined_to_caller_plans() {
     fs::remove_dir(&outside).expect("remove outside folder");
     assert_eq!(
         rejected.into_failure().message,
-        "bootstrap project folder must be a direct child of caller plans/"
+        "bootstrap input 'project_folder' is malformed: expected one direct child of caller plans/"
     );
 }
 

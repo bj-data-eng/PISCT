@@ -119,7 +119,17 @@ pub(crate) async fn verify_sequence_edit_route_returns_exact_receipt_and_closed_
         Err(error) => error,
         Ok(_) => panic!("stale cursor must fail"),
     };
-    assert_eq!(tool_failure_json(stale)["code"], "stale_generation");
+    let stale = tool_failure_json(stale);
+    assert_eq!(stale["code"], "stale_generation");
+    assert_eq!(stale["retryable"], true);
+    assert_eq!(stale["requested_cursor"], cursor);
+    assert_eq!(stale["current_cursor"], cursor + 1);
+    assert_eq!(
+        stale["recovery"],
+        serde_json::json!({"mode": "inspect", "scope": "P02/I01/S01"})
+    );
+    assert!(stale.get("expected_generation").is_none());
+    assert!(stale.get("observed_generation").is_none());
     assert_eq!(allocation_count(&service, &workspace_id).await, before);
     assert_eq!(
         sequence_section_body(&service, &workspace_id, &section_id).await,

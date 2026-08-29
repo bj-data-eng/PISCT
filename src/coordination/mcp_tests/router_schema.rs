@@ -28,6 +28,25 @@ fn materialization_size_failures_use_closed_nonretryable_codes() {
 }
 
 #[test]
+fn materialization_authority_failure_remains_nonretryable() {
+    let cycle = HierarchyPath::parse("P02/I01/S01/C02").expect("cycle");
+    let sequence = HierarchyPath::parse("P02/I01/S01").expect("sequence");
+    let failure = tool_failure_json(materialize_cycle_error(
+        LifecycleError::AuthorizationDenied("review authority does not match".into()),
+        &cycle,
+        &sequence,
+        None,
+        None,
+    ));
+
+    assert_eq!(failure["code"], "authorization_denied");
+    assert_eq!(failure["retryable"], false);
+    assert!(failure.get("requested_cursor").is_none());
+    assert!(failure.get("current_cursor").is_none());
+    assert!(failure.get("recovery").is_none());
+}
+
+#[test]
 fn invalid_dashboard_binding_preserves_parse_source_and_readable_display() {
     let error = validate_dashboard_info(&DashboardInfo {
         dashboard_url: "http://not-an-address/dashboard".into(),
@@ -1523,9 +1542,58 @@ fn public_import_error_classes_are_exact_and_closed() {
 
     let backend = import_io_error(std::io::Error::other("precommit unavailable")).into_failure();
     assert_eq!((backend.code, backend.retryable), ("backend_error", true));
+    assert!(!backend.message.contains("precommit unavailable"));
     for failure in [invalid, collision, missing, stale, exhausted, backend] {
         assert!(failure.path.is_none());
     }
+}
+
+#[test]
+fn import_io_classifier_is_closed_and_sanitizes_public_failures() {
+    use std::io::ErrorKind;
+
+    for (kind, code, retryable) in [
+        (ErrorKind::NotFound, "missing_input", false),
+        (ErrorKind::PermissionDenied, "unreadable_input", false),
+        (ErrorKind::IsADirectory, "wrong_input_kind", false),
+        (ErrorKind::NotADirectory, "wrong_input_kind", false),
+        (ErrorKind::InvalidData, "malformed_input", false),
+        (ErrorKind::InvalidInput, "malformed_input", false),
+        (ErrorKind::Interrupted, "backend_error", true),
+        (ErrorKind::WouldBlock, "backend_error", true),
+        (ErrorKind::TimedOut, "backend_error", true),
+        (ErrorKind::Other, "backend_error", true),
+    ] {
+        let secret = format!("host diagnostic for {kind:?}");
+        let failure = import_io_error(std::io::Error::new(kind, secret.clone())).into_failure();
+        assert_eq!((failure.code, failure.retryable), (code, retryable));
+        assert!(!failure.message.contains(&secret));
+        assert!(!failure.message.contains('/'));
+    }
+}
+
+#[test]
+fn bootstrap_read_failures_expose_only_bounded_caller_relative_labels() {
+    let root = PathBuf::from("/private/host/repositories/secret/plans/P01-import");
+    let source_path = root.join("initiatives/I01.md");
+    let classified = classify_bootstrap_error(
+        BootstrapError::Read {
+            path: source_path,
+            source: std::io::Error::other("raw operating system diagnostic"),
+        },
+        &root,
+        "plans/P01-import",
+    );
+    let failure = import_source_error(classified).into_failure();
+
+    assert_eq!((failure.code, failure.retryable), ("backend_error", true));
+    assert!(failure.message.contains("initiatives/I01.md"));
+    assert!(!failure.message.contains("/private/host"));
+    assert!(!failure.message.contains("raw operating system diagnostic"));
+
+    let oversized = "x".repeat(8_192);
+    let bounded = bounded_import_text(&oversized);
+    assert!(bounded.len() <= 4_099);
 }
 
 #[test]

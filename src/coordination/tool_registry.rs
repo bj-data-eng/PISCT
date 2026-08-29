@@ -533,9 +533,9 @@ const ADMIN_CORRECT_USAGE: ToolUsage = ToolUsage::new(
 );
 const ADMIN_IMPORT_USAGE: ToolUsage = ToolUsage::new(
     "project_folder is one normalized repository-relative plans/Pxx-* folder; expected_workspace_cursor is the exact current allocation cursor or bootstrap zero.",
-    "The caller workspace is trusted and the complete strict manifest-v2 packet, including sorted retired allocation evidence, is valid and internally consistent.",
+    "The caller workspace is trusted and the complete strict manifest-v3 packet, including sorted retired allocation evidence, is valid and internally consistent.",
     "Validates read-only first, then imports workspace bootstrap when needed, full hierarchy/history, V01 revisions, candidate snapshot, and repository binding in one atomic transaction.",
-    "Exact retries are idempotent and return the original result; correct invalid packets or re-read status after a stale cursor. Any failed import writes nothing.",
+    "Exact retries are idempotent and return the original result. Correct missing, malformed, wrong-kind, or unreadable inputs; retry only transient backend failures; re-read status after a stale cursor. Any failed import writes nothing.",
     r#"{"project_folder":"plans/P01-example","expected_workspace_cursor":0}"#,
 );
 const ADMIN_PURGE_USAGE: ToolUsage = ToolUsage::new(
