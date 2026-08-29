@@ -1,5 +1,8 @@
 use super::support::*;
 use super::*;
+use crate::coordination::lifecycle::{
+    CommitPointOfNoReturnCheckpoint, with_commit_point_of_no_return_checkpoint,
+};
 use crate::coordination::role::control_contract::{
     CoordinatorNextRequest, CoordinatorSubmitRequest,
 };
@@ -823,5 +826,75 @@ async fn post_process_cancellation_rolls_back_verification_and_allows_exact_retr
         table_count(&service.store, "coordination_verification_runs").await,
         persisted_before + 1,
         "exact retry after cancellation recovery must remain idempotent"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn cancellation_after_commit_point_reports_the_committed_verification_receipt() {
+    let (repository, service, _workspace_id, _project, assignment) =
+        blocking_coordinator_fixture().await;
+    let git_directory = repository.canonical_path().join(".git");
+    let started = git_directory.join("pisct-verification-started");
+    let release = git_directory.join("pisct-verification-release");
+    let exited = git_directory.join("pisct-verification-exited");
+    let persisted_before = table_count(&service.store, "coordination_verification_runs").await;
+    let (cancellation, trigger) = RequestCancellation::controlled();
+    let checkpoint = CommitPointOfNoReturnCheckpoint::new();
+    let verify_call = Box::pin(service.coordinator_verify(
+        Parameters(verify_request(&assignment)),
+        caller_metadata(&repository.canonical_path()).with_request_cancellation(cancellation),
+    ));
+    let verify = with_commit_point_of_no_return_checkpoint(checkpoint.clone(), verify_call);
+    let cancel_after_commit_decision = async {
+        wait_for_verification_marker(&started).await;
+        fs::write(&release, b"release\n").expect("release verification probe");
+        wait_for_verification_marker(&exited).await;
+        tokio::time::timeout(std::time::Duration::from_millis(500), checkpoint.reached())
+            .await
+            .expect("verification reaches commit point of no return");
+        trigger.cancel();
+        checkpoint.resume();
+    };
+    let (result, ()) = tokio::join!(verify, cancel_after_commit_decision);
+    let first = result.expect("commit ownership returns the committed receipt");
+    assert_eq!(
+        table_count(&service.store, "coordination_verification_runs").await,
+        persisted_before + 1,
+        "cancellation after the commit decision cannot roll back or hide the committed row"
+    );
+    assert!(
+        service
+            .verification_process_owners()
+            .wait_for_zero_until(
+                tokio::time::Instant::now() + std::time::Duration::from_millis(500)
+            )
+            .await,
+        "the completed request cannot leave an owned process or detached future"
+    );
+    tokio::time::timeout(
+        std::time::Duration::from_millis(500),
+        service.coordinator_next(
+            Parameters(CoordinatorNextRequest::Inspect {
+                scope: assignment.path.clone(),
+            }),
+            caller_metadata(&repository.canonical_path()),
+        ),
+    )
+    .await
+    .expect("follow-up control read completes after committed cancellation race")
+    .expect("follow-up control read succeeds after committed cancellation race");
+
+    let retry = Box::pin(service.coordinator_verify(
+        Parameters(verify_request(&assignment)),
+        caller_metadata(&repository.canonical_path()),
+    ))
+    .await
+    .expect("exact retry returns the committed receipt");
+    assert_eq!(retry.structured_content, first.structured_content);
+    assert_eq!(
+        table_count(&service.store, "coordination_verification_runs").await,
+        persisted_before + 1,
+        "exact retry after the commit point remains idempotent"
     );
 }

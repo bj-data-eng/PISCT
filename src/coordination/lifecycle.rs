@@ -2022,6 +2022,63 @@ async fn pause_after_planning_edit_transaction_for_test() {
 #[cfg(not(test))]
 async fn pause_after_planning_edit_transaction_for_test() {}
 
+#[cfg(test)]
+#[derive(Clone)]
+pub(super) struct CommitPointOfNoReturnCheckpoint {
+    reached: Arc<Notify>,
+    resume: Arc<Notify>,
+}
+
+#[cfg(test)]
+impl CommitPointOfNoReturnCheckpoint {
+    pub(super) fn new() -> Self {
+        Self {
+            reached: Arc::new(Notify::new()),
+            resume: Arc::new(Notify::new()),
+        }
+    }
+
+    pub(super) async fn reached(&self) {
+        self.reached.notified().await;
+    }
+
+    pub(super) fn resume(&self) {
+        self.resume.notify_one();
+    }
+}
+
+#[cfg(test)]
+tokio::task_local! {
+    static COMMIT_POINT_OF_NO_RETURN_CHECKPOINT: CommitPointOfNoReturnCheckpoint;
+}
+
+#[cfg(test)]
+pub(super) async fn with_commit_point_of_no_return_checkpoint<F>(
+    checkpoint: CommitPointOfNoReturnCheckpoint,
+    future: F,
+) -> F::Output
+where
+    F: std::future::Future,
+{
+    COMMIT_POINT_OF_NO_RETURN_CHECKPOINT
+        .scope(checkpoint, future)
+        .await
+}
+
+#[cfg(test)]
+async fn pause_after_commit_point_of_no_return_for_test() {
+    let checkpoint = COMMIT_POINT_OF_NO_RETURN_CHECKPOINT
+        .try_with(Clone::clone)
+        .ok();
+    if let Some(checkpoint) = checkpoint {
+        checkpoint.reached.notify_one();
+        checkpoint.resume.notified().await;
+    }
+}
+
+#[cfg(not(test))]
+async fn pause_after_commit_point_of_no_return_for_test() {}
+
 const BATCHED_CAUSAL_ALLOCATION_AUTHORITY_SQL: &str =
     "SELECT role.sequence, role.workspace_id, role.event_id,
             role.historical_allocation_cursor, role.historical_allocation_source,
@@ -9223,6 +9280,10 @@ pub(in crate::coordination) async fn finish_cancellable_planning_edit<T>(
             Err(RequestCancelled.into())
         }
         Ok(Ok(result)) => {
+            // The final cancellation check above is the transaction's point of no return.
+            // Once commit owns the transaction, always await it and report its exact outcome;
+            // dropping or racing this future could leave the caller unsure whether data landed.
+            pause_after_commit_point_of_no_return_for_test().await;
             transaction.commit().await?;
             Ok(result)
         }

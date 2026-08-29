@@ -574,12 +574,16 @@ that never reacquire it, or delegate acquisition wholly to the primitive. The
 same rule applies to writer and repository-mutation guards. Lock order is fixed,
 covered by concurrent adversarial tests, and contains no recursive acquisition.
 
-Every wait for a lock, transaction, subprocess, or response observes request
-cancellation. Cancellation rolls back the active transaction, terminates and
-reaps only request-owned subprocesses, releases all guards, and leaves the next
-request able to complete. A client timeout cannot leave an orphaned mutation
-future. A newly launched server reopens the durable ledger and serves an
-independent client. Rebinding Codex's already-closed plugin transport is
+Every wait before a database commit's point of no return observes request
+cancellation. Cancellation before that point rolls back the active transaction,
+terminates and reaps only request-owned subprocesses, releases all guards, and
+leaves the next request able to complete. Once the final cancellation check
+admits commit, the commit future exclusively owns the transaction: it is awaited
+without cancellation and its exact committed or failed outcome is reported. A
+client timeout cannot leave an orphaned mutation future or an ambiguous
+cancelled/no-write response for a commit that may land. A newly launched server
+reopens the durable ledger and serves an independent client. Rebinding Codex's
+already-closed plugin transport is
 `P14-EXT02`: the reviewed host exposes no automatic stdio recovery or
 restart/rebind interface to PISCT. The host may invoke its existing same-session
 MCP reload endpoint; PISCT reports the immediate transport blocker rather than
@@ -699,7 +703,8 @@ project finalization under existing versioning authority.
 | initiative verification policy selection | complete repository all-targets check selected | evidence only |
 | stale allocation cursor | retryable stale result with inspect/retry recovery | none |
 | missing import source | closed missing-input error | none |
-| cancelled request while waiting or mutating | rollback, owned-process cleanup, all guards released | none retained |
+| cancelled request before commit ownership | rollback, owned-process cleanup, all guards released | none retained |
+| cancellation after commit ownership | await commit and report its exact outcome | committed mutation on success |
 | non-verification request within declared bounds | server control ≤500 ms and local release round trip ≤750 ms | operation-specific |
 | request after prior cancellation | meets the same independent 500/750 ms deadline | operation-specific |
 | restart after materialization followed by document edits | ledger admits and rebuilds the exact current projection | none beyond deterministic rebuild |
