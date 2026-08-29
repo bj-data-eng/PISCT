@@ -28,11 +28,10 @@ use super::{
         direct_reopen_contract::{CoordinatorReopenRequest, CoordinatorReopenResult},
     },
     role_tests::{
-        PolicyRepository, checkout_lifecycle_action, checkout_verified_lifecycle_action,
-        complete_project, lifecycle_store_isolated_with_task_count,
-        lifecycle_store_with_task_count_and_dependencies, lifecycle_unstarted_store_from_observed,
-        record_not_applicable_lifecycle_verification, record_passed_lifecycle_verification_with_id,
-        return_lifecycle_action_observed,
+        PolicyRepository, checkout_lifecycle_action, complete_project,
+        lifecycle_store_isolated_with_task_count, lifecycle_store_with_task_count_and_dependencies,
+        lifecycle_unstarted_store_from_observed, record_not_applicable_lifecycle_verification,
+        record_passed_lifecycle_verification_with_id, return_lifecycle_action_observed,
     },
     sequence::AuthoredSequenceEdits,
     sha256,
@@ -70,14 +69,14 @@ async fn publish_guarded_planning_snapshot(
     command: NormalizedPublishSnapshot,
 ) -> Result<super::store::CommandResult, LifecycleError> {
     let mut ignore_boundary = |_: &'static str| {};
-    publish_guarded_planning_snapshot_observed(
+    Box::pin(publish_guarded_planning_snapshot_observed(
         store,
         workspace,
         project,
         repository,
         command,
         &mut ignore_boundary,
-    )
+    ))
     .await
 }
 
@@ -138,12 +137,12 @@ pub(super) async fn accepted_sequence_fixture(
     PolicyRepository,
     WorkspaceProvenanceKey,
 ) {
-    accepted_sequence_fixture_from(
+    Box::pin(accepted_sequence_fixture_from(
         CoordinationStore::open_memory_isolated()
             .await
             .expect("sequence coordination store"),
         materialize_first,
-    )
+    ))
     .await
 }
 
@@ -158,7 +157,13 @@ async fn accepted_sequence_fixture_from(
     WorkspaceProvenanceKey,
 ) {
     let mut ignore_boundary = |_: &'static str| {};
-    accepted_sequence_fixture_from_mode(store, materialize_first, false, &mut ignore_boundary).await
+    Box::pin(accepted_sequence_fixture_from_mode(
+        store,
+        materialize_first,
+        false,
+        &mut ignore_boundary,
+    ))
+    .await
 }
 
 pub(super) async fn accepted_sequence_fixture_from_structured_observed(
@@ -172,7 +177,13 @@ pub(super) async fn accepted_sequence_fixture_from_structured_observed(
     PolicyRepository,
     WorkspaceProvenanceKey,
 ) {
-    accepted_sequence_fixture_from_mode(store, materialize_first, true, observe_boundary).await
+    Box::pin(accepted_sequence_fixture_from_mode(
+        store,
+        materialize_first,
+        true,
+        observe_boundary,
+    ))
+    .await
 }
 
 async fn accepted_sequence_fixture_from_mode(
@@ -187,8 +198,10 @@ async fn accepted_sequence_fixture_from_mode(
     PolicyRepository,
     WorkspaceProvenanceKey,
 ) {
-    let (store, workspace, project, repository) =
-        lifecycle_unstarted_store_from_observed(store, 1, false, observe_boundary).await;
+    let (store, workspace, project, repository) = Box::pin(
+        lifecycle_unstarted_store_from_observed(store, 1, false, observe_boundary),
+    )
+    .await;
     store
         .start_project_lifecycle(&workspace, &project)
         .await
@@ -1646,6 +1659,18 @@ pub(super) mod reclosure {
             super::super::domain::LifecycleStage::PlanningReview
         );
         let context = checkout_lifecycle_action(store, repository, review.clone(), ordinal).await;
+        let (checked_out, frozen) = store
+            .current_action_for_request(workspace, &review.target_path, review.generation, &context)
+            .await
+            .expect("checked-out reopened planning review");
+        record_not_applicable_lifecycle_verification(
+            store,
+            workspace,
+            repository,
+            &checked_out,
+            &frozen,
+        )
+        .await;
         store
             .transition_assignment(
                 workspace,
@@ -1656,13 +1681,25 @@ pub(super) mod reclosure {
             )
             .await
             .expect("complete reopened planning review");
+        let report = NormalizedPlanningReviewReport::for_submission(
+            LifecycleStage::PlanningReview,
+            SubmissionOutcome::Accepted,
+            None,
+            Some(PlanningReviewReportInput {
+                disposition: PlanningReviewDispositionInput::Clean,
+                findings: Vec::new(),
+            }),
+        )
+        .expect("valid clean reopened planning report")
+        .expect("present clean reopened planning report");
         store
-            .transition_assignment(
+            .transition_structured_planning_review(
                 workspace,
-                project,
+                &review.target_path,
                 review.generation,
                 &context,
                 SubmissionOutcome::Accepted,
+                report,
             )
             .await
             .expect("accept reopened planning review");
@@ -1720,6 +1757,18 @@ pub(super) mod reclosure {
             .expect("fresh boundary review");
         assert_eq!(review.action, StoredActionKind::Review);
         let context = checkout_lifecycle_action(store, repository, review.clone(), ordinal).await;
+        let (checked_out, frozen) = store
+            .current_action_for_request(workspace, path, review.generation, &context)
+            .await
+            .expect("checked-out fresh boundary review");
+        record_not_applicable_lifecycle_verification(
+            store,
+            workspace,
+            repository,
+            &checked_out,
+            &frozen,
+        )
+        .await;
         store
             .transition_assignment(
                 workspace,
@@ -1757,12 +1806,17 @@ pub(super) mod reclosure {
             .await
             .expect("fresh closure action");
         assert_ne!(action.action, StoredActionKind::Implement);
-        let context = checkout_verified_lifecycle_action(
+        let context = checkout_lifecycle_action(store, repository, action.clone(), ordinal).await;
+        let (checked_out, frozen) = store
+            .current_action_for_request(workspace, path, action.generation, &context)
+            .await
+            .expect("checked-out fresh closure action");
+        record_not_applicable_lifecycle_verification(
             store,
             workspace,
             repository,
-            action.clone(),
-            ordinal,
+            &checked_out,
+            &frozen,
         )
         .await;
         store
@@ -2078,6 +2132,23 @@ pub(super) mod reclosure {
         assert_eq!(generation.action, StoredActionKind::Generate);
         let generation_context =
             checkout_lifecycle_action(&store, &repository, generation.clone(), 2_205).await;
+        let (checked_out, frozen) = store
+            .current_action_for_request(
+                &workspace,
+                &generation.target_path,
+                generation.generation,
+                &generation_context,
+            )
+            .await
+            .expect("checked-out sequence-only generation");
+        record_not_applicable_lifecycle_verification(
+            &store,
+            &workspace,
+            &repository,
+            &checked_out,
+            &frozen,
+        )
+        .await;
         store
             .transition_assignment(
                 &workspace,
@@ -2105,6 +2176,23 @@ pub(super) mod reclosure {
         assert_eq!(publication.action, StoredActionKind::Publish);
         let publication_context =
             checkout_lifecycle_action(&store, &repository, publication.clone(), 2_204).await;
+        let (checked_out, frozen) = store
+            .current_action_for_request(
+                &workspace,
+                &publication.target_path,
+                publication.generation,
+                &publication_context,
+            )
+            .await
+            .expect("checked-out explicit sequence-only publication");
+        record_not_applicable_lifecycle_verification(
+            &store,
+            &workspace,
+            &repository,
+            &checked_out,
+            &frozen,
+        )
+        .await;
         store
             .transition_assignment(
                 &workspace,

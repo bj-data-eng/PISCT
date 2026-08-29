@@ -1792,8 +1792,13 @@ pub(super) async fn lifecycle_unstarted_store_from(
     PolicyRepository,
 ) {
     let mut ignore_boundary = |_: &'static str| {};
-    lifecycle_unstarted_store_from_observed(store, task_count, has_dependency, &mut ignore_boundary)
-        .await
+    Box::pin(lifecycle_unstarted_store_from_observed(
+        store,
+        task_count,
+        has_dependency,
+        &mut ignore_boundary,
+    ))
+    .await
 }
 
 pub(super) async fn lifecycle_unstarted_store_from_observed(
