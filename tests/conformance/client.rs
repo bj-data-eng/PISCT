@@ -50,6 +50,7 @@ pub(crate) struct PendingRequest {
     id: u64,
     method: String,
     receiver: Receiver<Result<Value, HarnessError>>,
+    started_at: Instant,
 }
 
 #[derive(Debug)]
@@ -57,6 +58,12 @@ pub(crate) struct PendingToolCall {
     name: String,
     arguments: Value,
     request: PendingRequest,
+}
+
+#[derive(Debug)]
+pub(crate) struct Timed<T> {
+    pub(crate) value: T,
+    pub(crate) elapsed: Duration,
 }
 
 #[derive(Debug, Clone)]
@@ -156,6 +163,7 @@ impl McpClient {
             "method": method,
             "params": params
         });
+        let started_at = Instant::now();
         if let Err(error) = self.write_json(&request) {
             self.state
                 .pending
@@ -164,11 +172,12 @@ impl McpClient {
                 .remove(&id);
             return Err(error);
         }
-        self.state.metrics.record_request();
+        self.state.metrics.request_started();
         Ok(PendingRequest {
             id,
             method: method.to_owned(),
             receiver,
+            started_at,
         })
     }
 
@@ -179,21 +188,31 @@ impl McpClient {
     }
 
     fn finish_request_wire(&self, pending: PendingRequest) -> Result<Value, HarnessError> {
+        self.finish_request_wire_timed(pending, self.state.request_timeout)
+            .map(|timed| timed.value)
+    }
+
+    fn finish_request_wire_timed(
+        &self,
+        pending: PendingRequest,
+        timeout: Duration,
+    ) -> Result<Timed<Value>, HarnessError> {
         let PendingRequest {
             id,
             method,
             receiver,
+            started_at,
         } = pending;
+        let remaining = timeout.saturating_sub(started_at.elapsed());
         let response = match self.await_response(
             &receiver,
-            format!(
-                "{method} request {id} exceeded {:?}",
-                self.state.request_timeout
-            ),
+            remaining,
+            format!("{method} request {id} exceeded {timeout:?}"),
             format!("{method} request {id} lost its response channel"),
         ) {
             Ok(response) => response,
             Err(error) => {
+                self.state.metrics.request_completed(started_at.elapsed());
                 self.state
                     .pending
                     .lock()
@@ -202,7 +221,12 @@ impl McpClient {
                 return Err(error);
             }
         };
-        Ok(response)
+        let elapsed = started_at.elapsed();
+        self.state.metrics.request_completed(elapsed);
+        Ok(Timed {
+            value: response,
+            elapsed,
+        })
     }
 
     fn result_from_wire_response(
@@ -297,13 +321,23 @@ impl McpClient {
         &self,
         pending: PendingToolCall,
     ) -> Result<ToolCallWireRecord, HarnessError> {
+        self.finish_tool_call_recorded_with_deadline(pending, self.state.request_timeout)
+            .map(|timed| timed.value)
+    }
+
+    pub(crate) fn finish_tool_call_recorded_with_deadline(
+        &self,
+        pending: PendingToolCall,
+        timeout: Duration,
+    ) -> Result<Timed<ToolCallWireRecord>, HarnessError> {
         let PendingToolCall {
             name,
             arguments,
             request,
         } = pending;
         let method = request.method.clone();
-        let raw_response = self.finish_request_wire(request)?;
+        let timed = self.finish_request_wire_timed(request, timeout)?;
+        let raw_response = timed.value;
         let outcome =
             match Self::result_from_wire_response(&self.state, &method, raw_response.clone()) {
                 Ok(result)
@@ -336,13 +370,31 @@ impl McpClient {
                 },
                 Err(error) => ToolCallOutcome::Failure(error),
             };
-        Ok(ToolCallWireRecord {
-            request_method: method,
-            tool_name: name,
-            arguments,
-            raw_response,
-            outcome,
+        Ok(Timed {
+            value: ToolCallWireRecord {
+                request_method: method,
+                tool_name: name,
+                arguments,
+                raw_response,
+                outcome,
+            },
+            elapsed: timed.elapsed,
         })
+    }
+
+    pub(crate) fn cancel_tool_call(
+        &self,
+        pending: &PendingToolCall,
+        reason: &str,
+    ) -> Result<(), HarnessError> {
+        self.send_raw_notification(&json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/cancelled",
+            "params": {
+                "requestId": pending.request.id,
+                "reason": reason
+            }
+        }))
     }
 
     pub(crate) fn send_raw_for_response(&self, line: &str) -> Result<Value, HarnessError> {
@@ -355,6 +407,7 @@ impl McpClient {
             .expect("unsolicited response lock");
         self.await_response(
             &receiver,
+            self.state.request_timeout,
             format!("raw request exceeded {:?}", self.state.request_timeout),
             "raw response channel disconnected",
         )
@@ -432,10 +485,11 @@ impl McpClient {
     fn await_response(
         &self,
         receiver: &Receiver<Result<Value, HarnessError>>,
+        timeout: Duration,
         timeout_detail: impl Into<String>,
         disconnected_detail: impl Into<String>,
     ) -> Result<Value, HarnessError> {
-        match receiver.recv_timeout(self.state.request_timeout) {
+        match receiver.recv_timeout(timeout) {
             Ok(response) => response,
             Err(mpsc::RecvTimeoutError::Timeout) => Err(self
                 .terminal_error()
