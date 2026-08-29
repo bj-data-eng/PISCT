@@ -79,14 +79,14 @@
     .surface { border: 1px solid var(--line); background: var(--panel); }
     .section-row { min-width: 0; border-top: 1px solid var(--line); }
     .section-row:first-child { border-top: 0; }
-    .section-summary { min-height: 44px; padding: 7px 9px; display: grid; grid-template-columns: 66px minmax(0, 1fr) auto; align-items: center; gap: 9px; cursor: pointer; list-style: none; }
+    .section-summary { min-height: 44px; padding: 7px 9px; display: grid; grid-template-columns: minmax(260px, max-content) minmax(0, 1fr) auto; align-items: center; gap: 9px; cursor: pointer; list-style: none; }
     .section-summary::-webkit-details-marker { display: none; }
-    .section-number { color: var(--muted); font-family: var(--font-mono); }
+    .section-identity { color: var(--muted); font-family: var(--font-mono); overflow-wrap: anywhere; }
     .section-heading { min-width: 0; font-weight: 650; overflow-wrap: anywhere; }
     .section-kind { color: var(--muted); font-size: 10px; }
     .section-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; }
     .section-actions button { min-height: 27px; padding: 3px 7px; font-size: 10px; }
-    .section-body { padding: 10px 12px 12px 84px; border-top: 1px solid var(--line); color: #404040; white-space: pre-wrap; overflow-wrap: anywhere; }
+    .section-body { padding: 10px 12px 12px; border-top: 1px solid var(--line); color: #404040; white-space: pre-wrap; overflow-wrap: anywhere; }
     .section-row.archived { opacity: .62; }
     .split { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(280px, .6fr); gap: 14px; }
     .editor { position: sticky; top: 50px; align-self: start; padding: 12px; display: grid; gap: 10px; border: 1px solid var(--line); background: var(--panel); }
@@ -145,7 +145,7 @@
       .main { grid-row: 3; }
       .page-head { flex-direction: column; }
       .badges { justify-content: flex-start; }
-      .section-summary { grid-template-columns: 52px minmax(0, 1fr); }
+      .section-summary { grid-template-columns: 1fr; }
       .section-actions { grid-column: 1 / -1; justify-content: flex-start; padding-left: 61px; }
       .section-body { padding-left: 12px; }
       .issue-row-head { display: grid; }
@@ -483,7 +483,7 @@
         state.document.sections.forEach((section) => {
           const details = el("details", "section-row" + (section.archived ? " archived" : ""));
           const summary = el("summary", "section-summary");
-          summary.append(el("span", "section-number", section.number || "—"));
+          summary.append(el("span", "section-identity", section.section_id));
           const heading = el("span", "section-heading", section.heading);
           heading.append(el("span", "section-kind", " · " + section.kind.replaceAll("_", " ")));
           summary.append(heading);

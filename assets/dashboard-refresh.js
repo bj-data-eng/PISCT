@@ -54,6 +54,11 @@
     return typeof value === "string" && /^[a-z][a-z0-9_]*$/.test(value);
   }
 
+  function isCanonicalUuidV7(value) {
+    return typeof value === "string"
+      && /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value);
+  }
+
   function isCanonicalProjectPath(value) {
     if (typeof value !== "string" || !/^P(?:0[1-9]|[1-9]\d+)$/.test(value)) return false;
     var code = Number(value.slice(1));
@@ -441,9 +446,9 @@
       && Array.isArray(value.sections)
       && value.sections.every(function (section) {
         return isRecord(section)
-          && isString(section.section_id)
-          && (section.parent_section_id === null || isString(section.parent_section_id))
-          && (section.number === null || isString(section.number))
+          && isCanonicalUuidV7(section.section_id)
+          && (section.parent_section_id === null || isCanonicalUuidV7(section.parent_section_id))
+          && !Object.prototype.hasOwnProperty.call(section, "number")
           && isString(section.heading)
           && isString(section.body)
           && isOneOf(section.kind, [

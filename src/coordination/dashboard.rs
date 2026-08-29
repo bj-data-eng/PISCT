@@ -1211,6 +1211,15 @@ mod tests {
                 .iter()
                 .filter_map(|section| section["heading"].as_str())
                 .collect::<Vec<_>>();
+            for section in document["sections"].as_array().expect("sections") {
+                super::super::domain::SectionId::parse(
+                    section["section_id"]
+                        .as_str()
+                        .expect("dashboard UUIDv7 section identity"),
+                )
+                .expect("canonical dashboard UUIDv7 section identity");
+                assert!(section.get("number").is_none());
+            }
             assert_eq!(
                 headings.contains(&"Beta only"),
                 expected_heading == Some("Beta only")

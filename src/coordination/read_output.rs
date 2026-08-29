@@ -396,11 +396,11 @@ impl CompactRead for DocumentView {
         for section in &self.sections {
             let _ = writeln!(
                 output,
-                "- §{} [{}] {} id={}\n  {}\n",
-                section.number.as_deref().unwrap_or("-"),
+                "- {} parent={} [{}] {}\n  {}\n",
+                section.section_id,
+                section.parent_section_id.as_deref().unwrap_or("root"),
                 format!("{:?}", section.kind).to_ascii_lowercase(),
                 section.heading,
-                section.section_id,
                 one_line(&section.body)
             );
         }

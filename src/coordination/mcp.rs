@@ -5583,7 +5583,6 @@ pub(super) fn document_view(
             .map(|section| DocumentSectionView {
                 section_id: section.section_id().to_string(),
                 parent_section_id: section.parent_section_id().map(ToString::to_string),
-                number: section.display_number().cloned(),
                 heading: section.heading().as_str().to_owned(),
                 body: section.body().as_str().to_owned(),
                 kind: section.kind().into(),

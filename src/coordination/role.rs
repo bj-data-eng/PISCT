@@ -3292,7 +3292,6 @@ pub struct DocumentView {
 pub struct DocumentSectionView {
     pub section_id: String,
     pub parent_section_id: Option<String>,
-    pub number: Option<String>,
     pub heading: String,
     pub body: String,
     pub kind: SectionKindInput,

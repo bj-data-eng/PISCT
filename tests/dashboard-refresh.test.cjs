@@ -240,9 +240,8 @@ function documentView(generation) {
     generation,
     total_sections: 1,
     sections: [{
-      section_id: "section-a",
+      section_id: "018f2000-0000-7000-8000-000000000001",
       parent_section_id: null,
-      number: null,
       heading: "Purpose",
       body: "Body",
       kind: "purpose",
@@ -250,6 +249,19 @@ function documentView(generation) {
     }]
   };
 }
+
+test("accepts UUID-only document section identity and rejects numeric identity fields", () => {
+  const valid = documentView(1);
+  assert.equal(refresh.isDashboardDocument(valid), true);
+
+  const numbered = structuredClone(valid);
+  numbered.sections[0].number = "01";
+  assert.equal(refresh.isDashboardDocument(numbered), false);
+
+  const nonUuid = structuredClone(valid);
+  nonUuid.sections[0].section_id = "01";
+  assert.equal(refresh.isDashboardDocument(nonUuid), false);
+});
 
 async function settle() {
   await Promise.resolve();

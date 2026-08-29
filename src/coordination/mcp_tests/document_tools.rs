@@ -286,6 +286,19 @@ pub(crate) mod read {
             )
             .await
             .expect("canonical document state");
+        let public_document = serde_json::to_value(&before).expect("public document JSON");
+        for section in public_document["sections"]
+            .as_array()
+            .expect("public document sections")
+        {
+            SectionId::parse(
+                section["section_id"]
+                    .as_str()
+                    .expect("public UUIDv7 section identity"),
+            )
+            .expect("canonical public UUIDv7 section identity");
+            assert!(section.get("number").is_none());
+        }
         let objective = before
             .sections
             .iter()
