@@ -2563,10 +2563,6 @@ END;
             document.sections()[1].body().as_str(),
             "Accepted detail body"
         );
-        assert_eq!(
-            document.sections()[1].display_number().map(String::as_str),
-            Some("01.01")
-        );
         let connection = store.database.connect().expect("last-sequence connection");
         let mut rows = connection
             .sql_query(

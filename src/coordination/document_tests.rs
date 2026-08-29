@@ -928,7 +928,7 @@ async fn failed_atomic_edit_writes_no_event_receipt_or_partial_projection() {
 }
 
 #[tokio::test]
-async fn moving_section_preserves_identity_and_renumbers_active_tree() {
+async fn moving_section_preserves_identity_and_reorders_active_tree() {
     let (store, workspace_id) = store_with_project().await;
     let objective = SectionId::generate();
     let evidence = SectionId::generate();
@@ -959,10 +959,14 @@ async fn moving_section_preserves_identity_and_renumbers_active_tree() {
         .await
         .expect("before move");
     assert_eq!(
-        number_for(&before, &detail),
-        "01.01",
-        "nested number is derived"
+        before
+            .sections()
+            .iter()
+            .map(|section| section.section_id())
+            .collect::<Vec<_>>(),
+        [&objective, &detail, &evidence]
     );
+    assert_eq!(before.sections()[1].parent_section_id(), Some(&objective));
 
     store
         .execute(&edit_command(
@@ -982,22 +986,29 @@ async fn moving_section_preserves_identity_and_renumbers_active_tree() {
         .read_document(&workspace_id, &path("P02"), 0, 10, 1024)
         .await
         .expect("after move");
-    assert_eq!(number_for(&after, &detail), "01");
-    assert_eq!(number_for(&after, &objective), "02");
-    assert_eq!(number_for(&after, &evidence), "03");
+    assert_eq!(
+        after
+            .sections()
+            .iter()
+            .map(|section| section.section_id())
+            .collect::<Vec<_>>(),
+        [&detail, &objective, &evidence]
+    );
+    assert_eq!(after.sections()[0].parent_section_id(), None);
     let section = store
         .read_section(
             &SectionReadRequest::new(
                 workspace_id,
                 SectionDocumentSelector::Draft(path("P02")),
-                detail,
+                detail.clone(),
                 32,
             )
             .expect("section read request"),
         )
         .await
         .expect("bounded section read");
-    assert_eq!(section.display_number().map(String::as_str), Some("01"));
+    assert_eq!(section.section_id(), &detail);
+    assert_eq!(section.parent_section_id(), None);
 }
 
 #[tokio::test]
@@ -2808,15 +2819,6 @@ fn publish_revision(
         path(entity_path),
         expected_generation,
     ))
-}
-
-fn number_for<'a>(read: &'a super::document::DocumentRead, section_id: &SectionId) -> &'a str {
-    read.sections()
-        .iter()
-        .find(|section| section.section_id() == section_id)
-        .and_then(|section| section.display_number())
-        .map(String::as_str)
-        .expect("display number")
 }
 
 fn closed_draft_search<const N: usize>(

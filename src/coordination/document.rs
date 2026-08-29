@@ -831,25 +831,6 @@ fn ordered_sections(sections: &[SectionSnapshot]) -> Result<Vec<&SectionSnapshot
     Ok(ordered)
 }
 
-pub(super) fn display_numbers(
-    sections: &[SectionSnapshot],
-) -> Result<BTreeMap<SectionId, String>, DocumentError> {
-    validate_document(sections)?;
-    let mut children: BTreeMap<Option<&SectionId>, Vec<&SectionSnapshot>> = BTreeMap::new();
-    for section in sections.iter().filter(|section| !section.archived) {
-        children
-            .entry(section.parent_section_id.as_ref())
-            .or_default()
-            .push(section);
-    }
-    for siblings in children.values_mut() {
-        siblings.sort_by_key(|section| section.ordinal);
-    }
-    let mut output = BTreeMap::new();
-    visit_numbered(None, &[], &children, &mut output);
-    Ok(output)
-}
-
 fn visit_ordered<'a>(
     parent: Option<&SectionId>,
     children: &BTreeMap<Option<&'a SectionId>, Vec<&'a SectionSnapshot>>,
@@ -859,29 +840,6 @@ fn visit_ordered<'a>(
         for section in siblings {
             ordered.push(section);
             visit_ordered(Some(&section.section_id), children, ordered);
-        }
-    }
-}
-
-fn visit_numbered(
-    parent: Option<&SectionId>,
-    prefix: &[u32],
-    children: &BTreeMap<Option<&SectionId>, Vec<&SectionSnapshot>>,
-    output: &mut BTreeMap<SectionId, String>,
-) {
-    if let Some(siblings) = children.get(&parent) {
-        for (index, section) in siblings.iter().enumerate() {
-            let mut number = prefix.to_vec();
-            number.push(u32::try_from(index + 1).unwrap_or(u32::MAX));
-            output.insert(
-                section.section_id.clone(),
-                number
-                    .iter()
-                    .map(|component| format!("{component:02}"))
-                    .collect::<Vec<_>>()
-                    .join("."),
-            );
-            visit_numbered(Some(&section.section_id), &number, children, output);
         }
     }
 }
@@ -1231,7 +1189,6 @@ pub(super) struct FindingRecordedEvent {
 pub(super) struct SectionRead {
     section_id: SectionId,
     parent_section_id: Option<SectionId>,
-    display_number: Option<String>,
     heading: Title,
     body: Body,
     kind: SectionKind,
@@ -1241,7 +1198,6 @@ pub(super) struct SectionRead {
 impl SectionRead {
     pub(super) fn from_snapshot(
         section: &SectionSnapshot,
-        display_number: Option<String>,
         body_limit: usize,
     ) -> Result<Self, DocumentError> {
         if body_limit == 0 || body_limit > MAX_BODY_READ_BYTES {
@@ -1252,7 +1208,6 @@ impl SectionRead {
         Ok(Self {
             section_id: section.section_id.clone(),
             parent_section_id: section.parent_section_id.clone(),
-            display_number,
             heading: section.heading.clone(),
             body: Body::normalize(truncate_utf8(section.body.as_str(), body_limit))
                 .expect("truncated normalized body remains valid"),
@@ -1263,10 +1218,6 @@ impl SectionRead {
 
     pub(super) const fn section_id(&self) -> &SectionId {
         &self.section_id
-    }
-
-    pub(super) const fn display_number(&self) -> Option<&String> {
-        self.display_number.as_ref()
     }
 
     pub(super) const fn parent_section_id(&self) -> Option<&SectionId> {
@@ -1360,19 +1311,14 @@ impl DocumentRead {
                 field: "body_limit",
             });
         }
-        let numbers = display_numbers(sections)?;
         let ordered = ordered_sections(sections)?;
         let reads = ordered
             .into_iter()
             .skip(offset)
             .take(limit)
             .map(|section| {
-                SectionRead::from_snapshot(
-                    section,
-                    numbers.get(&section.section_id).cloned(),
-                    body_limit,
-                )
-                .expect("document read bounds were validated")
+                SectionRead::from_snapshot(section, body_limit)
+                    .expect("document read bounds were validated")
             })
             .collect();
         Ok(Self {

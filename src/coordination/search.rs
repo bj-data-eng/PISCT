@@ -31,10 +31,7 @@ use super::{
 };
 
 #[cfg(test)]
-use super::{
-    document::{SectionRead, display_numbers},
-    domain::FindingId,
-};
+use super::{document::SectionRead, domain::FindingId};
 
 pub(super) const MAX_SEARCH_RESULTS: usize = 128;
 pub(super) const MAX_SEARCH_QUERY_BYTES: usize = 256;
@@ -476,7 +473,6 @@ impl CoordinationStore {
                     .sections
             }
         };
-        let numbers = display_numbers(&sections)?;
         let section = sections
             .iter()
             .find(|section| section.section_id() == &request.section_id)
@@ -485,12 +481,8 @@ impl CoordinationStore {
                     request.section_id.clone(),
                 ))
             })?;
-        SectionRead::from_snapshot(
-            section,
-            numbers.get(&request.section_id).cloned(),
-            request.body_limit,
-        )
-        .map_err(CoordinationStoreError::Document)
+        SectionRead::from_snapshot(section, request.body_limit)
+            .map_err(CoordinationStoreError::Document)
     }
 
     pub(super) async fn read_document(
