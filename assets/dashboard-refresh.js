@@ -436,6 +436,36 @@
       : "draft:" + documentView.generation;
   }
 
+  function sectionLocatorMap(sections) {
+    if (!Array.isArray(sections)) return null;
+    var locators = new Map();
+    var siblingCounts = new Map();
+    var lineage = [];
+    for (var section of sections) {
+      if (!isRecord(section) || !isString(section.section_id)
+          || locators.has(section.section_id)) return null;
+      var parentId = section.parent_section_id;
+      var parentLocator = null;
+      if (parentId === null) {
+        lineage = [];
+      } else {
+        var parentIndex = lineage.indexOf(parentId);
+        if (parentIndex === -1 || !locators.has(parentId)) return null;
+        lineage = lineage.slice(0, parentIndex + 1);
+        parentLocator = locators.get(parentId);
+      }
+      var siblingKey = parentId === null ? "\0" : parentId;
+      var ordinal = (siblingCounts.get(siblingKey) || 0) + 1;
+      siblingCounts.set(siblingKey, ordinal);
+      var locator = parentLocator === null
+        ? String(ordinal)
+        : parentLocator + "." + ordinal;
+      locators.set(section.section_id, locator);
+      lineage.push(section.section_id);
+    }
+    return locators;
+  }
+
   function isDashboardDocument(value) {
     return isRecord(value)
       && isString(value.path)
@@ -458,8 +488,94 @@
           && typeof section.archived === "boolean";
       })
       && hasUnique(value.sections, function (section) { return section.section_id; })
+      && sectionLocatorMap(value.sections) !== null
       && ((value.revision_path === null && isSafeCount(value.generation))
         || (isString(value.revision_path) && value.generation === null));
+  }
+
+  function documentSectionLocators(documentView) {
+    return isDashboardDocument(documentView)
+      ? sectionLocatorMap(documentView.sections)
+      : null;
+  }
+
+  function dashboardSnapshotToken(snapshot) {
+    if (!isDashboardSnapshot(snapshot)) return null;
+    return JSON.stringify(snapshot);
+  }
+
+  function nodesWithAttribute(rootNode, attribute) {
+    if (!rootNode || typeof rootNode.querySelectorAll !== "function") return [];
+    return Array.from(rootNode.querySelectorAll("[" + attribute + "]"));
+  }
+
+  function captureDashboardInteraction(rootNode) {
+    var disclosures = nodesWithAttribute(rootNode, "data-dashboard-disclosure-key")
+      .map(function (node) {
+        return [node.getAttribute("data-dashboard-disclosure-key"), Boolean(node.open)];
+      })
+      .filter(function (entry) { return isString(entry[0]) && entry[0].length > 0; });
+    var active = rootNode && rootNode.activeElement;
+    var focusKey = active && typeof active.getAttribute === "function"
+      ? active.getAttribute("data-dashboard-focus-key")
+      : null;
+    var focus = null;
+    if (isString(focusKey) && focusKey.length > 0) {
+      focus = {
+        key: focusKey,
+        value: typeof active.value === "string" ? active.value : null,
+        selectionStart: Number.isSafeInteger(active.selectionStart)
+          ? active.selectionStart
+          : null,
+        selectionEnd: Number.isSafeInteger(active.selectionEnd)
+          ? active.selectionEnd
+          : null,
+        selectionDirection: isString(active.selectionDirection)
+          ? active.selectionDirection
+          : null
+      };
+    }
+    return { disclosures: disclosures, focus: focus };
+  }
+
+  function restoreDashboardInteraction(rootNode, interaction) {
+    if (!isRecord(interaction) || !Array.isArray(interaction.disclosures)) return;
+    var disclosureState = new Map(interaction.disclosures);
+    for (var disclosure of nodesWithAttribute(rootNode, "data-dashboard-disclosure-key")) {
+      var disclosureKey = disclosure.getAttribute("data-dashboard-disclosure-key");
+      if (disclosureState.has(disclosureKey)) {
+        disclosure.open = disclosureState.get(disclosureKey) === true;
+      }
+    }
+    if (!isRecord(interaction.focus) || !isString(interaction.focus.key)) return;
+    var focusTarget = nodesWithAttribute(rootNode, "data-dashboard-focus-key")
+      .find(function (node) {
+        return node.getAttribute("data-dashboard-focus-key") === interaction.focus.key;
+      });
+    if (!focusTarget) return;
+    if (isString(interaction.focus.value) && typeof focusTarget.value === "string") {
+      focusTarget.value = interaction.focus.value;
+    }
+    if (typeof focusTarget.focus === "function") {
+      try {
+        focusTarget.focus({ preventScroll: true });
+      } catch (_error) {
+        focusTarget.focus();
+      }
+    }
+    if (Number.isSafeInteger(interaction.focus.selectionStart)
+        && Number.isSafeInteger(interaction.focus.selectionEnd)
+        && typeof focusTarget.setSelectionRange === "function") {
+      try {
+        focusTarget.setSelectionRange(
+          interaction.focus.selectionStart,
+          interaction.focus.selectionEnd,
+          interaction.focus.selectionDirection || undefined
+        );
+      } catch (_error) {
+        // Some focusable controls expose selection properties but reject selection writes.
+      }
+    }
   }
 
   function isTransientFailure(error) {
@@ -598,6 +714,9 @@
     var visibilitySource = options.visibilitySource;
     var focusSource = options.focusSource;
     var clock = options.clock || root;
+    var snapshotToken = typeof options.snapshotToken === "function"
+      ? options.snapshotToken
+      : null;
     var onFailure = typeof options.onFailure === "function" ? options.onFailure : function () {};
     var onRecovery = typeof options.onRecovery === "function" ? options.onRecovery : function () {};
     var started = false;
@@ -607,6 +726,8 @@
     var consecutiveFailures = 0;
     var failed = false;
     var lifecycle = 0;
+    var hasAppliedSnapshotToken = false;
+    var appliedSnapshotToken = null;
 
     function visible() {
       return !visibilitySource || visibilitySource.visibilityState !== "hidden";
@@ -642,7 +763,15 @@
         var snapshot = await options.requestSnapshot();
         if (!started || lifecycle !== requestLifecycle) return;
         if (!options.validateSnapshot(snapshot)) throw invalidSnapshotError();
-        options.applySnapshot(snapshot);
+        var nextSnapshotToken = snapshotToken === null ? null : snapshotToken(snapshot);
+        if (snapshotToken === null || nextSnapshotToken === null
+            || !hasAppliedSnapshotToken || nextSnapshotToken !== appliedSnapshotToken) {
+          options.applySnapshot(snapshot);
+          if (nextSnapshotToken !== null) {
+            appliedSnapshotToken = nextSnapshotToken;
+            hasAppliedSnapshotToken = true;
+          }
+        }
         consecutiveFailures = 0;
         if (failed) onRecovery();
         failed = false;
@@ -718,6 +847,8 @@
       if (started) return;
       started = true;
       lifecycle += 1;
+      hasAppliedSnapshotToken = false;
+      appliedSnapshotToken = null;
       visibilitySource?.addEventListener("visibilitychange", visibilityChanged);
       focusSource?.addEventListener("focus", focused);
       focusSource?.addEventListener("unload", stop);
@@ -734,13 +865,17 @@
   return {
     TRANSIENT_BACKOFF_MS: TRANSIENT_BACKOFF_MS,
     VISIBLE_POLL_INTERVAL_MS: VISIBLE_POLL_INTERVAL_MS,
+    captureDashboardInteraction: captureDashboardInteraction,
     createDocumentRefreshController: createDocumentRefreshController,
     createRefreshController: createRefreshController,
+    dashboardSnapshotToken: dashboardSnapshotToken,
+    documentSectionLocators: documentSectionLocators,
     documentSourceToken: documentSourceToken,
     documentSourceTokenFromValidatedSnapshot: documentSourceTokenFromValidatedSnapshot,
     documentViewToken: documentViewToken,
     isDashboardDocument: isDashboardDocument,
     isDashboardSnapshot: isDashboardSnapshot,
-    isTransientFailure: isTransientFailure
+    isTransientFailure: isTransientFailure,
+    restoreDashboardInteraction: restoreDashboardInteraction
   };
 }));

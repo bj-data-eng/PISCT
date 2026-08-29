@@ -13,8 +13,14 @@ test("dashboard asset exposes only read-only coordination controls", () => {
   assert.doesNotMatch(html, /\/api\/coordinator\/(?:edit|publish-revision|reopen)/u);
   assert.doesNotMatch(html, /(?:Insert section|Apply edit|Publish revision)/u);
   assert.match(html, /"Closure"/u);
-  assert.match(html, /section\.section_id/u);
+  assert.match(html, /documentSectionLocators/u);
+  assert.match(html, /sectionLocators\.get\(section\.section_id\)/u);
+  assert.doesNotMatch(html, /"section-identity",\s*section\.section_id/u);
+  assert.doesNotMatch(html, /"Section "\s*\+\s*finding\.section_id/u);
   assert.doesNotMatch(html, /section\.number|section-number/u);
+  assert.match(html, /captureDashboardInteraction\(document\)/u);
+  assert.match(html, /restoreDashboardInteraction\(document, interaction\)/u);
+  assert.match(html, /snapshotToken:\s*refresh\.dashboardSnapshotToken/u);
   const inline = [...html.matchAll(/<script>([\s\S]*?)<\/script>/gu)];
   assert.equal(inline.length, 1);
   assert.doesNotThrow(() => Function(inline[0][1]));

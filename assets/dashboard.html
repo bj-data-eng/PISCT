@@ -79,7 +79,7 @@
     .surface { border: 1px solid var(--line); background: var(--panel); }
     .section-row { min-width: 0; border-top: 1px solid var(--line); }
     .section-row:first-child { border-top: 0; }
-    .section-summary { min-height: 44px; padding: 7px 9px; display: grid; grid-template-columns: minmax(260px, max-content) minmax(0, 1fr) auto; align-items: center; gap: 9px; cursor: pointer; list-style: none; }
+    .section-summary { min-height: 44px; padding: 7px 9px; display: grid; grid-template-columns: minmax(54px, max-content) minmax(0, 1fr) auto; align-items: center; gap: 9px; cursor: pointer; list-style: none; }
     .section-summary::-webkit-details-marker { display: none; }
     .section-identity { color: var(--muted); font-family: var(--font-mono); overflow-wrap: anywhere; }
     .section-heading { min-width: 0; font-weight: 650; overflow-wrap: anywhere; }
@@ -228,6 +228,16 @@
         return node;
       }
 
+      function disclosureKey(node, key) {
+        node.setAttribute("data-dashboard-disclosure-key", key);
+        return node;
+      }
+
+      function focusKey(node, key) {
+        node.setAttribute("data-dashboard-focus-key", key);
+        return node;
+      }
+
       function projectKey() {
         return state.workspace && state.project
           && routing.isWorkspaceProvenanceKey(state.workspace.workspace_key)
@@ -335,9 +345,15 @@
         }
         workspaces.forEach((workspace) => {
           const projects = authoritativeProjects(workspace);
-          const group = el("details", "workspace");
+          const group = disclosureKey(
+            el("details", "workspace"),
+            "workspace:" + workspace.workspace_key
+          );
           group.open = workspace === state.workspace;
-          const summary = el("summary");
+          const summary = focusKey(
+            el("summary"),
+            "workspace-summary:" + workspace.workspace_key
+          );
           summary.append(el("span", "chevron", "›"));
           const meta = el("span", "workspace-meta");
           meta.append(el("div", "workspace-title", workspace.title));
@@ -350,6 +366,7 @@
             const wrapper = el("div", "project");
             const button = el("button", "project-button" + (project === state.project ? " active" : ""));
             button.type = "button";
+            focusKey(button, "project:" + workspace.workspace_key + ":" + project.path);
             const title = el("span");
             title.append(el("div", "project-title", project.title));
             title.append(el("div", "code", project.path));
@@ -362,6 +379,7 @@
                 const depth = entity.path.split("/").length - 2;
                 const item = el("button", "tree-button" + (entity.path === state.entityPath ? " active" : "") + (entity.archived ? " archived" : ""));
                 item.type = "button"; item.style.setProperty("--depth", String(depth));
+                focusKey(item, "entity:" + workspace.workspace_key + ":" + entity.path);
                 item.append(
                   el("span", "kind", entity.kind.slice(0, 1)),
                   el("span", "tree-title", entity.title),
@@ -450,6 +468,7 @@
           button.setAttribute("role", "tab");
           button.setAttribute("aria-controls", "panel-" + token);
           button.setAttribute("aria-selected", String(state.tab === name));
+          focusKey(button, "tab:" + token);
           button.addEventListener("click", () => activateTab(name, false));
           button.addEventListener("keydown", (event) => handleTabKey(event, index));
           refs.tabs.append(button);
@@ -480,10 +499,20 @@
         shell.append(toolbar);
         const rows = el("div", "surface");
         if (!state.document.sections.length) rows.append(el("div", "empty-inline", "No sections in this document."));
+        const sectionLocators = refresh.documentSectionLocators(state.document);
+        const documentSource = state.document.revision_path
+          || "draft:" + state.document.generation;
         state.document.sections.forEach((section) => {
-          const details = el("details", "section-row" + (section.archived ? " archived" : ""));
-          const summary = el("summary", "section-summary");
-          summary.append(el("span", "section-identity", section.section_id));
+          const internalKey = state.document.path + ":" + documentSource + ":" + section.section_id;
+          const details = disclosureKey(
+            el("details", "section-row" + (section.archived ? " archived" : "")),
+            "document-section:" + internalKey
+          );
+          const summary = focusKey(
+            el("summary", "section-summary"),
+            "document-section-summary:" + internalKey
+          );
+          summary.append(el("span", "section-identity", sectionLocators.get(section.section_id)));
           const heading = el("span", "section-heading", section.heading);
           heading.append(el("span", "section-kind", " · " + section.kind.replaceAll("_", " ")));
           summary.append(heading);
@@ -497,13 +526,14 @@
       function renderSearch() {
         const shell = el("div");
         const bar = el("form", "searchbar");
-        const query = el("input"); query.type = "search"; query.placeholder = "Search headings and section bodies"; query.value = state.search?.query || "";
-        const submit = el("button", "primary", "Search"); submit.type = "submit"; bar.append(query, submit); shell.append(bar);
+        const query = focusKey(el("input"), "search:query"); query.type = "search"; query.placeholder = "Search headings and section bodies"; query.value = state.search?.query || "";
+        const submit = focusKey(el("button", "primary", "Search"), "search:submit"); submit.type = "submit"; bar.append(query, submit); shell.append(bar);
         const results = el("div", "surface"); results.style.marginTop = "10px";
         if (!state.search) results.append(el("div", "empty-inline", "Search the current project, including immutable revisions."));
         else if (!state.search.matches.length) results.append(el("div", "empty-inline", "No matching sections."));
         else state.search.matches.forEach((match) => {
           const row = el("button", "search-result"); row.type = "button"; row.style.width = "100%"; row.style.textAlign = "left"; row.style.border = "0";
+          focusKey(row, "search-result:" + match.path + ":" + (match.revision_path || "draft") + ":" + match.section_id);
           row.append(el("strong", "", match.heading), el("div", "code", match.path + (match.revision_path ? " · " + match.revision_path.split("/").at(-1) : " · draft")), el("p", "", match.excerpt));
           row.addEventListener("click", () => {
             state.tab = "Document"; state.entityPath = match.path; replaceRoute();
@@ -560,11 +590,14 @@
         shell.style.marginTop = "14px";
         if (!state.project.findings.length) shell.append(el("div", "empty-inline", "No planning or implementation findings."));
         state.project.findings.forEach((finding) => {
-          const item = el("details"); const summary = el("summary");
+          const item = disclosureKey(el("details"), "finding:" + finding.finding_id);
+          const summary = focusKey(el("summary"), "finding-summary:" + finding.finding_id);
           const title = el("span"); title.append(el("strong", "", finding.summary), el("span", "code", " · " + finding.finding_id));
           summary.append(title, badge(finding.stale ? "stale" : finding.severity, finding.stale ? "" : finding.severity));
           const body = el("div", "tool-body"); body.append(el("p", "", finding.detail));
-          if (finding.section_id) body.append(el("div", "code", "Section " + finding.section_id));
+          if (finding.section_id) {
+            body.append(el("div", "code", "Section-scoped finding · exact source in frozen review evidence"));
+          }
           item.append(summary, body); shell.append(item);
         });
         wrapper.append(shell);
@@ -601,7 +634,7 @@
         controls.append(badge(count.label, count.truncated ? "blocked" : ""));
         controls.append(el("span", "spacer"));
         const filter = el("label", "", "State");
-        const select = el("select");
+        const select = focusKey(el("select"), "issues:state-filter");
         ["all", "blocked", "in_progress", "open", "resolved", "closed"].forEach((value) => {
           const option = el("option", "", value === "all" ? "All states" : value.replaceAll("_", " "));
           option.value = value; option.selected = state.issueState === value; select.append(option);
@@ -688,8 +721,10 @@
       function renderVerification() {
         const shell = el("div", "surface tool-list");
         if (!state.project.verification.length) shell.append(el("div", "empty-inline", "No verification evidence recorded."));
-        state.project.verification.forEach((bundle) => {
-          const item = el("details"); const summary = el("summary");
+        state.project.verification.forEach((bundle, index) => {
+          const verificationKey = (bundle.path || "project") + ":" + index;
+          const item = disclosureKey(el("details"), "verification:" + verificationKey);
+          const summary = focusKey(el("summary"), "verification-summary:" + verificationKey);
           summary.append(el("span", "mono", bundle.path || "Verification bundle"), badge(bundle.required_gate || "recorded", bundle.required_gate === "passed" ? "passed" : ""));
           const body = el("div", "tool-body");
           (bundle.results || []).forEach((result) => body.append(el("div", "", result.id + " · " + result.class + (result.output_truncated ? " · output bounded" : ""))));
@@ -706,29 +741,29 @@
         planning.append(detailTool("Current planning", [
           ["Session state", facts.planningState || "No current session"],
           ["Candidate snapshot", facts.candidateSnapshot || "—"]
-        ]));
+        ], "planning"));
         if (!facts.sprawl.length && !facts.resolutions.length) {
           planning.append(el("div", "empty-inline", "No current sprawl or planning-resolution evidence."));
         }
         facts.sprawl.forEach((item) => planning.append(detailTool("Sprawl " + item.initiative_path, [
           ["Verdict", item.verdict], ["Result digest", item.result_digest]
-        ])));
+        ], "sprawl:" + item.result_id)));
         facts.resolutions.forEach((item) => planning.append(detailTool("Resolution " + item.source_initiative_path, [
           ["State", item.state], ["Planning snapshot", item.planning_snapshot_digest]
-        ])));
+        ], "resolution:" + item.link_id)));
 
         const final = el("div", "surface tool-list");
         final.append(el("div", "toolbar", "Cleanup and project finalization"));
         if (!facts.cleanup.length) final.append(el("div", "empty-inline", "No current cycle-cleanup receipt."));
         facts.cleanup.forEach((item) => final.append(detailTool("Cleanup " + item.cycle_path, [
           ["State", item.state], ["Remote readback", item.remote_readback_sha], ["Attempt", item.attempt_id]
-        ])));
+        ], "cleanup:" + item.attempt_id)));
         if (facts.finalization) {
           const decision = facts.finalization.version_decision || {};
           final.append(detailTool("Project finalization", [
             ["Classification", decision.classification], ["Version", decision.result_version],
             ["Finalization digest", facts.finalization.finalization_digest]
-          ]));
+          ], "finalization:" + facts.finalization.finalization_digest));
         } else {
           final.append(el("div", "empty-inline", "Project finalization has not been recorded."));
         }
@@ -740,26 +775,32 @@
         const basis = el("div", "surface tool-list");
         basis.append(el("div", "toolbar", "Git basis and derived spans"));
         if (!state.project.git.bases.length && !state.project.git.spans.length) basis.append(el("div", "empty-inline", "No checkout basis or attributed span."));
-        state.project.git.bases.forEach((item) => basis.append(detailTool("Basis " + (item.base_commit || "unknown"), [
+        state.project.git.bases.forEach((item, index) => basis.append(detailTool("Basis " + (item.base_commit || "unknown"), [
           ["Branch", item.branch], ["Tree", item.base_tree], ["Status digest", item.status_digest], ["Worktree", item.worktree_root]
-        ])));
-        state.project.git.spans.forEach((item) => basis.append(detailTool("Span " + item.target_path, [["Head", item.head_commit]])));
+        ], "basis:" + index + ":" + item.base_commit + ":" + item.branch)));
+        state.project.git.spans.forEach((item, index) => basis.append(detailTool(
+          "Span " + item.target_path,
+          [["Head", item.head_commit]],
+          "span:" + index + ":" + item.target_path
+        )));
         const generation = el("div", "surface tool-list");
         generation.append(el("div", "toolbar", "Generation and drift"));
         if (!state.project.generation.length) generation.append(el("div", "empty-inline", "No generated-plan operation. Preview generation to inspect drift."));
-        state.project.generation.forEach((item) => generation.append(detailTool(item.state, [
+        state.project.generation.forEach((item, index) => generation.append(detailTool(item.state, [
           ["Snapshot", item.snapshot_digest], ["Commit", item.resulting_commit || "—"], ["Folder", item.project_folder || "—"], ["Drift / failure", item.failure || "Clean or not evaluated"]
-        ])));
+        ], "generation:" + index + ":" + item.snapshot_digest)));
         shell.append(basis, generation); return shell;
       }
 
-      function detailTool(title, rows) {
-        const item = el("details"); const summary = el("summary"); summary.append(el("span", "mono", title), el("span", "chevron", "›"));
+      function detailTool(title, rows, identity) {
+        const detailKey = state.tab + ":" + (identity || title);
+        const item = disclosureKey(el("details"), "detail:" + detailKey);
+        const summary = focusKey(el("summary"), "detail-summary:" + detailKey); summary.append(el("span", "mono", title), el("span", "chevron", "›"));
         const body = el("div", "tool-body"); rows.forEach(([key, value]) => { const line = el("div"); line.append(el("strong", "", key + ": "), el("span", "mono", value || "—")); body.append(line); });
         item.append(summary, body); return item;
       }
 
-      function renderContent() {
+      function renderContentNow() {
         refs.content.replaceChildren();
         if (!state.project) {
           const hasProjects = authoritativeWorkspaces().some(
@@ -775,7 +816,17 @@
         refs.content.append(views[state.tab]());
       }
 
-      function render() { renderNavigation(); renderHeader(); renderTabs(); renderContent(); }
+      function renderContent() {
+        const interaction = refresh.captureDashboardInteraction(document);
+        renderContentNow();
+        refresh.restoreDashboardInteraction(document, interaction);
+      }
+
+      function render() {
+        const interaction = refresh.captureDashboardInteraction(document);
+        renderNavigation(); renderHeader(); renderTabs(); renderContentNow();
+        refresh.restoreDashboardInteraction(document, interaction);
+      }
 
       function restoreScope() {
         const url = new URL(location.href);
@@ -973,6 +1024,7 @@
         requestSnapshot: fetchSnapshot,
         validateSnapshot: refresh.isDashboardSnapshot,
         applySnapshot,
+        snapshotToken: refresh.dashboardSnapshotToken,
         onFailure(error, failure) {
           const recovery = failure.transient
             ? " Retrying in " + (failure.retryDelayMs / 1_000) + " seconds."

@@ -250,9 +250,25 @@ function documentView(generation) {
   };
 }
 
-test("accepts UUID-only document section identity and rejects numeric identity fields", () => {
+test("keeps UUID section identity private and derives public hierarchical locators", () => {
   const valid = documentView(1);
+  const root = valid.sections[0];
+  const identifiers = Array.from({ length: 6 }, (_, index) =>
+    `018f2000-0000-7000-8000-${String(index + 2).padStart(12, "0")}`);
+  valid.sections.push(
+    { ...root, section_id: identifiers[0], parent_section_id: root.section_id, heading: "Child one" },
+    { ...root, section_id: identifiers[1], parent_section_id: identifiers[0], heading: "Grandchild" },
+    { ...root, section_id: identifiers[2], parent_section_id: identifiers[1], heading: "Great-grandchild" },
+    { ...root, section_id: identifiers[3], parent_section_id: root.section_id, heading: "Child two" },
+    { ...root, section_id: identifiers[4], parent_section_id: null, heading: "Root two" },
+    { ...root, section_id: identifiers[5], parent_section_id: identifiers[4], heading: "Root-two child" }
+  );
+  valid.total_sections = valid.sections.length;
   assert.equal(refresh.isDashboardDocument(valid), true);
+  assert.deepEqual(
+    [...refresh.documentSectionLocators(valid).values()],
+    ["1", "1.1", "1.1.1", "1.1.1.1", "1.2", "2", "2.1"]
+  );
 
   const numbered = structuredClone(valid);
   numbered.sections[0].number = "01";
@@ -261,6 +277,85 @@ test("accepts UUID-only document section identity and rejects numeric identity f
   const nonUuid = structuredClone(valid);
   nonUuid.sections[0].section_id = "01";
   assert.equal(refresh.isDashboardDocument(nonUuid), false);
+
+  const childBeforeParent = structuredClone(valid);
+  [childBeforeParent.sections[0], childBeforeParent.sections[1]] =
+    [childBeforeParent.sections[1], childBeforeParent.sections[0]];
+  assert.equal(refresh.isDashboardDocument(childBeforeParent), false);
+  assert.equal(refresh.documentSectionLocators(childBeforeParent), null);
+});
+
+class FakeDashboardNode {
+  constructor(attributes = {}) {
+    this.attributes = new Map(Object.entries(attributes));
+    this.open = false;
+    this.value = "";
+    this.selectionStart = null;
+    this.selectionEnd = null;
+    this.selectionDirection = null;
+    this.focusOptions = null;
+  }
+
+  getAttribute(name) {
+    return this.attributes.get(name) ?? null;
+  }
+
+  focus(options) {
+    this.focusOptions = options;
+  }
+
+  setSelectionRange(start, end, direction) {
+    this.selectionStart = start;
+    this.selectionEnd = end;
+    this.selectionDirection = direction;
+  }
+}
+
+class FakeDashboardRoot {
+  constructor(disclosures, focusTargets, activeElement = null) {
+    this.disclosures = disclosures;
+    this.focusTargets = focusTargets;
+    this.activeElement = activeElement;
+  }
+
+  querySelectorAll(selector) {
+    if (selector === "[data-dashboard-disclosure-key]") return this.disclosures;
+    if (selector === "[data-dashboard-focus-key]") return this.focusTargets;
+    return [];
+  }
+}
+
+test("captures and restores disclosure, focus, value, and text-selection state", () => {
+  const open = new FakeDashboardNode({ "data-dashboard-disclosure-key": "section:one" });
+  open.open = true;
+  const closed = new FakeDashboardNode({ "data-dashboard-disclosure-key": "section:two" });
+  const input = new FakeDashboardNode({ "data-dashboard-focus-key": "search:query" });
+  input.value = "adversarial query";
+  input.selectionStart = 2;
+  input.selectionEnd = 9;
+  input.selectionDirection = "forward";
+  const before = new FakeDashboardRoot([open, closed], [input], input);
+
+  const interaction = refresh.captureDashboardInteraction(before);
+
+  const rebuiltOpen = new FakeDashboardNode({ "data-dashboard-disclosure-key": "section:one" });
+  const rebuiltClosed = new FakeDashboardNode({ "data-dashboard-disclosure-key": "section:two" });
+  rebuiltClosed.open = true;
+  const rebuiltInput = new FakeDashboardNode({ "data-dashboard-focus-key": "search:query" });
+  const after = new FakeDashboardRoot(
+    [rebuiltOpen, rebuiltClosed],
+    [rebuiltInput]
+  );
+  refresh.restoreDashboardInteraction(after, interaction);
+
+  assert.equal(rebuiltOpen.open, true);
+  assert.equal(rebuiltClosed.open, false);
+  assert.equal(rebuiltInput.value, "adversarial query");
+  assert.deepEqual(
+    [rebuiltInput.selectionStart, rebuiltInput.selectionEnd, rebuiltInput.selectionDirection],
+    [2, 9, "forward"]
+  );
+  assert.deepEqual(rebuiltInput.focusOptions, { preventScroll: true });
 });
 
 async function settle() {
@@ -366,6 +461,48 @@ test("never overlaps snapshot requests and coalesces active signals once", async
   await settle();
   assert.equal(state.applied.length, 2);
   assert.deepEqual(state.clock.delays(), [2_000]);
+});
+
+test("does not apply a new presentation for an unchanged validated snapshot", async () => {
+  const outcomes = [snapshot(1), snapshot(1), snapshot(2)];
+  const state = controller({
+    requestSnapshot: async () => outcomes.shift(),
+    options: { snapshotToken: refresh.dashboardSnapshotToken }
+  });
+
+  state.instance.start();
+  await settle();
+  assert.equal(state.applied.length, 1);
+
+  state.clock.runOnly();
+  await settle();
+  assert.equal(state.applied.length, 1, "an unchanged cursor basis must retain the DOM");
+
+  state.clock.runOnly();
+  await settle();
+  assert.equal(state.applied.length, 2, "a changed cursor basis must update the DOM");
+});
+
+test("applies changed dashboard content even when its workspace cursor is unchanged", async () => {
+  const original = snapshot(1);
+  const changed = snapshot(1);
+  changed.workspaces[0].projects[0].title = "Renamed project";
+  const outcomes = [original, changed];
+  const state = controller({
+    requestSnapshot: async () => outcomes.shift(),
+    options: { snapshotToken: refresh.dashboardSnapshotToken }
+  });
+
+  state.instance.start();
+  await settle();
+  state.clock.runOnly();
+  await settle();
+
+  assert.equal(state.applied.length, 2);
+  assert.notEqual(
+    refresh.dashboardSnapshotToken(original),
+    refresh.dashboardSnapshotToken(changed)
+  );
 });
 
 test("pauses while hidden, resumes immediately, and releases timers and listeners", async () => {
