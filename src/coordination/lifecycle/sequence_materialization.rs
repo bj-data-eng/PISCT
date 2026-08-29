@@ -109,6 +109,8 @@ async fn exact_receipt(
     let mut rows = connection
         .sql_query(
             "SELECT sequence, event_id, workspace_sequence, workspace_id,
+                    historical_allocation_cursor, historical_allocation_source,
+                    historical_allocation_event_sequence,
                     command_digest, command_json, payload_json
              FROM coordination_role_events
              WHERE workspace_id = ? AND command_kind = 'cycle_materialized'
@@ -128,9 +130,12 @@ async fn exact_receipt(
         let workspace_sequence = u64::try_from(row.get::<i64>(2)?)
             .map_err(|_| LifecycleError::Corrupt("negative role workspace sequence".into()))?;
         let workspace_id = WorkspaceId::parse(row.get::<String>(3)?)?;
-        let command_digest = row.get::<String>(4)?;
-        let command_json = row.get::<String>(5)?;
-        let payload_json = row.get::<String>(6)?;
+        let historical_allocation_cursor = WorkspaceAllocationCursor::from_sql(row.get::<i64>(4)?)?;
+        let historical_allocation_source = row.get::<String>(5)?;
+        let historical_allocation_event_sequence = super::from_i64(row.get::<i64>(6)?)?;
+        let command_digest = row.get::<String>(7)?;
+        let command_json = row.get::<String>(8)?;
+        let payload_json = row.get::<String>(9)?;
         let payload = serde_json::from_str::<RoleEventPayload>(&payload_json)?;
         let RoleEventPayload::CycleMaterialized { materialization } = payload else {
             return Err(LifecycleError::Corrupt(
@@ -149,6 +154,16 @@ async fn exact_receipt(
             ));
         }
         validate_materialization_event(&workspace_id, &materialization)?;
+        validate_causal_allocation_authority(
+            connection,
+            &workspace_id,
+            event_sequence,
+            historical_allocation_cursor,
+            &historical_allocation_source,
+            historical_allocation_event_sequence,
+            &materialization,
+        )
+        .await?;
         validate_current_materialization_projection(
             connection,
             &workspace_id,
@@ -250,6 +265,8 @@ async fn validate_historical_materialization_authority_with_scope(
     let mut rows = connection
         .sql_query(
             "SELECT sequence, event_id, workspace_sequence, workspace_id,
+                    historical_allocation_cursor, historical_allocation_source,
+                    historical_allocation_event_sequence,
                     command_digest, command_json, payload_json
              FROM coordination_role_events
              WHERE workspace_id = ? AND command_kind = 'cycle_materialized'
@@ -277,9 +294,12 @@ async fn validate_historical_materialization_authority_with_scope(
     let workspace_sequence = u64::try_from(row.get::<i64>(2)?)
         .map_err(|_| LifecycleError::Corrupt("negative role workspace sequence".into()))?;
     let stored_workspace_id = WorkspaceId::parse(row.get::<String>(3)?)?;
-    let command_digest = row.get::<String>(4)?;
-    let command_json = row.get::<String>(5)?;
-    let payload_json = row.get::<String>(6)?;
+    let historical_allocation_cursor = WorkspaceAllocationCursor::from_sql(row.get::<i64>(4)?)?;
+    let historical_allocation_source = row.get::<String>(5)?;
+    let historical_allocation_event_sequence = super::from_i64(row.get::<i64>(6)?)?;
+    let command_digest = row.get::<String>(7)?;
+    let command_json = row.get::<String>(8)?;
+    let payload_json = row.get::<String>(9)?;
     let payload = serde_json::from_str::<RoleEventPayload>(&payload_json)?;
     let RoleEventPayload::CycleMaterialized { materialization } = payload else {
         return Err(LifecycleError::Corrupt(
@@ -303,6 +323,16 @@ async fn validate_historical_materialization_authority_with_scope(
         ));
     }
     validate_materialization_event(workspace_id, &materialization)?;
+    validate_causal_allocation_authority(
+        connection,
+        workspace_id,
+        event_sequence,
+        historical_allocation_cursor,
+        &historical_allocation_source,
+        historical_allocation_event_sequence,
+        &materialization,
+    )
+    .await?;
     if scope == MaterializationValidationScope::LedgerAndProjection {
         validate_historical_materialization_projection(
             connection,
@@ -344,9 +374,7 @@ async fn validate_materialization_ledger_read_only(
 ) -> Result<(), crate::coordination::store::CoordinationStoreError> {
     let mut rows = connection
         .sql_query(
-            "SELECT sequence, workspace_id, subject_path, payload_json,
-                    historical_allocation_cursor, historical_allocation_source,
-                    historical_allocation_event_sequence
+            "SELECT sequence, workspace_id, subject_path, payload_json
              FROM coordination_role_events
              WHERE command_kind = 'cycle_materialized'
              ORDER BY sequence",
@@ -364,24 +392,6 @@ async fn validate_materialization_ledger_read_only(
                     "cycle materialization ledger kind has the wrong payload".into(),
                 ));
             };
-            let cached_cursor = WorkspaceAllocationCursor::from_sql(row.get::<i64>(4)?)?;
-            let source = super::HistoricalAllocationSource::parse(&row.get::<String>(5)?)?;
-            let allocation_event_sequence = super::from_i64(row.get::<i64>(6)?)?;
-            let authority = super::derive_historical_allocation_authority(
-                connection,
-                &workspace_id,
-                sequence,
-                source,
-                allocation_event_sequence,
-            )
-            .await?;
-            if cached_cursor != authority.cursor()
-                || materialization.command.expected_workspace_cursor != authority.cursor()
-            {
-                return Err(LifecycleError::Corrupt(
-                    "cycle materialization causal allocation authority diverges".into(),
-                ));
-            }
             validate_historical_materialization_authority_with_scope(
                 connection,
                 &workspace_id,
@@ -401,6 +411,132 @@ async fn validate_materialization_ledger_read_only(
                 },
             );
         }
+    }
+    Ok(())
+}
+
+async fn validate_causal_allocation_authority(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    role_event_sequence: u64,
+    cached_cursor: WorkspaceAllocationCursor,
+    source: &str,
+    allocation_event_sequence: u64,
+    event: &CycleMaterializedEvent,
+) -> Result<(), LifecycleError> {
+    let source = super::HistoricalAllocationSource::parse(source)?;
+    let sequence_value = Value::Integer(super::to_i64(allocation_event_sequence)?);
+    let workspace_value = Value::Text(workspace_id.to_string());
+    let derived_cursor = match source {
+        super::HistoricalAllocationSource::Core => {
+            let mut rows = connection
+                .sql_query(
+                    "SELECT event_id, incarnation, allocation_cursor
+                     FROM coordination_events
+                     WHERE sequence = ? AND workspace_id = ?
+                       AND allocation_cursor IS NOT NULL LIMIT 2",
+                    vec![sequence_value, workspace_value],
+                )
+                .await?;
+            let row = rows.next().await?.ok_or_else(|| {
+                LifecycleError::Corrupt(
+                    "cycle materialization core allocation authority is missing".into(),
+                )
+            })?;
+            let event_id = row.get::<String>(0)?;
+            let incarnation = row.get::<String>(1)?;
+            let cursor = WorkspaceAllocationCursor::from_sql(row.get::<i64>(2)?)?;
+            if rows.next().await?.is_some() || incarnation != event.target.incarnation.to_string() {
+                return Err(LifecycleError::Corrupt(
+                    "cycle materialization core allocation authority diverges".into(),
+                ));
+            }
+            super::allocation_history_cursor_for_event(
+                connection,
+                workspace_id,
+                &incarnation,
+                &event_id,
+                cursor,
+            )
+            .await?;
+            cursor
+        }
+        super::HistoricalAllocationSource::Sequence => {
+            if allocation_event_sequence > role_event_sequence {
+                return Err(LifecycleError::Corrupt(
+                    "cycle materialization sequence allocation occurs after its role event".into(),
+                ));
+            }
+            let mut rows = connection
+                .sql_query(
+                    "SELECT event_id, json_extract(fact_json, '$.workspace_cursor')
+                     FROM coordination_sequence_events
+                     WHERE sequence = ? AND workspace_id = ? AND kind = 'edited'
+                       AND json_array_length(fact_json, '$.allocated_paths') > 0
+                     LIMIT 2",
+                    vec![sequence_value, workspace_value],
+                )
+                .await?;
+            let row = rows.next().await?.ok_or_else(|| {
+                LifecycleError::Corrupt(
+                    "cycle materialization sequence allocation authority is missing".into(),
+                )
+            })?;
+            let event_id = row.get::<String>(0)?;
+            let cursor = WorkspaceAllocationCursor::from_sql(row.get::<i64>(1)?)?;
+            if rows.next().await?.is_some() {
+                return Err(LifecycleError::Corrupt(
+                    "cycle materialization sequence allocation authority is ambiguous".into(),
+                ));
+            }
+            super::allocation_history_cursor_for_event(
+                connection,
+                workspace_id,
+                &event.target.incarnation.to_string(),
+                &event_id,
+                cursor,
+            )
+            .await?;
+            cursor
+        }
+        super::HistoricalAllocationSource::Materialization => {
+            if allocation_event_sequence >= role_event_sequence {
+                return Err(LifecycleError::Corrupt(
+                    "cycle materialization allocation does not precede its role event".into(),
+                ));
+            }
+            let mut rows = connection
+                .sql_query(
+                    "SELECT payload_json FROM coordination_role_events
+                     WHERE sequence = ? AND workspace_id = ?
+                       AND command_kind = 'cycle_materialized' LIMIT 2",
+                    vec![sequence_value, workspace_value],
+                )
+                .await?;
+            let row = rows.next().await?.ok_or_else(|| {
+                LifecycleError::Corrupt(
+                    "cycle materialization predecessor allocation authority is missing".into(),
+                )
+            })?;
+            let payload = serde_json::from_str::<RoleEventPayload>(&row.get::<String>(0)?)?;
+            let RoleEventPayload::CycleMaterialized { materialization } = payload else {
+                return Err(LifecycleError::Corrupt(
+                    "cycle materialization predecessor allocation has the wrong payload".into(),
+                ));
+            };
+            if rows.next().await?.is_some() {
+                return Err(LifecycleError::Corrupt(
+                    "cycle materialization predecessor allocation authority is ambiguous".into(),
+                ));
+            }
+            WorkspaceAllocationCursor::new(materialization.workspace_cursor())?
+        }
+    };
+    if cached_cursor != derived_cursor || event.command.expected_workspace_cursor != derived_cursor
+    {
+        return Err(LifecycleError::Corrupt(
+            "cycle materialization causal allocation authority diverges".into(),
+        ));
     }
     Ok(())
 }
@@ -652,9 +788,8 @@ async fn validate_historical_materialization_projection(
     let command = &event.command;
     let mut entity_rows = connection
         .sql_query(
-            "SELECT entity.parent_entity_id, entity.canonical_path, entity.title,
-                    entity.archived, entity.last_sequence, document.document_id,
-                    document.generation, document.title, document.last_sequence
+            "SELECT entity.parent_entity_id, entity.owner_key,
+                    entity.canonical_path, entity.numeric_code, document.document_id
              FROM coordination_entity_projection entity
              LEFT JOIN coordination_document_projection document
                ON document.workspace_id = entity.workspace_id
@@ -672,17 +807,10 @@ async fn validate_historical_materialization_projection(
         .await?
         .ok_or_else(|| LifecycleError::Corrupt("materialized cycle entity is missing".into()))?;
     if entity.get::<Option<String>>(0)?.as_deref() != Some(&event.parent_entity_id.to_string())
-        || entity.get::<String>(1)? != command.path.to_string()
-        || entity.get::<String>(2)? != event.title.as_str()
-        || entity.get::<i64>(3)? != 0
-        || u64::try_from(entity.get::<i64>(4)?).ok() != Some(event_sequence)
-        || entity.get::<Option<String>>(5)?.as_deref() != Some(&event.document_id.to_string())
-        || entity.get::<Option<i64>>(6)? != Some(0)
-        || entity.get::<Option<String>>(7)?.as_deref() != Some(event.title.as_str())
-        || entity
-            .get::<Option<i64>>(8)?
-            .and_then(|value| u64::try_from(value).ok())
-            != Some(event_sequence)
+        || entity.get::<String>(1)? != event.parent_entity_id.to_string()
+        || entity.get::<String>(2)? != command.path.to_string()
+        || entity.get::<i64>(3)? != i64::from(command.path.numeric_code().get())
+        || entity.get::<Option<String>>(4)?.as_deref() != Some(&event.document_id.to_string())
         || entity_rows.next().await?.is_some()
     {
         return Err(LifecycleError::Corrupt(
@@ -719,8 +847,7 @@ async fn validate_historical_materialization_projection(
     let mut declaration_rows = connection
         .sql_query(
             "SELECT declaration_json, status, sequence_generation, sequence_digest,
-                    materialized_cycle_generation, publication_basis_json,
-                    last_event_sequence
+                    materialized_cycle_generation, publication_basis_json
              FROM coordination_sequence_declaration_projection
              WHERE workspace_id = ? AND sequence_path = ? AND cycle_path = ? LIMIT 2",
             vec![
@@ -747,7 +874,6 @@ async fn validate_historical_materialization_projection(
         || declaration.get::<String>(3)? != command.sequence_digest
         || declaration.get::<Option<i64>>(4)? != Some(1)
         || declaration.get::<Option<String>>(5)?.as_deref() != Some(basis_json.as_str())
-        || u64::try_from(declaration.get::<i64>(6)?).ok() != Some(event_sequence)
         || declaration_rows.next().await?.is_some()
     {
         return Err(LifecycleError::Corrupt(

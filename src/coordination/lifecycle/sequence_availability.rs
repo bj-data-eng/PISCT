@@ -872,7 +872,7 @@ pub(in crate::coordination) mod tests {
             "result",
             "payload",
             "command",
-            "entity_projection",
+            "entity_identity",
             "declaration_projection",
             "graph_receipt",
             "graph_projection",
@@ -913,8 +913,8 @@ pub(in crate::coordination) mod tests {
             "event_command",
             "event_payload",
             "allocation",
-            "entity_projection",
-            "document_projection",
+            "entity_identity",
+            "document_identity",
             "declaration_projection",
             "graph_receipt",
             "graph_projection",
@@ -2461,22 +2461,36 @@ pub(in crate::coordination) mod tests {
                         .await
                         .unwrap();
                 }
-                "entity_projection" => {
+                "entity_identity" => {
+                    let parent = EntityId::generate().to_string();
                     connection
                         .sql_execute(
-                            "UPDATE coordination_entity_projection SET title = 'Corrupt'
+                            "UPDATE coordination_entity_projection
+                             SET parent_entity_id = ?, owner_key = ?
                              WHERE workspace_id = ? AND kind = 'cycle'",
-                            vec![Value::Text(self.workspace_id.to_string())],
+                            vec![
+                                Value::Text(parent.clone()),
+                                Value::Text(parent),
+                                Value::Text(self.workspace_id.to_string()),
+                            ],
                         )
                         .await
                         .unwrap();
                 }
-                "document_projection" => {
+                "document_identity" => {
                     connection
                         .sql_execute(
-                            "UPDATE coordination_document_projection SET title = 'Corrupt'
-                             WHERE workspace_id = ?",
-                            vec![Value::Text(self.workspace_id.to_string())],
+                            "UPDATE coordination_document_projection SET document_id = ?
+                             WHERE workspace_id = ? AND entity_id = (
+                                 SELECT entity_id FROM coordination_entity_projection
+                                 WHERE workspace_id = ? AND canonical_path = ?
+                             )",
+                            vec![
+                                Value::Text(DocumentId::generate().to_string()),
+                                Value::Text(self.workspace_id.to_string()),
+                                Value::Text(self.workspace_id.to_string()),
+                                Value::Text(self.cycle("C01")),
+                            ],
                         )
                         .await
                         .unwrap();
@@ -2641,7 +2655,7 @@ pub(in crate::coordination) mod tests {
                         .await
                         .unwrap();
                 }
-                "entity_projection" | "document_projection" | "declaration_projection" => {
+                "entity_identity" | "document_identity" | "declaration_projection" => {
                     self.corrupt_retry_authority(corruption).await;
                 }
                 other => panic!("unknown historical corruption fixture {other}"),
