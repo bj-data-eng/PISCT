@@ -706,6 +706,16 @@ async fn replay_invariants_hold(connection: &Connection) -> Result<bool, TursoEr
             OR runtime.canonical_repository <> receipt.canonical_repository
          LIMIT 1",
         "SELECT 1
+         FROM coordination_document_sections section
+         LEFT JOIN coordination_document_projection document
+           ON document.document_id = section.document_id
+          AND document.workspace_id = section.workspace_id
+         LEFT JOIN coordination_entity_projection entity
+           ON entity.entity_id = document.entity_id
+          AND entity.workspace_id = section.workspace_id
+         WHERE document.document_id IS NULL OR entity.entity_id IS NULL
+         LIMIT 1",
+        "SELECT 1
          FROM coordination_document_revisions revision
          LEFT JOIN coordination_document_projection document
            ON document.document_id = revision.document_id
@@ -715,6 +725,36 @@ async fn replay_invariants_hold(connection: &Connection) -> Result<bool, TursoEr
           AND entity.workspace_id = revision.workspace_id
           AND entity.canonical_path = revision.entity_path
          WHERE document.document_id IS NULL OR entity.entity_id IS NULL
+         LIMIT 1",
+        "SELECT 1
+         FROM coordination_revision_sections section
+         LEFT JOIN coordination_document_revisions revision
+           ON revision.revision_id = section.revision_id
+         LEFT JOIN coordination_document_sections mutable_section
+           ON mutable_section.workspace_id = revision.workspace_id
+          AND mutable_section.document_id = revision.document_id
+          AND mutable_section.section_id = section.section_id
+         WHERE revision.revision_id IS NULL OR mutable_section.section_id IS NULL
+         LIMIT 1",
+        "SELECT 1
+         FROM coordination_snapshot_revisions selection
+         LEFT JOIN coordination_planning_snapshots snapshot
+           ON snapshot.snapshot_id = selection.snapshot_id
+         LEFT JOIN coordination_document_revisions revision
+           ON revision.revision_id = selection.revision_id
+          AND revision.workspace_id = snapshot.workspace_id
+          AND revision.entity_path = selection.entity_path
+         LEFT JOIN coordination_document_projection document
+           ON document.document_id = revision.document_id
+          AND document.workspace_id = snapshot.workspace_id
+         LEFT JOIN coordination_entity_projection entity
+           ON entity.entity_id = document.entity_id
+          AND entity.workspace_id = snapshot.workspace_id
+          AND entity.canonical_path = selection.entity_path
+         WHERE snapshot.snapshot_id IS NULL
+            OR revision.revision_id IS NULL
+            OR document.document_id IS NULL
+            OR entity.entity_id IS NULL
          LIMIT 1",
         "SELECT 1
          FROM coordination_entity_projection entity
@@ -856,7 +896,7 @@ mod tests {
         domain::{
             AssignmentId, CanonicalRepositoryRoot, CommandId, EntityId, GitOperationId,
             NormalizedCommand, PlanningSnapshotId, Title, WorkspaceAllocationCursor,
-            WorkspaceDisplayLabel, WorkspaceProvenanceKey,
+            WorkspaceDisplayLabel, WorkspaceId, WorkspaceProvenanceKey,
         },
         git_publication::{PublicationTarget, RemoteName},
         lifecycle::sequence_materialization::AuthoredCycleMaterialization,
@@ -1587,6 +1627,187 @@ END;
             .await
             .expect("file-backed strict import");
         store
+    }
+
+    async fn create_multi_workspace_planning_lineage_ledger(
+        path: &Path,
+    ) -> (CoordinationStore, WorkspaceId, WorkspaceId) {
+        let store = CoordinationStore::open_isolated(path)
+            .await
+            .expect("file-backed planning-lineage store");
+        let first =
+            import_planning_lineage_workspace(&store, "/workspace/planning-lineage-first").await;
+        let second =
+            import_planning_lineage_workspace(&store, "/workspace/planning-lineage-second").await;
+        (store, first, second)
+    }
+
+    async fn import_planning_lineage_workspace(
+        store: &CoordinationStore,
+        repository: &str,
+    ) -> WorkspaceId {
+        store
+            .import_test_packet(
+                strict_packet(
+                    "P01",
+                    vec![
+                        project_entry("P01"),
+                        child_entry("P01/I01", "Planning lineage initiative"),
+                    ],
+                    Vec::new(),
+                ),
+                CanonicalRepositoryRoot::normalize(repository)
+                    .expect("canonical planning-lineage repository"),
+            )
+            .await
+            .expect("planning-lineage import")
+    }
+
+    async fn update_immutable_lineage(
+        store: &CoordinationStore,
+        trigger_name: &str,
+        update: &str,
+        values: Vec<Value>,
+    ) {
+        let connection = store.database.connect().expect("corruption connection");
+        let mut rows = connection
+            .sql_query(
+                "SELECT sql FROM sqlite_schema
+                 WHERE type = 'trigger' AND name = ? LIMIT 1",
+                vec![Value::Text(trigger_name.to_owned())],
+            )
+            .await
+            .expect("immutable trigger query");
+        let trigger_sql = rows
+            .next()
+            .await
+            .expect("immutable trigger row")
+            .expect("immutable trigger")
+            .get::<String>(0)
+            .expect("immutable trigger SQL");
+        drop(rows);
+        connection
+            .sql_execute_batch(&format!("DROP TRIGGER {trigger_name}"))
+            .await
+            .expect("drop immutable trigger");
+        connection
+            .sql_execute(update, values)
+            .await
+            .expect("apply cross-lineage corruption");
+        connection
+            .sql_execute_batch(&trigger_sql)
+            .await
+            .expect("restore immutable trigger");
+    }
+
+    async fn corrupt_planning_lineage(
+        store: &CoordinationStore,
+        first: &WorkspaceId,
+        second: &WorkspaceId,
+        corruption: &str,
+    ) {
+        match corruption {
+            "mutable_section_document" => {
+                let connection = store.database.connect().expect("corruption connection");
+                connection
+                    .sql_execute(
+                        "UPDATE coordination_document_sections
+                         SET document_id = (
+                             SELECT document.document_id
+                             FROM coordination_document_projection document
+                             JOIN coordination_entity_projection entity
+                               ON entity.entity_id = document.entity_id
+                              AND entity.workspace_id = document.workspace_id
+                             WHERE document.workspace_id = ?
+                               AND entity.canonical_path = 'P01/I01'
+                         )
+                         WHERE rowid = (
+                             SELECT section.rowid
+                             FROM coordination_document_sections section
+                             JOIN coordination_document_projection document
+                               ON document.document_id = section.document_id
+                              AND document.workspace_id = section.workspace_id
+                             JOIN coordination_entity_projection entity
+                               ON entity.entity_id = document.entity_id
+                              AND entity.workspace_id = document.workspace_id
+                             WHERE section.workspace_id = ?
+                               AND entity.canonical_path = 'P01'
+                               AND section.parent_section_id IS NULL
+                             ORDER BY section.ordinal, section.section_id
+                             LIMIT 1
+                         )",
+                        vec![
+                            Value::Text(second.to_string()),
+                            Value::Text(first.to_string()),
+                        ],
+                    )
+                    .await
+                    .expect("rebind mutable section document");
+            }
+            "revision_section_document" => {
+                update_immutable_lineage(
+                    store,
+                    "coordination_revision_sections_no_update",
+                    "UPDATE coordination_revision_sections
+                     SET section_id = (
+                         SELECT section.section_id
+                         FROM coordination_document_sections section
+                         JOIN coordination_document_projection document
+                           ON document.document_id = section.document_id
+                          AND document.workspace_id = section.workspace_id
+                         JOIN coordination_entity_projection entity
+                           ON entity.entity_id = document.entity_id
+                          AND entity.workspace_id = document.workspace_id
+                         WHERE section.workspace_id = ?
+                           AND entity.canonical_path = 'P01/I01'
+                         ORDER BY section.ordinal, section.section_id
+                         LIMIT 1
+                     )
+                     WHERE rowid = (
+                         SELECT section.rowid
+                         FROM coordination_revision_sections section
+                         JOIN coordination_document_revisions revision
+                           ON revision.revision_id = section.revision_id
+                         WHERE revision.workspace_id = ?
+                           AND revision.entity_path = 'P01'
+                         ORDER BY section.ordinal, section.section_id
+                         LIMIT 1
+                     )",
+                    vec![
+                        Value::Text(first.to_string()),
+                        Value::Text(first.to_string()),
+                    ],
+                )
+                .await;
+            }
+            "snapshot_selection_workspace" => {
+                update_immutable_lineage(
+                    store,
+                    "coordination_snapshot_revisions_no_update",
+                    "UPDATE coordination_snapshot_revisions
+                     SET revision_id = (
+                         SELECT revision_id
+                         FROM coordination_document_revisions
+                         WHERE workspace_id = ? AND entity_path = 'P01'
+                     )
+                     WHERE rowid = (
+                         SELECT selection.rowid
+                         FROM coordination_snapshot_revisions selection
+                         JOIN coordination_planning_snapshots snapshot
+                           ON snapshot.snapshot_id = selection.snapshot_id
+                         WHERE snapshot.workspace_id = ?
+                           AND selection.entity_path = 'P01'
+                         LIMIT 1
+                     )",
+                    vec![
+                        Value::Text(second.to_string()),
+                        Value::Text(first.to_string()),
+                    ],
+                )
+                .await;
+            }
+            other => panic!("unknown planning-lineage corruption {other}"),
+        }
     }
 
     async fn import_receipt_result_json(store: &CoordinationStore) -> String {
@@ -2358,6 +2579,56 @@ END;
                 Ok(_) => panic!("{corruption} must fail before store publication"),
                 Err(error) => error,
             };
+            assert_eq!(
+                startup_error.to_string(),
+                rebuild_error.to_string(),
+                "{corruption} startup and rebuild validation diverged"
+            );
+            assert_eq!(
+                tree_snapshot(&root.path),
+                before_startup,
+                "{corruption} startup rejection mutated the database family"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn exact_v12_document_lineage_corruption_rejects_rebuild_and_startup_without_mutation() {
+        for corruption in [
+            "mutable_section_document",
+            "revision_section_document",
+            "snapshot_selection_workspace",
+        ] {
+            let root = TestRoot::new(&format!("p14-d16-t04-{corruption}"));
+            let database = root.database();
+            let (store, first, second) =
+                create_multi_workspace_planning_lineage_ledger(&database).await;
+            corrupt_planning_lineage(&store, &first, &second, corruption).await;
+            let before_rebuild = database_census(&store).await;
+
+            let rebuild_error = store
+                .rebuild_projections()
+                .await
+                .expect_err("cross-lineage corruption must reject rebuild");
+            assert!(
+                matches!(
+                    rebuild_error,
+                    CoordinationStoreError::CorruptLedger { sequence: 0, ref reason }
+                        if reason.contains("relational ledger invariants do not hold")
+                ),
+                "{corruption} rebuild returned {rebuild_error}"
+            );
+            assert_eq!(
+                database_census(&store).await,
+                before_rebuild,
+                "{corruption} rebuild mutated the database before rejection"
+            );
+            drop(store);
+            let before_startup = tree_snapshot(&root.path);
+
+            let startup_error = CoordinationStore::open_isolated(&database)
+                .await
+                .expect_err("cross-lineage corruption must reject startup");
             assert_eq!(
                 startup_error.to_string(),
                 rebuild_error.to_string(),

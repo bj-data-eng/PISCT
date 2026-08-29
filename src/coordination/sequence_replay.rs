@@ -220,57 +220,80 @@ async fn sequence_ledger_replays_exact_projection() {
 }
 
 #[tokio::test]
-async fn v11_replay_and_rebuild_preserve_only_typed_section_targets() {
-    let family = TestDatabaseFamily::new("typed-targets");
+async fn exact_v12_multi_workspace_equal_section_ids_reopen_and_rebuild_byte_exact() {
+    let family = TestDatabaseFamily::new("v12-equal-section-targets");
     let store = CoordinationStore::open_isolated(&family.database)
         .await
         .unwrap();
-    let (workspace, sequence) = import_sequence(&store, "P09", "typed-targets").await;
-    author_graph(&store, &workspace, &sequence).await;
-    let connection = store.database.connect().unwrap();
-    let mut rows = connection
-        .sql_query(
-            "SELECT fact_json FROM coordination_sequence_events
-             WHERE workspace_id = ? AND kind = 'edited' ORDER BY sequence LIMIT 1",
-            vec![Value::Text(workspace.to_string())],
-        )
-        .await
-        .unwrap();
-    let fact = serde_json::from_str::<serde_json::Value>(
-        &rows
-            .next()
-            .await
-            .unwrap()
-            .unwrap()
-            .get::<String>(0)
-            .unwrap(),
-    )
-    .unwrap();
-    let target = &fact["declarations"][0]["specification_sections"][0];
-    assert!(
-        target.is_object(),
-        "sequence authority retained authored prose"
+    let (first_workspace, first_sequence) =
+        import_sequence(&store, "P09", "v12-equal-section-targets-first").await;
+    let (second_workspace, second_sequence) =
+        import_sequence(&store, "P09", "v12-equal-section-targets-second").await;
+    let first_section = active_section_id(&store, &first_workspace, "P09").await;
+    let second_section = active_section_id(&store, &second_workspace, "P09").await;
+    assert_eq!(
+        first_section, second_section,
+        "the two exact packets must exercise equal workspace-scoped section UUIDs"
     );
-    for field in [
-        "revision_path",
-        "section_id",
-        "path",
-        "document_id",
-        "generation",
-        "basis_digest",
-        "section_digest",
-    ] {
-        assert!(target.get(field).is_some(), "typed binding omitted {field}");
+    author_graph(&store, &first_workspace, &first_sequence).await;
+    author_graph(&store, &second_workspace, &second_sequence).await;
+
+    for workspace in [&first_workspace, &second_workspace] {
+        let connection = store.database.connect().unwrap();
+        let mut rows = connection
+            .sql_query(
+                "SELECT fact_json FROM coordination_sequence_events
+                 WHERE workspace_id = ? AND kind = 'edited' ORDER BY sequence LIMIT 1",
+                vec![Value::Text(workspace.to_string())],
+            )
+            .await
+            .unwrap();
+        let fact = serde_json::from_str::<serde_json::Value>(
+            &rows
+                .next()
+                .await
+                .unwrap()
+                .unwrap()
+                .get::<String>(0)
+                .unwrap(),
+        )
+        .unwrap();
+        let target = &fact["declarations"][0]["specification_sections"][0];
+        assert!(
+            target.is_object(),
+            "sequence authority retained authored prose"
+        );
+        for field in [
+            "revision_path",
+            "section_id",
+            "path",
+            "document_id",
+            "generation",
+            "basis_digest",
+            "section_digest",
+        ] {
+            assert!(target.get(field).is_some(), "typed binding omitted {field}");
+        }
+        assert_eq!(target["section_id"], first_section);
     }
-    drop(rows);
-    drop(connection);
-    let before = sequence_projection_bytes(&store).await;
+
+    let planning_before = store.planning_state_bytes().await.unwrap();
+    let sequence_before = sequence_projection_bytes(&store).await;
     drop(store);
     let reopened = CoordinationStore::open_isolated(&family.database)
         .await
-        .expect("complete typed v11 ledger reopens");
+        .expect("complete exact-v12 multi-workspace ledger reopens");
+    assert_eq!(
+        reopened.planning_state_bytes().await.unwrap(),
+        planning_before
+    );
+    assert_eq!(sequence_projection_bytes(&reopened).await, sequence_before);
     reopened.rebuild_projections().await.unwrap();
-    assert_eq!(sequence_projection_bytes(&reopened).await, before);
+    assert_eq!(
+        reopened.planning_state_bytes().await.unwrap(),
+        planning_before
+    );
+    assert_eq!(sequence_projection_bytes(&reopened).await, sequence_before);
 }
 
 #[tokio::test]
@@ -423,33 +446,8 @@ async fn author_graph_results(
 ) -> Vec<SequenceEditResult> {
     let cursor = store.workspace_cursor(workspace).await.unwrap();
     let project = sequence.parent().unwrap().parent().unwrap();
-    let connection = store.database.connect().unwrap();
-    let mut rows = connection
-        .sql_query(
-            "SELECT section.section_id
-             FROM coordination_document_sections section
-             JOIN coordination_document_projection document
-               ON document.document_id = section.document_id
-             JOIN coordination_entity_projection entity ON entity.entity_id = document.entity_id
-             WHERE entity.workspace_id = ? AND entity.canonical_path = ?
-               AND section.archived = 0
-             ORDER BY section.ordinal, section.section_id LIMIT 1",
-            vec![
-                Value::Text(workspace.to_string()),
-                Value::Text(project.to_string()),
-            ],
-        )
-        .await
-        .unwrap();
-    let specification_section_id = rows
-        .next()
-        .await
-        .unwrap()
-        .unwrap()
-        .get::<String>(0)
-        .unwrap();
-    drop(rows);
-    drop(connection);
+    let project_path = project.to_string();
+    let specification_section_id = active_section_id(store, workspace, &project_path).await;
     let first = store
         .edit_sequence(
             workspace,
@@ -501,6 +499,44 @@ async fn author_graph_results(
         .await
         .unwrap();
     vec![first, second]
+}
+
+async fn active_section_id(
+    store: &CoordinationStore,
+    workspace: &WorkspaceId,
+    path: &str,
+) -> String {
+    let connection = store.database.connect().unwrap();
+    let mut rows = connection
+        .sql_query(
+            "SELECT section.section_id
+             FROM coordination_document_sections section
+             JOIN coordination_document_projection document
+               ON document.document_id = section.document_id
+              AND document.workspace_id = section.workspace_id
+             JOIN coordination_entity_projection entity
+               ON entity.entity_id = document.entity_id
+              AND entity.workspace_id = document.workspace_id
+             WHERE section.workspace_id = ? AND entity.canonical_path = ?
+               AND section.archived = 0
+             ORDER BY section.ordinal, section.section_id LIMIT 1",
+            vec![
+                Value::Text(workspace.to_string()),
+                Value::Text(path.to_owned()),
+            ],
+        )
+        .await
+        .unwrap();
+    let specification_section_id = rows
+        .next()
+        .await
+        .unwrap()
+        .unwrap()
+        .get::<String>(0)
+        .unwrap();
+    drop(rows);
+    drop(connection);
+    specification_section_id
 }
 
 fn edits(sequence: &HierarchyPath, operations: Vec<SequenceEditInput>) -> NormalizedSequenceEdits {

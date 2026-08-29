@@ -302,6 +302,63 @@ async fn import_receipt_identity(
     })
 }
 
+async fn planning_section_contents(store: &CoordinationStore, workspace_id: &str) -> Vec<String> {
+    let connection = store
+        .database
+        .connect()
+        .expect("planning-content connection");
+    let queries = [
+        (
+            "mutable",
+            "SELECT json_array(
+                        entity.canonical_path, section.section_id,
+                        COALESCE(section.parent_section_id, ''), section.ordinal,
+                        section.heading, section.body, section.section_kind, section.archived
+                    )
+             FROM coordination_document_sections section
+             JOIN coordination_document_projection document
+               ON document.document_id = section.document_id
+              AND document.workspace_id = section.workspace_id
+             JOIN coordination_entity_projection entity
+               ON entity.entity_id = document.entity_id
+              AND entity.workspace_id = document.workspace_id
+             WHERE section.workspace_id = ?
+             ORDER BY entity.canonical_path, section.ordinal, section.section_id",
+        ),
+        (
+            "immutable",
+            "SELECT json_array(
+                        revision.revision_path, revision.entity_path, section.section_id,
+                        COALESCE(section.parent_section_id, ''), section.ordinal,
+                        section.heading, section.body, section.section_kind, section.archived
+                    )
+             FROM coordination_revision_sections section
+             JOIN coordination_document_revisions revision
+               ON revision.revision_id = section.revision_id
+             JOIN coordination_document_sections mutable_section
+               ON mutable_section.workspace_id = revision.workspace_id
+              AND mutable_section.document_id = revision.document_id
+              AND mutable_section.section_id = section.section_id
+             WHERE revision.workspace_id = ?
+             ORDER BY revision.revision_path, section.ordinal, section.section_id",
+        ),
+    ];
+    let mut contents = Vec::new();
+    for (kind, query) in queries {
+        let mut rows = connection
+            .sql_query(query, vec![Value::Text(workspace_id.to_owned())])
+            .await
+            .expect("planning-content query");
+        while let Some(row) = rows.next().await.expect("planning-content row") {
+            contents.push(format!(
+                "{kind}\0{}",
+                row.get::<String>(0).expect("planning-content JSON")
+            ));
+        }
+    }
+    contents
+}
+
 async fn caller_failure_for(
     service: &CoordinationService,
     metadata: CallerMetadata,
@@ -1088,6 +1145,41 @@ async fn purge_invalidates_old_import_receipt_and_preserves_other_workspace() {
     let second_receipt_before = import_receipt_identity(&service.store, &second_result.workspace)
         .await
         .expect("second import receipt");
+    let first_sections_before =
+        planning_section_contents(&service.store, &first_receipt_before.0).await;
+    let second_sections_before =
+        planning_section_contents(&service.store, &second_receipt_before.0).await;
+    assert!(!first_sections_before.is_empty());
+    assert_eq!(
+        first_sections_before, second_sections_before,
+        "equal strict packets must retain equal mutable and immutable section contents"
+    );
+    let planning_before_rebuild = service
+        .store
+        .planning_state_bytes()
+        .await
+        .expect("planning state before rebuild");
+    service
+        .store
+        .rebuild_projections()
+        .await
+        .expect("multi-workspace planning rebuild");
+    assert_eq!(
+        service
+            .store
+            .planning_state_bytes()
+            .await
+            .expect("planning state after rebuild"),
+        planning_before_rebuild
+    );
+    assert_eq!(
+        planning_section_contents(&service.store, &first_receipt_before.0).await,
+        first_sections_before
+    );
+    assert_eq!(
+        planning_section_contents(&service.store, &second_receipt_before.0).await,
+        second_sections_before
+    );
     let second_runtime_before = service
         .store
         .workspace_for_repository(
@@ -1134,6 +1226,45 @@ async fn purge_invalidates_old_import_receipt_and_preserves_other_workspace() {
         import_receipt_identity(&service.store, &second_result.workspace).await,
         Some(second_receipt_before.clone()),
         "purge must preserve the unrelated workspace receipt"
+    );
+    assert!(
+        planning_section_contents(&service.store, &first_receipt_before.0)
+            .await
+            .is_empty(),
+        "purge retained mutable or immutable section content"
+    );
+    assert_eq!(
+        planning_section_contents(&service.store, &second_receipt_before.0).await,
+        second_sections_before,
+        "purge changed the unrelated workspace's planning content"
+    );
+    let planning_after_purge = service
+        .store
+        .planning_state_bytes()
+        .await
+        .expect("planning state after purge");
+    service
+        .store
+        .rebuild_projections()
+        .await
+        .expect("post-purge rebuild");
+    assert_eq!(
+        service
+            .store
+            .planning_state_bytes()
+            .await
+            .expect("planning state after post-purge rebuild"),
+        planning_after_purge,
+        "post-purge rebuild resurrected purged planning content"
+    );
+    assert!(
+        planning_section_contents(&service.store, &first_receipt_before.0)
+            .await
+            .is_empty()
+    );
+    assert_eq!(
+        planning_section_contents(&service.store, &second_receipt_before.0).await,
+        second_sections_before
     );
     let second_runtime_after_purge = service
         .store
@@ -1187,6 +1318,59 @@ async fn purge_invalidates_old_import_receipt_and_preserves_other_workspace() {
         first_receipt_after.2, first_receipt_before.2,
         "replacement import must use a new event and receipt"
     );
+    assert_eq!(
+        planning_section_contents(&service.store, &first_receipt_after.0).await,
+        first_sections_before,
+        "replacement import changed deterministic mutable or immutable section content"
+    );
+    assert_eq!(
+        planning_section_contents(&service.store, &second_receipt_before.0).await,
+        second_sections_before
+    );
+    let planning_after_reimport = service
+        .store
+        .planning_state_bytes()
+        .await
+        .expect("planning state after replacement import");
+    service
+        .store
+        .rebuild_projections()
+        .await
+        .expect("replacement-import rebuild");
+    assert_eq!(
+        service
+            .store
+            .planning_state_bytes()
+            .await
+            .expect("planning state after replacement rebuild"),
+        planning_after_reimport
+    );
+
+    let first_exact_retry = service
+        .admin_import(
+            Parameters(AdminImportRequest {
+                project_folder: "plans/P01-strict-import".into(),
+                expected_workspace_cursor: 0,
+            }),
+            caller_metadata(&first_repository.canonical_path()),
+        )
+        .await
+        .expect("replacement workspace exact retry")
+        .0;
+    assert_eq!(
+        serde_json::to_vec(&first_exact_retry).expect("replacement retry bytes"),
+        serde_json::to_vec(&first_retry).expect("replacement import bytes")
+    );
+    assert_eq!(
+        import_receipt_identity(&service.store, &first_retry.workspace).await,
+        Some(first_receipt_after.clone()),
+        "exact retry replaced the current import receipt"
+    );
+    assert_eq!(
+        planning_section_contents(&service.store, &first_receipt_after.0).await,
+        first_sections_before,
+        "exact retry changed replacement planning content"
+    );
 
     let second_retry = service
         .admin_import(
@@ -1207,6 +1391,15 @@ async fn purge_invalidates_old_import_receipt_and_preserves_other_workspace() {
         import_receipt_identity(&service.store, &second_result.workspace).await,
         Some(second_receipt_before)
     );
+    assert_eq!(
+        planning_section_contents(
+            &service.store,
+            &second_runtime_before.workspace_id().to_string()
+        )
+        .await,
+        second_sections_before,
+        "unrelated exact retry changed planning content"
+    );
 
     let connection = service.store.database.connect().expect("connection");
     let mut rows = connection
@@ -1214,7 +1407,13 @@ async fn purge_invalidates_old_import_receipt_and_preserves_other_workspace() {
             "SELECT
                 (SELECT COUNT(*) FROM coordination_workspace_runtime),
                 (SELECT COUNT(*) FROM coordination_events),
-                (SELECT COUNT(*) FROM coordination_import_receipts)",
+                (SELECT COUNT(*) FROM coordination_import_receipts),
+                (SELECT COUNT(*) FROM coordination_document_projection),
+                (SELECT COUNT(*) FROM coordination_document_sections),
+                (SELECT COUNT(*) FROM coordination_document_revisions),
+                (SELECT COUNT(*) FROM coordination_revision_sections),
+                (SELECT COUNT(*) FROM coordination_planning_snapshots),
+                (SELECT COUNT(*) FROM coordination_snapshot_revisions)",
             Vec::<Value>::new(),
         )
         .await
@@ -1225,10 +1424,10 @@ async fn purge_invalidates_old_import_receipt_and_preserves_other_workspace() {
         .expect("isolated purge state row")
         .expect("isolated purge state");
     assert_eq!(
-        (0..3)
+        (0..9)
             .map(|index| row.get::<i64>(index).expect("isolated state count"))
             .collect::<Vec<_>>(),
-        [2, 2, 2]
+        [2, 2, 2, 2, 2, 2, 2, 2, 2]
     );
 }
 

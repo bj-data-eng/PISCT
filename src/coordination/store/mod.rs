@@ -1908,6 +1908,8 @@ impl CoordinationStore {
         let validation_transaction =
             super::transaction_boundary::begin_deferred_read(&mut validation_connection).await?;
         let validation = async {
+            super::database_family::validate_relational_ledger_read_only(&validation_transaction)
+                .await?;
             super::lifecycle::validate_role_ledger_read_only(&validation_transaction).await?;
             super::direct_reopen_storage::validate_read_only(&validation_transaction).await?;
             super::issue_storage::validate_issue_ledger_read_only(&validation_transaction).await?;
