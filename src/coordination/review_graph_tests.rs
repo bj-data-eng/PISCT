@@ -17,6 +17,7 @@ use super::{
         PolicyRepository, accept_initial_imported_planning, checkout_lifecycle_action,
         checkout_verified_lifecycle_action, lifecycle_store_isolated_with_task_count,
         lifecycle_store_with_task_count_and_dependencies,
+        record_not_applicable_lifecycle_verification,
     },
     store::CoordinationStore,
     transaction_boundary::StoreSql as _,
@@ -77,6 +78,23 @@ async fn accept_task(
         .expect("task review");
     let review_context =
         checkout_lifecycle_action(store, repository, review.clone(), index + 1).await;
+    let (checked_out_review, frozen_review) = store
+        .current_action_for_request(
+            workspace_id,
+            &review.target_path,
+            review.generation,
+            &review_context,
+        )
+        .await
+        .expect("checked-out task review");
+    record_not_applicable_lifecycle_verification(
+        store,
+        workspace_id,
+        repository,
+        &checked_out_review,
+        &frozen_review,
+    )
+    .await;
     store
         .transition_assignment(
             workspace_id,
@@ -112,6 +130,23 @@ async fn accept_boundary(
         .await
         .expect("boundary review");
     let context = checkout_lifecycle_action(store, repository, review.clone(), index).await;
+    let (checked_out_review, frozen_review) = store
+        .current_action_for_request(
+            workspace_id,
+            &review.target_path,
+            review.generation,
+            &context,
+        )
+        .await
+        .expect("checked-out boundary review");
+    record_not_applicable_lifecycle_verification(
+        store,
+        workspace_id,
+        repository,
+        &checked_out_review,
+        &frozen_review,
+    )
+    .await;
     store
         .transition_assignment(
             workspace_id,
