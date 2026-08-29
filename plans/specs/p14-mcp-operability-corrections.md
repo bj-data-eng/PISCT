@@ -264,17 +264,21 @@ database remains byte-preserved as failure evidence.
 The reviewed Codex source baseline is
 `6be2a6ca952ac9f70676ce4dd07fda27175aa9dd`. `P14-EXT01` is the absence of a
 plugin-to-agent-role registration path: the plugin manifest parser has no agent
-field, custom-role discovery reads repository `.codex/agents` or explicit
-configuration, and spawn rejects names absent from that host registry.
+field, custom-role discovery reads repository `.codex/agents`, user/system
+`agents/` directories, or explicit `[agents.*]` configuration, and spawn rejects
+names absent from that host registry. None of those sources is plugin-relative.
 
-`P14-EXT02` is the absence of an in-session MCP process restart/rebind interface
-available to the plugin server. Once Codex observes EOF from the configured
-stdio child, PISCT cannot write a response on that closed channel or ask the
-host to recreate it. Neither blocker authorizes PISCT to edit Codex, global user
+`P14-EXT02` is the absence of automatic general stdio restart-on-EOF and of a
+rebind interface callable by the plugin server. Codex already exposes the
+host-driven `config/mcpServer/reload` endpoint and an internal forced-refresh
+operation; either can replace a closed connection in the same application
+session when the host invokes it. Once Codex observes EOF from the configured
+stdio child, however, PISCT cannot write on that closed channel or request the
+reload itself. Neither blocker authorizes PISCT to edit Codex, global user
 configuration, a target repository, or installed plugin cache. P14 completes
 its owned work by preserving exact fail-closed diagnostics and server restart
-correctness; callable profiles and transparent in-session rebind remain host
-work at this baseline.
+correctness; callable profiles and automatic or plugin-initiated rebind remain
+host work at this baseline.
 
 ## P14-S03 Document identity contract
 
@@ -569,9 +573,10 @@ reaps only request-owned subprocesses, releases all guards, and leaves the next
 request able to complete. A client timeout cannot leave an orphaned mutation
 future. A newly launched server reopens the durable ledger and serves an
 independent client. Rebinding Codex's already-closed plugin transport is
-`P14-EXT02`: the reviewed host exposes no restart/rebind interface to PISCT, so
-P14 reports the immediate transport blocker and requires the existing host
-restart rather than promising server-owned recovery or adding a supervisor.
+`P14-EXT02`: the reviewed host exposes no automatic stdio recovery or
+restart/rebind interface to PISCT. The host may invoke its existing same-session
+MCP reload endpoint; PISCT reports the immediate transport blocker rather than
+promising server-owned recovery or adding a supervisor.
 
 Startup validation and projection rebuild are prefix-correct. A historical
 event is validated against the state at its event prefix or against immutable
