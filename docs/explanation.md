@@ -58,7 +58,7 @@ and digests make retries deterministic and allow current views to be rebuilt
 without treating those views as historical authority.
 
 PISCT is fresh-only at version 0.9.0. Runtime startup accepts an absent database
-or the exact v10 family. An older, malformed, or structurally different family
+or the exact v12 family. An older, malformed, or structurally different family
 is rejected with an explicit diagnostic rather than migrated in place.
 
 ## Verification and process ownership

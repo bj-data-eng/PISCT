@@ -7,7 +7,7 @@ verification, Git evidence, issue tracking, deterministic plan generation, and
 a read-only loopback dashboard through 28 MCP operations.
 
 This repository contains version 0.9.0. The runtime is fresh-only, uses MCP
-`2026-07-28`, and accepts only its current v10 local database family. It does not
+`2026-07-28`, and accepts only its current v12 local database family. It does not
 provide cloud coordination, remote telemetry, target-repository implementation,
 or a repository-defined standalone installation command.
 

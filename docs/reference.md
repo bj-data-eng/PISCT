@@ -12,7 +12,7 @@
 | License declaration | MIT | [`Cargo.toml`](../Cargo.toml) |
 | MCP protocol | `2026-07-28` | [`src/coordination/request_workspace.rs`](../src/coordination/request_workspace.rs) |
 | RMCP dependency | 3.1.2 | [`Cargo.toml`](../Cargo.toml) |
-| Database family | `pisct:coordination:v10` | [`src/coordination/schema.rs`](../src/coordination/schema.rs) |
+| Database family | `pisct:coordination:v12` | [`src/coordination/schema.rs`](../src/coordination/schema.rs) |
 
 The public Rust front door is [`src/lib.rs`](../src/lib.rs). It exposes runtime
 configuration and ownership, read-only compiled operation discovery, the

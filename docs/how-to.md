@@ -25,7 +25,7 @@ cargo run --release --offline --locked --bin pisct-mcp -- print-path
 
 The command prints the platform-local `pisct/coordination.db` path. Set
 `PISCT_COORDINATION_DB` before host startup only when an exact override is
-required. The runtime rejects an existing database that is not its exact v10
+required. The runtime rejects an existing database that is not its exact v12
 family; it does not migrate older families.
 
 ## Configure the dashboard binding
