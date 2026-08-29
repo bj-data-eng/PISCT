@@ -12,7 +12,9 @@ use super::domain::{
     SectionId, Title, WorkspaceId,
 };
 use super::path::{HierarchyPath, RevisionPath};
-use super::planning_store::{load_document, load_revision_by_path};
+use super::planning_store::{
+    PlanningEventPayload, apply_planning_event, load_document, load_revision_by_path,
+};
 use super::role::{
     CoordinatorEditRequest, CoordinatorEditResult, DocumentEditInput, DocumentSearchArchivedInput,
     DocumentSearchFieldInput, DocumentSourceInput, SectionKindInput,
@@ -22,7 +24,9 @@ use super::search::{
     SectionDocumentSelector, SectionReadRequest,
 };
 use super::store::{CoordinationStore, CoordinationStoreError};
-use super::transaction_boundary::StoreSql as _;
+use super::transaction_boundary::{
+    MutationClassification, MutationProcedure, StoreSql as _, begin_mutation,
+};
 use turso::Value;
 
 #[tokio::test]
@@ -1142,6 +1146,149 @@ async fn revisions_are_store_allocated_immutable_and_digest_repeatable() {
 }
 
 #[tokio::test]
+async fn immutable_revision_replay_accepts_exact_rows_and_rejects_divergence_atomically() {
+    let scenario = two_document_revisions().await;
+    let payload = serde_json::from_str::<PlanningEventPayload>(
+        &scenario
+            .store
+            .event_payload(4)
+            .await
+            .expect("project revision event"),
+    )
+    .expect("revision event payload");
+
+    let mut connection = scenario.store.database.connect().expect("connection");
+    let expected_revision = load_revision_by_path(
+        &connection,
+        &scenario.workspace_id,
+        &RevisionPath::parse("P02/V02").expect("revision path"),
+    )
+    .await
+    .expect("expected immutable revision");
+    let exact = begin_mutation(
+        &mut connection,
+        MutationProcedure::RebuildProjections,
+        MutationClassification::RebuildProjections,
+    )
+    .await
+    .expect("exact replay transaction");
+    apply_planning_event(&exact, &payload, 4)
+        .await
+        .expect("exact immutable replay");
+    exact.rollback().await.expect("exact replay rollback");
+
+    connection
+        .sql_execute_batch("DROP TRIGGER coordination_document_revisions_no_update;")
+        .await
+        .expect("disable immutable trigger for corruption fixture");
+    let changed = connection
+        .sql_execute(
+            "UPDATE coordination_document_revisions
+             SET title = 'divergent retained revision'
+             WHERE workspace_id = ? AND revision_path = 'P02/V02'",
+            vec![Value::Text(scenario.workspace_id.to_string())],
+        )
+        .await
+        .expect("divergent immutable row");
+    assert_eq!(changed, 1);
+    drop(connection);
+
+    let before = scenario
+        .store
+        .planning_state_bytes()
+        .await
+        .expect("state before divergent replay");
+    let mut connection = scenario.store.database.connect().expect("connection");
+    let divergent = begin_mutation(
+        &mut connection,
+        MutationProcedure::RebuildProjections,
+        MutationClassification::RebuildProjections,
+    )
+    .await
+    .expect("divergent replay transaction");
+    let error = apply_planning_event(&divergent, &payload, 4)
+        .await
+        .expect_err("divergent retained immutable row must fail");
+    assert!(matches!(
+        error,
+        CoordinationStoreError::CorruptPlanningData(_)
+    ));
+    divergent
+        .rollback()
+        .await
+        .expect("divergent replay rollback");
+    assert_eq!(
+        scenario
+            .store
+            .planning_state_bytes()
+            .await
+            .expect("state after divergent replay"),
+        before,
+        "rejected divergent replay must leave every retained row unchanged"
+    );
+
+    let connection = scenario.store.database.connect().expect("connection");
+    connection
+        .sql_execute_batch("DROP TRIGGER coordination_revision_sections_no_update;")
+        .await
+        .expect("disable immutable section trigger for corruption fixture");
+    connection
+        .sql_execute(
+            "UPDATE coordination_document_revisions SET title = ?
+             WHERE workspace_id = ? AND revision_path = 'P02/V02'",
+            vec![
+                Value::Text(expected_revision.title.as_str().to_owned()),
+                Value::Text(scenario.workspace_id.to_string()),
+            ],
+        )
+        .await
+        .expect("restore exact immutable revision row");
+    let changed = connection
+        .sql_execute(
+            "UPDATE coordination_revision_sections SET body = 'divergent retained section'
+             WHERE revision_id = ? AND section_id = ?",
+            vec![
+                Value::Text(expected_revision.revision_id.to_string()),
+                Value::Text(scenario.project_section.to_string()),
+            ],
+        )
+        .await
+        .expect("divergent immutable section row");
+    assert_eq!(changed, 1);
+    drop(connection);
+    let before = scenario
+        .store
+        .planning_state_bytes()
+        .await
+        .expect("state before divergent section replay");
+    let mut connection = scenario.store.database.connect().expect("connection");
+    let divergent_section = begin_mutation(
+        &mut connection,
+        MutationProcedure::RebuildProjections,
+        MutationClassification::RebuildProjections,
+    )
+    .await
+    .expect("divergent section replay transaction");
+    assert!(matches!(
+        apply_planning_event(&divergent_section, &payload, 4).await,
+        Err(CoordinationStoreError::CorruptPlanningData(_))
+    ));
+    divergent_section
+        .rollback()
+        .await
+        .expect("divergent section replay rollback");
+    assert_eq!(
+        scenario
+            .store
+            .planning_state_bytes()
+            .await
+            .expect("state after divergent section replay"),
+        before,
+        "rejected divergent section replay must be atomic"
+    );
+}
+
+#[tokio::test]
 async fn snapshots_require_current_complete_scope() {
     let scenario = two_document_revisions().await;
     let store = scenario.store;
@@ -1217,6 +1364,177 @@ async fn search_is_canonical_and_bounded_across_drafts_and_revisions() {
             ("P02/I01".to_owned(), None),
             ("P02/I01".to_owned(), Some("P02/I01/V02".to_owned())),
         ]
+    );
+}
+
+#[tokio::test]
+async fn immutable_search_and_read_bind_workspace_and_document_lineage() {
+    let store = CoordinationStore::open_memory_isolated()
+        .await
+        .expect("store");
+    let packet = strict_packet(
+        "P02",
+        vec![
+            import_entry("P02", "Coordination Plane"),
+            import_entry("P02/I01", "Initiative"),
+        ],
+        vec![("P01", "archived")],
+    );
+    let left_workspace = store
+        .import_test_packet(
+            packet.clone(),
+            CanonicalRepositoryRoot::normalize("/workspace/immutable-left")
+                .expect("left repository"),
+        )
+        .await
+        .expect("left import");
+    let right_workspace = store
+        .import_test_packet(
+            packet,
+            CanonicalRepositoryRoot::normalize("/workspace/immutable-right")
+                .expect("right repository"),
+        )
+        .await
+        .expect("right import");
+
+    let left_search = store
+        .search_document_page(&closed_revision_search(
+            left_workspace.clone(),
+            "P02/V01",
+            "Objective",
+            [DocumentSearchFieldInput::Heading],
+        ))
+        .await
+        .expect("left immutable search");
+    let right_search = store
+        .search_document_page(&closed_revision_search(
+            right_workspace.clone(),
+            "P02/V01",
+            "Objective",
+            [DocumentSearchFieldInput::Heading],
+        ))
+        .await
+        .expect("right immutable search");
+    assert_eq!(left_search.matches.len(), 1);
+    assert_eq!(right_search.matches.len(), 1);
+    assert_ne!(
+        left_search.basis_digest, right_search.basis_digest,
+        "immutable search basis must bind workspace and stored revision identities"
+    );
+    let mut cross_workspace = closed_revision_search(
+        right_workspace.clone(),
+        "P02/V01",
+        "Objective",
+        [DocumentSearchFieldInput::Heading],
+    );
+    cross_workspace.continuation_basis_digest = Some(left_search.basis_digest.clone());
+    cross_workspace.after = Some(left_search.matches[0].position());
+    assert!(matches!(
+        store.search_document_page(&cross_workspace).await,
+        Err(CoordinationStoreError::InvalidSearchContinuation)
+    ));
+
+    let first_page_digest =
+        ContentDigest::parse(super::sha256::digest_hex(b"cross-workspace-immutable-read"))
+            .expect("first-page digest");
+    let immutable_read = |workspace_id: WorkspaceId, locator: &str| ClosedDocumentReadRequest {
+        workspace_id,
+        selection: ClosedDocumentReadSelection::Sections(vec![ClosedDocumentReadItem {
+            source: ClosedDocumentReadSource::Revision {
+                revision_path: RevisionPath::parse("P02/V01").expect("revision"),
+            },
+            locator: ClosedDocumentReadLocator::Section(
+                SectionId::parse(locator).expect("section identity"),
+            ),
+        }]),
+        archived: DocumentSearchArchivedInput::Exclude,
+        first_page_digest: first_page_digest.clone(),
+    };
+    let left_read = store
+        .read_document_selection(&immutable_read(
+            left_workspace,
+            &left_search.matches[0].locator,
+        ))
+        .await
+        .expect("left immutable read");
+    let right_request = immutable_read(right_workspace.clone(), &right_search.matches[0].locator);
+    let right_read = store
+        .read_document_selection(&right_request)
+        .await
+        .expect("right immutable read");
+    assert_ne!(
+        left_read.read_basis_digest, right_read.read_basis_digest,
+        "immutable read basis must bind workspace and stored revision identities"
+    );
+
+    let connection = store.database.connect().expect("corruption connection");
+    connection
+        .sql_execute_batch("DROP TRIGGER coordination_document_revisions_no_update;")
+        .await
+        .expect("disable revision immutability for corruption fixture");
+    connection
+        .sql_execute(
+            "UPDATE coordination_document_revisions
+             SET revision_number = 2
+             WHERE workspace_id = ? AND revision_path = 'P02/I01/V01'",
+            vec![Value::Text(right_workspace.to_string())],
+        )
+        .await
+        .expect("release child document revision number");
+    let changed = connection
+        .sql_execute(
+            "UPDATE coordination_document_revisions
+             SET document_id = (
+                 SELECT document.document_id
+                 FROM coordination_document_projection document
+                 JOIN coordination_entity_projection entity
+                   ON entity.workspace_id = document.workspace_id
+                  AND entity.entity_id = document.entity_id
+                 WHERE document.workspace_id = ?
+                   AND entity.canonical_path = 'P02/I01'
+             )
+             WHERE workspace_id = ? AND revision_path = 'P02/V01'",
+            vec![
+                Value::Text(right_workspace.to_string()),
+                Value::Text(right_workspace.to_string()),
+            ],
+        )
+        .await
+        .expect("rebound immutable document source");
+    assert_eq!(changed, 1);
+    drop(connection);
+    let state_before = store
+        .planning_state_bytes()
+        .await
+        .expect("state before rejected immutable reads");
+    let events_before = store.event_count().await.expect("event count before reads");
+
+    assert!(matches!(
+        store
+            .search_document_page(&closed_revision_search(
+                right_workspace.clone(),
+                "P02/V01",
+                "Objective",
+                [DocumentSearchFieldInput::Heading],
+            ))
+            .await,
+        Err(CoordinationStoreError::CorruptPlanningData(_))
+    ));
+    assert!(matches!(
+        store.read_document_selection(&right_request).await,
+        Err(CoordinationStoreError::CorruptPlanningData(_))
+    ));
+    assert_eq!(
+        store.event_count().await.expect("event count after reads"),
+        events_before
+    );
+    assert_eq!(
+        store
+            .planning_state_bytes()
+            .await
+            .expect("state after rejected immutable reads"),
+        state_before,
+        "rejected immutable lineage reads must be side-effect free"
     );
 }
 

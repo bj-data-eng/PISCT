@@ -610,8 +610,8 @@ impl CoordinationStore {
         let mut selected_bytes = 0_usize;
         let mut matches = Vec::new();
         for source in sources.iter().filter(|source| {
-            source.entity_path == request.scope
-                || source.entity_path.is_descendant_of(&request.scope)
+            source.entity_path() == &request.scope
+                || source.entity_path().is_descendant_of(&request.scope)
         }) {
             scan_closed_source(
                 request,
@@ -744,6 +744,17 @@ impl CoordinationStore {
                      FROM coordination_revision_sections section
                      JOIN coordination_document_revisions revision
                        ON revision.revision_id = section.revision_id
+                     JOIN coordination_document_projection document
+                       ON document.workspace_id = revision.workspace_id
+                      AND document.document_id = revision.document_id
+                     JOIN coordination_entity_projection entity
+                       ON entity.workspace_id = document.workspace_id
+                      AND entity.entity_id = document.entity_id
+                      AND entity.canonical_path = revision.entity_path
+                     JOIN coordination_document_sections mutable
+                       ON mutable.workspace_id = revision.workspace_id
+                      AND mutable.document_id = revision.document_id
+                      AND mutable.section_id = section.section_id
                      WHERE ? = 1
                        AND revision.workspace_id = ?
                        AND section.archived = 0
@@ -1096,13 +1107,19 @@ async fn snapshot_revisions(
     let mut rows = connection
         .sql_query(
             "SELECT selection.entity_path, selection.revision_id, revision.revision_path
-             FROM coordination_snapshot_revisions selection
+             FROM coordination_planning_snapshots snapshot
+             JOIN coordination_snapshot_revisions selection
+               ON selection.snapshot_id = snapshot.snapshot_id
              LEFT JOIN coordination_document_revisions revision
-               ON revision.revision_id = selection.revision_id
-             WHERE selection.snapshot_id = ?
+               ON revision.workspace_id = snapshot.workspace_id
+              AND revision.revision_id = selection.revision_id
+             WHERE snapshot.workspace_id = ? AND snapshot.snapshot_id = ?
              ORDER BY selection.entity_path COLLATE BINARY,
                       selection.revision_id COLLATE BINARY",
-            vec![Value::Text(snapshot_id.to_string())],
+            vec![
+                Value::Text(workspace_id.to_string()),
+                Value::Text(snapshot_id.to_string()),
+            ],
         )
         .await?;
     let mut selected = BTreeMap::new();
@@ -1289,7 +1306,6 @@ fn append_digest_part(output: &mut Vec<u8>, value: &[u8]) {
 
 #[derive(Debug)]
 struct ResolvedClosedSource {
-    entity_path: HierarchyPath,
     identity: ResolvedClosedSourceIdentity,
     title: Title,
     sections: Vec<SectionSnapshot>,
@@ -1298,17 +1314,29 @@ struct ResolvedClosedSource {
 #[derive(Debug)]
 enum ResolvedClosedSourceIdentity {
     Revision {
+        workspace_id: WorkspaceId,
+        revision_id: DocumentRevisionId,
+        document_id: DocumentId,
         revision_path: RevisionPath,
+        entity_path: HierarchyPath,
         content_digest: ContentDigest,
     },
     Draft {
         workspace_id: WorkspaceId,
         document_id: DocumentId,
+        entity_path: HierarchyPath,
         generation: u64,
     },
 }
 
 impl ResolvedClosedSource {
+    fn entity_path(&self) -> &HierarchyPath {
+        match &self.identity {
+            ResolvedClosedSourceIdentity::Revision { entity_path, .. }
+            | ResolvedClosedSourceIdentity::Draft { entity_path, .. } => entity_path,
+        }
+    }
+
     fn revision_path(&self) -> Option<&RevisionPath> {
         match &self.identity {
             ResolvedClosedSourceIdentity::Revision { revision_path, .. } => Some(revision_path),
@@ -1338,7 +1366,7 @@ async fn resolve_closed_search_basis(
                         observed: revision.content_digest,
                     });
                 }
-                sources.push(resolved_revision_source(revision));
+                sources.push(resolved_revision_source(&request.workspace_id, revision));
             }
             sources
         }
@@ -1451,7 +1479,8 @@ async fn resolve_closed_search_basis(
         }
     };
     sources.sort_by(|left, right| {
-        (&left.entity_path, left.revision_path()).cmp(&(&right.entity_path, right.revision_path()))
+        (left.entity_path(), left.revision_path())
+            .cmp(&(right.entity_path(), right.revision_path()))
     });
     let digest = closed_basis_digest(&sources)?;
     Ok((digest, sources))
@@ -1554,15 +1583,21 @@ async fn resolved_snapshot_sources(
     }
     Ok(revisions
         .into_iter()
-        .map(resolved_revision_source)
+        .map(|revision| resolved_revision_source(&request.workspace_id, revision))
         .collect())
 }
 
-fn resolved_revision_source(revision: RevisionSnapshot) -> ResolvedClosedSource {
+fn resolved_revision_source(
+    workspace_id: &WorkspaceId,
+    revision: RevisionSnapshot,
+) -> ResolvedClosedSource {
     ResolvedClosedSource {
-        entity_path: revision.entity_path,
         identity: ResolvedClosedSourceIdentity::Revision {
+            workspace_id: workspace_id.clone(),
+            revision_id: revision.revision_id,
+            document_id: revision.document_id,
             revision_path: revision.revision_path,
+            entity_path: revision.entity_path,
             content_digest: revision.content_digest,
         },
         title: revision.title,
@@ -1574,14 +1609,21 @@ fn closed_basis_digest(
     sources: &[ResolvedClosedSource],
 ) -> Result<ContentDigest, CoordinationStoreError> {
     let mut framed = Vec::new();
-    append_digest_part(&mut framed, b"pisct:coordination:document-search-basis:v2");
+    append_digest_part(&mut framed, b"pisct:coordination:document-search-basis:v3");
     for source in sources {
-        append_digest_part(&mut framed, source.entity_path.to_string().as_bytes());
+        append_digest_part(&mut framed, source.entity_path().to_string().as_bytes());
         match &source.identity {
             ResolvedClosedSourceIdentity::Revision {
+                workspace_id,
+                revision_id,
+                document_id,
                 revision_path,
                 content_digest,
+                ..
             } => {
+                append_digest_part(&mut framed, workspace_id.to_string().as_bytes());
+                append_digest_part(&mut framed, revision_id.to_string().as_bytes());
+                append_digest_part(&mut framed, document_id.to_string().as_bytes());
                 append_digest_part(&mut framed, revision_path.to_string().as_bytes());
                 append_digest_part(&mut framed, content_digest.as_str().as_bytes());
             }
@@ -1589,6 +1631,7 @@ fn closed_basis_digest(
                 workspace_id,
                 document_id,
                 generation,
+                ..
             } => {
                 append_digest_part(&mut framed, workspace_id.to_string().as_bytes());
                 append_digest_part(&mut framed, document_id.to_string().as_bytes());
@@ -1635,10 +1678,10 @@ async fn resolved_draft_sources(
     for path in paths {
         let (document_id, draft) = load_document(connection, workspace_id, &path).await?;
         sources.push(ResolvedClosedSource {
-            entity_path: path,
             identity: ResolvedClosedSourceIdentity::Draft {
                 workspace_id: workspace_id.clone(),
                 document_id,
+                entity_path: path,
                 generation: draft.generation(),
             },
             title: draft.title().clone(),
@@ -1664,7 +1707,7 @@ async fn resolve_document_read_source(
                     observed: revision.content_digest,
                 });
             }
-            Ok(resolved_revision_source(revision))
+            Ok(resolved_revision_source(workspace_id, revision))
         }
         ClosedDocumentReadSource::Draft {
             path,
@@ -1690,10 +1733,10 @@ async fn resolve_document_read_source(
                     };
                 if candidate_digest == *basis_digest {
                     return Ok(ResolvedClosedSource {
-                        entity_path: path.clone(),
                         identity: ResolvedClosedSourceIdentity::Draft {
                             workspace_id: workspace_id.clone(),
                             document_id,
+                            entity_path: path.clone(),
                             generation: *generation,
                         },
                         title: current.title().clone(),
@@ -1730,7 +1773,7 @@ async fn bounded_draft_basis_digest(
         )
         .await?;
     let mut framed = Vec::new();
-    append_digest_part(&mut framed, b"pisct:coordination:document-search-basis:v2");
+    append_digest_part(&mut framed, b"pisct:coordination:document-search-basis:v3");
     let mut candidates = 0_usize;
     let mut identity_bytes = 0_usize;
     while let Some(row) = rows.next().await? {
@@ -1771,7 +1814,7 @@ fn document_read_basis_digest(
     sources: &BTreeMap<String, ResolvedClosedSource>,
 ) -> Result<ContentDigest, CoordinationStoreError> {
     let mut framed = Vec::new();
-    append_digest_part(&mut framed, b"pisct:coordination:document-read-basis:v2");
+    append_digest_part(&mut framed, b"pisct:coordination:document-read-basis:v3");
     append_digest_part(&mut framed, first_page_digest.as_str().as_bytes());
     for source in ordered_sources {
         let token = source.token()?;
@@ -1784,7 +1827,11 @@ fn document_read_basis_digest(
         match source {
             ClosedDocumentReadSource::Revision { revision_path } => {
                 let ResolvedClosedSourceIdentity::Revision {
+                    workspace_id,
+                    revision_id,
+                    document_id,
                     revision_path: resolved_path,
+                    entity_path,
                     content_digest,
                 } = &resolved.identity
                 else {
@@ -1797,6 +1844,11 @@ fn document_read_basis_digest(
                         "document read revision identity changed during resolution".into(),
                     ));
                 }
+                append_digest_part(&mut framed, workspace_id.to_string().as_bytes());
+                append_digest_part(&mut framed, revision_id.to_string().as_bytes());
+                append_digest_part(&mut framed, document_id.to_string().as_bytes());
+                append_digest_part(&mut framed, entity_path.to_string().as_bytes());
+                append_digest_part(&mut framed, resolved_path.to_string().as_bytes());
                 append_digest_part(&mut framed, content_digest.as_str().as_bytes());
             }
             ClosedDocumentReadSource::Draft {
@@ -1807,6 +1859,7 @@ fn document_read_basis_digest(
                 let ResolvedClosedSourceIdentity::Draft {
                     workspace_id,
                     document_id,
+                    entity_path,
                     generation: resolved_generation,
                 } = &resolved.identity
                 else {
@@ -1819,6 +1872,7 @@ fn document_read_basis_digest(
                 }
                 append_digest_part(&mut framed, workspace_id.to_string().as_bytes());
                 append_digest_part(&mut framed, document_id.to_string().as_bytes());
+                append_digest_part(&mut framed, entity_path.to_string().as_bytes());
                 append_digest_part(&mut framed, &generation.to_be_bytes());
                 append_digest_part(&mut framed, basis_digest.as_str().as_bytes());
             }
@@ -1921,7 +1975,7 @@ fn scan_closed_source(
                 source_token: source_token.clone(),
                 locator: "outline".into(),
                 excerpt: match_centered_excerpt(source.title.as_str(), normalized_query),
-                entity_path: source.entity_path.clone(),
+                entity_path: source.entity_path().clone(),
                 revision_path: source.revision_path().cloned(),
                 section_order: 0,
             });
@@ -1983,7 +2037,7 @@ fn scan_closed_source(
             source_token: source_token.clone(),
             locator,
             excerpt: match_centered_excerpt(excerpt_source, normalized_query),
-            entity_path: source.entity_path.clone(),
+            entity_path: source.entity_path().clone(),
             revision_path: source.revision_path().cloned(),
             section_order: index + 1,
         });
@@ -2002,7 +2056,7 @@ fn source_input(
             })
         }
         ResolvedClosedSourceIdentity::Draft { generation, .. } => Ok(DocumentSourceInput::Draft {
-            path: source.entity_path.to_string(),
+            path: source.entity_path().to_string(),
             generation: *generation,
             basis_digest: basis_digest.as_str().to_owned(),
         }),
@@ -2018,7 +2072,7 @@ fn source_token(
             Ok(SourceToken::revision(revision_path).as_str().to_owned())
         }
         ResolvedClosedSourceIdentity::Draft { generation, .. } => SourceToken::draft(
-            &source.entity_path,
+            source.entity_path(),
             *generation,
             &DigestToken::from_content(basis_digest),
         )
@@ -2216,31 +2270,32 @@ async fn load_search_candidate_text(
     request: &DocumentSearchRequest,
     candidate: &SearchCandidate,
 ) -> Result<(Title, String), CoordinationStoreError> {
-    let mut rows = if let Some(revision_path) = &candidate.revision_path {
-        connection
-            .sql_query(
-                "SELECT section.heading, section.body
-                 FROM coordination_revision_sections section
-                 JOIN coordination_document_revisions revision
-                   ON revision.revision_id = section.revision_id
-                 WHERE revision.workspace_id = ?
-                   AND revision.entity_path = ?
-                   AND revision.revision_path = ?
-                   AND section.section_id = ?
-                   AND section.archived = 0
-                 LIMIT 2",
-                vec![
-                    Value::Text(request.workspace_id.to_string()),
-                    Value::Text(candidate.entity_path.to_string()),
-                    Value::Text(revision_path.to_string()),
-                    Value::Text(candidate.section_id.to_string()),
-                ],
-            )
-            .await?
-    } else {
-        connection
-            .sql_query(
-                "SELECT section.heading, section.body
+    if let Some(revision_path) = &candidate.revision_path {
+        let revision =
+            load_revision_by_path(connection, &request.workspace_id, revision_path).await?;
+        if revision.entity_path != candidate.entity_path {
+            return Err(CoordinationStoreError::CorruptPlanningData(format!(
+                "document search revision '{}' escaped entity '{}'",
+                revision_path, candidate.entity_path
+            )));
+        }
+        let section = revision
+            .sections
+            .iter()
+            .find(|section| section.section_id() == &candidate.section_id && !section.archived())
+            .ok_or_else(|| {
+                CoordinationStoreError::CorruptPlanningData(
+                    "document search immutable candidate disappeared during stable read".into(),
+                )
+            })?;
+        return Ok((
+            section.heading().clone(),
+            section.body().as_str().to_owned(),
+        ));
+    }
+    let mut rows = connection
+        .sql_query(
+            "SELECT section.heading, section.body
                  FROM coordination_document_sections section
                  JOIN coordination_document_projection document
                    ON document.workspace_id = section.workspace_id
@@ -2254,14 +2309,13 @@ async fn load_search_candidate_text(
                    AND section.section_id = ?
                    AND section.archived = 0
                  LIMIT 2",
-                vec![
-                    Value::Text(request.workspace_id.to_string()),
-                    Value::Text(candidate.entity_path.to_string()),
-                    Value::Text(candidate.section_id.to_string()),
-                ],
-            )
-            .await?
-    };
+            vec![
+                Value::Text(request.workspace_id.to_string()),
+                Value::Text(candidate.entity_path.to_string()),
+                Value::Text(candidate.section_id.to_string()),
+            ],
+        )
+        .await?;
     let row = rows.next().await?.ok_or_else(|| {
         CoordinationStoreError::CorruptPlanningData(
             "document search candidate disappeared during stable read".to_owned(),

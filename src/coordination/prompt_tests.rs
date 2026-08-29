@@ -1,10 +1,17 @@
 use super::{
+    bootstrap_tests::{import_entry, strict_packet},
+    domain::{CanonicalRepositoryRoot, ContentDigest, CoordinationRole, PlanningSnapshotId},
+    lifecycle::{ActionRecord, StoredActionKind, StoredAssignmentState},
+    path::HierarchyPath,
+    prompt::{PromptError, planning_context_digest},
     read_output::CompactRead,
     role::{
         ActionInput, CheckDispositionInput, LifecycleStageInput, PromptCheck, PromptEnvelope,
         RepositoryBasisView, ReturnContract, RoleInput,
     },
+    transaction_boundary::StoreSql as _,
 };
+use turso::Value;
 
 #[test]
 fn prompt_is_concise_and_points_to_exact_guarded_calls() {
@@ -58,4 +65,82 @@ fn prompt_is_concise_and_points_to_exact_guarded_calls() {
     assert!(!rendered.contains("Return exactly"));
     assert!(!rendered.contains("next call"));
     assert!(!rendered.contains("Close prompt output\nwithout"));
+}
+
+#[tokio::test]
+async fn assignment_prompt_rejects_revision_section_rebound_outside_mutable_lineage() {
+    let store = super::store::CoordinationStore::open_memory_isolated()
+        .await
+        .expect("store");
+    let workspace_id = store
+        .import_test_packet(
+            strict_packet(
+                "P02",
+                vec![import_entry("P02", "Prompt project")],
+                vec![("P01", "archived")],
+            ),
+            CanonicalRepositoryRoot::normalize("/workspace/prompt-lineage")
+                .expect("repository root"),
+        )
+        .await
+        .expect("planning import");
+    let connection = store.database.connect().expect("connection");
+    let mut rows = connection
+        .sql_query(
+            "SELECT snapshot_id, content_digest
+             FROM coordination_planning_snapshots
+             WHERE workspace_id = ? AND scope_path = 'P02' LIMIT 1",
+            vec![Value::Text(workspace_id.to_string())],
+        )
+        .await
+        .expect("snapshot query");
+    let row = rows
+        .next()
+        .await
+        .expect("snapshot row read")
+        .expect("snapshot row");
+    let snapshot_id = PlanningSnapshotId::parse(row.get::<String>(0).expect("snapshot ID"))
+        .expect("snapshot identity");
+    let snapshot_digest = ContentDigest::parse(row.get::<String>(1).expect("snapshot digest"))
+        .expect("snapshot digest model");
+    let project_path = HierarchyPath::parse("P02").expect("project path");
+    let action = ActionRecord {
+        action_id: "prompt-lineage-action".into(),
+        workspace_id: workspace_id.clone(),
+        project_path: project_path.clone(),
+        target_path: project_path,
+        generation: 1,
+        role: CoordinationRole::Worker,
+        action: StoredActionKind::Implement,
+        stage: super::domain::LifecycleStage::Implementation,
+        state: StoredAssignmentState::Pending,
+        precedence: 1,
+        assignment_id: None,
+        planning_snapshot_id: Some(snapshot_id.clone()),
+        planning_snapshot_digest: Some(snapshot_digest),
+        dependencies: Vec::new(),
+    };
+    planning_context_digest(&store, &workspace_id, &action, snapshot_id.as_str())
+        .await
+        .expect("valid assignment prompt planning context");
+
+    let changed = connection
+        .sql_execute(
+            "UPDATE coordination_document_sections
+             SET document_id = ?
+             WHERE workspace_id = ?",
+            vec![
+                Value::Text("018f0000-0000-7000-8000-000000009999".into()),
+                Value::Text(workspace_id.to_string()),
+            ],
+        )
+        .await
+        .expect("rebound mutable section source");
+    assert!(changed > 0);
+    drop(connection);
+
+    let error = planning_context_digest(&store, &workspace_id, &action, snapshot_id.as_str())
+        .await
+        .expect_err("assignment prompt must reject rebound revision section lineage");
+    assert!(matches!(error, PromptError::InvalidPlanningLineage));
 }

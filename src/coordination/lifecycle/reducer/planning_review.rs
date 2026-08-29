@@ -18,6 +18,7 @@ use crate::coordination::{
         NormalizedPlanningReviewFinding, NormalizedPlanningReviewReceipt,
         NormalizedPlanningReviewReport, PlanningReviewDisposition,
     },
+    planning_store::load_revision_by_id,
     transaction_boundary::StoreSql as _,
 };
 
@@ -32,25 +33,41 @@ pub(in crate::coordination::lifecycle) async fn resolve_finding_bindings(
     candidate: &SnapshotBasis,
     findings: &[NormalizedPlanningReviewFinding],
 ) -> Result<Vec<PlanningReviewFindingBinding>, LifecycleError> {
+    super::super::require_snapshot_identity(connection, workspace_id, candidate).await?;
     let mut bindings = Vec::with_capacity(findings.len());
     for finding in findings {
         let mut rows = connection
             .sql_query(
                 "SELECT revision.revision_id, section.section_id
-                 FROM coordination_document_revisions revision
+                 FROM coordination_planning_snapshots snapshot
                  JOIN coordination_snapshot_revisions selection
-                   ON selection.snapshot_id = ?
-                  AND selection.revision_id = revision.revision_id
+                   ON selection.snapshot_id = snapshot.snapshot_id
+                 JOIN coordination_document_revisions revision
+                   ON revision.workspace_id = snapshot.workspace_id
+                  AND revision.revision_id = selection.revision_id
                   AND selection.entity_path = revision.entity_path
+                 JOIN coordination_document_projection document
+                   ON document.workspace_id = revision.workspace_id
+                  AND document.document_id = revision.document_id
+                 JOIN coordination_entity_projection entity
+                   ON entity.workspace_id = document.workspace_id
+                  AND entity.entity_id = document.entity_id
+                  AND entity.canonical_path = revision.entity_path
                  JOIN coordination_revision_sections section
                    ON section.revision_id = revision.revision_id
                   AND section.section_id = ?
-                 WHERE revision.workspace_id = ? AND revision.revision_path = ?
+                 JOIN coordination_document_sections mutable
+                   ON mutable.workspace_id = revision.workspace_id
+                  AND mutable.document_id = revision.document_id
+                  AND mutable.section_id = section.section_id
+                 WHERE snapshot.workspace_id = ? AND snapshot.snapshot_id = ?
+                   AND snapshot.content_digest = ? AND revision.revision_path = ?
                  LIMIT 2",
                 vec![
-                    Value::Text(candidate.id.to_string()),
                     Value::Text(finding.section_id().to_string()),
                     Value::Text(workspace_id.to_string()),
+                    Value::Text(candidate.id.to_string()),
+                    Value::Text(candidate.digest.as_str().to_owned()),
                     Value::Text(finding.revision_path().to_string()),
                 ],
             )
@@ -72,6 +89,18 @@ pub(in crate::coordination::lifecycle) async fn resolve_finding_bindings(
                 "planning-review target resolves to more than one frozen revision section".into(),
             ));
         }
+        let revision = load_revision_by_id(connection, workspace_id, &binding.revision_id).await?;
+        if revision.revision_path != binding.revision_path
+            || revision.entity_path != *binding.revision_path.document()
+            || !revision
+                .sections
+                .iter()
+                .any(|section| section.section_id() == &binding.section_id)
+        {
+            return Err(LifecycleError::Corrupt(
+                "planning-review target disagrees with its immutable document lineage".into(),
+            ));
+        }
         bindings.push(binding);
     }
     Ok(bindings)
@@ -83,20 +112,37 @@ pub(in crate::coordination::lifecycle) async fn require_no_retained_open_finding
     candidate: &SnapshotBasis,
     invalidated_finding_ids: &[String],
 ) -> Result<(), LifecycleError> {
+    super::super::require_snapshot_identity(connection, workspace_id, candidate).await?;
     let invalidated = invalidated_finding_ids.iter().collect::<BTreeSet<_>>();
     let mut rows = connection
         .sql_query(
             "SELECT finding.finding_id
              FROM coordination_findings finding
+             JOIN coordination_planning_snapshots snapshot
+               ON snapshot.workspace_id = finding.workspace_id
+              AND snapshot.snapshot_id = ?
+              AND snapshot.content_digest = ?
              JOIN coordination_snapshot_revisions selection
-               ON selection.snapshot_id = ?
+               ON selection.snapshot_id = snapshot.snapshot_id
               AND selection.revision_id = finding.revision_id
+             JOIN coordination_document_revisions revision
+               ON revision.workspace_id = snapshot.workspace_id
+              AND revision.revision_id = selection.revision_id
+              AND revision.entity_path = selection.entity_path
+             JOIN coordination_document_projection document
+               ON document.workspace_id = revision.workspace_id
+              AND document.document_id = revision.document_id
+             JOIN coordination_entity_projection entity
+               ON entity.workspace_id = document.workspace_id
+              AND entity.entity_id = document.entity_id
+              AND entity.canonical_path = revision.entity_path
              WHERE finding.workspace_id = ? AND finding.finding_kind = 'planning'
                AND finding.disposition = 'open'
                AND finding.invalidated_sequence IS NULL
              ORDER BY finding.finding_id",
             vec![
                 Value::Text(candidate.id.to_string()),
+                Value::Text(candidate.digest.as_str().to_owned()),
                 Value::Text(workspace_id.to_string()),
             ],
         )
@@ -612,4 +658,112 @@ pub(in crate::coordination::lifecycle) fn before_projection_metadata(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod lineage_tests {
+    use super::*;
+    use crate::coordination::{
+        bootstrap_tests::{import_entry, strict_packet},
+        domain::{CanonicalRepositoryRoot, ContentDigest, PlanningSnapshotId},
+        planning_review::NormalizedPlanningReviewFinding,
+        role::{FindingSeverityInput, PlanningReviewFindingInput},
+        store::CoordinationStore,
+    };
+
+    #[tokio::test]
+    async fn planning_review_binding_rejects_revision_section_outside_mutable_lineage() {
+        let store = CoordinationStore::open_memory_isolated()
+            .await
+            .expect("store");
+        let workspace_id = store
+            .import_test_packet(
+                strict_packet(
+                    "P02",
+                    vec![import_entry("P02", "Planning review project")],
+                    vec![("P01", "archived")],
+                ),
+                CanonicalRepositoryRoot::normalize("/workspace/planning-review-lineage")
+                    .expect("repository root"),
+            )
+            .await
+            .expect("planning import");
+        let connection = store.database.connect().expect("connection");
+        let mut rows = connection
+            .sql_query(
+                "SELECT snapshot.snapshot_id, snapshot.content_digest,
+                        revision.revision_path, section.section_id
+                 FROM coordination_planning_snapshots snapshot
+                 JOIN coordination_snapshot_revisions selection
+                   ON selection.snapshot_id = snapshot.snapshot_id
+                 JOIN coordination_document_revisions revision
+                   ON revision.workspace_id = snapshot.workspace_id
+                  AND revision.revision_id = selection.revision_id
+                 JOIN coordination_revision_sections section
+                   ON section.revision_id = revision.revision_id
+                 WHERE snapshot.workspace_id = ? AND selection.entity_path = 'P02'
+                 ORDER BY section.ordinal LIMIT 1",
+                vec![Value::Text(workspace_id.to_string())],
+            )
+            .await
+            .expect("binding query");
+        let row = rows
+            .next()
+            .await
+            .expect("binding row read")
+            .expect("binding row");
+        let candidate = SnapshotBasis {
+            id: PlanningSnapshotId::parse(row.get::<String>(0).expect("snapshot ID"))
+                .expect("snapshot identity"),
+            digest: ContentDigest::parse(row.get::<String>(1).expect("snapshot digest"))
+                .expect("snapshot digest model"),
+        };
+        let finding = NormalizedPlanningReviewFinding::try_from(PlanningReviewFindingInput {
+            revision_path: row.get::<String>(2).expect("revision path"),
+            section_id: row.get::<String>(3).expect("section ID"),
+            severity: FindingSeverityInput::Medium,
+            summary: "Lineage finding".into(),
+            detail: "The frozen section must retain its mutable document source.".into(),
+        })
+        .expect("normalized finding");
+        resolve_finding_bindings(
+            &connection,
+            &workspace_id,
+            &candidate,
+            std::slice::from_ref(&finding),
+        )
+        .await
+        .expect("valid planning-review binding");
+
+        let changed = connection
+            .sql_execute(
+                "UPDATE coordination_document_sections
+                 SET document_id = ?
+                 WHERE workspace_id = ? AND section_id = ?",
+                vec![
+                    Value::Text("018f0000-0000-7000-8000-000000009999".into()),
+                    Value::Text(workspace_id.to_string()),
+                    Value::Text(finding.section_id().to_string()),
+                ],
+            )
+            .await
+            .expect("rebound mutable section source");
+        assert_eq!(changed, 1);
+
+        let error = resolve_finding_bindings(
+            &connection,
+            &workspace_id,
+            &candidate,
+            std::slice::from_ref(&finding),
+        )
+        .await
+        .expect_err("planning review must reject rebound section lineage");
+        assert!(matches!(
+            error,
+            LifecycleError::InvalidPlanningReview(_)
+                | LifecycleError::Store(
+                    crate::coordination::store::CoordinationStoreError::CorruptPlanningData(_)
+                )
+        ));
+    }
 }

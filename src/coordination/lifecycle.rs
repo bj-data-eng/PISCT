@@ -64,6 +64,7 @@ use super::{
     issue_mutation::{IssueCreateBatchEvent, IssueUpdateBatchEvent},
     issues::{IssueId, IssueModelError},
     path::{EntityKind, HierarchyPath},
+    planning_store::load_revision_by_id,
     prompt::{PromptError, planning_context_digest_with_connection},
     reopen_contracts::{
         InvalidatedReview, NormalizedReopenCommand, OpenedReconciliation, ReopenModelError,
@@ -5692,6 +5693,7 @@ impl CoordinationStore {
                 if existing == &candidate_snapshot
                     && snapshot_was_published_by_event(
                         &transaction,
+                        &workspace_id,
                         &candidate_snapshot,
                         result.event().sequence(),
                     )
@@ -10664,21 +10666,28 @@ async fn validate_planning_proposal(
 
 async fn snapshot_was_published_by_event(
     connection: &Connection,
+    workspace_id: &WorkspaceId,
     snapshot: &SnapshotBasis,
     event_sequence: u64,
 ) -> Result<bool, LifecycleError> {
-    Ok(scalar_u64(
+    let published = scalar_u64(
         connection,
         "SELECT COUNT(*) FROM coordination_planning_snapshots
-         WHERE snapshot_id = ? AND content_digest = ? AND published_sequence = ?",
+         WHERE workspace_id = ? AND snapshot_id = ?
+           AND content_digest = ? AND published_sequence = ?",
         vec![
+            Value::Text(workspace_id.to_string()),
             Value::Text(snapshot.id.to_string()),
             Value::Text(snapshot.digest.as_str().to_owned()),
             Value::Integer(to_i64(event_sequence)?),
         ],
     )
     .await?
-        == 1)
+        == 1;
+    if published {
+        require_snapshot_identity(connection, workspace_id, snapshot).await?;
+    }
+    Ok(published)
 }
 
 async fn validate_project_start(
@@ -10841,6 +10850,27 @@ async fn require_resolvable_finding(
                    finding_kind = 'planning'
                    AND EXISTS (
                        SELECT 1 FROM coordination_document_revisions revision
+                       JOIN coordination_planning_snapshots snapshot
+                         ON snapshot.workspace_id = revision.workspace_id
+                        AND snapshot.snapshot_id = coordination_findings.snapshot_id
+                       JOIN coordination_snapshot_revisions selection
+                         ON selection.snapshot_id = snapshot.snapshot_id
+                        AND selection.revision_id = revision.revision_id
+                        AND selection.entity_path = revision.entity_path
+                       JOIN coordination_document_projection document
+                         ON document.workspace_id = revision.workspace_id
+                        AND document.document_id = revision.document_id
+                       JOIN coordination_entity_projection entity
+                         ON entity.workspace_id = document.workspace_id
+                        AND entity.entity_id = document.entity_id
+                        AND entity.canonical_path = revision.entity_path
+                       JOIN coordination_revision_sections section
+                         ON section.revision_id = revision.revision_id
+                        AND section.section_id = coordination_findings.section_id
+                       JOIN coordination_document_sections mutable
+                         ON mutable.workspace_id = revision.workspace_id
+                        AND mutable.document_id = revision.document_id
+                        AND mutable.section_id = section.section_id
                        WHERE revision.workspace_id = coordination_findings.workspace_id
                          AND revision.revision_id = coordination_findings.revision_id
                          AND (
@@ -11191,12 +11221,24 @@ async fn project_task_paths(
     project_path: &HierarchyPath,
     snapshot_id: &PlanningSnapshotId,
 ) -> Result<Vec<HierarchyPath>, LifecycleError> {
+    require_snapshot_lineage(connection, workspace_id, snapshot_id).await?;
     let mut rows = connection
         .sql_query(
             "SELECT selection.entity_path
-             FROM coordination_snapshot_revisions selection
-             JOIN coordination_planning_snapshots snapshot
-               ON snapshot.snapshot_id = selection.snapshot_id
+             FROM coordination_planning_snapshots snapshot
+             JOIN coordination_snapshot_revisions selection
+               ON selection.snapshot_id = snapshot.snapshot_id
+             JOIN coordination_document_revisions revision
+               ON revision.workspace_id = snapshot.workspace_id
+              AND revision.revision_id = selection.revision_id
+              AND revision.entity_path = selection.entity_path
+             JOIN coordination_document_projection document
+               ON document.workspace_id = revision.workspace_id
+              AND document.document_id = revision.document_id
+             JOIN coordination_entity_projection entity
+               ON entity.workspace_id = document.workspace_id
+              AND entity.entity_id = document.entity_id
+              AND entity.canonical_path = revision.entity_path
              WHERE snapshot.workspace_id = ? AND snapshot.scope_path = ?
                AND snapshot.snapshot_id = ?
              ORDER BY selection.entity_path",
@@ -11345,6 +11387,7 @@ async fn initial_planning_evidence_invalidations(
     project_path: &HierarchyPath,
     candidate_snapshot: &SnapshotBasis,
 ) -> Result<(Vec<String>, Vec<String>), LifecycleError> {
+    require_snapshot_basis(connection, workspace_id, project_path, candidate_snapshot).await?;
     let mut rows = connection
         .sql_query(
             "SELECT finding.finding_id
@@ -11352,9 +11395,21 @@ async fn initial_planning_evidence_invalidations(
              JOIN coordination_document_revisions revision
                ON revision.workspace_id = finding.workspace_id
               AND revision.revision_id = finding.revision_id
+             JOIN coordination_document_projection document
+               ON document.workspace_id = revision.workspace_id
+              AND document.document_id = revision.document_id
+             JOIN coordination_entity_projection entity
+               ON entity.workspace_id = document.workspace_id
+              AND entity.entity_id = document.entity_id
+              AND entity.canonical_path = revision.entity_path
+             JOIN coordination_planning_snapshots candidate
+               ON candidate.workspace_id = finding.workspace_id
+              AND candidate.snapshot_id = ?
+              AND candidate.content_digest = ?
              LEFT JOIN coordination_snapshot_revisions selected
-               ON selected.snapshot_id = ?
+               ON selected.snapshot_id = candidate.snapshot_id
               AND selected.revision_id = finding.revision_id
+              AND selected.entity_path = revision.entity_path
              WHERE finding.workspace_id = ? AND finding.finding_kind = 'planning'
                AND finding.invalidated_sequence IS NULL
                AND (revision.entity_path = ? OR revision.entity_path LIKE ?)
@@ -11362,6 +11417,7 @@ async fn initial_planning_evidence_invalidations(
              ORDER BY finding.finding_id",
             vec![
                 Value::Text(candidate_snapshot.id.to_string()),
+                Value::Text(candidate_snapshot.digest.as_str().to_owned()),
                 Value::Text(workspace_id.to_string()),
                 Value::Text(project_path.to_string()),
                 Value::Text(format!("{project_path}/%")),
@@ -11557,22 +11613,36 @@ async fn planning_evidence_invalidations(
     prior_snapshot: &SnapshotBasis,
     replacement_snapshot: &SnapshotBasis,
 ) -> Result<(Vec<String>, Vec<String>), LifecycleError> {
+    require_snapshot_lineage(connection, workspace_id, &prior_snapshot.id).await?;
+    require_snapshot_lineage(connection, workspace_id, &replacement_snapshot.id).await?;
     let mut rows = connection
         .sql_query(
             "SELECT prior.revision_id
-             FROM coordination_snapshot_revisions prior
+             FROM coordination_planning_snapshots prior_snapshot
+             JOIN coordination_snapshot_revisions prior
+               ON prior.snapshot_id = prior_snapshot.snapshot_id
+             JOIN coordination_planning_snapshots replacement_snapshot
+               ON replacement_snapshot.workspace_id = ?
+              AND replacement_snapshot.snapshot_id = ?
+              AND replacement_snapshot.content_digest = ?
              LEFT JOIN coordination_snapshot_revisions replacement
-               ON replacement.snapshot_id = ?
+               ON replacement.snapshot_id = replacement_snapshot.snapshot_id
               AND replacement.entity_path = prior.entity_path
-             WHERE prior.snapshot_id = ?
+             WHERE prior_snapshot.workspace_id = ?
+               AND prior_snapshot.snapshot_id = ?
+               AND prior_snapshot.content_digest = ?
                AND (
                     replacement.revision_id IS NULL
                     OR replacement.revision_id <> prior.revision_id
                )
              ORDER BY prior.entity_path",
             vec![
+                Value::Text(workspace_id.to_string()),
                 Value::Text(replacement_snapshot.id.to_string()),
+                Value::Text(replacement_snapshot.digest.as_str().to_owned()),
+                Value::Text(workspace_id.to_string()),
                 Value::Text(prior_snapshot.id.to_string()),
+                Value::Text(prior_snapshot.digest.as_str().to_owned()),
             ],
         )
         .await?;
@@ -12170,30 +12240,56 @@ async fn require_planning_candidate_within_reopen_authority(
     let accepted = session.accepted_snapshot.as_ref().ok_or_else(|| {
         LifecycleError::Corrupt("direct-reopen planning session has no accepted snapshot".into())
     })?;
+    require_snapshot_lineage(connection, workspace_id, &accepted.id).await?;
+    require_snapshot_lineage(connection, workspace_id, &candidate.id).await?;
     let mut rows = connection
         .sql_query(
             "SELECT entity_path FROM (
                  SELECT replacement.entity_path AS entity_path
-                 FROM coordination_snapshot_revisions replacement
+                 FROM coordination_planning_snapshots replacement_snapshot
+                 JOIN coordination_snapshot_revisions replacement
+                   ON replacement.snapshot_id = replacement_snapshot.snapshot_id
+                 JOIN coordination_planning_snapshots prior_snapshot
+                   ON prior_snapshot.workspace_id = ?
+                  AND prior_snapshot.snapshot_id = ?
+                  AND prior_snapshot.content_digest = ?
                  LEFT JOIN coordination_snapshot_revisions prior
-                   ON prior.snapshot_id = ?
+                   ON prior.snapshot_id = prior_snapshot.snapshot_id
                   AND prior.entity_path = replacement.entity_path
-                 WHERE replacement.snapshot_id = ?
+                 WHERE replacement_snapshot.workspace_id = ?
+                   AND replacement_snapshot.snapshot_id = ?
+                   AND replacement_snapshot.content_digest = ?
                    AND (prior.revision_id IS NULL OR prior.revision_id <> replacement.revision_id)
                  UNION
                  SELECT prior.entity_path AS entity_path
-                 FROM coordination_snapshot_revisions prior
+                 FROM coordination_planning_snapshots prior_snapshot
+                 JOIN coordination_snapshot_revisions prior
+                   ON prior.snapshot_id = prior_snapshot.snapshot_id
+                 JOIN coordination_planning_snapshots replacement_snapshot
+                   ON replacement_snapshot.workspace_id = ?
+                  AND replacement_snapshot.snapshot_id = ?
+                  AND replacement_snapshot.content_digest = ?
                  LEFT JOIN coordination_snapshot_revisions replacement
-                   ON replacement.snapshot_id = ?
+                   ON replacement.snapshot_id = replacement_snapshot.snapshot_id
                   AND replacement.entity_path = prior.entity_path
-                 WHERE prior.snapshot_id = ?
+                 WHERE prior_snapshot.workspace_id = ?
+                   AND prior_snapshot.snapshot_id = ?
+                   AND prior_snapshot.content_digest = ?
                    AND replacement.revision_id IS NULL
              ) ORDER BY entity_path",
             vec![
+                Value::Text(workspace_id.to_string()),
                 Value::Text(accepted.id.to_string()),
+                Value::Text(accepted.digest.as_str().to_owned()),
+                Value::Text(workspace_id.to_string()),
                 Value::Text(candidate.id.to_string()),
+                Value::Text(candidate.digest.as_str().to_owned()),
+                Value::Text(workspace_id.to_string()),
                 Value::Text(candidate.id.to_string()),
+                Value::Text(candidate.digest.as_str().to_owned()),
+                Value::Text(workspace_id.to_string()),
                 Value::Text(accepted.id.to_string()),
+                Value::Text(accepted.digest.as_str().to_owned()),
             ],
         )
         .await?;
@@ -12752,12 +12848,91 @@ async fn require_snapshot_basis(
     )
     .await?;
     if count == 1 {
-        Ok(())
+        require_snapshot_identity(connection, workspace_id, snapshot).await
     } else {
         Err(LifecycleError::Corrupt(
             "planning projection references an unknown snapshot basis".into(),
         ))
     }
+}
+
+async fn require_snapshot_identity(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    snapshot: &SnapshotBasis,
+) -> Result<(), LifecycleError> {
+    if scalar_u64(
+        connection,
+        "SELECT COUNT(*) FROM coordination_planning_snapshots
+         WHERE workspace_id = ? AND snapshot_id = ? AND content_digest = ?",
+        vec![
+            Value::Text(workspace_id.to_string()),
+            Value::Text(snapshot.id.to_string()),
+            Value::Text(snapshot.digest.as_str().to_owned()),
+        ],
+    )
+    .await?
+        != 1
+    {
+        return Err(LifecycleError::Corrupt(
+            "planning snapshot has no exact immutable identity".into(),
+        ));
+    }
+    require_snapshot_lineage(connection, workspace_id, &snapshot.id).await
+}
+
+async fn require_snapshot_lineage(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    snapshot_id: &PlanningSnapshotId,
+) -> Result<(), LifecycleError> {
+    if scalar_u64(
+        connection,
+        "SELECT COUNT(*) FROM coordination_planning_snapshots
+         WHERE workspace_id = ? AND snapshot_id = ?",
+        vec![
+            Value::Text(workspace_id.to_string()),
+            Value::Text(snapshot_id.to_string()),
+        ],
+    )
+    .await?
+        != 1
+    {
+        return Err(LifecycleError::Corrupt(
+            "planning snapshot has no exact workspace source".into(),
+        ));
+    }
+    let mut rows = connection
+        .sql_query(
+            "SELECT selection.entity_path, selection.revision_id
+             FROM coordination_planning_snapshots snapshot
+             JOIN coordination_snapshot_revisions selection
+               ON selection.snapshot_id = snapshot.snapshot_id
+             WHERE snapshot.workspace_id = ? AND snapshot.snapshot_id = ?
+             ORDER BY selection.entity_path, selection.revision_id",
+            vec![
+                Value::Text(workspace_id.to_string()),
+                Value::Text(snapshot_id.to_string()),
+            ],
+        )
+        .await?;
+    let mut paths = BTreeSet::new();
+    let mut revisions = BTreeSet::new();
+    while let Some(row) = rows.next().await? {
+        let selected_path = HierarchyPath::parse(&row.get::<String>(0)?)?;
+        let revision_id = DocumentRevisionId::parse(row.get::<String>(1)?)?;
+        let revision = load_revision_by_id(connection, workspace_id, &revision_id).await?;
+        if revision.entity_path != selected_path
+            || revision.revision_path.document() != &selected_path
+            || !paths.insert(selected_path)
+            || !revisions.insert(revision_id)
+        {
+            return Err(LifecycleError::Corrupt(
+                "planning snapshot has invalid immutable revision lineage".into(),
+            ));
+        }
+    }
+    Ok(())
 }
 
 async fn accepted_snapshot_basis(
@@ -12822,19 +12997,42 @@ async fn latest_published_snapshot_basis(
 
 async fn recorded_dependencies(
     connection: &Connection,
-    _workspace_id: &WorkspaceId,
+    workspace_id: &WorkspaceId,
     snapshot_id: &PlanningSnapshotId,
     tasks: &[HierarchyPath],
 ) -> Result<BTreeSet<(HierarchyPath, HierarchyPath)>, LifecycleError> {
+    require_snapshot_lineage(connection, workspace_id, snapshot_id).await?;
     let mut rows = connection
         .sql_query(
             "SELECT section.body
-             FROM coordination_snapshot_revisions selection
-             JOIN coordination_revision_sections section ON section.revision_id = selection.revision_id
-             WHERE selection.snapshot_id = ? AND section.section_kind = 'dependency'
+             FROM coordination_planning_snapshots snapshot
+             JOIN coordination_snapshot_revisions selection
+               ON selection.snapshot_id = snapshot.snapshot_id
+             JOIN coordination_document_revisions revision
+               ON revision.workspace_id = snapshot.workspace_id
+              AND revision.revision_id = selection.revision_id
+              AND revision.entity_path = selection.entity_path
+             JOIN coordination_document_projection document
+               ON document.workspace_id = revision.workspace_id
+              AND document.document_id = revision.document_id
+             JOIN coordination_entity_projection entity
+               ON entity.workspace_id = document.workspace_id
+              AND entity.entity_id = document.entity_id
+              AND entity.canonical_path = revision.entity_path
+             JOIN coordination_revision_sections section
+               ON section.revision_id = revision.revision_id
+             JOIN coordination_document_sections mutable
+               ON mutable.workspace_id = revision.workspace_id
+              AND mutable.document_id = revision.document_id
+              AND mutable.section_id = section.section_id
+             WHERE snapshot.workspace_id = ? AND snapshot.snapshot_id = ?
+               AND section.section_kind = 'dependency'
                AND section.archived = 0
              ORDER BY selection.entity_path, section.ordinal, section.section_id",
-            vec![Value::Text(snapshot_id.to_string())],
+            vec![
+                Value::Text(workspace_id.to_string()),
+                Value::Text(snapshot_id.to_string()),
+            ],
         )
         .await?;
     let mut edges = BTreeSet::new();
@@ -15114,7 +15312,12 @@ async fn validate_live_assignment_snapshot(
             "assignment planning snapshot has diverged".into(),
         ));
     }
-    Ok(())
+    require_snapshot_lineage(
+        connection,
+        &authority.target.workspace_id,
+        &authority.planning_snapshot_id,
+    )
+    .await
 }
 
 async fn active_entity_id(
@@ -15257,19 +15460,39 @@ async fn action_title_and_objective(
         .planning_snapshot_id
         .as_ref()
         .ok_or_else(|| LifecycleError::Corrupt("action has no planning snapshot ID".into()))?;
+    require_snapshot_lineage(connection, &action.workspace_id, snapshot_id).await?;
     let mut objective_rows = connection
         .sql_query(
             "SELECT section.body
-             FROM coordination_snapshot_revisions selection
+             FROM coordination_planning_snapshots snapshot
+             JOIN coordination_snapshot_revisions selection
+               ON selection.snapshot_id = snapshot.snapshot_id
+             JOIN coordination_document_revisions revision
+               ON revision.workspace_id = snapshot.workspace_id
+              AND revision.revision_id = selection.revision_id
+              AND revision.entity_path = selection.entity_path
+             JOIN coordination_document_projection document
+               ON document.workspace_id = revision.workspace_id
+              AND document.document_id = revision.document_id
+             JOIN coordination_entity_projection entity
+               ON entity.workspace_id = document.workspace_id
+              AND entity.entity_id = document.entity_id
+              AND entity.canonical_path = revision.entity_path
              JOIN coordination_revision_sections section
-               ON section.revision_id = selection.revision_id
-             WHERE selection.snapshot_id = ? AND selection.entity_path = ?
+               ON section.revision_id = revision.revision_id
+             JOIN coordination_document_sections mutable
+               ON mutable.workspace_id = revision.workspace_id
+              AND mutable.document_id = revision.document_id
+              AND mutable.section_id = section.section_id
+             WHERE snapshot.workspace_id = ? AND snapshot.snapshot_id = ?
+               AND selection.entity_path = ?
                AND section.archived = 0
                AND section.section_kind IN ('objective', 'purpose')
              ORDER BY CASE section.section_kind WHEN 'objective' THEN 0 ELSE 1 END,
                       section.ordinal
              LIMIT 2",
             vec![
+                Value::Text(action.workspace_id.to_string()),
                 Value::Text(snapshot_id.to_string()),
                 Value::Text(action.target_path.to_string()),
             ],

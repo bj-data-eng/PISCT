@@ -427,17 +427,33 @@ async fn read_finding_rows(
                     revision.entity_path, revision.revision_path,
                     assignment.target_path, association.evidence_id,
                     CASE WHEN finding.revision_id IS NULL THEN 0 ELSE EXISTS (
-                        SELECT 1 FROM coordination_snapshot_revisions selection
-                        WHERE selection.snapshot_id = finding.snapshot_id
+                        SELECT 1 FROM coordination_planning_snapshots snapshot
+                        JOIN coordination_snapshot_revisions selection
+                          ON selection.snapshot_id = snapshot.snapshot_id
+                        WHERE snapshot.workspace_id = finding.workspace_id
+                          AND snapshot.snapshot_id = finding.snapshot_id
                           AND selection.revision_id = finding.revision_id
                           AND selection.entity_path = revision.entity_path
                     ) END,
                     CASE WHEN finding.section_id IS NULL THEN 0 ELSE EXISTS (
                         SELECT 1 FROM coordination_revision_sections section
+                        JOIN coordination_document_sections mutable
+                          ON mutable.workspace_id = revision.workspace_id
+                         AND mutable.document_id = revision.document_id
+                         AND mutable.section_id = section.section_id
                         WHERE section.revision_id = finding.revision_id
                           AND section.section_id = finding.section_id
                     ) END,
-                    revision.revision_id, revision.revision_number
+                    revision.revision_id, revision.revision_number,
+                    CASE WHEN finding.revision_id IS NULL THEN 0 ELSE EXISTS (
+                        SELECT 1 FROM coordination_document_projection document
+                        JOIN coordination_entity_projection entity
+                          ON entity.workspace_id = document.workspace_id
+                         AND entity.entity_id = document.entity_id
+                        WHERE document.workspace_id = finding.workspace_id
+                          AND document.document_id = revision.document_id
+                          AND entity.canonical_path = revision.entity_path
+                    ) END
              FROM coordination_findings finding
              LEFT JOIN coordination_document_revisions revision
                ON revision.workspace_id = finding.workspace_id
@@ -483,6 +499,7 @@ async fn read_finding_rows(
             .get::<Option<i64>>(17)?
             .map(|value| from_i64(value, "persisted revision_number"))
             .transpose()?;
+        let revision_lineage_valid = row.get::<i64>(18)? == 1;
 
         let (path, revision_path) = match kind {
             FindingKindInput::Planning => {
@@ -495,6 +512,7 @@ async fn read_finding_rows(
                     || revision_number.is_none()
                     || !revision_in_snapshot
                     || !section_in_revision
+                    || !revision_lineage_valid
                 {
                     return Err(ReviewStatusError::Corrupt(format!(
                         "planning finding '{}' has invalid snapshot/revision/section bindings",
@@ -540,6 +558,7 @@ async fn read_finding_rows(
                     || revision_path.is_some()
                     || persisted_revision_id.is_some()
                     || revision_number.is_some()
+                    || revision_lineage_valid
                     || assignment_id.is_none()
                     || assignment_path.is_none()
                     || evidence_id.is_some()
@@ -660,8 +679,13 @@ async fn read_evidence_rows(
             PlanningReviewDispositionInput::Clean if base.authored_clean => {
                 base.snapshot_scope == *scope
                     || (scope.is_descendant_of(&base.snapshot_scope)
-                        && snapshot_selects_scope(transaction, base.snapshot_id.as_str(), scope)
-                            .await?)
+                        && snapshot_selects_scope(
+                            transaction,
+                            workspace_id,
+                            base.snapshot_id.as_str(),
+                            scope,
+                        )
+                        .await?)
             }
             PlanningReviewDispositionInput::Clean => base.snapshot_scope == *scope,
             PlanningReviewDispositionInput::ChangesRequested if report_links.is_empty() => {
@@ -686,14 +710,31 @@ async fn read_evidence_rows(
 
 async fn snapshot_selects_scope(
     transaction: &Transaction<'_>,
+    workspace_id: &WorkspaceId,
     snapshot_id: &str,
     scope: &HierarchyPath,
 ) -> Result<bool, ReviewStatusError> {
     let mut rows = transaction
         .sql_query(
-            "SELECT 1 FROM coordination_snapshot_revisions
-             WHERE snapshot_id = ? AND entity_path = ? LIMIT 1",
+            "SELECT 1
+             FROM coordination_planning_snapshots snapshot
+             JOIN coordination_snapshot_revisions selection
+               ON selection.snapshot_id = snapshot.snapshot_id
+             JOIN coordination_document_revisions revision
+               ON revision.workspace_id = snapshot.workspace_id
+              AND revision.revision_id = selection.revision_id
+              AND revision.entity_path = selection.entity_path
+             JOIN coordination_document_projection document
+               ON document.workspace_id = revision.workspace_id
+              AND document.document_id = revision.document_id
+             JOIN coordination_entity_projection entity
+               ON entity.workspace_id = document.workspace_id
+              AND entity.entity_id = document.entity_id
+              AND entity.canonical_path = revision.entity_path
+             WHERE snapshot.workspace_id = ? AND snapshot.snapshot_id = ?
+               AND selection.entity_path = ? LIMIT 1",
             vec![
+                Value::Text(workspace_id.to_string()),
                 Value::Text(snapshot_id.to_owned()),
                 Value::Text(scope.to_string()),
             ],
@@ -1045,6 +1086,44 @@ mod tests {
                     '018f0000-0000-7000-8000-000000000001', 'P01',
                     'sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 1
                  );
+                 INSERT INTO coordination_entity_projection (
+                    entity_id, workspace_id, kind, parent_entity_id, owner_key,
+                    canonical_path, numeric_code, title, archived, last_sequence
+                 ) VALUES
+                    ('018f0000-0000-7000-8000-000000000020',
+                     '018f0000-0000-7000-8000-000000000001', 'project', NULL,
+                     'workspace', 'P01', 1, 'project', 0, 1),
+                    ('018f0000-0000-7000-8000-000000000021',
+                     '018f0000-0000-7000-8000-000000000001', 'initiative',
+                     '018f0000-0000-7000-8000-000000000020',
+                     '018f0000-0000-7000-8000-000000000020',
+                     'P01/I01', 1, 'child', 0, 1),
+                    ('018f0000-0000-7000-8000-000000000022',
+                     '018f0000-0000-7000-8000-000000000001', 'initiative',
+                     '018f0000-0000-7000-8000-000000000020',
+                     '018f0000-0000-7000-8000-000000000020',
+                     'P01/I02', 2, 'sibling', 0, 1);
+                 INSERT INTO coordination_document_projection (
+                    document_id, workspace_id, entity_id, generation, title, last_sequence
+                 ) VALUES
+                    ('018f0000-0000-7000-8000-000000000030',
+                     '018f0000-0000-7000-8000-000000000001',
+                     '018f0000-0000-7000-8000-000000000021', 1, 'child', 1),
+                    ('018f0000-0000-7000-8000-000000000050',
+                     '018f0000-0000-7000-8000-000000000001',
+                     '018f0000-0000-7000-8000-000000000022', 1, 'sibling', 1);
+                 INSERT INTO coordination_document_sections (
+                    section_id, workspace_id, document_id, parent_section_id,
+                    ordinal, heading, body, section_kind, archived, last_sequence
+                 ) VALUES
+                    ('018f0000-0000-7000-8000-000000000004',
+                     '018f0000-0000-7000-8000-000000000001',
+                     '018f0000-0000-7000-8000-000000000030', NULL, 1,
+                     'child section', 'body', 'narrative', 0, 1),
+                    ('018f0000-0000-7000-8000-000000000006',
+                     '018f0000-0000-7000-8000-000000000001',
+                     '018f0000-0000-7000-8000-000000000050', NULL, 1,
+                     'sibling section', 'body', 'narrative', 0, 1);
                  INSERT INTO coordination_document_revisions (
                     revision_id, workspace_id, document_id, revision_number, revision_path,
                     entity_path, title, content_digest, published_sequence
@@ -1295,6 +1374,40 @@ mod tests {
 
             assert!(matches!(error, ReviewStatusError::Corrupt(_)));
         }
+    }
+
+    #[tokio::test]
+    async fn review_status_rejects_revision_section_outside_mutable_document_lineage() {
+        let fixture = fixture().await;
+        insert_planning_finding(&fixture, &id(500), false, None, 1).await;
+        let changed = fixture
+            .store
+            .database
+            .connect()
+            .expect("corruption connection")
+            .sql_execute(
+                "UPDATE coordination_document_sections
+                 SET document_id = ?
+                 WHERE workspace_id = ? AND section_id = ?",
+                vec![
+                    Value::Text(id(999)),
+                    Value::Text(fixture.workspace_id.to_string()),
+                    Value::Text(fixture.child_section_id.clone()),
+                ],
+            )
+            .await
+            .expect("rebound mutable section source");
+        assert_eq!(changed, 1);
+
+        let error = read_review_status(
+            &fixture.store.database,
+            &fixture.workspace_id,
+            &fixture.scope,
+            ReviewPageInput::default(),
+        )
+        .await
+        .expect_err("review status must reject rebound planning section lineage");
+        assert!(matches!(error, ReviewStatusError::Corrupt(_)));
     }
 
     #[tokio::test]

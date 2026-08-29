@@ -1894,7 +1894,56 @@ async fn insert_revision(
             )
             .await?;
     }
+    let exact_revision_rows = scalar_u64(
+        connection,
+        "SELECT COUNT(*) FROM coordination_document_revisions
+         WHERE revision_id = ? AND workspace_id = ? AND document_id = ?
+           AND revision_number = ? AND revision_path = ? AND entity_path = ?
+           AND title = ? AND content_digest = ? AND published_sequence = ?",
+        vec![
+            Value::Text(revision.revision_id.to_string()),
+            Value::Text(workspace_id.to_string()),
+            Value::Text(revision.document_id.to_string()),
+            Value::Integer(i64::from(revision.revision_path.revision().get())),
+            Value::Text(revision.revision_path.to_string()),
+            Value::Text(revision.entity_path.to_string()),
+            Value::Text(revision.title.as_str().to_owned()),
+            Value::Text(revision.content_digest.as_str().to_owned()),
+            Value::Integer(to_i64(event_sequence)?),
+        ],
+    )
+    .await?;
+    let retained = load_revision_by_path(connection, workspace_id, &revision.revision_path).await?;
+    if exact_revision_rows != 1 || !immutable_revision_matches(&retained, revision) {
+        return Err(CoordinationStoreError::CorruptPlanningData(format!(
+            "immutable revision '{}' conflicts with its retained source",
+            revision.revision_path
+        )));
+    }
     Ok(())
+}
+
+fn immutable_revision_matches(left: &RevisionSnapshot, right: &RevisionSnapshot) -> bool {
+    left.revision_id == right.revision_id
+        && left.document_id == right.document_id
+        && left.revision_path == right.revision_path
+        && left.entity_path == right.entity_path
+        && left.title == right.title
+        && left.content_digest == right.content_digest
+        && left.sections.len() == right.sections.len()
+        && left
+            .sections
+            .iter()
+            .zip(&right.sections)
+            .all(|(left, right)| {
+                left.section_id() == right.section_id()
+                    && left.parent_section_id() == right.parent_section_id()
+                    && left.ordinal() == right.ordinal()
+                    && left.heading() == right.heading()
+                    && left.body() == right.body()
+                    && left.kind() == right.kind()
+                    && left.archived() == right.archived()
+            })
 }
 
 fn section_values(
@@ -1992,10 +2041,19 @@ pub(super) async fn load_revision_by_path(
 ) -> Result<RevisionSnapshot, CoordinationStoreError> {
     let mut rows = connection
         .sql_query(
-            "SELECT revision_id, document_id, entity_path, title, content_digest
-             FROM coordination_document_revisions
-             WHERE workspace_id = ? AND revision_path = ?
-             LIMIT 1",
+            "SELECT revision.revision_id, revision.document_id,
+                    revision.revision_number, revision.revision_path,
+                    revision.entity_path, revision.title, revision.content_digest,
+                    entity.canonical_path
+             FROM coordination_document_revisions revision
+             JOIN coordination_document_projection document
+               ON document.workspace_id = revision.workspace_id
+              AND document.document_id = revision.document_id
+             JOIN coordination_entity_projection entity
+               ON entity.workspace_id = document.workspace_id
+              AND entity.entity_id = document.entity_id
+             WHERE revision.workspace_id = ? AND revision.revision_path = ?
+             LIMIT 2",
             vec![
                 Value::Text(workspace_id.to_string()),
                 Value::Text(path.to_string()),
@@ -2007,30 +2065,105 @@ pub(super) async fn load_revision_by_path(
         .await?
         .ok_or_else(|| CoordinationStoreError::UnknownRevision(path.clone()))?;
     let revision_id = DocumentRevisionId::parse(row.get::<String>(0)?)?;
+    let document_id = DocumentId::parse(row.get::<String>(1)?)?;
+    let revision_number = u32_from_i64(row.get::<i64>(2)?)?;
+    let stored_revision_path =
+        RevisionPath::parse(&row.get::<String>(3)?).map_err(super::domain::ModelError::from)?;
+    let entity_path =
+        HierarchyPath::parse(&row.get::<String>(4)?).map_err(super::domain::ModelError::from)?;
+    let canonical_path =
+        HierarchyPath::parse(&row.get::<String>(7)?).map_err(super::domain::ModelError::from)?;
+    if rows.next().await?.is_some() {
+        return Err(CoordinationStoreError::CorruptPlanningData(format!(
+            "immutable revision source for workspace '{workspace_id}' and path '{path}' is ambiguous"
+        )));
+    }
+    if stored_revision_path != *path
+        || revision_number != path.revision().get()
+        || path.document() != &entity_path
+        || entity_path != canonical_path
+    {
+        return Err(CoordinationStoreError::CorruptPlanningData(format!(
+            "immutable revision '{}' does not match its canonical document lineage",
+            path
+        )));
+    }
     let mut section_rows = connection
         .sql_query(
-            "SELECT section_id, parent_section_id, ordinal, heading, body,
-                    section_kind, archived
-             FROM coordination_revision_sections
-             WHERE revision_id = ?
-             ORDER BY parent_section_id, ordinal, section_id",
-            vec![Value::Text(revision_id.to_string())],
+            "SELECT revision_section.section_id, revision_section.parent_section_id,
+                    revision_section.ordinal, revision_section.heading,
+                    revision_section.body, revision_section.section_kind,
+                    revision_section.archived, mutable.section_id
+             FROM coordination_revision_sections revision_section
+             LEFT JOIN coordination_document_sections mutable
+               ON mutable.workspace_id = ?
+              AND mutable.document_id = ?
+              AND mutable.section_id = revision_section.section_id
+             WHERE revision_section.revision_id = ?
+             ORDER BY revision_section.parent_section_id, revision_section.ordinal,
+                      revision_section.section_id",
+            vec![
+                Value::Text(workspace_id.to_string()),
+                Value::Text(document_id.to_string()),
+                Value::Text(revision_id.to_string()),
+            ],
         )
         .await?;
     let mut sections = Vec::new();
     while let Some(section) = section_rows.next().await? {
+        if section.get::<Option<String>>(7)?.is_none() {
+            return Err(CoordinationStoreError::CorruptPlanningData(format!(
+                "immutable revision '{}' contains a section outside mutable document '{}'",
+                path, document_id
+            )));
+        }
         sections.push(section_from_row(&section, false)?);
     }
     Ok(RevisionSnapshot {
         revision_id,
-        document_id: DocumentId::parse(row.get::<String>(1)?)?,
-        revision_path: path.clone(),
-        entity_path: HierarchyPath::parse(&row.get::<String>(2)?)
-            .map_err(super::domain::ModelError::from)?,
-        title: Title::normalize(row.get::<String>(3)?)?,
-        content_digest: ContentDigest::parse(row.get::<String>(4)?)?,
+        document_id,
+        revision_path: stored_revision_path,
+        entity_path,
+        title: Title::normalize(row.get::<String>(5)?)?,
+        content_digest: ContentDigest::parse(row.get::<String>(6)?)?,
         sections,
     })
+}
+
+pub(super) async fn load_revision_by_id(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    revision_id: &DocumentRevisionId,
+) -> Result<RevisionSnapshot, CoordinationStoreError> {
+    let mut rows = connection
+        .sql_query(
+            "SELECT revision_path FROM coordination_document_revisions
+             WHERE workspace_id = ? AND revision_id = ? LIMIT 2",
+            vec![
+                Value::Text(workspace_id.to_string()),
+                Value::Text(revision_id.to_string()),
+            ],
+        )
+        .await?;
+    let row = rows.next().await?.ok_or_else(|| {
+        CoordinationStoreError::CorruptPlanningData(format!(
+            "workspace '{workspace_id}' has no immutable revision '{revision_id}'"
+        ))
+    })?;
+    let revision_path =
+        RevisionPath::parse(&row.get::<String>(0)?).map_err(super::domain::ModelError::from)?;
+    if rows.next().await?.is_some() {
+        return Err(CoordinationStoreError::CorruptPlanningData(format!(
+            "workspace '{workspace_id}' has ambiguous immutable revision '{revision_id}'"
+        )));
+    }
+    let revision = load_revision_by_path(connection, workspace_id, &revision_path).await?;
+    if revision.revision_id != *revision_id {
+        return Err(CoordinationStoreError::CorruptPlanningData(format!(
+            "immutable revision ID '{revision_id}' resolves to a different path source"
+        )));
+    }
+    Ok(revision)
 }
 
 fn section_from_row(
