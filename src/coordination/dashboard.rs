@@ -1052,6 +1052,7 @@ mod tests {
         project: &str,
         ids: &ProjectEvidenceIds,
     ) {
+        let worktree_id = format!("worktree-{}", ids.repository);
         connection
             .sql_execute(
                 "INSERT INTO coordination_verification_runs (
@@ -1075,6 +1076,23 @@ mod tests {
             .expect("verification");
         connection
             .sql_execute(
+                "INSERT OR IGNORE INTO coordination_git_worktrees (
+                    worktree_id, workspace_id, repository_id, canonical_root,
+                    git_directory, active_assignment_id
+                 ) SELECT ?, workspace_id, repository_id, canonical_root,
+                          canonical_root || '/.git', NULL
+                   FROM coordination_repository_projection
+                  WHERE workspace_id = ? AND repository_id = ?",
+                vec![
+                    Value::Text(worktree_id.clone()),
+                    Value::Text(workspace_id.to_string()),
+                    Value::Text(ids.repository.clone()),
+                ],
+            )
+            .await
+            .expect("Git worktree");
+        connection
+            .sql_execute(
                 "INSERT INTO coordination_git_bases (
                     git_basis_id, workspace_id, assignment_id, repository_id, worktree_id,
                     head_reference, base_commit, base_tree, status_digest, status_json,
@@ -1085,7 +1103,7 @@ mod tests {
                     Value::Text(workspace_id.to_string()),
                     Value::Text(ids.assignment.clone()),
                     Value::Text(ids.repository.clone()),
-                    Value::Text(format!("worktree-{project}")),
+                    Value::Text(worktree_id),
                     Value::Text(format!("base-{project}")),
                     Value::Text(format!("tree-{project}")),
                     Value::Text(format!("status-{project}")),
@@ -1366,14 +1384,19 @@ mod tests {
             assert_eq!(project.verification.len(), 1);
             assert_eq!(project.verification[0]["project"], project_path);
             assert_eq!(project.git.bases.len(), 1);
-            assert_eq!(project.git.bases[0]["project"], project_path);
+            let basis = &project.git.bases[0];
+            assert_eq!(basis.branch, "refs/heads/main");
+            assert_eq!(basis.base_commit, format!("base-{project_path}"));
+            assert_eq!(basis.base_tree, format!("tree-{project_path}"));
+            assert_eq!(basis.status_digest, format!("status-{project_path}"));
+            assert_eq!(basis.worktree_root, "/workspace/shared");
             assert_eq!(project.git.spans.len(), 1);
             assert_eq!(
-                project.git.spans[0]["target_path"],
+                project.git.spans[0].target_path,
                 format!("{project_path}/I01/S01/C01/T01")
             );
             assert_eq!(
-                project.git.spans[0]["head_commit"],
+                project.git.spans[0].head_commit,
                 format!("head-{project_path}")
             );
         }

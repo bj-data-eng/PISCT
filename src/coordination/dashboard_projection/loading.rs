@@ -9,9 +9,9 @@ use super::{
     DashboardSnapshotError, ProjectionBudget, dashboard_u64, dashboard_workspace_key,
     model::{
         DashboardAssignment, DashboardCycleDeclaration, DashboardEntity, DashboardFinding,
-        DashboardGeneration, DashboardGit, DashboardIssue, DashboardOpenedReconciliation,
-        DashboardProject, DashboardReconciliation, DashboardReconciliationAction,
-        DashboardSnapshot, DashboardWorkspace,
+        DashboardGeneration, DashboardGit, DashboardGitBasis, DashboardGitSpan, DashboardIssue,
+        DashboardOpenedReconciliation, DashboardProject, DashboardReconciliation,
+        DashboardReconciliationAction, DashboardSnapshot, DashboardWorkspace,
     },
 };
 use crate::coordination::{
@@ -2155,17 +2155,8 @@ async fn load_verification(
 
 #[derive(Clone)]
 enum GitRecord {
-    Basis {
-        identity: String,
-        json: String,
-        rank: usize,
-    },
-    Span {
-        identity: String,
-        target_path: String,
-        head_commit: String,
-        rank: usize,
-    },
+    Basis(DashboardGitBasis),
+    Span(DashboardGitSpan),
 }
 
 fn git_query(kind: usize) -> String {
@@ -2173,8 +2164,10 @@ fn git_query(kind: usize) -> String {
         r#"{}
         , git_basis_candidates AS (
             SELECT project.workspace_id, project.project_path, project.project_ordinal,
-                   basis.git_basis_id AS identity, basis.basis_json AS first_field,
-                   NULL AS second_field,
+                   basis.git_basis_id AS identity, basis.head_reference AS first_field,
+                   basis.base_commit AS second_field, basis.base_tree AS third_field,
+                   basis.status_digest AS fourth_field,
+                   worktree.canonical_root AS fifth_field,
                    ROW_NUMBER() OVER (
                        PARTITION BY project.workspace_id, project.project_path
                        ORDER BY basis.rowid DESC
@@ -2189,10 +2182,14 @@ fn git_query(kind: usize) -> String {
             JOIN coordination_git_bases basis
               ON basis.assignment_id = assignment.assignment_id
              AND basis.workspace_id = assignment.workspace_id
+            LEFT JOIN coordination_git_worktrees worktree
+              ON worktree.worktree_id = basis.worktree_id
+             AND worktree.workspace_id = basis.workspace_id
         ), git_span_candidates AS (
             SELECT project.workspace_id, project.project_path, project.project_ordinal,
                    span.git_span_id AS identity, span.target_path AS first_field,
-                   span.head_commit AS second_field,
+                   span.head_commit AS second_field, NULL AS third_field,
+                   NULL AS fourth_field, NULL AS fifth_field,
                    ROW_NUMBER() OVER (
                        PARTITION BY project.workspace_id, project.project_path
                        ORDER BY span.rowid DESC
@@ -2209,12 +2206,14 @@ fn git_query(kind: usize) -> String {
              AND span.workspace_id = assignment.workspace_id
         ), git_records AS (
             SELECT workspace_id, project_path, project_ordinal, 0 AS kind_order,
-                   identity, first_field, second_field, collection_row
+                   identity, first_field, second_field, third_field, fourth_field,
+                   fifth_field, collection_row
             FROM git_basis_candidates
             WHERE collection_row <= {bases_per_project_plus_one}
             UNION ALL
             SELECT workspace_id, project_path, project_ordinal, 1 AS kind_order,
-                   identity, first_field, second_field, collection_row
+                   identity, first_field, second_field, third_field, fourth_field,
+                   fifth_field, collection_row
             FROM git_span_candidates
             WHERE collection_row <= {spans_per_project_plus_one}
         ), selected_git_records AS MATERIALIZED (
@@ -2223,7 +2222,8 @@ fn git_query(kind: usize) -> String {
             LIMIT {git_total_plus_one}
         )
         SELECT workspace_id, project_path, project_ordinal, identity,
-               first_field, second_field, collection_row
+               first_field, second_field, third_field, fourth_field, fifth_field,
+               collection_row
         FROM selected_git_records
         WHERE kind_order = {kind}
         ORDER BY project_ordinal, collection_row"#,
@@ -2261,7 +2261,7 @@ async fn load_git(
                 row.get::<i64>(2)?,
             )?;
             let identity = row.get::<String>(3)?;
-            let rank = positive_ordinal(row.get::<i64>(6)?, "Git collection row")?;
+            let rank = positive_ordinal(row.get::<i64>(9)?, "Git collection row")?;
             let limit = if kind == 0 {
                 GIT_BASES_PER_PROJECT
             } else {
@@ -2281,18 +2281,20 @@ async fn load_git(
                 return Err(corrupt("dashboard selected a duplicate Git identity"));
             }
             let record = if kind == 0 {
-                GitRecord::Basis {
-                    identity,
-                    json: row.get::<String>(4)?,
-                    rank,
-                }
+                GitRecord::Basis(DashboardGitBasis {
+                    branch: row.get::<String>(4)?,
+                    base_commit: row.get::<String>(5)?,
+                    base_tree: row.get::<String>(6)?,
+                    status_digest: row.get::<String>(7)?,
+                    worktree_root: row.get::<Option<String>>(8)?.ok_or_else(|| {
+                        corrupt("dashboard Git basis references a missing worktree")
+                    })?,
+                })
             } else {
-                GitRecord::Span {
-                    identity,
+                GitRecord::Span(DashboardGitSpan {
                     target_path: row.get::<String>(4)?,
                     head_commit: row.get::<String>(5)?,
-                    rank,
-                }
+                })
             };
             if kind == 0 {
                 records[project_index].0.push(record);
@@ -2311,17 +2313,7 @@ async fn load_git(
     for (project_index, (bases, spans)) in records.into_iter().enumerate() {
         for record in bases.into_iter().chain(spans) {
             match record {
-                GitRecord::Basis {
-                    identity,
-                    json,
-                    rank,
-                } => {
-                    let _ = (identity, rank);
-                    let basis = serde_json::from_str(&json).map_err(|error| {
-                        corrupt(format!(
-                            "dashboard Git basis evidence is not valid JSON: {error}"
-                        ))
-                    })?;
+                GitRecord::Basis(basis) => {
                     let encoded = serde_json::to_string(&basis).map_err(|error| {
                         corrupt(format!(
                             "dashboard Git basis evidence cannot be encoded: {error}"
@@ -2330,19 +2322,14 @@ async fn load_git(
                     field_budget.charge(&encoded)?;
                     payloads[project_index].git.bases.push(basis);
                 }
-                GitRecord::Span {
-                    identity,
-                    target_path,
-                    head_commit,
-                    rank,
-                } => {
-                    let _ = (identity, rank);
-                    field_budget.charge(&target_path)?;
-                    field_budget.charge(&head_commit)?;
-                    payloads[project_index].git.spans.push(serde_json::json!({
-                        "target_path": target_path,
-                        "head_commit": head_commit,
-                    }));
+                GitRecord::Span(span) => {
+                    let encoded = serde_json::to_string(&span).map_err(|error| {
+                        corrupt(format!(
+                            "dashboard Git span evidence cannot be encoded: {error}"
+                        ))
+                    })?;
+                    field_budget.charge(&encoded)?;
+                    payloads[project_index].git.spans.push(span);
                 }
             }
         }

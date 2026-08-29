@@ -266,8 +266,23 @@ where
 
 #[derive(Debug, Clone, Default, Serialize)]
 pub(in crate::coordination) struct DashboardGit {
-    pub bases: Vec<JsonValue>,
-    pub spans: Vec<JsonValue>,
+    pub bases: Vec<DashboardGitBasis>,
+    pub spans: Vec<DashboardGitSpan>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub(in crate::coordination) struct DashboardGitBasis {
+    pub branch: String,
+    pub base_commit: String,
+    pub base_tree: String,
+    pub status_digest: String,
+    pub worktree_root: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub(in crate::coordination) struct DashboardGitSpan {
+    pub target_path: String,
+    pub head_commit: String,
 }
 
 #[derive(Debug, Clone, Serialize)]

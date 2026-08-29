@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { mkdtemp, realpath, rm } from "node:fs/promises";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import readline from "node:readline";
@@ -9,6 +10,8 @@ import { fileURLToPath } from "node:url";
 import { mcpBinary } from "./mcp-binary-path.mjs";
 
 const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const require = createRequire(import.meta.url);
+const { isDashboardSnapshot } = require(path.join(repository, "assets/dashboard-refresh.js"));
 const CLEANUP_TIMEOUT_MS = 30_000;
 
 function withTimeout(promise, milliseconds, message) {
@@ -83,7 +86,7 @@ class Client {
     return discovery;
   }
 
-  async tool(name, args, workspaces = { [this.workspace]: {} }) {
+  async toolResult(name, args, workspaces = { [this.workspace]: {} }) {
     const params = { name, arguments: args };
     if (workspaces !== null) {
       params._meta = {
@@ -98,7 +101,11 @@ class Client {
     if (result.isError) {
       throw new Error(result.content?.map((item) => item.text || "").join("\n") || name);
     }
-    return result.structuredContent;
+    return result;
+  }
+
+  async tool(name, args, workspaces = { [this.workspace]: {} }) {
+    return (await this.toolResult(name, args, workspaces)).structuredContent;
   }
 
   async close() {
@@ -126,6 +133,128 @@ class Client {
       this.lines.close();
     }
   }
+}
+
+function conciseJson(result, operation) {
+  const text = result.content?.find((item) => item.type === "text")?.text;
+  assert.equal(typeof text, "string", `${operation} omitted its concise text result`);
+  return JSON.parse(text);
+}
+
+async function checkoutPlanningReviewWithGitBasis(client) {
+  const planningPrompt = conciseJson(
+    await client.toolResult("coordinator_prompt", { mode: "planning", path: "P01" }),
+    "coordinator_prompt"
+  );
+  const planningSession = planningPrompt.creation_authority.authorization;
+  assert.equal(typeof planningSession, "object");
+
+  const projectEdit = await client.tool("coordinator_edit", {
+    path: "P01",
+    planning_session: planningSession,
+    expected_generation: 0,
+    document_operations: [{
+      operation: "insert",
+      parent_section_id: null,
+      ordinal: 1,
+      heading: "Objective",
+      body: "Exercise the live dashboard Git-basis projection.",
+      section_kind: "objective"
+    }],
+    dependency_operations: []
+  });
+  const specificationSectionId = projectEdit.section_receipts?.[0]?.section_id;
+  assert.equal(typeof specificationSectionId, "string");
+  await client.tool("coordinator_publish", {
+    command: {
+      operation: "document_revision",
+      path: "P01",
+      expected_generation: 1
+    }
+  });
+
+  const documents = [
+    ["P01/I01", "Dashboard initiative"],
+    ["P01/I01/S01", "Dashboard sequence"]
+  ];
+  let workspaceCursor = planningPrompt.creation_authority.expected_workspace_cursor;
+  for (const [documentPath, title] of documents) {
+    const parent = documentPath.slice(0, documentPath.lastIndexOf("/"));
+    await client.tool("coordinator_create", {
+      operation: "allocate",
+      parent,
+      title,
+      expected_workspace_cursor: workspaceCursor,
+      authorization: planningSession
+    });
+    workspaceCursor += 1;
+    await client.tool("coordinator_edit", {
+      path: documentPath,
+      planning_session: planningSession,
+      expected_generation: 0,
+      document_operations: [{
+        operation: "insert",
+        parent_section_id: null,
+        ordinal: 1,
+        heading: "Objective",
+        body: `Complete ${documentPath}.`,
+        section_kind: "objective"
+      }],
+      dependency_operations: []
+    });
+  }
+
+  await client.tool("coordinator_edit", {
+    path: "P01/I01/S01",
+    planning_session: planningSession,
+    expected_generation: 1,
+    document_operations: [],
+    dependency_operations: [],
+    sequence_operations: [{
+      operation: "declare_cycle",
+      title: "Dashboard Git-basis cycle",
+      outcome: "Exercise a real assignment checkout",
+      repository: "pisct",
+      specification_sections: [{
+        path: "P01",
+        section_id: specificationSectionId
+      }],
+      entry_conditions: ["Planning review is accepted"],
+      exit_evidence: ["Live dashboard snapshot is valid"],
+      handoff: "Regression evidence"
+    }],
+    expected_workspace_cursor: workspaceCursor
+  });
+
+  for (const [documentPath] of documents) {
+    await client.tool("coordinator_publish", {
+      command: {
+        operation: "document_revision",
+        path: documentPath,
+        expected_generation: documentPath.endsWith("/S01") ? 2 : 1
+      }
+    });
+  }
+  const documentPaths = ["P01", ...documents.map(([documentPath]) => documentPath)];
+  await client.tool("coordinator_publish", {
+    command: {
+      operation: "planning_snapshot",
+      path: "P01",
+      session_id: planningSession.session_id,
+      generation: planningSession.generation,
+      context_digest: planningSession.context_digest,
+      repository_basis_digest: planningPrompt.session.repository_basis_digest,
+      revisions: documentPaths.map((documentPath) => `${documentPath}/V01`)
+    }
+  });
+
+  const inspected = await client.tool("coordinator_next", { mode: "inspect", scope: "P01" });
+  const checkoutRequest = inspected.scope_action?.checkout_request
+    ?? inspected.eligible_tasks?.[0]?.checkout_request;
+  assert(checkoutRequest, "planning review inspection omitted its checkout request");
+  const checkedOut = await client.tool("coordinator_next", checkoutRequest);
+  assert.equal(checkedOut.checkout.disposition, "reserved");
+  assert.equal(checkedOut.assignment.stage, "planning_review");
 }
 
 async function prepareFixtureRepository(fixtureRepository) {
@@ -343,6 +472,21 @@ async function main() {
     assert.equal(JSON.stringify(project.issues).includes("authored body"), false);
     assert.equal(project.reconciliation, null);
     assert.equal(JSON.stringify(project.entities).includes("reopen"), false);
+
+    await checkoutPlanningReviewWithGitBasis(client);
+    const assignedSnapshot = await fetch(new URL("/api/snapshot", url));
+    assert.equal(assignedSnapshot.status, 200);
+    const assignedBody = await assignedSnapshot.json();
+    const assignedProject = assignedBody.workspaces[0].projects[0];
+    assert.ok(
+      assignedProject.git.bases.length > 0,
+      "planning review checkout did not persist a dashboard Git basis"
+    );
+    assert.equal(
+      isDashboardSnapshot(assignedBody),
+      true,
+      "production dashboard validator rejected the real snapshot containing a Git basis"
+    );
     process.stdout.write(`${url}\n`);
   } finally {
     await cleanup();
