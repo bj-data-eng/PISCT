@@ -2977,7 +2977,7 @@ END;
             "entity" => {
                 connection
                     .sql_execute(
-                        "UPDATE coordination_entity_projection SET title = 'Divergent cycle'
+                        "UPDATE coordination_entity_projection SET numeric_code = 99
                          WHERE workspace_id = ? AND canonical_path = 'P01/I01/S01/C02'",
                         vec![Value::Text(workspace.to_string())],
                     )

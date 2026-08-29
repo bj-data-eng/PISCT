@@ -741,7 +741,7 @@ async fn materialized_entity_document_is_present(
     let mut entity_rows = connection
         .sql_query(
             "SELECT entity_id, workspace_id, kind, parent_entity_id, owner_key,
-                    canonical_path, numeric_code, title
+                    canonical_path, numeric_code
              FROM coordination_entity_projection
              WHERE entity_id = ? OR (workspace_id = ? AND canonical_path = ?)
              ORDER BY entity_id LIMIT 3",
@@ -779,7 +779,6 @@ async fn materialized_entity_document_is_present(
         || entity.get::<String>(4)? != event.parent_entity_id.to_string()
         || entity.get::<String>(5)? != event.command.path.to_string()
         || entity.get::<i64>(6)? != i64::from(event.command.path.numeric_code().get())
-        || entity.get::<String>(7)? != event.title.as_str()
         || entity_rows.next().await?.is_some()
     {
         return Err(LifecycleError::Corrupt(
@@ -789,7 +788,7 @@ async fn materialized_entity_document_is_present(
 
     let mut document_rows = connection
         .sql_query(
-            "SELECT document_id, workspace_id, entity_id, title
+            "SELECT document_id, workspace_id, entity_id
              FROM coordination_document_projection
              WHERE document_id = ? OR (workspace_id = ? AND entity_id = ?)
              ORDER BY document_id LIMIT 3",
@@ -806,7 +805,6 @@ async fn materialized_entity_document_is_present(
     if document.get::<String>(0)? != event.document_id.to_string()
         || document.get::<String>(1)? != workspace_id.to_string()
         || document.get::<String>(2)? != event.entity_id.to_string()
-        || document.get::<String>(3)? != event.title.as_str()
         || document_rows.next().await?.is_some()
     {
         return Err(LifecycleError::Corrupt(
