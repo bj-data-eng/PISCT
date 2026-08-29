@@ -692,6 +692,45 @@ async fn coordinator_verification_releases_planning_control_while_its_process_ru
 
 #[cfg(unix)]
 #[tokio::test]
+async fn coordinator_verification_rejects_a_worktree_change_during_check_execution() {
+    let (repository, service, _workspace_id, _project, assignment) =
+        blocking_coordinator_fixture().await;
+    let git_directory = repository.canonical_path().join(".git");
+    let started = git_directory.join("pisct-verification-started");
+    let release = git_directory.join("pisct-verification-release");
+    let exited = git_directory.join("pisct-verification-exited");
+    let persisted_before = table_count(&service.store, "coordination_verification_runs").await;
+    let verify = service.coordinator_verify(
+        Parameters(verify_request(&assignment)),
+        caller_metadata(&repository.canonical_path()),
+    );
+    let change_while_running = async {
+        wait_for_verification_marker(&started).await;
+        fs::write(
+            repository
+                .canonical_path()
+                .join("src/changed-during-check.rs"),
+            "pub fn changed_during_check() {}\n",
+        )
+        .expect("source change during verification");
+        repository.commit_all("change source during verification");
+        fs::write(&release, b"release\n").expect("release verification probe");
+    };
+    let (result, ()) = tokio::join!(verify, change_while_running);
+    let failure = result
+        .expect_err("changed worktree invalidates verification authority")
+        .into_failure();
+    assert_eq!(failure.code, "stale_generation");
+    assert!(exited.is_file(), "verification process exits before return");
+    assert_eq!(
+        table_count(&service.store, "coordination_verification_runs").await,
+        persisted_before,
+        "stale verification must not persist evidence"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn cancelled_coordinator_verification_reaps_process_without_partial_evidence() {
     let (repository, service, workspace_id, _project, assignment) =
         blocking_coordinator_fixture().await;

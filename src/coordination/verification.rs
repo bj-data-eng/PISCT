@@ -21,7 +21,10 @@ use super::{
         CargoOperation, ContextDigest, CoordinationRole, GeneratedPlansMode, GitIntegrityOperation,
         WorkspaceId,
     },
-    git_adapter::{AcceptedRepositoryExecutable, accepted_repository_executable, inspect_worktree},
+    git_adapter::{
+        AcceptedRepositoryExecutable, RepositoryObservation, accepted_repository_executable,
+        inspect_worktree,
+    },
     lifecycle::{ActionRecord, FrozenAssignmentContext, LifecycleError},
     process::{
         CancellableProcessOutcome, ProcessOutcome, ProcessOutput, ProcessRequest, StreamLimit,
@@ -259,6 +262,7 @@ pub(super) struct ValidatedFrozenAssignment {
     pub(super) action: ActionRecord,
     pub(super) frozen: FrozenAssignmentContext,
     pub(super) policy: AcceptedCheckPolicy,
+    pub(super) observation: RepositoryObservation,
 }
 
 pub(super) struct VerificationRequest<'a> {
@@ -363,6 +367,7 @@ pub(super) async fn validate_frozen_assignment(
         action,
         frozen,
         policy: accepted,
+        observation,
     })
 }
 

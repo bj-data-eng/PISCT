@@ -2293,7 +2293,7 @@ impl CoordinationService {
         let path = parse_path(&request.path)?;
         let workspace_id = self.resolve_workspace(&caller, &path).await?;
         let context = parse_context(&request.context_digest)?;
-        let (validated, verification_observation) = {
+        let validated = {
             let _planning_transition = cancellation
                 .wait_for(self.store.planning_transition_guard())
                 .await
@@ -2319,12 +2319,7 @@ impl CoordinationService {
                 .await
                 .map_err(|error| request_cancelled_error(error, &path))?
                 .map_err(tool_error)?;
-            let verification_observation = cancellation
-                .wait_for(inspect_worktree(caller.worktree_root()))
-                .await
-                .map_err(|error| request_cancelled_error(error, &path))?
-                .map_err(tool_error)?;
-            (validated, verification_observation)
+            validated
         };
         let bundle = verify_validated_assignment(
             &self.store,
@@ -2378,12 +2373,7 @@ impl CoordinationService {
             .await
             .map_err(|error| request_cancelled_error(error, &path))?
             .map_err(tool_error)?;
-        let current_observation = cancellation
-            .wait_for(inspect_worktree(caller.worktree_root()))
-            .await
-            .map_err(|error| request_cancelled_error(error, &path))?
-            .map_err(tool_error)?;
-        if current_observation != verification_observation {
+        if revalidated.observation != validated.observation {
             return Err(stale_verification_authority(&path));
         }
         if decision.persists() {
@@ -2393,7 +2383,7 @@ impl CoordinationService {
                 &revalidated.action,
                 &revalidated.frozen,
                 &bundle,
-                &current_observation,
+                &revalidated.observation,
                 &cancellation,
             ))
             .await
@@ -3783,16 +3773,13 @@ impl CoordinationService {
             .require_action_mutation_allowed(&revalidated.action)
             .await
             .map_err(tool_error)?;
-        let observation = inspect_worktree(caller.worktree_root())
-            .await
-            .map_err(tool_error)?;
         self.store
             .record_verification_bundle(
                 workspace_id,
                 &revalidated.action,
                 &revalidated.frozen,
                 &prepared.bundle,
-                &observation,
+                &revalidated.observation,
             )
             .await
             .map_err(tool_error)?;
