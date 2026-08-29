@@ -44,16 +44,22 @@ async fn populated_closure_status_survives_replay_and_scopes_without_sibling_lea
     .expect("initial version file");
     repository.commit_all("establish status fixture version");
     let caller = caller_workspace(&repository.canonical_path()).await;
-    accept_planning_actions(&service, &workspace_id, &project, &caller).await;
+    Box::pin(accept_planning_actions(
+        &service,
+        &workspace_id,
+        &project,
+        &caller,
+    ))
+    .await;
 
-    let sprawl = advance_two_cycle_initiative_to_sprawl(
+    let sprawl = Box::pin(advance_two_cycle_initiative_to_sprawl(
         &repository,
         &service,
         &workspace_id,
         &project,
         &caller,
         true,
-    )
+    ))
     .await;
     let escalation = service
         .submit_closed(
@@ -140,7 +146,13 @@ async fn populated_closure_status_survives_replay_and_scopes_without_sibling_lea
         )
         .await
         .expect("replacement planning publication");
-    accept_planning_actions(&service, &workspace_id, &project, &caller).await;
+    Box::pin(accept_planning_actions(
+        &service,
+        &workspace_id,
+        &project,
+        &caller,
+    ))
+    .await;
 
     let planning = latest_accepted_planning_reference(&service, &workspace_id).await;
     let planning_snapshot_id = planning.snapshot_id.clone();
@@ -184,14 +196,14 @@ async fn populated_closure_status_survives_replay_and_scopes_without_sibling_lea
         &concise_scope_status(&service, &repository, "P02").await,
     );
 
-    let resolved_sprawl = advance_two_cycle_initiative_to_sprawl(
+    let resolved_sprawl = Box::pin(advance_two_cycle_initiative_to_sprawl(
         &repository,
         &service,
         &workspace_id,
         &project,
         &caller,
         false,
-    )
+    ))
     .await;
     submit_completed_through_closed_front_door(&service, &resolved_sprawl, &caller)
         .await
@@ -2307,6 +2319,10 @@ async fn advance_two_cycle_initiative_to_sprawl(
                     .checkout_action(action, caller)
                     .await
                     .expect("cycle cleanup checkout");
+                assert_eq!(
+                    verify_outcome(service, &assignment, None).await["state"],
+                    "not_applicable"
+                );
                 if exercise_blocked_cleanup
                     && !blocked_cleanup_exercised
                     && assignment.path == "P02/I01/S01/C01"
@@ -2363,6 +2379,10 @@ async fn advance_two_cycle_initiative_to_sprawl(
                         &HierarchyPath::parse(&assignment.path).expect("cleanup retry path"),
                     )
                     .await;
+                    assert_eq!(
+                        verify_outcome(service, &assignment, None).await["state"],
+                        "not_applicable"
+                    );
                     blocked_cleanup_exercised = true;
                 }
                 let accepted = service
@@ -2401,10 +2421,15 @@ async fn advance_two_cycle_initiative_to_sprawl(
                     .await
                     .expect("sprawl action");
                 assert_eq!(sprawl.stage, LifecycleStage::SprawlReview);
-                return service
+                let sprawl = service
                     .checkout_action(sprawl, caller)
                     .await
                     .expect("sprawl checkout");
+                assert_eq!(
+                    verify_outcome(service, &sprawl, None).await["state"],
+                    "not_applicable"
+                );
+                return sprawl;
             }
             stage => panic!("unexpected two-cycle closure stage {stage:?}"),
         }
@@ -2565,11 +2590,10 @@ async fn advance_to_sprawl_action(
         .checkout_action(sprawl, caller)
         .await
         .expect("sprawl checkout");
-    let verification = verify_outcome(service, &sprawl, None).await;
-    assert!(matches!(
-        verification["state"].as_str(),
-        Some("passed" | "incomplete")
-    ));
+    assert_eq!(
+        verify_outcome(service, &sprawl, None).await["state"],
+        "not_applicable"
+    );
     sprawl
 }
 
@@ -2643,12 +2667,12 @@ async fn advance_to_cycle_cleanup(
             .checkout_action(action, caller)
             .await
             .expect("checkout");
-        let verification = verify_outcome(service, &action, None).await;
-        assert!(matches!(
-            verification["state"].as_str(),
-            Some("passed" | "incomplete" | "not_applicable")
-        ));
         if expected == LifecycleStage::CyclePublication {
+            let verification = verify_outcome(service, &action, None).await;
+            assert!(matches!(
+                verification["state"].as_str(),
+                Some("passed" | "incomplete")
+            ));
             let prepared = service
                 .publish(
                     CoordinatorPublishRequest {
@@ -2684,6 +2708,10 @@ async fn advance_to_cycle_cleanup(
                 .await
                 .expect("cycle publication submission");
         } else {
+            assert_eq!(
+                verify_outcome(service, &action, None).await["state"],
+                "not_applicable"
+            );
             return action;
         }
     }
@@ -3135,6 +3163,10 @@ async fn new_candidate_child_waits_for_clean_replacement_promotion() {
         .checkout_action(review, &caller)
         .await
         .expect("new snapshot review checkout");
+    assert_eq!(
+        verify_outcome(&service, &assignment, None).await["state"],
+        "not_applicable"
+    );
     submit_outcome(&service, &assignment, SubmissionOutcome::Completed)
         .await
         .expect("new snapshot review completion");
@@ -4013,6 +4045,10 @@ async fn candidate_acceptance_rolls_back_invalidation_and_finding_together() {
         .checkout_action(review, &review_caller)
         .await
         .expect("candidate review checkout");
+    assert_eq!(
+        verify_outcome(&service, &review_assignment, None).await["state"],
+        "not_applicable"
+    );
     submit_outcome(&service, &review_assignment, SubmissionOutcome::Completed)
         .await
         .expect("candidate review completion");

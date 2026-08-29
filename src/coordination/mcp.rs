@@ -3593,7 +3593,7 @@ impl CoordinationService {
         request: FinalCoordinatorSubmitRequest,
         caller: &CallerWorkspace,
     ) -> Result<SubmissionReceipt, ToolError> {
-        self.submit_closed_cancellable(request, caller, RequestCancellation::pending())
+        Box::pin(self.submit_closed_cancellable(request, caller, RequestCancellation::pending()))
             .await
     }
 
