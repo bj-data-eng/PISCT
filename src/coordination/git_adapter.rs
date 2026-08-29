@@ -37,6 +37,7 @@ pub(super) enum GitAdapterError {
 #[derive(Debug)]
 pub(super) enum IssueFileReferenceError {
     Join(tokio::task::JoinError),
+    GitAdministrativePath,
     Missing,
     OutsideAuthorizedWorktree,
     NestedRepository,
@@ -47,6 +48,7 @@ pub(super) enum IssueFileReferenceError {
 impl IssueFileReferenceError {
     pub(super) const fn rejection_reason(&self) -> Option<&'static str> {
         match self {
+            Self::GitAdministrativePath => Some("path identifies Git administrative metadata"),
             Self::Missing => Some("path is missing from the authorized worktree"),
             Self::OutsideAuthorizedWorktree => {
                 Some("path resolves outside the authorized worktree")
@@ -62,6 +64,9 @@ impl fmt::Display for IssueFileReferenceError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Join(error) => write!(formatter, "file inspection task failed: {error}"),
+            Self::GitAdministrativePath => {
+                formatter.write_str("path identifies Git administrative metadata")
+            }
             Self::Missing => formatter.write_str("path is missing from the authorized worktree"),
             Self::OutsideAuthorizedWorktree => {
                 formatter.write_str("path resolves outside the authorized worktree")
@@ -207,6 +212,13 @@ pub(super) async fn validate_issue_file_reference(
     path: &RepositoryRelativePath,
 ) -> Result<(), IssueFileReferenceError> {
     let root = PathBuf::from(worktree_root.as_str());
+    if path
+        .as_str()
+        .split('/')
+        .any(|segment| segment.eq_ignore_ascii_case(".git"))
+    {
+        return Err(IssueFileReferenceError::GitAdministrativePath);
+    }
     let relative = PathBuf::from(path.as_str());
     tokio::task::spawn_blocking(move || {
         let candidate = root.join(relative);

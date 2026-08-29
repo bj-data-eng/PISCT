@@ -770,13 +770,15 @@ impl RepositoryRelativePath {
     pub fn normalize(authored: impl Into<String>) -> Result<Self, ModelError> {
         let authored = authored.into();
         let path = Path::new(&authored);
+        let segments_are_strict = authored
+            .split('/')
+            .all(|segment| !segment.is_empty() && segment != "." && segment != "..");
         if authored.is_empty()
             || path.is_absolute()
             || authored != path.to_string_lossy()
-            || matches!(authored.as_bytes().last(), Some(b'/' | b'\\'))
-            || authored.contains("//")
-            || authored.contains("\\\\")
+            || authored.contains('\\')
             || authored.chars().any(char::is_control)
+            || !segments_are_strict
             || path.components().any(|component| {
                 matches!(
                     component,

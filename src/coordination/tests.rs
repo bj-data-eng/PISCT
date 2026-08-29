@@ -105,12 +105,16 @@ fn repository_relative_paths_remain_confined_to_root() {
         "../outside",
         "checks/../outside",
         "./checks",
+        "checks/./verify",
         "checks//verify",
+        "checks///verify",
         "checks/verify/",
+        "checks\\verify",
         r"checks\\verify",
         r"checks\verify\",
         "checks/\0verify",
         "checks/\nverify",
+        "checks/\u{007f}verify",
     ] {
         assert!(RepositoryRelativePath::normalize(escaped).is_err());
         let serialized = serde_json::to_string(escaped).expect("path fixture");

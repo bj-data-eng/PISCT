@@ -588,11 +588,46 @@ async fn issue_reference_resolves_against_authorized_repository_root() {
     assert!(message.contains("nested or different Git repository"));
     assert!(!message.contains(primary.to_string_lossy().as_ref()));
 
+    for (checkout, authored) in [(&primary, ".git/config"), (&linked, ".GIT/config")] {
+        let mut row = create_row(
+            "P01",
+            "Git administrative evidence",
+            "Repository metadata is not source evidence",
+        );
+        row.references = vec![IssueReferenceInput::File {
+            path: authored.into(),
+            line_start: None,
+            line_end: None,
+        }];
+        let rejected = failure(
+            service
+                .issue_create(
+                    Parameters(IssueCreateRequest {
+                        expected_issue_cursor: 4,
+                        rows: vec![row],
+                    }),
+                    caller_metadata(checkout),
+                )
+                .await
+                .expect_err("Git administrative path reference"),
+        );
+        assert_eq!(rejected["code"], "invalid_input");
+        let message = rejected["message"].as_str().expect("bounded message");
+        assert!(message.contains(authored));
+        assert!(message.contains("Git administrative metadata"));
+        assert!(!message.contains(primary.to_string_lossy().as_ref()));
+        assert!(!message.contains(linked.to_string_lossy().as_ref()));
+    }
+
     for path in [
+        "nested-repository/./nested-evidence.txt",
         "nested-repository//nested-evidence.txt",
+        "nested-repository///nested-evidence.txt",
         "nested-repository/",
+        "nested-repository\\nested-evidence.txt",
         "nested-repository/\0evidence.txt",
         "nested-repository/\nevidence.txt",
+        "nested-repository/\u{007f}evidence.txt",
     ] {
         let mut row = create_row("P01", "Noncanonical evidence", "Strict path grammar");
         row.references = vec![IssueReferenceInput::File {
