@@ -22,7 +22,6 @@ use super::{
     store::CoordinationStore,
     transaction_boundary::StoreSql as _,
 };
-use std::path::Path;
 
 async fn submit_boundary_changes_requested(
     store: &CoordinationStore,
@@ -192,41 +191,6 @@ pub(super) async fn lifecycle_boundary_fixture() -> (
         .await
         .expect("cycle review");
     let context = checkout_lifecycle_action(&store, &repository, review.clone(), 405).await;
-    (
-        store,
-        workspace_id,
-        repository,
-        cycle,
-        review,
-        context,
-        [first, second],
-    )
-}
-
-pub(super) async fn lifecycle_boundary_fixture_isolated(
-    database_path: &Path,
-) -> (
-    CoordinationStore,
-    WorkspaceId,
-    PolicyRepository,
-    HierarchyPath,
-    ActionRecord,
-    super::domain::ContextDigest,
-    [(ActionRecord, ActionRecord); 2],
-) {
-    let (store, workspace_id, project, repository) =
-        lifecycle_store_isolated_with_task_count(database_path, 2).await;
-    accept_initial_imported_planning(&store, &workspace_id, &project, &repository).await;
-    let task_one = HierarchyPath::parse("P02/I01/S01/C01/T01").expect("task one");
-    let task_two = HierarchyPath::parse("P02/I01/S01/C01/T02").expect("task two");
-    let first = accept_task(&store, &workspace_id, &repository, &task_one, 411).await;
-    let second = accept_task(&store, &workspace_id, &repository, &task_two, 413).await;
-    let cycle = HierarchyPath::parse("P02/I01/S01/C01").expect("cycle");
-    let review = store
-        .next_action(&workspace_id, &cycle)
-        .await
-        .expect("cycle review");
-    let context = checkout_lifecycle_action(&store, &repository, review.clone(), 415).await;
     (
         store,
         workspace_id,
