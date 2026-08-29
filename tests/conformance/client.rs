@@ -55,6 +55,7 @@ pub(crate) struct McpClient {
 pub(crate) struct PendingRequest {
     id: u64,
     method: String,
+    raw_request: Value,
     receiver: Receiver<Result<ReceivedResponse, HarnessError>>,
     started_at: Instant,
     write_completed_at: Instant,
@@ -80,13 +81,18 @@ pub(crate) enum ToolCallOutcome {
     Failure(HarnessError),
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
+struct TransportReceiptProvenance;
+
+#[derive(Debug)]
 pub(crate) struct ToolCallWireRecord {
-    pub(crate) request_method: String,
-    pub(crate) tool_name: String,
-    pub(crate) arguments: Value,
-    pub(crate) raw_response: Value,
-    pub(crate) outcome: ToolCallOutcome,
+    request_method: String,
+    tool_name: String,
+    arguments: Value,
+    raw_request: Value,
+    raw_response: Value,
+    outcome: ToolCallOutcome,
+    _transport_provenance: TransportReceiptProvenance,
 }
 
 impl ToolCallWireRecord {
@@ -95,6 +101,40 @@ impl ToolCallWireRecord {
             ToolCallOutcome::Success(result) => Ok(result),
             ToolCallOutcome::Failure(error) => Err(error),
         }
+    }
+
+    pub(crate) fn request_method(&self) -> &str {
+        &self.request_method
+    }
+
+    pub(crate) fn tool_name(&self) -> &str {
+        &self.tool_name
+    }
+
+    pub(crate) const fn arguments(&self) -> &Value {
+        &self.arguments
+    }
+
+    pub(crate) const fn outcome(&self) -> &ToolCallOutcome {
+        &self.outcome
+    }
+
+    pub(crate) const fn raw_request(&self) -> &Value {
+        &self.raw_request
+    }
+
+    pub(crate) const fn raw_response(&self) -> &Value {
+        &self.raw_response
+    }
+
+    /// Return the MCP result or JSON-RPC error payload carried by the exact
+    /// transport response. The raw wrapper remains available separately for
+    /// framing checks and evidence hashing.
+    pub(crate) fn normalized_response(&self) -> &Value {
+        self.raw_response
+            .get("result")
+            .or_else(|| self.raw_response.get("error"))
+            .unwrap_or(&self.raw_response)
     }
 }
 
@@ -185,6 +225,7 @@ impl McpClient {
         Ok(PendingRequest {
             id,
             method: method.to_owned(),
+            raw_request: request,
             receiver,
             started_at,
             write_completed_at,
@@ -210,6 +251,7 @@ impl McpClient {
         let PendingRequest {
             id,
             method,
+            raw_request: _,
             receiver,
             started_at,
             write_completed_at,
@@ -353,6 +395,7 @@ impl McpClient {
             request,
         } = pending;
         let method = request.method.clone();
+        let raw_request = request.raw_request.clone();
         let timed = self.finish_request_wire_timed(request, timeout)?;
         let raw_response = timed.value;
         let outcome =
@@ -392,8 +435,10 @@ impl McpClient {
                 request_method: method,
                 tool_name: name,
                 arguments,
+                raw_request,
                 raw_response,
                 outcome,
+                _transport_provenance: TransportReceiptProvenance,
             },
             elapsed: timed.elapsed,
             control_elapsed: timed.control_elapsed,

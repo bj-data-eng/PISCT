@@ -1,13 +1,61 @@
 #![forbid(unsafe_code)]
 
+mod client {
+    use serde_json::Value;
+
+    #[derive(Debug)]
+    struct TestTransportProvenance;
+
+    /// Minimal stand-in for the conformance client's sealed transport receipt.
+    /// Only this local transport stub can construct one.
+    #[derive(Debug)]
+    pub(crate) struct ToolCallWireRecord {
+        raw_request: Value,
+        raw_response: Value,
+        _transport_provenance: TestTransportProvenance,
+    }
+
+    impl ToolCallWireRecord {
+        pub(crate) const fn from_completed_transport(
+            raw_request: Value,
+            raw_response: Value,
+        ) -> Self {
+            Self {
+                raw_request,
+                raw_response,
+                _transport_provenance: TestTransportProvenance,
+            }
+        }
+
+        pub(crate) const fn raw_request(&self) -> &Value {
+            &self.raw_request
+        }
+
+        pub(crate) const fn raw_response(&self) -> &Value {
+            &self.raw_response
+        }
+
+        pub(crate) fn normalized_response(&self) -> &Value {
+            self.raw_response
+                .get("result")
+                .or_else(|| self.raw_response.get("error"))
+                .unwrap_or(&self.raw_response)
+        }
+    }
+}
+
 #[path = "conformance/coverage.rs"]
 mod coverage;
+#[path = "../src/coordination/sha256.rs"]
+mod coverage_sha256;
 
+fn coverage_digest_hex(bytes: &[u8]) -> String {
+    coverage_sha256::digest_hex(bytes)
+}
+
+use client::ToolCallWireRecord;
 use coverage::*;
 
-const REQUEST: &[u8] = br#"{"jsonrpc":"2.0","method":"coordinator_next"}"#;
-const SUCCESS: &[u8] = br#"{"ok":true,"result":{"action":"worker"}}"#;
-const REJECTION: &[u8] = br#"{"ok":true,"error":{"code":"invalid_path"}}"#;
 const STATE_ZERO: &[u8] = br#"{"generation":0,"paths":[]}"#;
 const STATE_ONE: &[u8] = br#"{"generation":1,"paths":["P01"]}"#;
 
@@ -74,12 +122,85 @@ fn exercise(variant_name: &str, profile: Profile) -> McpExercise {
     )
 }
 
+fn raw_request(variant_name: &str, profile_name: &str) -> serde_json::Value {
+    serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "tools/call",
+        "params": {
+            "name": "coordinator-next",
+            "arguments": {
+                "variant": variant_name,
+                "profile": profile_name,
+            }
+        }
+    })
+}
+
+fn success_response() -> serde_json::Value {
+    serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 7,
+        "result": {
+            "resultType": "complete",
+            "isError": false,
+            "ok": true,
+            "result": {"action": "worker"},
+        }
+    })
+}
+
+fn rejection_response() -> serde_json::Value {
+    serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 7,
+        "result": {
+            "resultType": "complete",
+            "isError": true,
+            "error": {"code": "invalid_path"},
+        }
+    })
+}
+
+fn transport_receipt(
+    variant_name: &str,
+    profile_name: &str,
+    response: serde_json::Value,
+) -> ToolCallWireRecord {
+    ToolCallWireRecord::from_completed_transport(raw_request(variant_name, profile_name), response)
+}
+
+fn classify_receipt(receipt: &ToolCallWireRecord) -> Option<McpExercise> {
+    let request = receipt.raw_request();
+    if request.get("method").and_then(serde_json::Value::as_str) != Some("tools/call")
+        || request
+            .pointer("/params/name")
+            .and_then(serde_json::Value::as_str)
+            != Some("coordinator-next")
+    {
+        return None;
+    }
+    let variant_name = request.pointer("/params/arguments/variant")?.as_str()?;
+    let captured_profile = match request.pointer("/params/arguments/profile")?.as_str()? {
+        "unprofiled" => Profile::Unprofiled,
+        name => profile(name),
+    };
+    Some(exercise(variant_name, captured_profile))
+}
+
 fn oracle_success(observation: &CapturedObservation<'_>) -> bool {
-    observation.response()["ok"] == true && observation.response()["result"].is_object()
+    observation.request()["method"] == "tools/call"
+        && observation.request()["params"]["name"] == observation.operation().as_str()
+        && observation.request()["params"]["arguments"]["variant"] == observation.variant().as_str()
+        && observation.response()["ok"] == true
+        && observation.response()["result"].is_object()
 }
 
 fn oracle_rejection(observation: &CapturedObservation<'_>) -> bool {
-    observation.response()["error"]["code"] == "invalid_path"
+    observation.request()["method"] == "tools/call"
+        && observation.request()["params"]["name"] == observation.operation().as_str()
+        && observation.request()["params"]["arguments"]["variant"] == observation.variant().as_str()
+        && observation.response()["error"]["code"] == "invalid_path"
 }
 
 fn oracle_always_true(_: &CapturedObservation<'_>) -> bool {
@@ -142,25 +263,27 @@ fn context(model: &CoverageModel) -> RunContext {
 }
 
 fn empty_ledger<'a>(model: &'a CoverageModel, context: &'a RunContext) -> RunLedger {
-    McpStdioRecorder::try_new(context, model)
+    McpStdioRecorder::try_new(context, model, classify_receipt)
         .expect("matching context")
         .finish_run()
-        .expect("no pending events")
+        .expect("empty ledger")
 }
 
 fn record(
     recorder: &mut McpStdioRecorder<'_>,
-    exercise: McpExercise,
-    response: &[u8],
+    variant_name: &str,
+    profile_name: &str,
+    response: serde_json::Value,
     before: &[u8],
     after: &[u8],
 ) {
-    let pending = recorder
-        .begin(exercise, REQUEST, before)
-        .expect("valid capture start");
     recorder
-        .finish_completed(pending, response, after)
-        .expect("valid capture completion");
+        .record(
+            transport_receipt(variant_name, profile_name, response),
+            before,
+            after,
+        )
+        .expect("valid sealed transport receipt");
 }
 
 #[test]
@@ -271,7 +394,7 @@ fn unavailable_real_browser_is_a_gap_not_an_exclusion() {
             "browser-rule",
             BoundaryProvider::RealBrowser,
             TerminalOutcome::CompletedSuccess,
-            StateExpectation::Unchanged,
+            StateExpectation::CoordinationProjectionUnchanged,
             "browser-expanded",
             oracle_always_true,
         )],
@@ -319,7 +442,7 @@ fn installed_profile_is_an_exact_axis_and_remains_a_gap() {
                 "stdio-success",
                 BoundaryProvider::McpStdio,
                 TerminalOutcome::CompletedSuccess,
-                StateExpectation::Unchanged,
+                StateExpectation::CoordinationProjectionUnchanged,
                 "success-shape",
                 oracle_success,
             ),
@@ -327,18 +450,20 @@ fn installed_profile_is_an_exact_axis_and_remains_a_gap() {
                 "installed-success",
                 BoundaryProvider::InstalledCodex,
                 TerminalOutcome::CompletedSuccess,
-                StateExpectation::Unchanged,
+                StateExpectation::CoordinationProjectionUnchanged,
                 "installed-action",
                 oracle_always_true,
             ),
         ],
     );
     let context = context(&model);
-    let mut recorder = McpStdioRecorder::try_new(&context, &model).expect("recorder");
+    let mut recorder =
+        McpStdioRecorder::try_new(&context, &model, classify_receipt).expect("recorder");
     record(
         &mut recorder,
-        exercise("success", Profile::Unprofiled),
-        SUCCESS,
+        "success",
+        "unprofiled",
+        success_response(),
         STATE_ZERO,
         STATE_ZERO,
     );
@@ -368,17 +493,19 @@ fn rejection_never_meets_a_success_rule_even_when_the_oracle_would_pass() {
             "success-rule",
             BoundaryProvider::McpStdio,
             TerminalOutcome::CompletedSuccess,
-            StateExpectation::Unchanged,
+            StateExpectation::CoordinationProjectionUnchanged,
             "always-true",
             oracle_always_true,
         )],
     );
     let context = context(&model);
-    let mut recorder = McpStdioRecorder::try_new(&context, &model).expect("recorder");
+    let mut recorder =
+        McpStdioRecorder::try_new(&context, &model, classify_receipt).expect("recorder");
     record(
         &mut recorder,
-        exercise("success", Profile::Unprofiled),
-        REJECTION,
+        "success",
+        "unprofiled",
+        rejection_response(),
         STATE_ZERO,
         STATE_ZERO,
     );
@@ -411,7 +538,7 @@ fn semantic_oracle_and_derived_state_must_both_pass() {
                 "false-rule",
                 BoundaryProvider::McpStdio,
                 TerminalOutcome::CompletedSuccess,
-                StateExpectation::Unchanged,
+                StateExpectation::CoordinationProjectionUnchanged,
                 "always-false",
                 oracle_always_false,
             ),
@@ -419,25 +546,28 @@ fn semantic_oracle_and_derived_state_must_both_pass() {
                 "unchanged-rule",
                 BoundaryProvider::McpStdio,
                 TerminalOutcome::CompletedSuccess,
-                StateExpectation::Unchanged,
+                StateExpectation::CoordinationProjectionUnchanged,
                 "success-shape",
                 oracle_success,
             ),
         ],
     );
     let context = context(&model);
-    let mut recorder = McpStdioRecorder::try_new(&context, &model).expect("recorder");
+    let mut recorder =
+        McpStdioRecorder::try_new(&context, &model, classify_receipt).expect("recorder");
     record(
         &mut recorder,
-        exercise("oracle", Profile::Unprofiled),
-        SUCCESS,
+        "oracle",
+        "unprofiled",
+        success_response(),
         STATE_ZERO,
         STATE_ZERO,
     );
     record(
         &mut recorder,
-        exercise("state", Profile::Unprofiled),
-        SUCCESS,
+        "state",
+        "unprofiled",
+        success_response(),
         STATE_ZERO,
         STATE_ONE,
     );
@@ -472,20 +602,29 @@ fn copied_raw_exchange_cannot_be_relabelled_as_another_variant() {
             "success-rule",
             BoundaryProvider::McpStdio,
             TerminalOutcome::CompletedSuccess,
-            StateExpectation::Unchanged,
+            StateExpectation::CoordinationProjectionUnchanged,
             "success-shape",
             oracle_success,
         )],
     );
     let context = context(&model);
-    let mut recorder = McpStdioRecorder::try_new(&context, &model).expect("recorder");
+    let mut recorder =
+        McpStdioRecorder::try_new(&context, &model, classify_receipt).expect("recorder");
     record(
         &mut recorder,
-        exercise("first", Profile::Unprofiled),
-        SUCCESS,
+        "first",
+        "unprofiled",
+        success_response(),
         STATE_ZERO,
         STATE_ZERO,
     );
+    recorder
+        .record(
+            transport_receipt("first", "unprofiled", success_response()),
+            STATE_ZERO,
+            STATE_ZERO,
+        )
+        .expect("copied raw exchange remains transport-classified");
     let report = model
         .evaluate(&context, &recorder.finish_run().expect("ledger"))
         .expect("report");
@@ -498,7 +637,7 @@ fn copied_raw_exchange_cannot_be_relabelled_as_another_variant() {
 }
 
 #[test]
-fn duplicate_and_stale_event_provenance_fail_closed() {
+fn sealed_receipt_and_stale_run_evidence_fail_closed() {
     let cell = surface(
         "success",
         BoundaryProvider::McpStdio,
@@ -512,29 +651,22 @@ fn duplicate_and_stale_event_provenance_fail_closed() {
             "success-rule",
             BoundaryProvider::McpStdio,
             TerminalOutcome::CompletedSuccess,
-            StateExpectation::Unchanged,
+            StateExpectation::CoordinationProjectionUnchanged,
             "success-shape",
             oracle_success,
         )],
     );
     let first_context = context(&model);
     let second_context = context(&model);
-    let mut first = McpStdioRecorder::try_new(&first_context, &model).expect("first recorder");
-    let pending = first
-        .begin(
-            exercise("success", Profile::Unprofiled),
-            REQUEST,
+    let mut first = McpStdioRecorder::try_new(&first_context, &model, classify_receipt)
+        .expect("first recorder");
+    first
+        .record(
+            transport_receipt("success", "unprofiled", success_response()),
+            STATE_ZERO,
             STATE_ZERO,
         )
-        .expect("pending");
-    let replay = pending.clone();
-    first
-        .finish_completed(pending, SUCCESS, STATE_ZERO)
-        .expect("first finish");
-    assert_eq!(
-        first.finish_completed(replay, SUCCESS, STATE_ZERO),
-        Err(RecorderError::DuplicateEventProvenance)
-    );
+        .expect("sealed receipt");
     let stale_ledger = first.finish_run().expect("ledger");
     assert_eq!(
         model.evaluate(&second_context, &stale_ledger),
@@ -543,7 +675,7 @@ fn duplicate_and_stale_event_provenance_fail_closed() {
 }
 
 #[test]
-fn context_hashes_raw_artifacts_and_never_accepts_a_foreign_model() {
+fn oversized_json_projection_fails_with_a_structured_bound_error() {
     let cell = surface(
         "success",
         BoundaryProvider::McpStdio,
@@ -557,7 +689,46 @@ fn context_hashes_raw_artifacts_and_never_accepts_a_foreign_model() {
             "success-rule",
             BoundaryProvider::McpStdio,
             TerminalOutcome::CompletedSuccess,
-            StateExpectation::Unchanged,
+            StateExpectation::CoordinationProjectionUnchanged,
+            "success-shape",
+            oracle_success,
+        )],
+    );
+    let context = context(&model);
+    let mut recorder =
+        McpStdioRecorder::try_new(&context, &model, classify_receipt).expect("recorder");
+    let oversized = vec![b' '; MAX_JSON_DOCUMENT_BYTES + 1];
+
+    assert_eq!(
+        recorder.record(
+            transport_receipt("success", "unprofiled", success_response()),
+            &oversized,
+            STATE_ZERO,
+        ),
+        Err(RecorderError::JsonDocumentTooLarge {
+            part: "before coordination projection",
+            maximum: MAX_JSON_DOCUMENT_BYTES,
+            observed: MAX_JSON_DOCUMENT_BYTES + 1,
+        })
+    );
+}
+
+#[test]
+fn context_hashes_raw_artifacts() {
+    let cell = surface(
+        "success",
+        BoundaryProvider::McpStdio,
+        "success",
+        Profile::Unprofiled,
+    );
+    let model = model(
+        inventory(vec![cell]),
+        vec![("success", "success-rule")],
+        vec![rule(
+            "success-rule",
+            BoundaryProvider::McpStdio,
+            TerminalOutcome::CompletedSuccess,
+            StateExpectation::CoordinationProjectionUnchanged,
             "success-shape",
             oracle_success,
         )],
@@ -584,6 +755,77 @@ fn context_hashes_raw_artifacts_and_never_accepts_a_foreign_model() {
 }
 
 #[test]
+fn context_rejects_same_identity_labels_with_a_substituted_oracle() {
+    let make_model = |oracle| {
+        model(
+            inventory(vec![surface(
+                "success",
+                BoundaryProvider::McpStdio,
+                "success",
+                Profile::Unprofiled,
+            )]),
+            vec![("success", "success-rule")],
+            vec![rule(
+                "success-rule",
+                BoundaryProvider::McpStdio,
+                TerminalOutcome::CompletedSuccess,
+                StateExpectation::CoordinationProjectionUnchanged,
+                "same-oracle-identity",
+                oracle,
+            )],
+        )
+    };
+    let original = make_model(oracle_always_false);
+    let substituted = make_model(oracle_always_true);
+    let context = context(&original);
+    let ledger = empty_ledger(&original, &context);
+
+    assert!(matches!(
+        McpStdioRecorder::try_new(&context, &substituted, classify_receipt),
+        Err(RecorderError::ContextModelMismatch)
+    ));
+    assert_eq!(
+        substituted.evaluate(&context, &ledger),
+        Err(EvaluationError::ContextModelMismatch)
+    );
+}
+
+#[test]
+fn oversized_run_artifact_fails_with_a_structured_bound_error() {
+    let cell = surface(
+        "success",
+        BoundaryProvider::McpStdio,
+        "success",
+        Profile::Unprofiled,
+    );
+    let model = model(
+        inventory(vec![cell]),
+        vec![("success", "success-rule")],
+        vec![rule(
+            "success-rule",
+            BoundaryProvider::McpStdio,
+            TerminalOutcome::CompletedSuccess,
+            StateExpectation::CoordinationProjectionUnchanged,
+            "success-shape",
+            oracle_success,
+        )],
+    );
+    let oversized_environment = vec![0_u8; MAX_ENVIRONMENT_ARTIFACT_BYTES + 1];
+
+    assert_eq!(
+        RunContext::try_start(
+            &model,
+            RunArtifacts::new(b"binary", b"harness", &oversized_environment),
+        ),
+        Err(RunContextError::ArtifactTooLarge {
+            artifact: "run environment",
+            maximum: MAX_ENVIRONMENT_ARTIFACT_BYTES,
+            observed: MAX_ENVIRONMENT_ARTIFACT_BYTES + 1,
+        })
+    );
+}
+
+#[test]
 fn certificate_is_self_describing_and_reports_exact_provider_profile_totals() {
     let first = surface(
         "first",
@@ -604,21 +846,20 @@ fn certificate_is_self_describing_and_reports_exact_provider_profile_totals() {
             "success-rule",
             BoundaryProvider::McpStdio,
             TerminalOutcome::CompletedSuccess,
-            StateExpectation::Unchanged,
+            StateExpectation::CoordinationProjectionUnchanged,
             "success-shape",
             oracle_success,
         )],
     );
     let context = context(&model);
-    let mut recorder = McpStdioRecorder::try_new(&context, &model).expect("recorder");
-    for (variant_name, profile) in [
-        ("first", Profile::Unprofiled),
-        ("second", profile("worker")),
-    ] {
+    let mut recorder =
+        McpStdioRecorder::try_new(&context, &model, classify_receipt).expect("recorder");
+    for (variant_name, profile_name) in [("first", "unprofiled"), ("second", "worker")] {
         record(
             &mut recorder,
-            exercise(variant_name, profile),
-            SUCCESS,
+            variant_name,
+            profile_name,
+            success_response(),
             STATE_ZERO,
             STATE_ZERO,
         );
@@ -670,18 +911,20 @@ fn support_is_not_truncated_to_a_small_witness_sample() {
             "success-rule",
             BoundaryProvider::McpStdio,
             TerminalOutcome::CompletedSuccess,
-            StateExpectation::Unchanged,
+            StateExpectation::CoordinationProjectionUnchanged,
             "success-shape",
             oracle_success,
         )],
     );
     let context = context(&model);
-    let mut recorder = McpStdioRecorder::try_new(&context, &model).expect("recorder");
+    let mut recorder =
+        McpStdioRecorder::try_new(&context, &model, classify_receipt).expect("recorder");
     for _ in 0..8 {
         record(
             &mut recorder,
-            exercise("success", Profile::Unprofiled),
-            SUCCESS,
+            "success",
+            "unprofiled",
+            success_response(),
             STATE_ZERO,
             STATE_ZERO,
         );
@@ -690,12 +933,11 @@ fn support_is_not_truncated_to_a_small_witness_sample() {
         .evaluate(&context, &recorder.finish_run().expect("ledger"))
         .expect("report");
     assert_eq!(report.demonstrations()[0].support().len(), 8);
-    assert!(
-        report.demonstrations()[0]
-            .support()
-            .iter()
-            .all(|event| event.event_digest().starts_with("sha256:"))
-    );
+    assert!(report.demonstrations()[0].support().iter().all(|event| {
+        event.event_digest().starts_with("sha256:")
+            && event.request_digest().starts_with("sha256:")
+            && event.response_digest().starts_with("sha256:")
+    }));
 }
 
 #[test]
@@ -753,7 +995,7 @@ fn model_rejects_unknown_rules_and_provider_mismatch() {
         "other",
         BoundaryProvider::RealBrowser,
         TerminalOutcome::CompletedSuccess,
-        StateExpectation::Unchanged,
+        StateExpectation::CoordinationProjectionUnchanged,
         "other",
         oracle_always_true,
     )])
@@ -775,7 +1017,7 @@ fn model_rejects_unknown_rules_and_provider_mismatch() {
         "wrong-provider",
         BoundaryProvider::McpStdio,
         TerminalOutcome::CompletedSuccess,
-        StateExpectation::Unchanged,
+        StateExpectation::CoordinationProjectionUnchanged,
         "success",
         oracle_always_true,
     )])
@@ -805,17 +1047,19 @@ fn rejection_rule_requires_its_named_semantic_oracle() {
             "rejection-rule",
             BoundaryProvider::McpStdio,
             TerminalOutcome::CompletedRejection,
-            StateExpectation::Unchanged,
+            StateExpectation::CoordinationProjectionUnchanged,
             "invalid-path",
             oracle_rejection,
         )],
     );
     let context = context(&model);
-    let mut recorder = McpStdioRecorder::try_new(&context, &model).expect("recorder");
+    let mut recorder =
+        McpStdioRecorder::try_new(&context, &model, classify_receipt).expect("recorder");
     record(
         &mut recorder,
-        exercise("rejection", Profile::Unprofiled),
-        REJECTION,
+        "rejection",
+        "unprofiled",
+        rejection_response(),
         STATE_ZERO,
         STATE_ZERO,
     );

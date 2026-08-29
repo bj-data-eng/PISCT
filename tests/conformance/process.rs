@@ -608,16 +608,29 @@ pub(crate) struct McpProcess {
 
 impl McpProcess {
     pub(crate) fn spawn(fixture: &ScenarioFixture) -> Result<Self, HarnessError> {
-        Self::spawn_with_metrics(fixture.root(), fixture.database(), fixture.metrics())
+        Self::spawn_executable(fixture, Path::new(env!("CARGO_BIN_EXE_pisct-mcp")))
+    }
+
+    pub(crate) fn spawn_executable(
+        fixture: &ScenarioFixture,
+        executable: &Path,
+    ) -> Result<Self, HarnessError> {
+        Self::spawn_with_metrics(
+            executable,
+            fixture.root(),
+            fixture.database(),
+            fixture.metrics(),
+        )
     }
 
     fn spawn_with_metrics(
+        executable: &Path,
         working_directory: &Path,
         database: &Path,
         metrics: ScenarioMetrics,
     ) -> Result<Self, HarnessError> {
         let spawned_at = Instant::now();
-        let mut command = Command::new(env!("CARGO_BIN_EXE_pisct-mcp"));
+        let mut command = Command::new(executable);
         command
             .arg("serve")
             .current_dir(working_directory)

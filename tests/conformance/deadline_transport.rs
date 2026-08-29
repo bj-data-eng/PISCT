@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 
 use super::{
     EXPECTED_TOOLS, McpProcess, ScenarioFixture,
-    client::{McpClient, PendingToolCall, Timed, ToolCallOutcome, ToolCallWireRecord},
+    client::{McpClient, PendingToolCall, Timed, ToolCallWireRecord},
     contract::validate_server_discovery,
     error::{FailureClass, HarnessError},
     metrics::ScenarioMetrics,
@@ -889,9 +889,9 @@ fn add_variant(
 }
 
 fn require_public_variant_result(record: ToolCallWireRecord, label: &str) -> Result<(), String> {
-    match record.outcome {
-        ToolCallOutcome::Success(_) => Ok(()),
-        ToolCallOutcome::Failure(error) => error
+    match record.into_result() {
+        Ok(_) => Ok(()),
+        Err(error) => error
             .structured_tool_failure()
             .map(|_| ())
             .map_err(|detail| format!("{label} did not reach public semantics: {detail}; {error}")),
@@ -2039,16 +2039,15 @@ fn require_within(label: &str, elapsed: Duration, deadline: Duration) -> Result<
 }
 
 fn require_success(record: ToolCallWireRecord, label: &str) -> Result<Value, String> {
-    match record.outcome {
-        ToolCallOutcome::Success(value) => Ok(value),
-        ToolCallOutcome::Failure(error) => Err(format!("{label} failed: {error}")),
-    }
+    record
+        .into_result()
+        .map_err(|error| format!("{label} failed: {error}"))
 }
 
 fn require_failure(record: ToolCallWireRecord, label: &str) -> Result<HarnessError, String> {
-    match record.outcome {
-        ToolCallOutcome::Failure(error) => Ok(error),
-        ToolCallOutcome::Success(value) => Err(format!("{label} unexpectedly succeeded: {value}")),
+    match record.into_result() {
+        Err(error) => Ok(error),
+        Ok(value) => Err(format!("{label} unexpectedly succeeded: {value}")),
     }
 }
 

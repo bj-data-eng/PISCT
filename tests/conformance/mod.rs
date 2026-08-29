@@ -5,6 +5,8 @@
 
 mod client;
 mod contract;
+mod coverage;
+mod coverage_registry;
 mod deadline_transport;
 mod direct_reopen_transport;
 mod error;

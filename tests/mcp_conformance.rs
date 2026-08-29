@@ -67,6 +67,10 @@ mod coordination {
         })
     }
 
+    pub(crate) fn conformance_digest_hex(bytes: &[u8]) -> String {
+        sha256::digest_hex(bytes)
+    }
+
     pub(crate) fn rebuild_conformance_projections(
         database_path: &std::path::Path,
     ) -> Result<(), String> {
@@ -87,8 +91,8 @@ mod coordination {
 }
 
 pub(crate) use coordination::{
-    CoordinationService, ToolName, count_conformance_verification_runs,
-    synthesize_conformance_import_packet,
+    CoordinationService, ToolName, conformance_digest_hex as coverage_digest_hex,
+    count_conformance_verification_runs, synthesize_conformance_import_packet,
 };
 
 mod conformance;

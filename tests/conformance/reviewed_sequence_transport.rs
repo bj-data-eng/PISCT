@@ -135,7 +135,7 @@ pub(super) fn run() -> Result<(), String> {
         }),
     )?;
     let unknown_result = unknown
-        .raw_response
+        .raw_response()
         .get("result")
         .ok_or_else(|| scenario.decorate("unknown edit field omitted its raw MCP result"))?;
     if unknown_result.get("isError").and_then(Value::as_bool) != Some(true)
@@ -146,7 +146,7 @@ pub(super) fn run() -> Result<(), String> {
     {
         return Err(scenario.decorate(format!(
             "unknown edit field did not fail in the raw closed-schema result: {}",
-            unknown.raw_response
+            unknown.raw_response()
         )));
     }
 
@@ -463,7 +463,7 @@ fn require_tool_failure(
     record: &ToolCallWireRecord,
     expected_code: &str,
 ) -> Result<(), String> {
-    let ToolCallOutcome::Failure(error) = &record.outcome else {
+    let ToolCallOutcome::Failure(error) = record.outcome() else {
         return Err(scenario.decorate(format!("expected {expected_code} failure: {record:?}")));
     };
     let failure = error

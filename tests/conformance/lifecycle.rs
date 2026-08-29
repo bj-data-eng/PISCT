@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 
 use super::{
     client::{McpClient, PendingToolCall, ToolCallOutcome, ToolCallWireRecord},
+    contract::{validate_discovery, validate_server_discovery},
     error::{FailureClass, HarnessError},
     fixture::ScenarioFixture,
     metrics::ScenarioMetrics,
@@ -61,10 +62,27 @@ pub(crate) struct LifecycleScenario {
     metrics: ScenarioMetrics,
     trace: Vec<String>,
     rerun_filter: &'static str,
+    executable: Option<PathBuf>,
 }
 
 impl LifecycleScenario {
     pub(crate) fn new(label: &str, rerun_filter: &'static str) -> Result<Self, String> {
+        Self::new_with_optional_executable(label, rerun_filter, None)
+    }
+
+    pub(crate) fn new_with_executable(
+        label: &str,
+        rerun_filter: &'static str,
+        executable: &Path,
+    ) -> Result<Self, String> {
+        Self::new_with_optional_executable(label, rerun_filter, Some(executable.to_path_buf()))
+    }
+
+    fn new_with_optional_executable(
+        label: &str,
+        rerun_filter: &'static str,
+        executable: Option<PathBuf>,
+    ) -> Result<Self, String> {
         let metrics = ScenarioMetrics::new();
         let mut trace = Vec::new();
         let fixture_request = json!({
@@ -119,19 +137,20 @@ impl LifecycleScenario {
             None,
             "success",
         ));
-        let process = match spawn_process(&fixture, &mut trace, "process/spawn") {
-            Ok(process) => process,
-            Err(error) => {
-                return Err(setup_failure(
-                    &mut fixture,
-                    error,
-                    &trace,
-                    rerun_filter,
-                    &metrics,
-                    label,
-                ));
-            }
-        };
+        let process =
+            match spawn_process(&fixture, executable.as_deref(), &mut trace, "process/spawn") {
+                Ok(process) => process,
+                Err(error) => {
+                    return Err(setup_failure(
+                        &mut fixture,
+                        error,
+                        &trace,
+                        rerun_filter,
+                        &metrics,
+                        label,
+                    ));
+                }
+            };
         let client = process.client();
         if let Err(error) = discover_client(&client, &mut trace) {
             return Err(setup_failure(
@@ -154,6 +173,7 @@ impl LifecycleScenario {
             metrics,
             trace,
             rerun_filter,
+            executable,
         })
     }
 
@@ -417,8 +437,13 @@ impl LifecycleScenario {
     }
 
     pub(crate) fn spawn_peer(&mut self) -> Result<McpProcess, String> {
-        let process = spawn_process(&self.fixture, &mut self.trace, "process/peer-spawn")
-            .map_err(|error| self.decorate(error))?;
+        let process = spawn_process(
+            &self.fixture,
+            self.executable.as_deref(),
+            &mut self.trace,
+            "process/peer-spawn",
+        )
+        .map_err(|error| self.decorate(error))?;
         discover_client(&process.client(), &mut self.trace)
             .map_err(|error| self.decorate(error.to_string()))?;
         Ok(process)
@@ -435,6 +460,12 @@ impl LifecycleScenario {
 
     pub(crate) fn repository_head(&self) -> Result<String, String> {
         self.fixture.head().map_err(|error| self.decorate(error))
+    }
+
+    pub(crate) fn expected_workspace_key(&self) -> Result<String, String> {
+        self.fixture
+            .expected_workspace_key()
+            .map_err(|error| self.decorate(error))
     }
 
     pub(crate) fn repository(&self) -> &Path {
@@ -953,8 +984,13 @@ impl LifecycleScenario {
                 return Err(self.decorate(error.to_string()));
             }
         }
-        let process = spawn_process(&self.fixture, &mut self.trace, "process/restart-spawn")
-            .map_err(|error| self.decorate(error))?;
+        let process = spawn_process(
+            &self.fixture,
+            self.executable.as_deref(),
+            &mut self.trace,
+            "process/restart-spawn",
+        )
+        .map_err(|error| self.decorate(error))?;
         let client = process.client();
         discover_client(&client, &mut self.trace)
             .map_err(|error| self.decorate(error.to_string()))?;
@@ -977,6 +1013,7 @@ impl LifecycleScenario {
             .map_err(|error| self.decorate(error))?;
         let process = spawn_process(
             &self.fixture,
+            self.executable.as_deref(),
             &mut self.trace,
             "process/projection-rebuild-spawn",
         )
@@ -1025,8 +1062,13 @@ impl LifecycleScenario {
         if self.process.is_some() {
             return Err(self.decorate("scenario process is still present"));
         }
-        let process = spawn_process(&self.fixture, &mut self.trace, "process/recovery-spawn")
-            .map_err(|error| self.decorate(error))?;
+        let process = spawn_process(
+            &self.fixture,
+            self.executable.as_deref(),
+            &mut self.trace,
+            "process/recovery-spawn",
+        )
+        .map_err(|error| self.decorate(error))?;
         let client = process.client();
         discover_client(&client, &mut self.trace)
             .map_err(|error| self.decorate(error.to_string()))?;
@@ -1118,7 +1160,7 @@ impl LifecycleScenario {
         let record = client
             .call_tool_recorded(tool, arguments.clone(), Some(metadata.clone()))
             .map_err(|error| self.decorate(format!("{tool}: {error}")))?;
-        let (response, outcome) = match &record.outcome {
+        let (response, outcome) = match record.outcome() {
             ToolCallOutcome::Success(result) => (result, "success"),
             ToolCallOutcome::Failure(error) => {
                 let response = error_trace_value(error);
@@ -1233,15 +1275,21 @@ const TRACE_RESPONSE_BYTES: usize = 1024;
 
 fn spawn_process(
     fixture: &ScenarioFixture,
+    executable: Option<&Path>,
     trace: &mut Vec<String>,
     label: &str,
 ) -> Result<McpProcess, String> {
     let request = json!({
         "working_directory": fixture.root().to_string_lossy(),
+        "executable": executable.map(|path| path.to_string_lossy()),
         "database": fixture.database().to_string_lossy(),
         "dashboard": "127.0.0.1:0"
     });
-    match McpProcess::spawn(fixture) {
+    let process = executable.map_or_else(
+        || McpProcess::spawn(fixture),
+        |executable| McpProcess::spawn_executable(fixture, executable),
+    );
+    match process {
         Ok(process) => {
             trace.push(step_trace(
                 label,
@@ -1302,7 +1350,40 @@ fn discover_client(client: &McpClient, trace: &mut Vec<String>) -> Result<Value,
             return Err(error);
         }
     };
+    validate_server_discovery(&discovery)
+        .map_err(|detail| HarnessError::new(FailureClass::Protocol, detail))?;
+    let tools = discover_registry_component(client, trace, "tools/list")?;
+    let resources = discover_registry_component(client, trace, "resources/list")?;
+    validate_discovery(&tools, &resources)
+        .map_err(|detail| HarnessError::new(FailureClass::Protocol, detail))?;
     Ok(discovery)
+}
+
+fn discover_registry_component(
+    client: &McpClient,
+    trace: &mut Vec<String>,
+    method: &str,
+) -> Result<Value, HarnessError> {
+    let request = json!({});
+    match client.request(method, request.clone()) {
+        Ok(response) => {
+            trace.push(step_trace(
+                method, "-", &request, &response, None, "success",
+            ));
+            Ok(response)
+        }
+        Err(error) => {
+            trace.push(step_trace(
+                method,
+                "-",
+                &request,
+                &error_trace_value(&error),
+                None,
+                "failure",
+            ));
+            Err(error)
+        }
+    }
 }
 
 fn tool_trace_entry(
@@ -1670,11 +1751,11 @@ fn required_u64(value: &Value, pointer: &str) -> Result<u64, String> {
 }
 
 fn recorded_success(record: &ToolCallWireRecord) -> Result<&Value, String> {
-    match &record.outcome {
+    match record.outcome() {
         ToolCallOutcome::Success(result) => Ok(result),
         ToolCallOutcome::Failure(error) => Err(format!(
             "{} returned failure at the recorded wire boundary: {error}",
-            record.tool_name
+            record.tool_name()
         )),
     }
 }

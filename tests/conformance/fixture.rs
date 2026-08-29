@@ -170,6 +170,23 @@ impl ScenarioFixture {
         Self::metadata_for(&self.repository)
     }
 
+    pub(crate) fn expected_workspace_key(&self) -> Result<String, String> {
+        let repository_directory =
+            self.repository
+                .join(".git")
+                .canonicalize()
+                .map_err(|error| {
+                    format!(
+                        "failed to canonicalize fixture Git directory {}: {error}",
+                        self.repository.join(".git").display()
+                    )
+                })?;
+        Ok(format!(
+            "repo-{}",
+            crate::coverage_digest_hex(repository_directory.to_string_lossy().as_bytes())
+        ))
+    }
+
     pub(crate) fn metadata_for(worktree: &Path) -> Value {
         json!({
             "x-codex-turn-metadata": {

@@ -2,14 +2,20 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     env,
     ffi::OsStr,
-    fmt,
+    fmt, fs,
     path::{Path, PathBuf},
 };
 
 use serde_json::{Value, json};
+use uuid::Uuid;
+
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
 
 use super::{
     Action, EXPECTED_TOOLS, LifecycleScenario,
+    coverage::{McpStdioRecorder, RunArtifacts, RunContext},
+    coverage_registry,
     error::{FailureClass, HarnessError},
 };
 
@@ -18,8 +24,136 @@ pub(super) const GENERATED_SEED: &str = "5040342d47454e32";
 const SEED_VARIABLE: &str = "PISCT_CONFORMANCE_GENERATED_SEED";
 const PREFIX_VARIABLE: &str = "PISCT_CONFORMANCE_GENERATED_PREFIX";
 const MAXIMUM_PROGRAMS: usize = 64;
+const MAX_COVERAGE_ARTIFACT_BYTES: u64 = 256 * 1024 * 1024;
 const RERUN: &str = "PISCT_CONFORMANCE_SCENARIO=generated-lifecycle-model \
 cargo test --offline --locked --test mcp_conformance comprehensive -- --ignored --exact --nocapture";
+
+#[derive(Debug)]
+struct CoverageExecutable {
+    root: PathBuf,
+    path: PathBuf,
+    cleaned: bool,
+}
+
+impl CoverageExecutable {
+    fn create(source: &Path, bytes: &[u8]) -> Result<Self, GeneratedRunError> {
+        let file_name = source.file_name().ok_or_else(|| {
+            GeneratedRunError::Coverage(format!(
+                "coverage executable source has no file name: {}",
+                source.display()
+            ))
+        })?;
+        let root = env::temp_dir().join(format!("pisct-coverage-executable-{}", Uuid::now_v7()));
+        fs::create_dir(&root).map_err(|error| {
+            GeneratedRunError::Coverage(format!(
+                "could not create coverage executable directory {}: {error}",
+                root.display()
+            ))
+        })?;
+        let path = root.join(file_name);
+        let created = (|| {
+            fs::write(&path, bytes).map_err(|error| {
+                GeneratedRunError::Coverage(format!(
+                    "could not write coverage executable {}: {error}",
+                    path.display()
+                ))
+            })?;
+            let mut file_permissions = fs::metadata(&path)
+                .map_err(|error| {
+                    GeneratedRunError::Coverage(format!(
+                        "could not inspect coverage executable {}: {error}",
+                        path.display()
+                    ))
+                })?
+                .permissions();
+            #[cfg(unix)]
+            file_permissions.set_mode(0o500);
+            #[cfg(not(unix))]
+            file_permissions.set_readonly(true);
+            fs::set_permissions(&path, file_permissions).map_err(|error| {
+                GeneratedRunError::Coverage(format!(
+                    "could not seal coverage executable {}: {error}",
+                    path.display()
+                ))
+            })?;
+            if fs::read(&path).map_err(|error| {
+                GeneratedRunError::Coverage(format!(
+                    "could not read back coverage executable {}: {error}",
+                    path.display()
+                ))
+            })? != bytes
+            {
+                return Err(GeneratedRunError::Coverage(format!(
+                    "coverage executable readback differed from hashed bytes: {}",
+                    path.display()
+                )));
+            }
+            #[cfg(unix)]
+            {
+                let mut directory_permissions = fs::metadata(&root)
+                    .map_err(|error| {
+                        GeneratedRunError::Coverage(format!(
+                            "could not inspect coverage executable directory {}: {error}",
+                            root.display()
+                        ))
+                    })?
+                    .permissions();
+                directory_permissions.set_mode(0o500);
+                fs::set_permissions(&root, directory_permissions).map_err(|error| {
+                    GeneratedRunError::Coverage(format!(
+                        "could not seal coverage executable directory {}: {error}",
+                        root.display()
+                    ))
+                })?;
+            }
+            Ok(())
+        })();
+        if let Err(error) = created {
+            let _ = fs::remove_dir_all(&root);
+            return Err(error);
+        }
+        Ok(Self {
+            root,
+            path,
+            cleaned: false,
+        })
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+
+    fn cleanup(mut self) -> Result<(), GeneratedRunError> {
+        self.make_root_writable();
+        fs::remove_dir_all(&self.root).map_err(|error| {
+            GeneratedRunError::Coverage(format!(
+                "could not remove coverage executable directory {}: {error}",
+                self.root.display()
+            ))
+        })?;
+        self.cleaned = true;
+        Ok(())
+    }
+
+    fn make_root_writable(&self) {
+        #[cfg(unix)]
+        if let Ok(metadata) = fs::metadata(&self.root) {
+            let mut permissions = metadata.permissions();
+            permissions.set_mode(0o700);
+            let _ = fs::set_permissions(&self.root, permissions);
+        }
+    }
+}
+
+impl Drop for CoverageExecutable {
+    fn drop(&mut self) {
+        if self.cleaned {
+            return;
+        }
+        self.make_root_writable();
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum TaskTopology {
@@ -452,14 +586,49 @@ pub(super) fn run_from_environment() -> Result<GeneratedRunSuccess, GeneratedRun
         env::var_os(PREFIX_VARIABLE).as_deref(),
         programs.len(),
     )?;
+    let coverage_model = coverage_registry::mcp_public_model();
+    let binary_path = Path::new(env!("CARGO_BIN_EXE_pisct-mcp"));
+    let binary = read_coverage_artifact(binary_path, "current MCP binary")?;
+    let executable = CoverageExecutable::create(binary_path, &binary)?;
+    let harness_path = env::current_exe().map_err(|error| {
+        GeneratedRunError::Coverage(format!(
+            "could not resolve current conformance binary: {error}"
+        ))
+    })?;
+    let harness = read_coverage_artifact(&harness_path, "current conformance binary")?;
+    let environment = format!(
+        "os={} arch={} seed={GENERATED_SEED}",
+        env::consts::OS,
+        env::consts::ARCH
+    );
+    let coverage_context = RunContext::try_start(
+        &coverage_model,
+        RunArtifacts::new(&binary, &harness, environment.as_bytes()),
+    )
+    .map_err(|error| GeneratedRunError::Coverage(format!("coverage context: {error:?}")))?;
+    let ux_model = coverage_registry::ux_profile_model();
+    let ux_context = RunContext::try_start(
+        &ux_model,
+        RunArtifacts::new(&binary, &harness, environment.as_bytes()),
+    )
+    .map_err(|error| GeneratedRunError::Coverage(format!("UX context: {error:?}")))?;
+    drop(binary);
+    drop(harness);
+    let mut coverage_recorder = McpStdioRecorder::try_new(
+        &coverage_context,
+        &coverage_model,
+        coverage_registry::classify_mcp_receipt,
+    )
+    .map_err(|error| GeneratedRunError::Coverage(format!("recorder start: {error:?}")))?;
     let mut observed = BTreeSet::new();
     for program in programs.iter().take(prefix) {
-        let observation = execute_program(program).map_err(|detail| GeneratedRunError::Case {
-            ordinal: program.ordinal,
-            id: program.id.clone(),
-            axes: format!("{:?}", program.axes),
-            detail,
-        })?;
+        let observation = execute_program(program, &mut coverage_recorder, executable.path())
+            .map_err(|detail| GeneratedRunError::Case {
+                ordinal: program.ordinal,
+                id: program.id.clone(),
+                axes: format!("{:?}", program.axes),
+                detail,
+            })?;
         observed.extend(observation.facts);
         eprintln!(
             "GENERATED_V8_PROGRAM ordinal={} id={} axes={:?} steps={}",
@@ -469,11 +638,95 @@ pub(super) fn run_from_environment() -> Result<GeneratedRunSuccess, GeneratedRun
             program.steps.len()
         );
     }
+    let coverage_ledger = coverage_recorder
+        .finish_run()
+        .map_err(|error| GeneratedRunError::Coverage(format!("recorder close: {error:?}")))?;
     if prefix == programs.len() {
         close_coverage(&observed)?;
+        let report = coverage_model
+            .evaluate(&coverage_context, &coverage_ledger)
+            .map_err(|error| {
+                GeneratedRunError::Coverage(format!("MCP proof evaluation failed: {error:?}"))
+            })?;
+        let certificate = report.try_close().map_err(|error| {
+            GeneratedRunError::Coverage(format!("MCP proof claim remained open: {error:?}"))
+        })?;
+        eprintln!(
+            "GENERATED_V8_COVERAGE domain={} claim={} demonstrated={}/{} basis={}",
+            certificate.domain().as_str(),
+            certificate.claim().as_str(),
+            certificate.totals().demonstrated(),
+            certificate.totals().required(),
+            certificate.basis().generation_digest(),
+        );
+
+        let ux_ledger = McpStdioRecorder::try_new(
+            &ux_context,
+            &ux_model,
+            coverage_registry::classify_mcp_receipt,
+        )
+        .map_err(|error| GeneratedRunError::Coverage(format!("UX gap recorder start: {error:?}")))?
+        .finish_run()
+        .map_err(|error| {
+            GeneratedRunError::Coverage(format!("UX gap recorder close: {error:?}"))
+        })?;
+        let ux_report = ux_model
+            .evaluate(&ux_context, &ux_ledger)
+            .map_err(|error| {
+                GeneratedRunError::Coverage(format!("UX gap evaluation failed: {error:?}"))
+            })?;
+        if ux_report.gaps().len() != 14
+            || !ux_report.demonstrations().is_empty()
+            || ux_report.overclaim().is_none()
+            || ux_report.try_close().is_ok()
+        {
+            return Err(GeneratedRunError::Coverage(format!(
+                "UX/profile gap baseline drifted: demonstrations={} gaps={} overclaim={}",
+                ux_report.demonstrations().len(),
+                ux_report.gaps().len(),
+                ux_report.overclaim().is_some(),
+            )));
+        }
+        eprintln!(
+            "GENERATED_V8_OPEN_GAPS domain={} claim={} demonstrated={}/{} gaps={}",
+            ux_report.domain().as_str(),
+            ux_report.claim().as_str(),
+            ux_report.totals().demonstrated(),
+            ux_report.totals().required(),
+            ux_report
+                .gaps()
+                .iter()
+                .map(|gap| gap.surface().as_str())
+                .collect::<Vec<_>>()
+                .join(","),
+        );
     }
+    executable.cleanup()?;
     Ok(GeneratedRunSuccess {
         executed_cases: prefix,
+    })
+}
+
+fn read_coverage_artifact(path: &Path, label: &str) -> Result<Vec<u8>, GeneratedRunError> {
+    let size = fs::metadata(path)
+        .map_err(|error| {
+            GeneratedRunError::Coverage(format!(
+                "could not inspect {label} {}: {error}",
+                path.display()
+            ))
+        })?
+        .len();
+    if size > MAX_COVERAGE_ARTIFACT_BYTES {
+        return Err(GeneratedRunError::Coverage(format!(
+            "{label} {} is {size} bytes; coverage artifact limit is {MAX_COVERAGE_ARTIFACT_BYTES}",
+            path.display()
+        )));
+    }
+    fs::read(path).map_err(|error| {
+        GeneratedRunError::Coverage(format!(
+            "could not read {label} {}: {error}",
+            path.display()
+        ))
     })
 }
 
@@ -993,9 +1246,17 @@ struct PlanningSession {
     repository_basis_digest: String,
 }
 
-fn execute_program(program: &GeneratedProgram) -> Result<CaseObservation, String> {
+fn execute_program(
+    program: &GeneratedProgram,
+    coverage_recorder: &mut McpStdioRecorder<'_>,
+    executable: &Path,
+) -> Result<CaseObservation, String> {
     let mut interpreter = Interpreter {
-        scenario: LifecycleScenario::new(&format!("generated-v8-{}", program.id), RERUN)?,
+        scenario: LifecycleScenario::new_with_executable(
+            &format!("generated-v8-{}", program.id),
+            RERUN,
+            executable,
+        )?,
         state: MachineState::Fresh,
         topology: program.axes.topology,
         actions: BTreeMap::new(),
@@ -1013,7 +1274,7 @@ fn execute_program(program: &GeneratedProgram) -> Result<CaseObservation, String
                 interpreter.state
             )));
         }
-        execute_operation(&mut interpreter, &step.operation)?;
+        execute_operation(&mut interpreter, &step.operation, coverage_recorder)?;
         interpreter.state = step.postcondition;
     }
     let cleanup = interpreter.scenario.finish_with_cleanup_report()?;
@@ -1026,6 +1287,7 @@ fn execute_program(program: &GeneratedProgram) -> Result<CaseObservation, String
 fn execute_operation(
     interpreter: &mut Interpreter,
     operation: &GeneratedOperation,
+    coverage_recorder: &mut McpStdioRecorder<'_>,
 ) -> Result<(), String> {
     let scenario = &mut interpreter.scenario;
     match operation {
@@ -1138,14 +1400,9 @@ fn execute_operation(
                     let (report, expected_target) =
                         changes_report(scenario, &action, &prompt, &interpreter.actions)?;
                     let record = scenario.submit_review_recorded(&action, "returned", report)?;
-                    let submitted = match record.outcome {
-                        super::client::ToolCallOutcome::Success(result) => result,
-                        super::client::ToolCallOutcome::Failure(error) => {
-                            return Err(scenario.decorate(format!(
-                                "changes-requested submission failed: {error}"
-                            )));
-                        }
-                    };
+                    let submitted = record.into_result().map_err(|error| {
+                        scenario.decorate(format!("changes-requested submission failed: {error}"))
+                    })?;
                     validate_changes_receipt(scenario, &submitted, *level, &expected_target)?;
                     if *level == ReviewLevel::Planning {
                         let status = scenario.call(
@@ -1916,7 +2173,12 @@ fn execute_operation(
             scenario.call("coordinator_start", json!({"path":"P01"}))?;
         }
         GeneratedOperation::TracePublicOperation(tool) => {
-            trace_public_operation(scenario, tool, &mut interpreter.observation)?;
+            trace_public_operation(
+                scenario,
+                tool,
+                &mut interpreter.observation,
+                coverage_recorder,
+            )?;
         }
     }
     Ok(())
@@ -1926,8 +2188,26 @@ fn trace_public_operation(
     scenario: &mut LifecycleScenario,
     tool: &str,
     observation: &mut CaseObservation,
+    coverage_recorder: &mut McpStdioRecorder<'_>,
 ) -> Result<(), String> {
-    let help = scenario.call("tool_help", json!({"tool":tool}))?;
+    let help_arguments = coverage_registry::mcp_help_arguments(tool)
+        .ok_or_else(|| scenario.decorate(format!("no help coverage row for {tool}")))?;
+    let before_help = public_state_snapshot(scenario)?;
+    let help_receipt = scenario.call_recorded("tool_help", help_arguments)?;
+    let help = match help_receipt.outcome() {
+        super::client::ToolCallOutcome::Success(result) => result.clone(),
+        super::client::ToolCallOutcome::Failure(error) => {
+            return Err(scenario.decorate(format!("{tool} help request failed: {error}")));
+        }
+    };
+    let after_help = public_state_snapshot(scenario)?;
+    coverage_recorder
+        .record(
+            help_receipt,
+            &json_bytes(&before_help),
+            &json_bytes(&after_help),
+        )
+        .map_err(|error| scenario.decorate(format!("{tool} help receipt: {error:?}")))?;
     let help_text = concise_text(scenario, &help)?;
     for heading in [
         "Purpose",
@@ -1943,33 +2223,43 @@ fn trace_public_operation(
             )));
         }
     }
-    let before = public_state_snapshot(scenario)?;
+    let arguments = coverage_registry::mcp_behavior_arguments(tool)
+        .ok_or_else(|| scenario.decorate(format!("no behavior coverage row for {tool}")))?;
+    let behavior_receipt = scenario.call_recorded(tool, arguments)?;
+    let behavior_response = behavior_receipt.normalized_response().clone();
     match tool {
         "commit_validate" => {
-            let result = scenario.call(tool, json!({"message":"not a commit message"}))?;
-            let text = concise_text(scenario, &result)?;
+            if !matches!(
+                behavior_receipt.outcome(),
+                super::client::ToolCallOutcome::Success(_)
+            ) {
+                return Err(scenario.decorate("commit_validate unexpectedly failed"));
+            }
+            let text = concise_text(scenario, &behavior_response)?;
             if !text.starts_with("invalid\n") || text.lines().count() < 2 {
                 return Err(scenario.decorate(format!(
-                    "commit_validate did not return its concise rejection: {result}"
+                    "commit_validate did not return its concise rejection: {behavior_response}"
                 )));
             }
-            if public_state_snapshot(scenario)? != before {
-                return Err(scenario.decorate("commit_validate changed coordination state"));
-            }
             observation.record(SemanticFact::CommitMessageRejected);
-            return Ok(());
-        }
-        "tool_help" => {
-            let result = scenario.call(tool, json!({"tool":"coordinator_start"}))?;
-            require_concise_contains(scenario, &result, "Purpose")?;
         }
         "coordinator_status" => {
-            let result = scenario.call(tool, json!({"concern":"workspace"}))?;
-            require_concise_contains(scenario, &result, "registered=true")?;
+            if !matches!(
+                behavior_receipt.outcome(),
+                super::client::ToolCallOutcome::Success(_)
+            ) {
+                return Err(scenario.decorate("coordinator_status unexpectedly failed"));
+            }
+            require_concise_contains(scenario, &behavior_response, "registered=true")?;
         }
         "dashboard_open" => {
-            let result = scenario.call(tool, json!({"path":"P01"}))?;
-            let url = result
+            if !matches!(
+                behavior_receipt.outcome(),
+                super::client::ToolCallOutcome::Success(_)
+            ) {
+                return Err(scenario.decorate("dashboard_open unexpectedly failed"));
+            }
+            let url = behavior_response
                 .pointer("/structuredContent/dashboard/dashboard_url")
                 .and_then(Value::as_str)
                 .ok_or_else(|| scenario.decorate("dashboard_open omitted dashboard URL"))?;
@@ -1980,55 +2270,26 @@ fn trace_public_operation(
             }
         }
         _ => {
-            let arguments = public_rejection_arguments(tool)
-                .ok_or_else(|| scenario.decorate(format!("no public trace request for {tool}")))?;
-            let error = scenario.call_error(tool, arguments)?;
-            let response = error
-                .response
-                .as_ref()
-                .ok_or_else(|| scenario.decorate(format!("{tool} rejection omitted response")))?;
-            match error.class {
-                FailureClass::McpTool => {
-                    if response.get("isError").and_then(Value::as_bool) != Some(true)
-                        || response.get("resultType").and_then(Value::as_str) != Some("complete")
-                        || response
-                            .pointer("/structuredContent/code")
-                            .and_then(Value::as_str)
-                            .is_none_or(str::is_empty)
-                        || response
-                            .pointer("/structuredContent/message")
-                            .and_then(Value::as_str)
-                            .is_none_or(str::is_empty)
-                        || response
-                            .pointer("/structuredContent/retryable")
-                            .and_then(Value::as_bool)
-                            .is_none()
-                    {
-                        return Err(scenario.decorate(format!(
-                            "{tool} rejection escaped closed MCP result framing: {response}"
-                        )));
-                    }
-                }
-                FailureClass::JsonRpc => {
-                    if response
-                        .pointer("/error/code")
-                        .and_then(Value::as_i64)
-                        .is_none()
-                    {
-                        return Err(scenario.decorate(format!(
-                            "{tool} rejection omitted JSON-RPC code: {response}"
-                        )));
-                    }
-                }
-                class => {
-                    return Err(scenario.decorate(format!(
-                        "{tool} rejected outside public transport: {class:?}"
-                    )));
-                }
+            let super::client::ToolCallOutcome::Failure(error) = behavior_receipt.outcome() else {
+                return Err(scenario.decorate(format!("{tool} unexpectedly succeeded")));
+            };
+            if error.class != FailureClass::McpTool {
+                return Err(scenario.decorate(format!(
+                    "{tool} rejected outside the MCP tool contract: {:?}",
+                    error.class
+                )));
             }
         }
     }
-    if public_state_snapshot(scenario)? != before {
+    let after_behavior = public_state_snapshot(scenario)?;
+    coverage_recorder
+        .record(
+            behavior_receipt,
+            &json_bytes(&after_help),
+            &json_bytes(&after_behavior),
+        )
+        .map_err(|error| scenario.decorate(format!("{tool} behavior receipt: {error:?}")))?;
+    if after_behavior != after_help {
         return Err(scenario.decorate(format!(
             "{tool} public trace changed state after a read or rejected request"
         )));
@@ -2036,56 +2297,8 @@ fn trace_public_operation(
     Ok(())
 }
 
-fn public_rejection_arguments(tool: &str) -> Option<Value> {
-    let invalid_path = "not-a-canonical-path";
-    let digest = "0".repeat(64);
-    Some(match tool {
-        "admin_correct" => json!({"correction":{"operation":"release_reservation",
-            "path":invalid_path,"generation":1,"reason":"generated rejection"}}),
-        "admin_import" => {
-            json!({"project_folder":"../outside-repository","expected_workspace_cursor":1})
-        }
-        "admin_purge" => json!({"path":invalid_path}),
-        "coordinator_create" => json!({"operation":"allocate","parent":invalid_path,
-            "title":"Rejected child","expected_workspace_cursor":1,"authorization":null}),
-        "coordinator_edit" => json!({"path":invalid_path,"expected_generation":0,
-            "document_operations":[],"dependency_operations":[]}),
-        "coordinator_generate" => json!({"path":invalid_path,"mode":"preview"}),
-        "coordinator_next" => json!({"mode":"inspect","scope":invalid_path}),
-        "coordinator_prompt" => json!({"path":invalid_path,"generation":1,"context_digest":digest}),
-        "coordinator_publish" => json!({"command":{"operation":"document_revision",
-            "path":invalid_path,"expected_generation":0}}),
-        "coordinator_reopen" => json!({"path":invalid_path,"expected_generation":0,
-            "reason":"generated rejection"}),
-        "coordinator_start" => json!({"path":invalid_path}),
-        "coordinator_submit" => json!({"path":invalid_path,"generation":1,
-            "context_digest":digest,"outcome":{"disposition":"completed"}}),
-        "coordinator_verify" | "reviewer_verify" | "worker_verify" => {
-            json!({"path":invalid_path,"generation":1,"context_digest":digest})
-        }
-        "document_read" => json!({"selection":{"kind":"outline","source":{
-            "kind":"revision","revision_path":invalid_path}},"limit":1}),
-        "document_search" => json!({"basis":{"kind":"drafts","scope":invalid_path},
-            "scope":invalid_path,"query":{"kind":"literal","value":"objective"},
-            "fields":["heading"],"section_kinds":null,"archived":"exclude","limit":1}),
-        "git_evidence" => json!({"path":invalid_path,"aggregation":"direct"}),
-        "issue_create" => json!({"expected_issue_cursor":0,"rows":[{"path":invalid_path,
-            "title":"Rejected issue","body":"Reject invalid scope.","priority":"normal",
-            "labels":[],"attributes":{},"references":[]}]}),
-        "issue_read" => json!({"issue_id":"018f0000-0000-7000-8000-000000000000","limit":1}),
-        "issue_search" => json!({"scope":invalid_path,"include_descendants":false,
-            "sort":"updated_desc","limit":1}),
-        "issue_update" => json!({"expected_issue_cursor":0,"rows":[{
-            "issue_id":"018f0000-0000-7000-8000-000000000000","expected_revision":1,
-            "actions":[{"action":"comment","body":"Rejected unknown issue"}]}]}),
-        "reviewer_prompt" | "worker_prompt" => {
-            json!({"path":invalid_path,"generation":1,"context_digest":digest})
-        }
-        "commit_validate" | "coordinator_status" | "dashboard_open" | "tool_help" => {
-            return None;
-        }
-        _ => return None,
-    })
+fn json_bytes(value: &Value) -> Vec<u8> {
+    serde_json::to_vec(value).expect("JSON values always serialize")
 }
 
 fn changes_report(
@@ -2445,12 +2658,17 @@ fn insert_planning_objective(
 }
 
 fn public_state_snapshot(scenario: &mut LifecycleScenario) -> Result<Value, String> {
+    let expected_workspace_key = scenario.expected_workspace_key()?;
     let workspace = scenario.call("coordinator_status", json!({"concern":"workspace"}))?;
     let scope = scenario.call(
         "coordinator_status",
         json!({"concern":"scope","path":"P01"}),
     )?;
-    Ok(json!({"workspace":workspace,"scope":scope}))
+    Ok(json!({
+        "expected_workspace_key": expected_workspace_key,
+        "workspace": workspace,
+        "scope": scope
+    }))
 }
 
 fn review_scope(level: ReviewLevel) -> &'static str {
@@ -2604,7 +2822,7 @@ fn execute_public_operation_for_test(tool: &'static str) -> Result<CaseObservati
         purge: None,
         authority: None,
     };
-    execute_program(&GeneratedProgram {
+    let program = GeneratedProgram {
         ordinal: 1,
         id: format!("focused-public-{tool}"),
         axes,
@@ -2620,7 +2838,40 @@ fn execute_public_operation_for_test(tool: &'static str) -> Result<CaseObservati
                 MachineState::PublicSurfaceReady,
             ),
         ],
-    })
+    };
+    let model = coverage_registry::mcp_public_model();
+    let binary_path = Path::new(env!("CARGO_BIN_EXE_pisct-mcp"));
+    let binary = read_coverage_artifact(binary_path, "current MCP binary")
+        .map_err(|error| format!("{error:?}"))?;
+    let executable =
+        CoverageExecutable::create(binary_path, &binary).map_err(|error| format!("{error:?}"))?;
+    let harness_path = env::current_exe()
+        .map_err(|error| format!("could not resolve current conformance binary: {error}"))?;
+    let harness = read_coverage_artifact(&harness_path, "current conformance binary")
+        .map_err(|error| format!("{error:?}"))?;
+    let context = RunContext::try_start(
+        &model,
+        RunArtifacts::new(&binary, &harness, b"focused-public-operation"),
+    )
+    .map_err(|error| format!("focused context failed: {error:?}"))?;
+    let mut recorder =
+        McpStdioRecorder::try_new(&context, &model, coverage_registry::classify_mcp_receipt)
+            .map_err(|error| format!("focused recorder start failed: {error:?}"))?;
+    let observation = execute_program(&program, &mut recorder, executable.path())?;
+    let ledger = recorder
+        .finish_run()
+        .map_err(|error| format!("focused recorder close failed: {error:?}"))?;
+    let report = model
+        .evaluate(&context, &ledger)
+        .map_err(|error| format!("focused proof evaluation failed: {error:?}"))?;
+    if report.demonstrations().len() != 2 {
+        return Err(format!(
+            "focused public operation demonstrated {} surfaces, expected help and behavior",
+            report.demonstrations().len()
+        ));
+    }
+    executable.cleanup().map_err(|error| format!("{error:?}"))?;
+    Ok(observation)
 }
 
 #[test]

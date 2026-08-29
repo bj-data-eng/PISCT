@@ -344,25 +344,25 @@ fn successful_tool_result<'a>(
     record: &'a ToolCallWireRecord,
     expected_tool: &str,
 ) -> Result<&'a Value, String> {
-    if record.request_method != "tools/call" || record.tool_name != expected_tool {
+    if record.request_method() != "tools/call" || record.tool_name() != expected_tool {
         return Err(scenario.decorate(format!(
             "unexpected {expected_tool} wire record: {record:?}"
         )));
     }
-    let result = match &record.outcome {
+    let result = match record.outcome() {
         ToolCallOutcome::Success(result) => result,
         ToolCallOutcome::Failure(error) => {
             return Err(scenario.decorate(format!("expected {expected_tool} success: {error}")));
         }
     };
-    if record.raw_response.get("jsonrpc").and_then(Value::as_str) != Some("2.0")
-        || record.raw_response.get("error").is_some()
-        || record.raw_response.get("result") != Some(result)
+    if record.raw_response().get("jsonrpc").and_then(Value::as_str) != Some("2.0")
+        || record.raw_response().get("error").is_some()
+        || record.raw_response().get("result") != Some(result)
         || !has_valid_success_is_error(result)
     {
         return Err(scenario.decorate(format!(
             "{expected_tool} success escaped JSON-RPC/MCP framing: {}",
-            record.raw_response
+            record.raw_response()
         )));
     }
     Ok(result)
@@ -764,7 +764,7 @@ fn validate_tool_failure(
     record: &ToolCallWireRecord,
     expected_code: &str,
 ) -> Result<(), String> {
-    let error = match &record.outcome {
+    let error = match record.outcome() {
         ToolCallOutcome::Failure(error) if error.class == FailureClass::McpTool => error,
         outcome => {
             return Err(scenario.decorate(format!(
@@ -773,16 +773,16 @@ fn validate_tool_failure(
         }
     };
     let result = record
-        .raw_response
+        .raw_response()
         .get("result")
         .ok_or_else(|| scenario.decorate("tool failure escaped MCP result framing"))?;
-    if record.raw_response.get("error").is_some()
+    if record.raw_response().get("error").is_some()
         || result.get("isError").and_then(Value::as_bool) != Some(true)
         || error.response.as_ref() != Some(result)
     {
         return Err(scenario.decorate(format!(
             "tool failure escaped JSON-RPC/MCP framing: {}",
-            record.raw_response
+            record.raw_response()
         )));
     }
     let failure = error

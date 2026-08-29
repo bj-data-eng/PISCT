@@ -10,17 +10,32 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
 
-#[path = "../../src/coordination/sha256.rs"]
-mod production_sha256;
+use super::client::ToolCallWireRecord;
 
 pub(crate) const MAX_SURFACES: usize = 4_096;
 pub(crate) const MAX_RULES: usize = 4_096;
 pub(crate) const MAX_EVENTS: usize = 8_192;
 pub(crate) const MAX_SUPPORTING_EVENTS: usize = 1_024;
+pub(crate) const MAX_JSON_DOCUMENT_BYTES: usize = 1_048_576;
+pub(crate) const MAX_BINARY_ARTIFACT_BYTES: usize = 256 * 1_024 * 1_024;
+pub(crate) const MAX_HARNESS_ARTIFACT_BYTES: usize = 256 * 1_024 * 1_024;
+pub(crate) const MAX_ENVIRONMENT_ARTIFACT_BYTES: usize = 1_024 * 1_024;
 const MAX_ID_BYTES: usize = 96;
 
 static RUN_ORDINAL: AtomicU64 = AtomicU64::new(1);
-static RECORDER_ORDINAL: AtomicU64 = AtomicU64::new(1);
+static MODEL_ORDINAL: AtomicU64 = AtomicU64::new(1);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ModelInstance(u64);
+
+fn next_model_instance() -> ModelInstance {
+    let ordinal = MODEL_ORDINAL
+        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
+            value.checked_add(1)
+        })
+        .expect("coverage model identity space exhausted");
+    ModelInstance(ordinal)
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ValueError {
@@ -395,20 +410,21 @@ impl TerminalOutcome {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum StateExpectation {
-    Unchanged,
-    Changed,
+    CoordinationProjectionUnchanged,
+    CoordinationProjectionChanged,
 }
 
 impl StateExpectation {
     const fn token(self) -> &'static str {
         match self {
-            Self::Unchanged => "unchanged",
-            Self::Changed => "changed",
+            Self::CoordinationProjectionUnchanged => "coordination-projection-unchanged",
+            Self::CoordinationProjectionChanged => "coordination-projection-changed",
         }
     }
 }
 
 pub(crate) struct CapturedObservation<'a> {
+    exercise: &'a SurfaceKey,
     request: &'a Value,
     response: &'a Value,
     before_state: &'a Value,
@@ -418,6 +434,14 @@ pub(crate) struct CapturedObservation<'a> {
 }
 
 impl CapturedObservation<'_> {
+    pub(crate) fn operation(&self) -> &OperationId {
+        &self.exercise.operation
+    }
+
+    pub(crate) fn variant(&self) -> &VariantId {
+        &self.exercise.variant
+    }
+
     pub(crate) const fn request(&self) -> &Value {
         self.request
     }
@@ -686,6 +710,7 @@ impl BoundSurfaceIdentity {
 
 #[derive(Clone)]
 pub(crate) struct CoverageModel {
+    instance: ModelInstance,
     inventory: SurfaceInventory,
     bindings: CoverageBindings,
     rules: RuleBook,
@@ -739,6 +764,7 @@ impl CoverageModel {
         }
         catalog.sort_by(|left, right| left.surface.id.cmp(&right.surface.id));
         Ok(Self {
+            instance: next_model_instance(),
             inventory,
             bindings,
             rules,
@@ -761,7 +787,7 @@ impl Digest {
         for part in parts {
             append_sized(&mut bytes, part);
         }
-        Self(production_sha256::digest_hex(&bytes))
+        Self(crate::coverage_digest_hex(&bytes))
     }
 
     fn as_str(&self) -> &str {
@@ -892,11 +918,53 @@ impl EvidenceBasis {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct RunContext {
+    model_instance: ModelInstance,
     basis: EvidenceBasis,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum RunContextError {
+    ArtifactTooLarge {
+        artifact: &'static str,
+        maximum: usize,
+        observed: usize,
+    },
 }
 
 impl RunContext {
     pub(crate) fn start(model: &CoverageModel, artifacts: RunArtifacts<'_>) -> Self {
+        Self::try_start(model, artifacts).expect("coverage run artifacts must remain bounded")
+    }
+
+    pub(crate) fn try_start(
+        model: &CoverageModel,
+        artifacts: RunArtifacts<'_>,
+    ) -> Result<Self, RunContextError> {
+        for (artifact, observed, maximum) in [
+            (
+                "MCP binary",
+                artifacts.binary.len(),
+                MAX_BINARY_ARTIFACT_BYTES,
+            ),
+            (
+                "conformance harness",
+                artifacts.harness.len(),
+                MAX_HARNESS_ARTIFACT_BYTES,
+            ),
+            (
+                "run environment",
+                artifacts.environment.len(),
+                MAX_ENVIRONMENT_ARTIFACT_BYTES,
+            ),
+        ] {
+            if observed > maximum {
+                return Err(RunContextError::ArtifactTooLarge {
+                    artifact,
+                    maximum,
+                    observed,
+                });
+            }
+        }
         let catalog_bytes = canonical_catalog(model);
         let rules_bytes = canonical_rules(model);
         let binary = Digest::of(b"pisct-coverage-binary-v1", &[artifacts.binary]);
@@ -924,7 +992,8 @@ impl RunContext {
                 rules.0.as_bytes(),
             ],
         );
-        Self {
+        Ok(Self {
+            model_instance: model.instance,
             basis: EvidenceBasis {
                 generation,
                 binary,
@@ -933,7 +1002,7 @@ impl RunContext {
                 catalog,
                 rules,
             },
-        }
+        })
     }
 
     pub(crate) const fn basis(&self) -> &EvidenceBasis {
@@ -993,42 +1062,67 @@ impl McpExercise {
             self.freshness,
         )
     }
+
+    pub(crate) fn operation(&self) -> &OperationId {
+        &self.operation
+    }
+
+    pub(crate) fn variant(&self) -> &VariantId {
+        &self.variant
+    }
 }
 
-fn completed_terminal(response: &Value) -> TerminalOutcome {
-    if response.get("error").is_some()
-        || response.get("isError").and_then(Value::as_bool) == Some(true)
+pub(crate) type McpReceiptClassifier = fn(&ToolCallWireRecord) -> Option<McpExercise>;
+
+fn completed_terminal(request: &Value, response: &Value) -> TerminalOutcome {
+    if request.get("jsonrpc").and_then(Value::as_str) != Some("2.0")
+        || request.get("method").and_then(Value::as_str) != Some("tools/call")
+        || request.get("id").is_none()
+        || response.get("jsonrpc").and_then(Value::as_str) != Some("2.0")
+        || response.get("id") != request.get("id")
     {
-        TerminalOutcome::CompletedRejection
-    } else {
-        TerminalOutcome::CompletedSuccess
+        return TerminalOutcome::CompletedFailure;
+    }
+    match (response.get("result"), response.get("error")) {
+        (Some(result), None)
+            if result.get("resultType").and_then(Value::as_str) == Some("complete") =>
+        {
+            match result.get("isError").and_then(Value::as_bool) {
+                Some(false) => TerminalOutcome::CompletedSuccess,
+                Some(true) => TerminalOutcome::CompletedRejection,
+                None => TerminalOutcome::CompletedFailure,
+            }
+        }
+        (None, Some(error))
+            if error.get("code").and_then(Value::as_i64).is_some()
+                && error.get("message").and_then(Value::as_str).is_some() =>
+        {
+            TerminalOutcome::CompletedRejection
+        }
+        _ => TerminalOutcome::CompletedFailure,
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum RecorderError {
-    InvalidJson { part: &'static str },
-    TooManyEvents { maximum: usize },
-    StaleRunProvenance,
-    ForeignRecorderProvenance,
-    DuplicateEventProvenance,
-    UnknownEventProvenance,
-    OutstandingEvents { count: usize },
+    InvalidJson {
+        part: &'static str,
+    },
+    JsonDocumentTooLarge {
+        part: &'static str,
+        maximum: usize,
+        observed: usize,
+    },
+    TooManyEvents {
+        maximum: usize,
+    },
+    ClassifierPanicked,
+    UnclassifiedTransportReceipt,
     ContextModelMismatch,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct EventId(Digest);
-
-#[derive(Debug, Clone)]
-pub(crate) struct PendingMcpCall {
-    event: EventId,
-    generation: Digest,
-    recorder: u64,
-    exercise: McpExercise,
-    request: JsonDocument,
-    before_state: JsonDocument,
-}
 
 #[derive(Debug, Clone)]
 struct JsonDocument {
@@ -1038,12 +1132,30 @@ struct JsonDocument {
 
 impl JsonDocument {
     fn parse(part: &'static str, bytes: &[u8]) -> Result<Self, RecorderError> {
+        if bytes.len() > MAX_JSON_DOCUMENT_BYTES {
+            return Err(RecorderError::JsonDocumentTooLarge {
+                part,
+                maximum: MAX_JSON_DOCUMENT_BYTES,
+                observed: bytes.len(),
+            });
+        }
         let value = serde_json::from_slice::<Value>(bytes)
             .map_err(|_| RecorderError::InvalidJson { part })?;
-        let canonical = serde_json::to_vec(&value).expect("JSON values always serialize");
+        Self::capture(part, value)
+    }
+
+    fn capture(part: &'static str, value: Value) -> Result<Self, RecorderError> {
+        let exact = serde_json::to_vec(&value).expect("JSON values always serialize");
+        if exact.len() > MAX_JSON_DOCUMENT_BYTES {
+            return Err(RecorderError::JsonDocumentTooLarge {
+                part,
+                maximum: MAX_JSON_DOCUMENT_BYTES,
+                observed: exact.len(),
+            });
+        }
         Ok(Self {
             value,
-            digest: Digest::of(b"pisct-coverage-json-v1", &[&canonical]),
+            digest: Digest::of(b"pisct-coverage-json-v1", &[&exact]),
         })
     }
 }
@@ -1061,16 +1173,24 @@ impl SupportingEvent {
     pub(crate) fn event_digest(&self) -> &str {
         self.event.0.as_str()
     }
+
+    pub(crate) fn request_digest(&self) -> &str {
+        self.request.as_str()
+    }
+
+    pub(crate) fn response_digest(&self) -> &str {
+        self.response.as_str()
+    }
 }
 
 #[derive(Debug, Clone)]
 struct ExecutionEvent {
     id: EventId,
     exercise: SurfaceKey,
-    request: Digest,
-    response: Digest,
-    before_state: Digest,
-    after_state: Digest,
+    request: JsonDocument,
+    response: JsonDocument,
+    before_state: JsonDocument,
+    after_state: JsonDocument,
     proven_rules: BTreeSet<RuleId>,
 }
 
@@ -1083,10 +1203,8 @@ pub(crate) struct RunLedger {
 pub(crate) struct McpStdioRecorder<'a> {
     context: &'a RunContext,
     model: &'a CoverageModel,
-    recorder: u64,
+    classifier: McpReceiptClassifier,
     next_event: u64,
-    open: BTreeSet<EventId>,
-    consumed: BTreeSet<EventId>,
     events: Vec<ExecutionEvent>,
 }
 
@@ -1094,9 +1212,11 @@ impl<'a> McpStdioRecorder<'a> {
     pub(crate) fn try_new(
         context: &'a RunContext,
         model: &'a CoverageModel,
+        classifier: McpReceiptClassifier,
     ) -> Result<Self, RecorderError> {
-        if context.basis.catalog
-            != Digest::of(b"pisct-coverage-catalog-v1", &[&canonical_catalog(model)])
+        if context.model_instance != model.instance
+            || context.basis.catalog
+                != Digest::of(b"pisct-coverage-catalog-v1", &[&canonical_catalog(model)])
             || context.basis.rules
                 != Digest::of(b"pisct-coverage-rules-v1", &[&canonical_rules(model)])
         {
@@ -1105,83 +1225,48 @@ impl<'a> McpStdioRecorder<'a> {
         Ok(Self {
             context,
             model,
-            recorder: RECORDER_ORDINAL.fetch_add(1, Ordering::Relaxed),
+            classifier,
             next_event: 0,
-            open: BTreeSet::new(),
-            consumed: BTreeSet::new(),
             events: Vec::new(),
         })
     }
 
-    pub(crate) fn begin(
+    /// Consume exactly one completed tool exchange sealed by the transport.
+    /// The classifier can only select proof axes from that immutable receipt;
+    /// callers cannot supply or relabel the request, response, or terminal.
+    pub(crate) fn record(
         &mut self,
-        exercise: McpExercise,
-        request: &[u8],
-        before_state: &[u8],
-    ) -> Result<PendingMcpCall, RecorderError> {
-        if self.events.len() + self.open.len() == MAX_EVENTS {
+        receipt: ToolCallWireRecord,
+        before_projection: &[u8],
+        after_projection: &[u8],
+    ) -> Result<(), RecorderError> {
+        if self.events.len() == MAX_EVENTS {
             return Err(RecorderError::TooManyEvents {
                 maximum: MAX_EVENTS,
             });
         }
-        let request = JsonDocument::parse("request", request)?;
-        let before_state = JsonDocument::parse("before state", before_state)?;
-        let sequence = self.next_event.to_be_bytes();
-        self.next_event = self.next_event.saturating_add(1);
-        let recorder = self.recorder.to_be_bytes();
-        let event = EventId(Digest::of(
-            b"pisct-coverage-event-v1",
-            &[
-                self.context.basis.generation.0.as_bytes(),
-                &recorder,
-                &sequence,
-                request.digest.0.as_bytes(),
-                before_state.digest.0.as_bytes(),
-            ],
-        ));
-        self.open.insert(event.clone());
-        Ok(PendingMcpCall {
-            event,
-            generation: self.context.basis.generation.clone(),
-            recorder: self.recorder,
-            exercise,
-            request,
-            before_state,
-        })
-    }
-
-    /// Complete one transport exchange. Success versus rejection is derived
-    /// from the captured JSON framing; callers cannot attest that outcome.
-    pub(crate) fn finish_completed(
-        &mut self,
-        pending: PendingMcpCall,
-        response: &[u8],
-        after_state: &[u8],
-    ) -> Result<(), RecorderError> {
-        if pending.generation != self.context.basis.generation {
-            return Err(RecorderError::StaleRunProvenance);
-        }
-        if pending.recorder != self.recorder {
-            return Err(RecorderError::ForeignRecorderProvenance);
-        }
-        if self.consumed.contains(&pending.event) {
-            return Err(RecorderError::DuplicateEventProvenance);
-        }
-        if !self.open.contains(&pending.event) {
-            return Err(RecorderError::UnknownEventProvenance);
-        }
-        let response = JsonDocument::parse("response", response)?;
-        let terminal = completed_terminal(&response.value);
-        let after_state = JsonDocument::parse("after state", after_state)?;
-        let state = if pending.before_state.value == after_state.value {
-            StateExpectation::Unchanged
+        let exercise =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (self.classifier)(&receipt)))
+                .map_err(|_| RecorderError::ClassifierPanicked)?
+                .ok_or(RecorderError::UnclassifiedTransportReceipt)?;
+        let request = JsonDocument::capture("raw request", receipt.raw_request().clone())?;
+        let response =
+            JsonDocument::capture("raw JSON-RPC response", receipt.raw_response().clone())?;
+        let before_state =
+            JsonDocument::parse("before coordination projection", before_projection)?;
+        let after_state = JsonDocument::parse("after coordination projection", after_projection)?;
+        let terminal = completed_terminal(&request.value, &response.value);
+        let state = if before_state.value == after_state.value {
+            StateExpectation::CoordinationProjectionUnchanged
         } else {
-            StateExpectation::Changed
+            StateExpectation::CoordinationProjectionChanged
         };
+        let exercise = exercise.key();
         let observation = CapturedObservation {
-            request: &pending.request.value,
-            response: &response.value,
-            before_state: &pending.before_state.value,
+            exercise: &exercise,
+            request: &request.value,
+            response: receipt.normalized_response(),
+            before_state: &before_state.value,
             after_state: &after_state.value,
             terminal,
             state,
@@ -1194,26 +1279,32 @@ impl<'a> McpStdioRecorder<'a> {
             .filter(|rule| rule.proves(&observation))
             .map(|rule| rule.id.clone())
             .collect();
-        self.open.remove(&pending.event);
-        self.consumed.insert(pending.event.clone());
+        let sequence = self.next_event.to_be_bytes();
+        self.next_event = self.next_event.saturating_add(1);
+        let event = EventId(Digest::of(
+            b"pisct-coverage-event-v2",
+            &[
+                self.context.basis.generation.0.as_bytes(),
+                &sequence,
+                request.digest.0.as_bytes(),
+                response.digest.0.as_bytes(),
+                before_state.digest.0.as_bytes(),
+                after_state.digest.0.as_bytes(),
+            ],
+        ));
         self.events.push(ExecutionEvent {
-            id: pending.event,
-            exercise: pending.exercise.key(),
-            request: pending.request.digest,
-            response: response.digest,
-            before_state: pending.before_state.digest,
-            after_state: after_state.digest,
+            id: event,
+            exercise,
+            request,
+            response,
+            before_state,
+            after_state,
             proven_rules,
         });
         Ok(())
     }
 
     pub(crate) fn finish_run(mut self) -> Result<RunLedger, RecorderError> {
-        if !self.open.is_empty() {
-            return Err(RecorderError::OutstandingEvents {
-                count: self.open.len(),
-            });
-        }
         self.events.sort_by(|left, right| left.id.cmp(&right.id));
         Ok(RunLedger {
             basis: self.context.basis.clone(),
@@ -1497,7 +1588,10 @@ impl CoverageModel {
     ) -> Result<CoverageReport, EvaluationError> {
         let catalog_digest = Digest::of(b"pisct-coverage-catalog-v1", &[&canonical_catalog(self)]);
         let rules_digest = Digest::of(b"pisct-coverage-rules-v1", &[&canonical_rules(self)]);
-        if context.basis.catalog != catalog_digest || context.basis.rules != rules_digest {
+        if context.model_instance != self.instance
+            || context.basis.catalog != catalog_digest
+            || context.basis.rules != rules_digest
+        {
             return Err(EvaluationError::ContextModelMismatch);
         }
         if ledger.basis != context.basis {
@@ -1517,10 +1611,10 @@ impl CoverageModel {
                 })
                 .map(|event| SupportingEvent {
                     event: event.id.clone(),
-                    request: event.request.clone(),
-                    response: event.response.clone(),
-                    before_state: event.before_state.clone(),
-                    after_state: event.after_state.clone(),
+                    request: event.request.digest.clone(),
+                    response: event.response.digest.clone(),
+                    before_state: event.before_state.digest.clone(),
+                    after_state: event.after_state.digest.clone(),
                 })
                 .collect::<Vec<_>>();
             if support.len() > MAX_SUPPORTING_EVENTS {
