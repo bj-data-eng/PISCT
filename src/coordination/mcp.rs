@@ -848,6 +848,16 @@ struct PreparedChildVerification {
     disposition: SubmissionDisposition,
 }
 
+struct ChildTerminalVerificationRequest<'a> {
+    workspace_id: &'a WorkspaceId,
+    path: &'a HierarchyPath,
+    generation: u64,
+    context: &'a ContextDigest,
+    disposition: SubmissionDisposition,
+    caller: &'a CallerWorkspace,
+    cancellation: RequestCancellation,
+}
+
 fn workflow_review_kind(stage: LifecycleStage) -> Option<ReviewKind> {
     active_workflow()
         .ok()
@@ -3673,14 +3683,17 @@ impl CoordinationService {
 
     async fn prepare_child_terminal_verification(
         &self,
-        workspace_id: &WorkspaceId,
-        path: &HierarchyPath,
-        generation: u64,
-        context: &ContextDigest,
-        disposition: SubmissionDisposition,
-        caller: &CallerWorkspace,
-        cancellation: RequestCancellation,
+        request: ChildTerminalVerificationRequest<'_>,
     ) -> Result<Option<PreparedChildVerification>, ToolError> {
+        let ChildTerminalVerificationRequest {
+            workspace_id,
+            path,
+            generation,
+            context,
+            disposition,
+            caller,
+            cancellation,
+        } = request;
         if !matches!(
             disposition,
             SubmissionDisposition::Completed | SubmissionDisposition::Accepted
@@ -3809,15 +3822,15 @@ impl CoordinationService {
         cancellation: RequestCancellation,
     ) -> Result<SubmissionReceipt, ToolError> {
         let prepared = self
-            .prepare_child_terminal_verification(
+            .prepare_child_terminal_verification(ChildTerminalVerificationRequest {
                 workspace_id,
                 path,
                 generation,
                 context,
                 disposition,
                 caller,
-                cancellation.clone(),
-            )
+                cancellation: cancellation.clone(),
+            })
             .await?;
         let _planning_transition = cancellation
             .wait_for(self.store.planning_transition_guard())
@@ -4074,15 +4087,15 @@ impl CoordinationService {
             .map_err(invalid)?
             .ok_or_else(|| invalid("planning review decision has no normalized report"))?;
             let prepared = self
-                .prepare_child_terminal_verification(
-                    &workspace_id,
-                    &path,
+                .prepare_child_terminal_verification(ChildTerminalVerificationRequest {
+                    workspace_id: &workspace_id,
+                    path: &path,
                     generation,
-                    &context,
-                    SubmissionDisposition::Accepted,
+                    context: &context,
+                    disposition: SubmissionDisposition::Accepted,
                     caller,
-                    cancellation.clone(),
-                )
+                    cancellation: cancellation.clone(),
+                })
                 .await?;
             let _planning_transition = cancellation
                 .wait_for(self.store.planning_transition_guard())
@@ -4161,15 +4174,15 @@ impl CoordinationService {
                 ));
             }
             let prepared = self
-                .prepare_child_terminal_verification(
-                    &workspace_id,
-                    &path,
+                .prepare_child_terminal_verification(ChildTerminalVerificationRequest {
+                    workspace_id: &workspace_id,
+                    path: &path,
                     generation,
-                    &context,
-                    SubmissionDisposition::Accepted,
+                    context: &context,
+                    disposition: SubmissionDisposition::Accepted,
                     caller,
-                    cancellation.clone(),
-                )
+                    cancellation: cancellation.clone(),
+                })
                 .await?;
             let _planning_transition = cancellation
                 .wait_for(self.store.planning_transition_guard())
