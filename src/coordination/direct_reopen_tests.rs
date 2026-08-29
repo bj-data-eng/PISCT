@@ -30,9 +30,9 @@ use super::{
     role_tests::{
         PolicyRepository, checkout_lifecycle_action, checkout_verified_lifecycle_action,
         complete_project, lifecycle_store_isolated_with_task_count,
-        lifecycle_store_with_task_count_and_dependencies, lifecycle_unstarted_store_from,
+        lifecycle_store_with_task_count_and_dependencies, lifecycle_unstarted_store_from_observed,
         record_not_applicable_lifecycle_verification, record_passed_lifecycle_verification_with_id,
-        return_lifecycle_action,
+        return_lifecycle_action_observed,
     },
     sequence::AuthoredSequenceEdits,
     sha256,
@@ -69,6 +69,26 @@ async fn publish_guarded_planning_snapshot(
     repository: &PolicyRepository,
     command: NormalizedPublishSnapshot,
 ) -> Result<super::store::CommandResult, LifecycleError> {
+    let mut ignore_boundary = |_: &'static str| {};
+    publish_guarded_planning_snapshot_observed(
+        store,
+        workspace,
+        project,
+        repository,
+        command,
+        &mut ignore_boundary,
+    )
+    .await
+}
+
+async fn publish_guarded_planning_snapshot_observed(
+    store: &CoordinationStore,
+    workspace: &WorkspaceId,
+    project: &HierarchyPath,
+    repository: &PolicyRepository,
+    command: NormalizedPublishSnapshot,
+    observe_boundary: &mut dyn FnMut(&'static str),
+) -> Result<super::store::CommandResult, LifecycleError> {
     let identity = repository
         .path()
         .join(".git")
@@ -93,9 +113,10 @@ async fn publish_guarded_planning_snapshot(
             &worktree,
         )
         .await?;
+    observe_boundary("planning-session-opened");
     let context_digest = ContextDigest::parse(&session.context_digest)?;
     let repository_basis_digest = ContentDigest::parse(&session.repository_basis_digest)?;
-    store
+    let result = store
         .publish_planning_candidate(
             command,
             &session.session_id,
@@ -103,7 +124,9 @@ async fn publish_guarded_planning_snapshot(
             &context_digest,
             &repository_basis_digest,
         )
-        .await
+        .await?;
+    observe_boundary("planning-candidate-published");
+    Ok(result)
 }
 
 pub(super) async fn accepted_sequence_fixture(
@@ -134,12 +157,14 @@ async fn accepted_sequence_fixture_from(
     PolicyRepository,
     WorkspaceProvenanceKey,
 ) {
-    accepted_sequence_fixture_from_mode(store, materialize_first, false).await
+    let mut ignore_boundary = |_: &'static str| {};
+    accepted_sequence_fixture_from_mode(store, materialize_first, false, &mut ignore_boundary).await
 }
 
-pub(super) async fn accepted_sequence_fixture_from_structured(
+pub(super) async fn accepted_sequence_fixture_from_structured_observed(
     store: CoordinationStore,
     materialize_first: bool,
+    observe_boundary: &mut dyn FnMut(&'static str),
 ) -> (
     CoordinationStore,
     WorkspaceId,
@@ -147,13 +172,14 @@ pub(super) async fn accepted_sequence_fixture_from_structured(
     PolicyRepository,
     WorkspaceProvenanceKey,
 ) {
-    accepted_sequence_fixture_from_mode(store, materialize_first, true).await
+    accepted_sequence_fixture_from_mode(store, materialize_first, true, observe_boundary).await
 }
 
 async fn accepted_sequence_fixture_from_mode(
     store: CoordinationStore,
     materialize_first: bool,
     structured_acceptance: bool,
+    observe_boundary: &mut dyn FnMut(&'static str),
 ) -> (
     CoordinationStore,
     WorkspaceId,
@@ -162,16 +188,25 @@ async fn accepted_sequence_fixture_from_mode(
     WorkspaceProvenanceKey,
 ) {
     let (store, workspace, project, repository) =
-        lifecycle_unstarted_store_from(store, 1, false).await;
+        lifecycle_unstarted_store_from_observed(store, 1, false, observe_boundary).await;
     store
         .start_project_lifecycle(&workspace, &project)
         .await
         .expect("start imported sequence lifecycle");
+    observe_boundary("lifecycle-started");
     let imported_review = store
         .next_action(&workspace, &project)
         .await
         .expect("initial imported planning review");
-    return_lifecycle_action(&store, &workspace, &repository, imported_review, 0).await;
+    return_lifecycle_action_observed(
+        &store,
+        &workspace,
+        &repository,
+        imported_review,
+        0,
+        observe_boundary,
+    )
+    .await;
     let sequence = HierarchyPath::parse("P02/I01/S01").expect("sequence path");
     let project_binding = specification_section_binding(&store, &workspace, &project).await;
     let initiative_binding = specification_section_binding(
@@ -222,6 +257,7 @@ async fn accepted_sequence_fixture_from_mode(
         )
         .await
         .expect("reviewed sequence graph authoring");
+    observe_boundary("sequence-edited");
     CoordinationCommandBoundary::new(store.clone())
         .publish_revision_in_workspace(
             &workspace,
@@ -229,6 +265,7 @@ async fn accepted_sequence_fixture_from_mode(
         )
         .await
         .expect("immutable sequence candidate");
+    observe_boundary("sequence-revision-published");
     let connection = store
         .database
         .connect()
@@ -270,7 +307,7 @@ async fn accepted_sequence_fixture_from_mode(
         })
         .collect::<Vec<_>>();
     revisions.sort();
-    publish_guarded_planning_snapshot(
+    publish_guarded_planning_snapshot_observed(
         &store,
         &workspace,
         &project,
@@ -286,6 +323,7 @@ async fn accepted_sequence_fixture_from_mode(
                 .collect(),
         )
         .unwrap(),
+        observe_boundary,
     )
     .await
     .expect("reviewed planning snapshot");
@@ -295,6 +333,7 @@ async fn accepted_sequence_fixture_from_mode(
             .await
             .expect("structured sequence planning review");
         let context = checkout_lifecycle_action(&store, &repository, review.clone(), 200).await;
+        observe_boundary("candidate-review-checked-out");
         let (checked_out, frozen) = store
             .current_action_for_request(
                 &workspace,
@@ -312,6 +351,7 @@ async fn accepted_sequence_fixture_from_mode(
             &frozen,
         )
         .await;
+        observe_boundary("candidate-review-verification-recorded");
         store
             .transition_assignment(
                 &workspace,
@@ -322,6 +362,7 @@ async fn accepted_sequence_fixture_from_mode(
             )
             .await
             .expect("complete structured sequence planning review");
+        observe_boundary("candidate-review-completed");
         let report = NormalizedPlanningReviewReport::for_submission(
             LifecycleStage::PlanningReview,
             SubmissionOutcome::Accepted,
@@ -344,6 +385,7 @@ async fn accepted_sequence_fixture_from_mode(
             )
             .await
             .expect("accept structured sequence planning review");
+        observe_boundary("candidate-review-accepted");
     } else {
         complete_project(&store, &workspace, &project, &repository).await;
         transition_latest_accepted_sequence_candidates(&store, &workspace, &project).await;
@@ -358,6 +400,7 @@ async fn accepted_sequence_fixture_from_mode(
 
     if materialize_first {
         materialize_first_available_cycle(&store, &workspace, &sequence, &actor).await;
+        observe_boundary("cycle-materialized");
     }
 
     (store, workspace, project, repository, actor)

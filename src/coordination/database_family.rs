@@ -893,7 +893,7 @@ mod tests {
         bootstrap::NormalizedBootstrapImport,
         bootstrap_tests::{canonical_projects, child_entry, project_entry, strict_packet},
         command_boundary::{CoordinationCommandBoundary, PublishDocumentRevision},
-        direct_reopen_tests::accepted_sequence_fixture_from_structured,
+        direct_reopen_tests::accepted_sequence_fixture_from_structured_observed,
         document::{
             DocumentEditBatch, DocumentEditOperation, NormalizedEditDocument, SectionContent,
             SectionPlacement,
@@ -2306,6 +2306,7 @@ END;
         planning: Vec<u8>,
         role: Vec<u8>,
         sequence: Vec<u8>,
+        complete_database: Vec<u8>,
     }
 
     async fn materialization_prefix_projection(
@@ -2324,15 +2325,16 @@ END;
             sequence: super::super::sequence_storage::projection_snapshot_bytes(&connection)
                 .await
                 .expect("prefix sequence projection"),
+            complete_database: Box::pin(database_census(store)).await,
         }
     }
 
-    fn copy_closed_database_family(source: &Path, target: &Path) {
+    fn copy_database_family_snapshot(source: &Path, target: &Path) {
         for suffix in ["", "-wal"] {
             let source_file = family_sidecar(source, suffix);
             if source_file.exists() {
                 fs::copy(&source_file, family_sidecar(target, suffix))
-                    .expect("closed database-family scratch copy");
+                    .expect("database-family scratch snapshot");
             }
         }
     }
@@ -2346,7 +2348,7 @@ END;
         let authoritative_before = tree_snapshot(&authoritative_root.path);
         let scratch = TestRoot::new(&format!("p14-d15-prefix-{label}"));
         let scratch_database = scratch.database();
-        copy_closed_database_family(database, &scratch_database);
+        copy_database_family_snapshot(database, &scratch_database);
 
         let scratch_store = CoordinationStore::open_isolated(&scratch_database)
             .await
@@ -2371,6 +2373,28 @@ END;
             authoritative_before,
             "{label} scratch replay mutated authoritative evidence"
         );
+    }
+
+    async fn assert_captured_materialization_prefixes_replay_exactly(
+        accepted_prefixes: &[(&'static str, TestRoot)],
+    ) {
+        for (label, snapshot) in accepted_prefixes {
+            let snapshot_database = snapshot.database();
+            let snapshot_store = CoordinationStore::open_isolated(&snapshot_database)
+                .await
+                .unwrap_or_else(|error| {
+                    panic!("{label} accepted prefix failed admission: {error}")
+                });
+            let expected = Box::pin(materialization_prefix_projection(&snapshot_store)).await;
+            drop(snapshot_store);
+            Box::pin(assert_closed_materialization_prefix_replays_exactly(
+                snapshot,
+                &snapshot_database,
+                label,
+                &expected,
+            ))
+            .await;
+        }
     }
 
     async fn sequence_receipt_event_sequence(store: &CoordinationStore) -> u64 {
@@ -2428,13 +2452,25 @@ END;
 
     #[tokio::test]
     async fn materialization_successor_document_restarts_replays_and_retries_exactly() {
+        Box::pin(assert_materialization_successor_prefixes_replay_exactly()).await;
+    }
+
+    async fn assert_materialization_successor_prefixes_replay_exactly() {
         let root = TestRoot::new("p14-d15-materialization-successor-restart");
         let database = root.database();
         let store = CoordinationStore::open_isolated(&database)
             .await
             .expect("file-backed materialization successor store");
-        let (store, workspace, _project, repository, _actor_key) =
-            accepted_sequence_fixture_from_structured(store, true).await;
+        let mut accepted_prefixes = Vec::new();
+        let mut capture_prefix = |label: &'static str| {
+            let snapshot = TestRoot::new(&format!("p14-d15-accepted-prefix-{label}"));
+            copy_database_family_snapshot(&database, &snapshot.database());
+            accepted_prefixes.push((label, snapshot));
+        };
+        let (store, workspace, _project, repository, _actor_key) = Box::pin(
+            accepted_sequence_fixture_from_structured_observed(store, true, &mut capture_prefix),
+        )
+        .await;
         let (command, actor, target, original_receipt) =
             immutable_materialization(&store, &workspace).await;
         let materialized_prefix = materialization_prefix_projection(&store).await;
@@ -2493,6 +2529,7 @@ END;
             .execute(&first_edit)
             .await
             .expect("accepted materialized document insert");
+        capture_prefix("first-document-edit");
         let first_edit_prefix = materialization_prefix_projection(&store).await;
         drop(store);
         assert_closed_materialization_prefix_replays_exactly(
@@ -2542,6 +2579,7 @@ END;
             .execute(&second_edit)
             .await
             .expect("accepted materialized document replacement and move");
+        capture_prefix("second-document-edit");
 
         let document = store
             .read_document(&workspace, &command.path, 0, 8, 4096)
@@ -2598,6 +2636,37 @@ END;
 
         let final_projection = materialization_prefix_projection(&store).await;
         drop(store);
+        drop(capture_prefix);
+        assert_eq!(
+            accepted_prefixes
+                .iter()
+                .map(|(label, _)| *label)
+                .collect::<Vec<_>>(),
+            [
+                "project-created",
+                "planning-imported",
+                "lifecycle-started",
+                "imported-review-git-reserved",
+                "imported-review-checked-out",
+                "imported-review-returned",
+                "sequence-edited",
+                "sequence-revision-published",
+                "planning-session-opened",
+                "planning-candidate-published",
+                "candidate-review-checked-out",
+                "candidate-review-verification-recorded",
+                "candidate-review-completed",
+                "candidate-review-accepted",
+                "cycle-materialized",
+                "first-document-edit",
+                "second-document-edit",
+            ],
+            "the focused causal chain must expose every completed transaction boundary"
+        );
+        Box::pin(assert_captured_materialization_prefixes_replay_exactly(
+            &accepted_prefixes,
+        ))
+        .await;
         assert_closed_materialization_prefix_replays_exactly(
             &root,
             &database,
@@ -2626,7 +2695,7 @@ END;
 
         let corrupt = TestRoot::new("p14-d15-materialization-successor-corrupt");
         let corrupt_database = corrupt.database();
-        copy_closed_database_family(&database, &corrupt_database);
+        copy_database_family_snapshot(&database, &corrupt_database);
         let corrupt_store = CoordinationStore::open_isolated(&corrupt_database)
             .await
             .expect("corruption scratch store");

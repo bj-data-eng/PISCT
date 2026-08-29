@@ -1791,6 +1791,22 @@ pub(super) async fn lifecycle_unstarted_store_from(
     HierarchyPath,
     PolicyRepository,
 ) {
+    let mut ignore_boundary = |_: &'static str| {};
+    lifecycle_unstarted_store_from_observed(store, task_count, has_dependency, &mut ignore_boundary)
+        .await
+}
+
+pub(super) async fn lifecycle_unstarted_store_from_observed(
+    store: CoordinationStore,
+    task_count: usize,
+    has_dependency: bool,
+    observe_boundary: &mut dyn FnMut(&'static str),
+) -> (
+    CoordinationStore,
+    WorkspaceId,
+    HierarchyPath,
+    PolicyRepository,
+) {
     let repository = PolicyRepository::new();
     repository.write_policy(zero_applicable_lifecycle_policy());
     repository.commit("lifecycle policy");
@@ -1804,6 +1820,7 @@ pub(super) async fn lifecycle_unstarted_store_from(
             .expect("canonical repository");
     let workspace_id =
         canonical_projects(&store, canonical_repository.as_str(), &["Reserved project"]).await;
+    observe_boundary("project-created");
     let sequence_body = if has_dependency {
         "# P02/I01/S01 Replacement\n\n## 01. Objective\n\nComplete P02/I01/S01.\n\n## 02. Dependencies\n\nT01 -> T02\n"
     } else {
@@ -1864,6 +1881,7 @@ pub(super) async fn lifecycle_unstarted_store_from(
         ))
         .await
         .expect("bootstrap import");
+    observe_boundary("planning-imported");
     let project = HierarchyPath::parse("P02").expect("project");
     (store, workspace_id, project, repository)
 }
@@ -1945,20 +1963,23 @@ pub(super) async fn checkout_verified_lifecycle_action(
     context
 }
 
-pub(super) async fn return_lifecycle_action(
+pub(super) async fn return_lifecycle_action_observed(
     store: &CoordinationStore,
     workspace: &WorkspaceId,
     repository: &PolicyRepository,
     action: super::lifecycle::ActionRecord,
     index: usize,
+    observe_boundary: &mut dyn FnMut(&'static str),
 ) {
     let (context, frozen, authority) =
         prepare_lifecycle_checkout(store, repository, &action, index).await;
     reserve_lifecycle_git_assignment(store, repository, &action, &frozen).await;
+    observe_boundary("imported-review-git-reserved");
     store
         .record_assignment_checkout(action.clone(), frozen, authority)
         .await
         .expect("returned assignment checkout");
+    observe_boundary("imported-review-checked-out");
     store
         .transition_assignment(
             workspace,
@@ -1969,6 +1990,7 @@ pub(super) async fn return_lifecycle_action(
         )
         .await
         .expect("return lifecycle assignment");
+    observe_boundary("imported-review-returned");
 }
 
 async fn prepare_lifecycle_checkout(
