@@ -2541,7 +2541,7 @@ fn require_verification_result(scenario: &LifecycleScenario, result: &Value) -> 
         .ok_or_else(|| scenario.decorate(format!("verification omitted outcome: {result}")))?;
     if !matches!(
         outcome,
-        "passed" | "failed" | "incomplete" | "unsafe_cleanup"
+        "passed" | "failed" | "not_applicable" | "incomplete" | "unsafe_cleanup"
     ) {
         return Err(scenario.decorate(format!("verification returned unknown outcome {outcome}")));
     }

@@ -8496,9 +8496,9 @@ impl CoordinationStore {
             return Err(LifecycleError::IncompleteVerificationGate);
         }
         if matches!(
-            bundle.required_gate,
-            super::role::RequiredGateOutcome::NotApplicable
-                | super::role::RequiredGateOutcome::Incomplete
+            super::verification::verification_state(bundle),
+            super::role::control_contract::VerificationState::Incomplete
+                | super::role::control_contract::VerificationState::UnsafeCleanup
         ) {
             return Err(LifecycleError::IncompleteVerificationGate);
         }
@@ -8567,9 +8567,6 @@ impl CoordinationStore {
             .filter(|definition| definition.disposition() == CheckDisposition::Required)
             .map(|definition| definition.id().to_owned())
             .collect::<Vec<_>>();
-        if required_check_ids.is_empty() {
-            return Ok(None);
-        }
         let assignment_id = action
             .assignment_id
             .as_ref()
@@ -8620,6 +8617,11 @@ impl CoordinationStore {
             .map_err(|error| LifecycleError::Corrupt(error.to_string()))?
             .contract_digest()
             .map_err(|error| LifecycleError::Corrupt(error.to_string()))?;
+        let expected_gate = if required_check_ids.is_empty() {
+            super::role::RequiredGateOutcome::NotApplicable
+        } else {
+            super::role::RequiredGateOutcome::Passed
+        };
         if stored_context != context.context_digest.as_str()
             || stored_policy_blob != context.policy_blob_id
             || stored_policy_digest != context.policy_digest.as_str()
@@ -8638,7 +8640,7 @@ impl CoordinationStore {
             || observed_required != expected_required
             || bundle.selected_passed != selected_passed
             || bundle.required_gate != required_gate
-            || required_gate != super::role::RequiredGateOutcome::Passed
+            || required_gate != expected_gate
             || stored_observation_digest != sha256::digest_hex(stored_observation_json.as_bytes())
             || stored_observation.repository_directory().as_str()
                 != context.repository_basis.repository_root

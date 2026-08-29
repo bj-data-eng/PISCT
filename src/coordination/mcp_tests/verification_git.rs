@@ -285,7 +285,7 @@ async fn complete_passed_required_bundle_advances_worker_completion_and_replays(
         .expect("status before replay");
     assert_eq!(
         table_count(&service.store, "coordination_verification_runs").await,
-        1
+        2
     );
     assert_eq!(
         table_count(&service.store, "coordination_git_spans").await,
@@ -316,7 +316,7 @@ async fn complete_passed_required_bundle_advances_worker_completion_and_replays(
     );
     assert_eq!(
         table_count(&service.store, "coordination_verification_runs").await,
-        1
+        2
     );
     assert_eq!(
         table_count(&service.store, "coordination_git_spans").await,
@@ -438,8 +438,15 @@ async fn partial_required_bundle_rejects_worker_completion() {
     .await;
     assert_eq!(verification["state"], "incomplete");
     assert_eq!(
+        verification["evidence"]["omitted_checks"],
+        serde_json::json!([{
+            "id": "required-ancestry-two",
+            "disposition": "required"
+        }])
+    );
+    assert_eq!(
         table_count(&service.store, "coordination_verification_runs").await,
-        0
+        1
     );
 
     let role_before = service
@@ -476,7 +483,7 @@ async fn failed_required_bundle_rejects_worker_completion() {
     assert_eq!(verification["state"], "failed");
     assert_eq!(
         table_count(&service.store, "coordination_verification_runs").await,
-        1
+        2
     );
 
     let role_before = service
@@ -678,7 +685,7 @@ async fn direct_state_writer_rejects_every_wrong_verification_binding() {
 }
 
 #[tokio::test]
-async fn zero_required_stage_advances_without_verification_evidence() {
+async fn zero_required_stage_advances_with_persisted_not_applicable_evidence() {
     let policy = required_git_policy(&["required-ancestry"], &["worker"], &["task_focused"]);
     let (repository, service, workspace_id, project) = submit_project_fixture(&policy).await;
     let caller = caller_workspace(&repository.canonical_path()).await;
@@ -693,16 +700,41 @@ async fn zero_required_stage_advances_without_verification_evidence() {
         .await
         .expect("imported planning review checkout");
 
-    submit_outcome(&service, &assignment, SubmissionOutcome::Completed)
+    let observed = service
+        .reviewer_verify(
+            Parameters(VerifyRequest {
+                path: assignment.path.clone(),
+                generation: assignment.generation,
+                context_digest: assignment.context_digest.clone(),
+                check_ids: None,
+            }),
+            caller_metadata(&repository.canonical_path()),
+        )
         .await
-        .expect("zero-required completion");
-    submit_outcome(&service, &assignment, SubmissionOutcome::Accepted)
+        .expect("zero-required reviewer evidence")
+        .structured_content
+        .expect("structured reviewer evidence");
+    assert_eq!(observed["state"], "not_applicable");
+    service
+        .submit_closed(
+            serde_json::from_value(serde_json::json!({
+                "path": assignment.path,
+                "generation": assignment.generation,
+                "context_digest": assignment.context_digest,
+                "outcome": {
+                    "disposition": "accepted",
+                    "report": {"kind": "planning", "disposition": "clean"}
+                }
+            }))
+            .expect("zero-required planning acceptance"),
+            &caller,
+        )
         .await
         .expect("zero-required acceptance");
 
     assert_eq!(
         table_count(&service.store, "coordination_verification_runs").await,
-        0
+        1
     );
     assert_eq!(
         service
@@ -732,7 +764,7 @@ async fn blocked_and_returned_outcomes_do_not_require_verification_evidence() {
 
     assert_eq!(
         table_count(&service.store, "coordination_verification_runs").await,
-        0
+        1
     );
     let retry = checkout_next(
         &service,

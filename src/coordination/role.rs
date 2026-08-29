@@ -1534,6 +1534,7 @@ pub(super) mod control_contract {
     pub(crate) enum VerificationState {
         Passed,
         Failed,
+        NotApplicable,
         Incomplete,
         UnsafeCleanup,
     }

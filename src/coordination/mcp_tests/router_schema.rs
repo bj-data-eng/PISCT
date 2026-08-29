@@ -963,7 +963,13 @@ async fn verification_schema_exposes_closed_cleanup_and_omitted_evidence() {
     assert_closed_schema(&output, "coordinator_verify output");
     assert_eq!(
         output["properties"]["state"]["enum"],
-        serde_json::json!(["passed", "failed", "incomplete", "unsafe_cleanup"])
+        serde_json::json!([
+            "passed",
+            "failed",
+            "not_applicable",
+            "incomplete",
+            "unsafe_cleanup"
+        ])
     );
     let evidence = object_schema_with_property(&output["properties"]["evidence"], "omitted_checks")
         .expect("verification evidence schema");

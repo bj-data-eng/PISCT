@@ -1,6 +1,8 @@
 use super::*;
 use crate::coordination::role::DocumentReadRequest;
-use crate::coordination::role::control_contract::{CheckoutSelectionInput, CoordinatorNextRequest};
+use crate::coordination::role::control_contract::{
+    CheckoutSelectionInput, CoordinatorNextRequest, VerificationState,
+};
 
 pub(super) fn caller_metadata(worktree_root: &Path) -> CallerMetadata {
     CallerMetadata::for_worktree(worktree_root)
@@ -1005,7 +1007,7 @@ pub(super) async fn accept_planning_actions(
         .await
         .expect("planning review checkout");
     let verification = service
-        .coordinator_verify(
+        .reviewer_verify(
             Parameters(VerifyRequest {
                 path: assignment.path.clone(),
                 generation: assignment.generation,
@@ -1020,18 +1022,29 @@ pub(super) async fn accept_planning_actions(
         verification
             .structured_content
             .expect("structured verification")["state"],
-        "incomplete"
+        "not_applicable"
     );
-    submit_outcome(service, &assignment, SubmissionOutcome::Completed)
-        .await
-        .expect("planning review completion");
-    submit_outcome(service, &assignment, SubmissionOutcome::Accepted)
+    service
+        .submit_closed(
+            FinalCoordinatorSubmitRequest {
+                path: assignment.path.clone(),
+                session_id: None,
+                generation: assignment.generation,
+                context_digest: assignment.context_digest.clone(),
+                outcome: serde_json::from_value(serde_json::json!({
+                    "disposition": "accepted",
+                    "report": {"kind": "planning", "disposition": "clean"}
+                }))
+                .expect("planning acceptance input"),
+            },
+            caller,
+        )
         .await
         .expect("planning review acceptance");
     assert_eq!(
         table_count(&service.store, "coordination_verification_runs").await,
-        verification_runs_before,
-        "stages without required checks must advance without persisted gate evidence"
+        verification_runs_before + 1,
+        "coordinator submission owns not-applicable child gate evidence"
     );
 }
 
@@ -1040,18 +1053,71 @@ pub(super) async fn verify_outcome(
     assignment: &AssignmentView,
     check_ids: Option<Vec<String>>,
 ) -> serde_json::Value {
-    service
-        .coordinator_verify(
-            Parameters(VerifyRequest {
-                path: assignment.path.clone(),
-                generation: assignment.generation,
-                context_digest: assignment.context_digest.clone(),
-                check_ids,
-            }),
-            caller_metadata(Path::new(&assignment.repository.worktree_root)),
-        )
+    let request = VerifyRequest {
+        path: assignment.path.clone(),
+        generation: assignment.generation,
+        context_digest: assignment.context_digest.clone(),
+        check_ids,
+    };
+    if assignment.role == RoleInput::Coordinator {
+        return service
+            .coordinator_verify(
+                Parameters(request),
+                caller_metadata(Path::new(&assignment.repository.worktree_root)),
+            )
+            .await
+            .expect("verification")
+            .structured_content
+            .expect("structured verification");
+    }
+
+    let role = match assignment.role {
+        RoleInput::Worker => CoordinationRole::Worker,
+        RoleInput::Reviewer => CoordinationRole::Reviewer,
+        RoleInput::Coordinator => unreachable!(),
+    };
+    let caller = caller_workspace(Path::new(&assignment.repository.worktree_root)).await;
+    let path = HierarchyPath::parse(&assignment.path).expect("verification path");
+    let context = ContextDigest::parse(&assignment.context_digest).expect("verification context");
+    let workspace_id = service
+        .resolve_workspace(&caller, &path)
         .await
-        .expect("verification")
-        .structured_content
-        .expect("structured verification")
+        .expect("verification workspace");
+    let (action, frozen) = service
+        .store
+        .current_action_for_request(&workspace_id, &path, assignment.generation, &context)
+        .await
+        .expect("current verification assignment");
+    let bundle = verify_assignment(
+        &service.store,
+        &workspace_id,
+        &path,
+        VerificationRequest::new(
+            role,
+            assignment.generation,
+            &context,
+            request.check_ids.as_deref(),
+            RequestCancellation::pending(),
+            service.verification_process_owners(),
+        ),
+    )
+    .await
+    .expect("verification");
+    if matches!(
+        verification_state(&bundle),
+        VerificationState::Passed | VerificationState::Failed | VerificationState::NotApplicable
+    ) {
+        service
+            .store
+            .record_verification_bundle(
+                &workspace_id,
+                &action,
+                &frozen,
+                &bundle,
+                caller.observation(),
+            )
+            .await
+            .expect("coordinator-owned test verification persistence");
+    }
+    serde_json::to_value(verification_receipt(&bundle)).expect("structured verification")
 }

@@ -77,7 +77,8 @@ use super::{
     read_output::{concise_response, generation_preview_text},
     renderer::GenerationPreview,
     request_workspace::{
-        CallerMetadata, CallerWorkspace, CallerWorkspaceError, admit_request_context,
+        CallerMetadata, CallerWorkspace, CallerWorkspaceError, RequestCancellation,
+        admit_request_context,
     },
     review_graph::{ReviewDisposition, ReviewFindingSeverity},
     review_graph_storage,
@@ -123,7 +124,8 @@ use super::{
     tool_registry::{ToolHelpRequest, ToolHelpView, ToolName},
     verification::{
         VerificationBoundary, VerificationDecision, VerificationError, VerificationProcessOwners,
-        VerificationRequest, validate_frozen_assignment, verification_receipt, verify_assignment,
+        VerificationRequest, validate_frozen_assignment, verification_receipt, verification_state,
+        verify_assignment,
     },
     workflow::{EnginePrimitive, ReviewKind, SubmissionPolicy, active_workflow},
 };
@@ -837,6 +839,13 @@ enum SubmissionMutationDecision {
     CompletePublication,
     CompleteAndRelease,
     Accept,
+}
+
+struct PreparedChildVerification {
+    action: ActionRecord,
+    frozen: FrozenAssignmentContext,
+    bundle: super::role::VerificationBundle,
+    disposition: SubmissionDisposition,
 }
 
 fn workflow_review_kind(stage: LifecycleStage) -> Option<ReviewKind> {
@@ -2233,6 +2242,12 @@ impl CoordinationService {
             .current_action_for_request(&workspace_id, &path, request.generation, &context)
             .await
             .map_err(tool_error)?;
+        if action.role != CoordinationRole::Coordinator {
+            return Err(tool_error(LifecycleError::WrongRole {
+                expected: CoordinationRole::Coordinator,
+                observed: action.role,
+            }));
+        }
         require_same_worktree(&frozen, &caller)?;
         self.store
             .require_action_mutation_allowed(&action)
@@ -2243,7 +2258,7 @@ impl CoordinationService {
             &workspace_id,
             &path,
             VerificationRequest::new(
-                None,
+                VerificationBoundary::Coordinator.required_role(),
                 request.generation,
                 &context,
                 request.check_ids.as_deref(),
@@ -2253,8 +2268,10 @@ impl CoordinationService {
         )
         .await
         .map_err(tool_error)?;
-        let decision =
-            VerificationDecision::select(VerificationBoundary::Coordinator, bundle.required_gate);
+        let decision = VerificationDecision::select(
+            VerificationBoundary::Coordinator,
+            verification_state(&bundle),
+        );
         let receipt = verification_receipt(&bundle);
         preflight_control_result(&receipt, &path)?;
         if decision.persists() {
@@ -2289,6 +2306,7 @@ impl CoordinationService {
         metadata: CallerMetadata,
     ) -> Result<CallToolResult, ToolError> {
         preflight_control_request(&request, None)?;
+        let cancellation = metadata.request_cancellation();
         let caller = CallerWorkspace::resolve(&metadata)
             .await
             .map_err(caller_workspace_error)?;
@@ -2310,7 +2328,9 @@ impl CoordinationService {
             return closed_structured_response(&CoordinatorSubmitResult::PlanningSession(result))
                 .map_err(ToolError::Protocol);
         }
-        let result = self.submit_closed(request, &caller).await?;
+        let result = self
+            .submit_closed_cancellable(request, &caller, cancellation)
+            .await?;
         closed_structured_response(&CoordinatorSubmitResult::Assignment(Box::new(result)))
             .map_err(ToolError::Protocol)
     }
@@ -2881,12 +2901,17 @@ impl CoordinationService {
             caller,
         )
         .await?;
+        let boundary = match role {
+            CoordinationRole::Worker => VerificationBoundary::Worker,
+            CoordinationRole::Reviewer => VerificationBoundary::Reviewer,
+            CoordinationRole::Coordinator => VerificationBoundary::Coordinator,
+        };
         let bundle = verify_assignment(
             &self.store,
             &workspace_id,
             &path,
             VerificationRequest::new(
-                Some(role),
+                boundary.required_role(),
                 request.generation,
                 &context,
                 request.check_ids.as_deref(),
@@ -2896,12 +2921,7 @@ impl CoordinationService {
         )
         .await
         .map_err(tool_error)?;
-        let boundary = match role {
-            CoordinationRole::Worker => VerificationBoundary::Worker,
-            CoordinationRole::Reviewer => VerificationBoundary::Reviewer,
-            CoordinationRole::Coordinator => VerificationBoundary::Coordinator,
-        };
-        let decision = VerificationDecision::select(boundary, bundle.required_gate);
+        let decision = VerificationDecision::select(boundary, verification_state(&bundle));
         debug_assert!(
             !decision.persists(),
             "worker and reviewer verification never persists evidence"
@@ -3429,13 +3449,29 @@ impl CoordinationService {
             .map_err(tool_error)
     }
 
+    #[cfg(test)]
     async fn submit_closed(
         &self,
         request: FinalCoordinatorSubmitRequest,
         caller: &CallerWorkspace,
     ) -> Result<SubmissionReceipt, ToolError> {
-        self.submit_closed_with_max_response_bytes(request, caller, MAX_PUBLIC_PAYLOAD_BYTES)
+        self.submit_closed_cancellable(request, caller, RequestCancellation::pending())
             .await
+    }
+
+    async fn submit_closed_cancellable(
+        &self,
+        request: FinalCoordinatorSubmitRequest,
+        caller: &CallerWorkspace,
+        cancellation: RequestCancellation,
+    ) -> Result<SubmissionReceipt, ToolError> {
+        self.submit_closed_with_max_response_bytes_cancellable(
+            request,
+            caller,
+            MAX_PUBLIC_PAYLOAD_BYTES,
+            cancellation,
+        )
+        .await
     }
 
     async fn submit_planning_session(
@@ -3493,11 +3529,215 @@ impl CoordinationService {
         })
     }
 
+    async fn prepare_child_terminal_verification(
+        &self,
+        workspace_id: &WorkspaceId,
+        path: &HierarchyPath,
+        generation: u64,
+        context: &ContextDigest,
+        disposition: SubmissionDisposition,
+        caller: &CallerWorkspace,
+        cancellation: RequestCancellation,
+    ) -> Result<Option<PreparedChildVerification>, ToolError> {
+        if !matches!(
+            disposition,
+            SubmissionDisposition::Completed | SubmissionDisposition::Accepted
+        ) {
+            return Ok(None);
+        }
+        let (action, frozen) = self
+            .store
+            .assignment_history_for_request(workspace_id, path, generation, context)
+            .await
+            .map_err(|error| submission_transition_error(error, path))?;
+        require_same_worktree(&frozen, caller)?;
+        let is_exact_retry = match disposition {
+            SubmissionDisposition::Completed => matches!(
+                action.state,
+                StoredAssignmentState::Completed | StoredAssignmentState::Accepted
+            ),
+            SubmissionDisposition::Accepted => action.state == StoredAssignmentState::Accepted,
+            SubmissionDisposition::Blocked
+            | SubmissionDisposition::ReturnedAssignment
+            | SubmissionDisposition::ChangesRequested => false,
+        };
+        if is_exact_retry || action.role == CoordinationRole::Coordinator {
+            return Ok(None);
+        }
+        let bundle = verify_assignment(
+            &self.store,
+            workspace_id,
+            path,
+            VerificationRequest::new(
+                action.role,
+                generation,
+                context,
+                None,
+                cancellation,
+                &self.verification_process_owners,
+            ),
+        )
+        .await
+        .map_err(|error| assignment_validation_error(error, path))?;
+        Ok(Some(PreparedChildVerification {
+            action,
+            frozen,
+            bundle,
+            disposition,
+        }))
+    }
+
+    async fn persist_prepared_child_verification(
+        &self,
+        workspace_id: &WorkspaceId,
+        path: &HierarchyPath,
+        generation: u64,
+        context: &ContextDigest,
+        caller: &CallerWorkspace,
+        prepared: PreparedChildVerification,
+    ) -> Result<(), ToolError> {
+        let (observed, _) = self
+            .store
+            .assignment_history_for_request(workspace_id, path, generation, context)
+            .await
+            .map_err(|error| submission_transition_error(error, path))?;
+        let transitioned = match prepared.disposition {
+            SubmissionDisposition::Completed => matches!(
+                observed.state,
+                StoredAssignmentState::Completed | StoredAssignmentState::Accepted
+            ),
+            SubmissionDisposition::Accepted => observed.state == StoredAssignmentState::Accepted,
+            SubmissionDisposition::Blocked
+            | SubmissionDisposition::ReturnedAssignment
+            | SubmissionDisposition::ChangesRequested => false,
+        };
+        if transitioned {
+            return Ok(());
+        }
+        let revalidated = validate_frozen_assignment(
+            &self.store,
+            workspace_id,
+            path,
+            Some(prepared.action.role),
+            generation,
+            context,
+        )
+        .await
+        .map_err(|error| assignment_validation_error(error, path))?;
+        if revalidated.action != prepared.action || revalidated.frozen != prepared.frozen {
+            return Err(submission_transition_error(
+                LifecycleError::StaleContext,
+                path,
+            ));
+        }
+        require_same_worktree(&revalidated.frozen, caller)?;
+        self.store
+            .require_action_mutation_allowed(&revalidated.action)
+            .await
+            .map_err(tool_error)?;
+        let observation = inspect_worktree(caller.worktree_root())
+            .await
+            .map_err(tool_error)?;
+        self.store
+            .record_verification_bundle(
+                workspace_id,
+                &revalidated.action,
+                &revalidated.frozen,
+                &prepared.bundle,
+                &observation,
+            )
+            .await
+            .map_err(tool_error)?;
+        Ok(())
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one guarded submission binds its exact assignment, outcome, evidence, and response limit"
+    )]
+    async fn transition_simple_submission_with_verification(
+        &self,
+        workspace_id: &WorkspaceId,
+        path: &HierarchyPath,
+        generation: u64,
+        context: &ContextDigest,
+        disposition: SubmissionDisposition,
+        summary: Option<String>,
+        sprawl: Option<super::closure_storage::LiveSprawlSubmission>,
+        cleanup: Option<super::closure_storage::LiveCycleCleanupSubmission>,
+        max_response_bytes: usize,
+        caller: &CallerWorkspace,
+        cancellation: RequestCancellation,
+    ) -> Result<SubmissionReceipt, ToolError> {
+        let prepared = self
+            .prepare_child_terminal_verification(
+                workspace_id,
+                path,
+                generation,
+                context,
+                disposition,
+                caller,
+                cancellation.clone(),
+            )
+            .await?;
+        let _planning_transition = cancellation
+            .wait_for(self.store.planning_transition_guard())
+            .await
+            .map_err(|error| request_cancelled_error(error, path))?;
+        if let Some(prepared) = prepared {
+            if cancellation.is_cancelled() {
+                return Err(request_cancelled_error(
+                    super::request_workspace::RequestCancelled,
+                    path,
+                ));
+            }
+            self.persist_prepared_child_verification(
+                workspace_id,
+                path,
+                generation,
+                context,
+                caller,
+                prepared,
+            )
+            .await?;
+        }
+        Box::pin(self.store.transition_simple_submission_closed(
+            workspace_id,
+            path,
+            generation,
+            context,
+            disposition,
+            summary,
+            sprawl,
+            cleanup,
+            max_response_bytes,
+        ))
+        .await
+        .map_err(|error| submission_transition_error(error, path))
+    }
+
+    #[cfg(test)]
     async fn submit_closed_with_max_response_bytes(
         &self,
         request: FinalCoordinatorSubmitRequest,
         caller: &CallerWorkspace,
         max_response_bytes: usize,
+    ) -> Result<SubmissionReceipt, ToolError> {
+        self.submit_closed_with_max_response_bytes_cancellable(
+            request,
+            caller,
+            max_response_bytes,
+            RequestCancellation::pending(),
+        )
+        .await
+    }
+
+    async fn submit_closed_with_max_response_bytes_cancellable(
+        &self,
+        request: FinalCoordinatorSubmitRequest,
+        caller: &CallerWorkspace,
+        max_response_bytes: usize,
+        cancellation: RequestCancellation,
     ) -> Result<SubmissionReceipt, ToolError> {
         let FinalCoordinatorSubmitRequest {
             path,
@@ -3521,7 +3761,6 @@ impl CoordinationService {
             normalized_result,
         } = &normalized
         {
-            let _planning_transition = self.store.planning_transition_guard().await;
             let (_, frozen) = self
                 .store
                 .assignment_history_for_request(&workspace_id, &path, generation, &context)
@@ -3543,25 +3782,26 @@ impl CoordinationService {
                     (SubmissionDisposition::Blocked, SprawlVerdict::Blocked)
                 }
             };
-            return Box::pin(self.store.transition_simple_submission_closed(
-                &workspace_id,
-                &path,
-                generation,
-                &context,
-                disposition,
-                None,
-                Some(super::closure_storage::LiveSprawlSubmission {
-                    verdict,
-                    normalized_result: normalized_result.clone(),
-                }),
-                None,
-                max_response_bytes,
-            ))
-            .await
-            .map_err(|error| submission_transition_error(error, &path));
+            return self
+                .transition_simple_submission_with_verification(
+                    &workspace_id,
+                    &path,
+                    generation,
+                    &context,
+                    disposition,
+                    None,
+                    Some(super::closure_storage::LiveSprawlSubmission {
+                        verdict,
+                        normalized_result: normalized_result.clone(),
+                    }),
+                    None,
+                    max_response_bytes,
+                    caller,
+                    cancellation,
+                )
+                .await;
         }
         if let NormalizedSubmissionOutcome::CycleCleanup { submission } = &normalized {
-            let _planning_transition = self.store.planning_transition_guard().await;
             let (_, frozen) = self
                 .store
                 .assignment_history_for_request(&workspace_id, &path, generation, &context)
@@ -3572,27 +3812,28 @@ impl CoordinationService {
                 CycleCleanupResultInput::Accepted => SubmissionDisposition::Completed,
                 CycleCleanupResultInput::Blocked => SubmissionDisposition::Blocked,
             };
-            return Box::pin(self.store.transition_simple_submission_closed(
-                &workspace_id,
-                &path,
-                generation,
-                &context,
-                disposition,
-                None,
-                None,
-                Some(super::closure_storage::LiveCycleCleanupSubmission {
-                    input: submission.clone(),
-                }),
-                max_response_bytes,
-            ))
-            .await
-            .map_err(|error| submission_transition_error(error, &path));
+            return self
+                .transition_simple_submission_with_verification(
+                    &workspace_id,
+                    &path,
+                    generation,
+                    &context,
+                    disposition,
+                    None,
+                    None,
+                    Some(super::closure_storage::LiveCycleCleanupSubmission {
+                        input: submission.clone(),
+                    }),
+                    max_response_bytes,
+                    caller,
+                    cancellation,
+                )
+                .await;
         }
         if let normalized @ (NormalizedSubmissionOutcome::Blocked { .. }
         | NormalizedSubmissionOutcome::ReturnedAssignment { .. }
         | NormalizedSubmissionOutcome::Completed) = normalized
         {
-            let _planning_transition = self.store.planning_transition_guard().await;
             let (_, frozen) = self
                 .store
                 .assignment_history_for_request(&workspace_id, &path, generation, &context)
@@ -3613,8 +3854,7 @@ impl CoordinationService {
                 | NormalizedSubmissionOutcome::ChangesRequested { .. } => unreachable!(),
             };
             return self
-                .store
-                .transition_simple_submission_closed(
+                .transition_simple_submission_with_verification(
                     &workspace_id,
                     &path,
                     generation,
@@ -3624,9 +3864,10 @@ impl CoordinationService {
                     None,
                     None,
                     max_response_bytes,
+                    caller,
+                    cancellation,
                 )
-                .await
-                .map_err(|error| submission_transition_error(error, &path));
+                .await;
         }
         if let SubmissionOutcomeInput::ChangesRequested(value) = &outcome
             && let ChangesRequestedReviewReportInput::Planning(report) = &value.report
@@ -3676,7 +3917,6 @@ impl CoordinationService {
         if let SubmissionOutcomeInput::Accepted(value) = &outcome
             && matches!(value.report, CleanReviewReportInput::Planning(_))
         {
-            let _planning_transition = self.store.planning_transition_guard().await;
             let (_, frozen) = self
                 .store
                 .assignment_history_for_request(&workspace_id, &path, generation, &context)
@@ -3694,6 +3934,32 @@ impl CoordinationService {
             )
             .map_err(invalid)?
             .ok_or_else(|| invalid("planning review decision has no normalized report"))?;
+            let prepared = self
+                .prepare_child_terminal_verification(
+                    &workspace_id,
+                    &path,
+                    generation,
+                    &context,
+                    SubmissionDisposition::Accepted,
+                    caller,
+                    cancellation.clone(),
+                )
+                .await?;
+            let _planning_transition = cancellation
+                .wait_for(self.store.planning_transition_guard())
+                .await
+                .map_err(|error| request_cancelled_error(error, &path))?;
+            if let Some(prepared) = prepared {
+                self.persist_prepared_child_verification(
+                    &workspace_id,
+                    &path,
+                    generation,
+                    &context,
+                    caller,
+                    prepared,
+                )
+                .await?;
+            }
             return Box::pin(self.store.transition_structured_planning_review_closed(
                 &workspace_id,
                 &path,
@@ -3741,7 +4007,6 @@ impl CoordinationService {
         if let SubmissionOutcomeInput::Accepted(value) = &outcome
             && matches!(value.report, CleanReviewReportInput::Boundary(_))
         {
-            let _planning_transition = self.store.planning_transition_guard().await;
             let (action, frozen) = self
                 .store
                 .assignment_history_for_request(&workspace_id, &path, generation, &context)
@@ -3755,6 +4020,32 @@ impl CoordinationService {
                 return Err(invalid(
                     "review report kind does not match the frozen review boundary",
                 ));
+            }
+            let prepared = self
+                .prepare_child_terminal_verification(
+                    &workspace_id,
+                    &path,
+                    generation,
+                    &context,
+                    SubmissionDisposition::Accepted,
+                    caller,
+                    cancellation.clone(),
+                )
+                .await?;
+            let _planning_transition = cancellation
+                .wait_for(self.store.planning_transition_guard())
+                .await
+                .map_err(|error| request_cancelled_error(error, &path))?;
+            if let Some(prepared) = prepared {
+                self.persist_prepared_child_verification(
+                    &workspace_id,
+                    &path,
+                    generation,
+                    &context,
+                    caller,
+                    prepared,
+                )
+                .await?;
             }
             return Box::pin(self.store.transition_boundary_review_accepted_closed(
                 &workspace_id,

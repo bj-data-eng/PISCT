@@ -1003,7 +1003,13 @@ fn central_loop_contracts_close_unions_bounds_and_unknown_fields() {
         .is_err()
     );
 
-    for state in ["passed", "failed", "incomplete", "unsafe_cleanup"] {
+    for state in [
+        "passed",
+        "failed",
+        "not_applicable",
+        "incomplete",
+        "unsafe_cleanup",
+    ] {
         serde_json::from_value::<VerificationState>(serde_json::json!(state))
             .expect("the exact verification state is accepted");
     }

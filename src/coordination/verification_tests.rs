@@ -7,7 +7,7 @@ use super::{
 };
 
 #[test]
-fn verification_returns_passed_failed_incomplete_or_unsafe_cleanup() {
+fn verification_returns_closed_gate_and_cleanup_states() {
     let cleanup_incomplete = CheckResult {
         id: "cleanup".into(),
         disposition: CheckDispositionInput::Required,
@@ -65,5 +65,15 @@ fn verification_returns_passed_failed_incomplete_or_unsafe_cleanup() {
     assert_eq!(
         serde_json::to_value(verification_state(&bundle)).expect("state"),
         "unsafe_cleanup"
+    );
+
+    bundle.results.clear();
+    bundle.omitted_checks.clear();
+    bundle.required_check_count = 0;
+    bundle.required_gate = RequiredGateOutcome::NotApplicable;
+    bundle.bundle_digest = verification_bundle_digest(&bundle).expect("not-applicable digest");
+    assert_eq!(
+        serde_json::to_value(verification_state(&bundle)).expect("state"),
+        "not_applicable"
     );
 }

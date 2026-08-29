@@ -112,15 +112,22 @@ pub(super) struct VerificationProcessOwners {
 #[derive(Debug, Default)]
 struct VerificationProcessOwnersInner {
     active: AtomicUsize,
+    started: AtomicUsize,
     changed: tokio::sync::Notify,
 }
 
 impl VerificationProcessOwners {
     pub(super) fn acquire(&self) -> VerificationProcessOwner {
+        self.inner.started.fetch_add(1, Ordering::SeqCst);
         self.inner.active.fetch_add(1, Ordering::SeqCst);
         VerificationProcessOwner {
             inner: Arc::clone(&self.inner),
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn started(&self) -> usize {
+        self.inner.started.load(Ordering::SeqCst)
     }
 
     pub(super) async fn wait_for_zero_until(&self, deadline: tokio::time::Instant) -> bool {
@@ -181,6 +188,7 @@ impl ProcessSpec {
 
 struct SelectedChecks<'a> {
     definitions: Vec<&'a CheckDefinition>,
+    omitted_checks: Vec<OmittedCheck>,
     required_check_count: usize,
 }
 
@@ -200,6 +208,21 @@ pub(super) enum VerificationBoundary {
     Reviewer,
 }
 
+impl VerificationBoundary {
+    pub(super) const fn required_role(self) -> CoordinationRole {
+        match self {
+            Self::Coordinator => CoordinationRole::Coordinator,
+            Self::Worker => CoordinationRole::Worker,
+            Self::Reviewer => CoordinationRole::Reviewer,
+        }
+    }
+
+    #[cfg(test)]
+    fn accepts(self, role: CoordinationRole) -> bool {
+        self.required_role() == role
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum VerificationDecision {
     CoordinatorObserve,
@@ -209,28 +232,18 @@ pub(super) enum VerificationDecision {
 }
 
 impl VerificationDecision {
-    pub(super) const fn select(boundary: VerificationBoundary, gate: RequiredGateOutcome) -> Self {
+    pub(super) const fn select(boundary: VerificationBoundary, state: VerificationState) -> Self {
         match boundary {
-            VerificationBoundary::Coordinator => match gate {
-                RequiredGateOutcome::NotApplicable | RequiredGateOutcome::Incomplete => {
+            VerificationBoundary::Coordinator => match state {
+                VerificationState::Passed
+                | VerificationState::Failed
+                | VerificationState::NotApplicable => Self::CoordinatorPersist,
+                VerificationState::Incomplete | VerificationState::UnsafeCleanup => {
                     Self::CoordinatorObserve
                 }
-                RequiredGateOutcome::Passed | RequiredGateOutcome::Failed => {
-                    Self::CoordinatorPersist
-                }
             },
-            VerificationBoundary::Worker => match gate {
-                RequiredGateOutcome::NotApplicable
-                | RequiredGateOutcome::Incomplete
-                | RequiredGateOutcome::Passed
-                | RequiredGateOutcome::Failed => Self::WorkerObserve,
-            },
-            VerificationBoundary::Reviewer => match gate {
-                RequiredGateOutcome::NotApplicable
-                | RequiredGateOutcome::Incomplete
-                | RequiredGateOutcome::Passed
-                | RequiredGateOutcome::Failed => Self::ReviewerObserve,
-            },
+            VerificationBoundary::Worker => Self::WorkerObserve,
+            VerificationBoundary::Reviewer => Self::ReviewerObserve,
         }
     }
 
@@ -249,7 +262,7 @@ pub(super) struct ValidatedFrozenAssignment {
 }
 
 pub(super) struct VerificationRequest<'a> {
-    required_role: Option<CoordinationRole>,
+    required_role: CoordinationRole,
     generation: u64,
     context_digest: &'a ContextDigest,
     check_ids: Option<&'a [String]>,
@@ -259,7 +272,7 @@ pub(super) struct VerificationRequest<'a> {
 
 impl<'a> VerificationRequest<'a> {
     pub(super) const fn new(
-        required_role: Option<CoordinationRole>,
+        required_role: CoordinationRole,
         generation: u64,
         context_digest: &'a ContextDigest,
         check_ids: Option<&'a [String]>,
@@ -363,7 +376,7 @@ pub(super) async fn verify_assignment(
         store,
         workspace_id,
         path,
-        request.required_role,
+        Some(request.required_role),
         request.generation,
         request.context_digest,
     )
@@ -372,7 +385,7 @@ pub(super) async fn verify_assignment(
     let frozen = validated.frozen;
     let accepted = validated.policy;
     let selected = select_checks(&accepted, &action, request.check_ids)?;
-    let (results, omitted_checks) = run_selected_definitions(
+    let (results, mut runtime_omissions) = run_selected_definitions(
         store,
         workspace_id,
         &action,
@@ -385,6 +398,8 @@ pub(super) async fn verify_assignment(
         },
     )
     .await?;
+    let mut omitted_checks = selected.omitted_checks;
+    omitted_checks.append(&mut runtime_omissions);
     let (selected_passed, required_gate) =
         verification_outcome(selected.required_check_count, &results, &omitted_checks);
     let workflow =
@@ -500,23 +515,23 @@ pub(super) fn verification_state(bundle: &VerificationBundle) -> VerificationSta
         match bundle.required_gate {
             RequiredGateOutcome::Passed => VerificationState::Passed,
             RequiredGateOutcome::Failed => VerificationState::Failed,
-            RequiredGateOutcome::NotApplicable | RequiredGateOutcome::Incomplete => {
-                VerificationState::Incomplete
-            }
+            RequiredGateOutcome::NotApplicable => VerificationState::NotApplicable,
+            RequiredGateOutcome::Incomplete => VerificationState::Incomplete,
         }
     }
 }
 
 pub(super) fn verification_receipt(bundle: &VerificationBundle) -> VerificationReceipt {
     let state = verification_state(bundle);
-    let submission =
-        matches!(state, VerificationState::Passed | VerificationState::Failed).then(|| {
-            PromptRequestGuard {
-                path: bundle.path.clone(),
-                generation: bundle.generation,
-                context_digest: bundle.context_digest.clone(),
-            }
-        });
+    let submission = matches!(
+        state,
+        VerificationState::Passed | VerificationState::NotApplicable
+    )
+    .then(|| PromptRequestGuard {
+        path: bundle.path.clone(),
+        generation: bundle.generation,
+        context_digest: bundle.context_digest.clone(),
+    });
     let repository_digest = sha256::digest_hex(
         &serde_json::to_vec(&bundle.repository_basis)
             .expect("repository basis serialization cannot fail"),
@@ -569,12 +584,6 @@ pub(super) fn verification_outcome(
     results: &[CheckResult],
     omitted_checks: &[OmittedCheck],
 ) -> (bool, RequiredGateOutcome) {
-    if results
-        .iter()
-        .any(|result| result.cleanup == VerificationCleanupState::Incomplete)
-    {
-        return (false, RequiredGateOutcome::Incomplete);
-    }
     let selected_passed = !results.is_empty()
         && results
             .iter()
@@ -640,6 +649,7 @@ fn select_checks<'a>(
     let Some(check_ids) = check_ids else {
         return Ok(SelectedChecks {
             definitions: applicable,
+            omitted_checks: Vec::new(),
             required_check_count: required.len(),
         });
     };
@@ -668,8 +678,14 @@ fn select_checks<'a>(
     }
     Ok(SelectedChecks {
         definitions: applicable
-            .into_iter()
+            .iter()
+            .copied()
             .filter(|definition| requested.contains(definition.id()))
+            .collect(),
+        omitted_checks: applicable
+            .into_iter()
+            .filter(|definition| !requested.contains(definition.id()))
+            .map(omitted_check)
             .collect(),
         required_check_count: required.len(),
     })
@@ -1484,7 +1500,7 @@ mod tests {
         assert!(!run.marker.exists(), "omitted required check ran");
         assert_eq!(
             verification_outcome(2, &run.results, &run.omitted_checks),
-            (false, RequiredGateOutcome::Incomplete)
+            (false, RequiredGateOutcome::Failed)
         );
     }
 
@@ -1509,7 +1525,7 @@ mod tests {
         );
         assert_eq!(
             verification_outcome(2, &run.results, &run.omitted_checks),
-            (false, RequiredGateOutcome::Incomplete)
+            (false, RequiredGateOutcome::Failed)
         );
     }
 
@@ -1623,6 +1639,60 @@ mod tests {
         assert!(select_checks(&accepted, &action, Some(&[])).is_err());
     }
 
+    #[test]
+    fn verification_boundaries_accept_only_their_exact_role() {
+        for boundary in [
+            VerificationBoundary::Coordinator,
+            VerificationBoundary::Worker,
+            VerificationBoundary::Reviewer,
+        ] {
+            for role in [
+                CoordinationRole::Coordinator,
+                CoordinationRole::Worker,
+                CoordinationRole::Reviewer,
+            ] {
+                assert_eq!(boundary.accepts(role), boundary.required_role() == role);
+            }
+        }
+        assert!(VerificationBoundary::Coordinator.accepts(CoordinationRole::Coordinator));
+        assert!(!VerificationBoundary::Coordinator.accepts(CoordinationRole::Worker));
+        assert!(!VerificationBoundary::Coordinator.accepts(CoordinationRole::Reviewer));
+        assert!(VerificationBoundary::Worker.accepts(CoordinationRole::Worker));
+        assert!(VerificationBoundary::Reviewer.accepts(CoordinationRole::Reviewer));
+    }
+
+    #[test]
+    fn only_coordinator_owned_terminal_bundles_persist() {
+        for state in [
+            VerificationState::Passed,
+            VerificationState::Failed,
+            VerificationState::NotApplicable,
+        ] {
+            assert!(
+                VerificationDecision::select(VerificationBoundary::Coordinator, state).persists()
+            );
+        }
+        for state in [
+            VerificationState::Incomplete,
+            VerificationState::UnsafeCleanup,
+        ] {
+            assert!(
+                !VerificationDecision::select(VerificationBoundary::Coordinator, state).persists()
+            );
+        }
+        for boundary in [VerificationBoundary::Worker, VerificationBoundary::Reviewer] {
+            for state in [
+                VerificationState::Passed,
+                VerificationState::Failed,
+                VerificationState::NotApplicable,
+                VerificationState::Incomplete,
+                VerificationState::UnsafeCleanup,
+            ] {
+                assert!(!VerificationDecision::select(boundary, state).persists());
+            }
+        }
+    }
+
     #[tokio::test]
     async fn check_selection_distinguishes_exploration_from_a_complete_gate() {
         let repository = VerificationRepository::new();
@@ -1641,10 +1711,24 @@ mod tests {
             .expect("advisory exploration");
         assert_eq!(selected_ids(&partial), ["advisory"]);
         assert_eq!(partial.required_check_count, 1);
+        assert_eq!(
+            partial.omitted_checks,
+            [OmittedCheck {
+                id: "required".into(),
+                disposition: CheckDispositionInput::Required,
+            }]
+        );
 
         let complete = select_checks(&accepted, &action, Some(&["required".into()]))
             .expect("complete required gate");
         assert_eq!(complete.required_check_count, 1);
+        assert_eq!(
+            complete.omitted_checks,
+            [OmittedCheck {
+                id: "advisory".into(),
+                disposition: CheckDispositionInput::Advisory,
+            }]
+        );
 
         assert!(matches!(
             select_checks(
@@ -1813,6 +1897,59 @@ mod tests {
             ),
             (false, RequiredGateOutcome::NotApplicable)
         );
+    }
+
+    #[test]
+    fn not_applicable_is_cleanup_safe_and_submission_ready() {
+        let mut bundle = digest_fixture_bundle();
+        bundle.results.clear();
+        bundle.omitted_checks.clear();
+        bundle.selected_passed = false;
+        bundle.required_check_count = 0;
+        bundle.required_gate = RequiredGateOutcome::NotApplicable;
+        bundle.bundle_digest = verification_bundle_digest(&bundle).expect("not-applicable digest");
+
+        for role in [
+            RoleInput::Coordinator,
+            RoleInput::Worker,
+            RoleInput::Reviewer,
+        ] {
+            bundle.role = role;
+            bundle.bundle_digest =
+                verification_bundle_digest(&bundle).expect("role-specific empty digest");
+            let receipt = verification_receipt(&bundle);
+            assert_eq!(receipt.state, VerificationState::NotApplicable);
+            assert!(receipt.cleanup_safe);
+            assert!(receipt.submission.is_some());
+            assert_eq!(receipt.evidence.required_check_count, 0);
+            assert!(receipt.evidence.omitted_checks.is_empty());
+            assert_eq!(receipt.evidence.role, role);
+        }
+    }
+
+    #[test]
+    fn failed_and_incomplete_results_do_not_offer_terminal_submission() {
+        let mut failed = digest_fixture_bundle();
+        failed.results[0].class = CheckResultClass::Failed;
+        failed.selected_passed = false;
+        failed.required_gate = RequiredGateOutcome::Failed;
+        failed.bundle_digest = verification_bundle_digest(&failed).expect("failed digest");
+        assert!(verification_receipt(&failed).submission.is_none());
+
+        let mut incomplete = digest_fixture_bundle();
+        incomplete.results.clear();
+        incomplete.omitted_checks = vec![OmittedCheck {
+            id: "required-one".into(),
+            disposition: CheckDispositionInput::Required,
+        }];
+        incomplete.selected_passed = false;
+        incomplete.required_gate = RequiredGateOutcome::Incomplete;
+        incomplete.bundle_digest =
+            verification_bundle_digest(&incomplete).expect("incomplete digest");
+        let receipt = verification_receipt(&incomplete);
+        assert_eq!(receipt.state, VerificationState::Incomplete);
+        assert!(receipt.submission.is_none());
+        assert_eq!(receipt.evidence.omitted_checks, incomplete.omitted_checks);
     }
 
     #[test]
