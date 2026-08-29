@@ -1,13 +1,19 @@
 use super::planning_review_support::{complete_planning_review, planning_review_fixture};
-use super::support::{caller_workspace, tool_failure_json};
+use super::support::{caller_metadata, caller_workspace, tool_failure_json, verify_outcome};
 use super::*;
 use crate::coordination::role::control_contract::CoordinatorSubmitRequest;
 use crate::coordination::{
-    lifecycle::{SubmissionReceiptTestCorruption, corrupt_latest_submission_receipt_for_test},
+    lifecycle::{
+        ActionRecord, SubmissionReceiptTestCorruption, corrupt_latest_submission_receipt_for_test,
+    },
     mcp::{CoordinationServiceConfig, DashboardInfo},
     review_graph_storage,
-    review_graph_tests::{lifecycle_boundary_fixture, lifecycle_boundary_fixture_isolated},
-    role_tests::PolicyRepository,
+    role_tests::{
+        PolicyRepository, accept_initial_imported_planning, checkout_lifecycle_action,
+        checkout_verified_lifecycle_action, lifecycle_store_isolated_with_task_count,
+        lifecycle_store_with_task_count_and_dependencies,
+        record_not_applicable_lifecycle_verification,
+    },
 };
 
 #[derive(Debug, PartialEq, Eq)]
@@ -157,16 +163,10 @@ async fn boundary_fixture() -> (
     AssignmentView,
     [(String, u64); 2],
 ) {
-    let (store, workspace_id, repository, _cycle, review, _context, tasks) =
-        lifecycle_boundary_fixture().await;
-    let checked_out_review = store
-        .next_action(&workspace_id, &review.target_path)
-        .await
-        .expect("checked-out boundary review");
-    let assignment = store
-        .assignment_view_for_action(&checked_out_review)
-        .await
-        .expect("boundary assignment");
+    let (store, workspace_id, project, repository) =
+        lifecycle_store_with_task_count_and_dependencies(2, false).await;
+    let (review, tasks) =
+        prepare_pending_boundary_review(&store, &workspace_id, &project, &repository).await;
     let targets =
         tasks.map(|(_, task_review)| (task_review.target_path.to_string(), task_review.generation));
     let service = CoordinationService::from_store(
@@ -180,7 +180,165 @@ async fn boundary_fixture() -> (
         },
     )
     .expect("boundary service");
+    let caller =
+        caller_workspace(&repository.path().canonicalize().expect("boundary worktree")).await;
+    let assignment = checkout_boundary_review(&service, review, &caller).await;
     (service, workspace_id, repository, assignment, targets)
+}
+
+async fn boundary_fixture_isolated(
+    database: &Path,
+) -> (
+    CoordinationService,
+    WorkspaceId,
+    PolicyRepository,
+    AssignmentView,
+    [(String, u64); 2],
+) {
+    let (store, workspace_id, project, repository) =
+        lifecycle_store_isolated_with_task_count(database, 2).await;
+    let (review, tasks) =
+        prepare_pending_boundary_review(&store, &workspace_id, &project, &repository).await;
+    let targets =
+        tasks.map(|(_, task_review)| (task_review.target_path.to_string(), task_review.generation));
+    let service = CoordinationService::from_store(
+        store,
+        CoordinationServiceConfig {
+            dashboard: DashboardInfo {
+                dashboard_url: "http://127.0.0.1:1/dashboard".into(),
+                binding: "127.0.0.1:1".into(),
+                local_only: true,
+            },
+        },
+    )
+    .expect("isolated boundary service");
+    let caller =
+        caller_workspace(&repository.path().canonicalize().expect("boundary worktree")).await;
+    let assignment = checkout_boundary_review(&service, review, &caller).await;
+    (service, workspace_id, repository, assignment, targets)
+}
+
+async fn prepare_pending_boundary_review(
+    store: &CoordinationStore,
+    workspace_id: &WorkspaceId,
+    project: &HierarchyPath,
+    repository: &PolicyRepository,
+) -> (ActionRecord, [(ActionRecord, ActionRecord); 2]) {
+    accept_initial_imported_planning(store, workspace_id, project, repository).await;
+    let task_one = HierarchyPath::parse("P02/I01/S01/C01/T01").expect("task one");
+    let task_two = HierarchyPath::parse("P02/I01/S01/C01/T02").expect("task two");
+    let first = accept_boundary_fixture_task(store, workspace_id, repository, &task_one, 401).await;
+    let second =
+        accept_boundary_fixture_task(store, workspace_id, repository, &task_two, 403).await;
+    let cycle = HierarchyPath::parse("P02/I01/S01/C01").expect("cycle");
+    let review = store
+        .next_action(workspace_id, &cycle)
+        .await
+        .expect("pending cycle review");
+    (review, [first, second])
+}
+
+async fn accept_boundary_fixture_task(
+    store: &CoordinationStore,
+    workspace_id: &WorkspaceId,
+    repository: &PolicyRepository,
+    task: &HierarchyPath,
+    index: usize,
+) -> (ActionRecord, ActionRecord) {
+    let implementation = store
+        .next_action(workspace_id, task)
+        .await
+        .expect("task implementation");
+    let implementation_context = checkout_verified_lifecycle_action(
+        store,
+        workspace_id,
+        repository,
+        implementation.clone(),
+        index,
+    )
+    .await;
+    store
+        .transition_assignment(
+            workspace_id,
+            task,
+            implementation.generation,
+            &implementation_context,
+            SubmissionOutcome::Completed,
+        )
+        .await
+        .expect("implementation completion");
+
+    let review = store
+        .next_action(workspace_id, task)
+        .await
+        .expect("task review");
+    let review_context =
+        checkout_lifecycle_action(store, repository, review.clone(), index + 1).await;
+    let (checked_out_review, frozen_review) = store
+        .current_action_for_request(
+            workspace_id,
+            &review.target_path,
+            review.generation,
+            &review_context,
+        )
+        .await
+        .expect("checked-out task review");
+    record_not_applicable_lifecycle_verification(
+        store,
+        workspace_id,
+        repository,
+        &checked_out_review,
+        &frozen_review,
+    )
+    .await;
+    store
+        .transition_assignment(
+            workspace_id,
+            task,
+            review.generation,
+            &review_context,
+            SubmissionOutcome::Completed,
+        )
+        .await
+        .expect("review completion");
+    store
+        .transition_assignment(
+            workspace_id,
+            task,
+            review.generation,
+            &review_context,
+            SubmissionOutcome::Accepted,
+        )
+        .await
+        .expect("review acceptance");
+    (implementation, review)
+}
+
+async fn checkout_boundary_review(
+    service: &CoordinationService,
+    review: ActionRecord,
+    caller: &CallerWorkspace,
+) -> AssignmentView {
+    let assignment = service
+        .checkout_action(review, caller)
+        .await
+        .expect("MCP boundary review checkout");
+    service
+        .reviewer_prompt(
+            Parameters(PromptRequest {
+                path: assignment.path.clone(),
+                generation: assignment.generation,
+                context_digest: assignment.context_digest.clone(),
+            }),
+            caller_metadata(caller.worktree_root()),
+        )
+        .await
+        .expect("MCP boundary review prompt");
+    assert_eq!(
+        verify_outcome(service, &assignment, None).await["state"],
+        "not_applicable"
+    );
+    assignment
 }
 
 fn boundary_changes_request(
@@ -290,6 +448,11 @@ async fn simple_submission_response_overflow_rolls_back_every_variant() {
             super::support::stale_submit_fixture_with_policy(&policy).await;
         if disposition == "completed" {
             repository.commit_source_change();
+            assert_eq!(
+                verify_outcome(&service, &assignment, None).await["state"],
+                "not_applicable",
+                "completed overflow fixture must establish its exact terminal gate first"
+            );
         }
         let caller = caller_workspace(&repository.canonical_path()).await;
         let before = submission_atomic_state(&service, &workspace_id).await;
@@ -970,29 +1133,8 @@ async fn boundary_canonical_submission_receipt_corruption_fails_live_restart_and
         ));
         std::fs::create_dir_all(&root).expect("boundary row directory");
         let database = root.join("coordination.db");
-        let (store, workspace_id, repository, _cycle, review, _context, tasks) =
-            lifecycle_boundary_fixture_isolated(&database).await;
-        let checked_out_review = store
-            .next_action(&workspace_id, &review.target_path)
-            .await
-            .expect("checked-out boundary review");
-        let assignment = store
-            .assignment_view_for_action(&checked_out_review)
-            .await
-            .expect("boundary assignment");
-        let targets = tasks
-            .map(|(_, task_review)| (task_review.target_path.to_string(), task_review.generation));
-        let service = CoordinationService::from_store(
-            store,
-            CoordinationServiceConfig {
-                dashboard: DashboardInfo {
-                    dashboard_url: "http://127.0.0.1:1/dashboard".into(),
-                    binding: "127.0.0.1:1".into(),
-                    local_only: true,
-                },
-            },
-        )
-        .expect("boundary service");
+        let (service, workspace_id, repository, assignment, targets) =
+            boundary_fixture_isolated(&database).await;
         let caller =
             caller_workspace(&repository.path().canonicalize().expect("boundary worktree")).await;
         let request = boundary_changes_request(&assignment, &targets);
@@ -1058,27 +1200,8 @@ async fn boundary_canonical_submission_receipt_corruption_fails_live_restart_and
     ));
     std::fs::create_dir_all(&root).expect("boundary receipt directory");
     let database = root.join("coordination.db");
-    let (store, workspace_id, repository, _cycle, review, _context, _tasks) =
-        lifecycle_boundary_fixture_isolated(&database).await;
-    let checked_out_review = store
-        .next_action(&workspace_id, &review.target_path)
-        .await
-        .expect("checked-out boundary review");
-    let assignment = store
-        .assignment_view_for_action(&checked_out_review)
-        .await
-        .expect("boundary assignment");
-    let service = CoordinationService::from_store(
-        store,
-        CoordinationServiceConfig {
-            dashboard: DashboardInfo {
-                dashboard_url: "http://127.0.0.1:1/dashboard".into(),
-                binding: "127.0.0.1:1".into(),
-                local_only: true,
-            },
-        },
-    )
-    .expect("boundary service");
+    let (service, workspace_id, repository, assignment, _targets) =
+        boundary_fixture_isolated(&database).await;
     let caller =
         caller_workspace(&repository.path().canonicalize().expect("boundary worktree")).await;
     let request = boundary_accepted_request(&assignment);

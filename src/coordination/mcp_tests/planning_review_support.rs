@@ -62,6 +62,11 @@ pub(super) async fn planning_review_fixture_with_sections(
         .await
         .expect("planning review prompt");
     assert!(response.structured_content.is_none());
+    assert_eq!(
+        verify_outcome(&service, &assignment, None).await["state"],
+        "not_applicable",
+        "planning-review fixture must carry its exact current verification receipt"
+    );
     let path = HierarchyPath::parse(&assignment.path).expect("assignment path");
     let context = ContextDigest::parse(&assignment.context_digest).expect("assignment context");
     let (_, frozen) = service

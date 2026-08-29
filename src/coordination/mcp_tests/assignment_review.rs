@@ -2897,6 +2897,10 @@ async fn promotion_restarts_only_changed_assignment_and_dependency_closure() {
         .await
         .expect("first checkout");
     repository.commit_source_change();
+    assert_eq!(
+        verify_outcome(&service, &first_assignment, None).await["state"],
+        "not_applicable"
+    );
     submit_outcome(&service, &first_assignment, SubmissionOutcome::Completed)
         .await
         .expect("first completion");
@@ -2909,6 +2913,10 @@ async fn promotion_restarts_only_changed_assignment_and_dependency_closure() {
         .checkout_action(first_review, &caller)
         .await
         .expect("first review checkout");
+    assert_eq!(
+        verify_outcome(&service, &first_review_assignment, None).await["state"],
+        "not_applicable"
+    );
     submit_outcome(
         &service,
         &first_review_assignment,
@@ -3050,6 +3058,10 @@ async fn promotion_restarts_only_changed_assignment_and_dependency_closure() {
         .checkout_action(planning_review, &review_caller)
         .await
         .expect("replacement planning checkout");
+    assert_eq!(
+        verify_outcome(&service, &planning_assignment, None).await["state"],
+        "not_applicable"
+    );
     submit_outcome(&service, &planning_assignment, SubmissionOutcome::Completed)
         .await
         .expect("replacement planning completion");

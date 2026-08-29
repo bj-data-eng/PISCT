@@ -338,6 +338,10 @@ pub(crate) async fn verify_sequence_review_accepts_only_exact_candidate() {
     let replacement_frozen = replacement_review.sequence_candidates[0].clone();
     assert_eq!(replacement_frozen.generation, 2);
     assert_ne!(replacement_frozen.sequence_digest, frozen.sequence_digest);
+    assert_eq!(
+        verify_outcome(&service, &replacement_review, None).await["state"],
+        "not_applicable"
+    );
     submit_outcome(&service, &replacement_review, SubmissionOutcome::Completed)
         .await
         .unwrap();

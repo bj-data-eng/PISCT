@@ -131,6 +131,10 @@ async fn public_planning_review_submission_and_selective_invalidation_reach_dash
         .checkout_action(review, &caller)
         .await
         .expect("corrected candidate review checkout");
+    assert_eq!(
+        verify_outcome(&fixture.service, &review_assignment, None).await["state"],
+        "not_applicable"
+    );
     submit_outcome(
         &fixture.service,
         &review_assignment,

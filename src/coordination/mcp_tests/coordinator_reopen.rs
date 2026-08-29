@@ -2,7 +2,7 @@ use super::*;
 
 use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
 
-use super::support::{caller_workspace, submit_outcome};
+use super::support::{caller_workspace, submit_outcome, verify_outcome};
 use crate::coordination::{
     command_boundary::{CoordinationCommandBoundary, PublishDocumentRevision},
     direct_reopen_tests::{
@@ -1078,6 +1078,10 @@ async fn direct_reopen_reconciliation_allows_selected_task_and_ancestor_changes(
         )
         .await
         .expect("planning review prompt");
+    assert_eq!(
+        verify_outcome(&service, &review, None).await["state"],
+        "not_applicable"
+    );
     submit_outcome(&service, &review, SubmissionOutcome::Completed)
         .await
         .expect("planning review completion");
