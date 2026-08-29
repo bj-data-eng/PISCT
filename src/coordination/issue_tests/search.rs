@@ -391,7 +391,7 @@ async fn issue_search_literals_filters_and_excerpts_are_exact() {
 }
 
 #[tokio::test]
-async fn issue_search_without_authorized_match_fails_without_page_data() {
+async fn issue_search_without_authorized_match_returns_empty_current_page() {
     let repository = "/workspace/issue-search-no-match";
     let store = hierarchy_issue_store(repository).await;
     let no_match = search(
@@ -406,15 +406,8 @@ async fn issue_search_without_authorized_match_fails_without_page_data() {
         })),
     )
     .await
-    .expect_err("authorized search without a match must fail closed");
-    assert!(matches!(no_match, IssueSearchError::NoMatches));
-    assert_eq!(
-        no_match.to_string(),
-        "no issues matched the authorized search"
-    );
-    assert!(no_match.fresh_recovery().is_none());
-    assert!(!no_match.to_string().contains("--cursor"));
-    assert!(!no_match.to_string().contains("--next"));
+    .expect("authorized zero-match search is an empty current page");
+    assert_eq!(no_match, "--cursor 0\n");
 }
 
 #[tokio::test]

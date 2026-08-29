@@ -312,10 +312,18 @@ pub mod issue_contract {
     pub enum IssueReferenceInput {
         File {
             path: String,
-            #[serde(default, deserialize_with = "deserialize_present_positive")]
+            #[serde(
+                default,
+                deserialize_with = "deserialize_present_positive",
+                skip_serializing_if = "Option::is_none"
+            )]
             #[schemars(range(min = 1, max = 9_223_372_036_854_775_807_u64))]
             line_start: Option<u64>,
-            #[serde(default, deserialize_with = "deserialize_present_positive")]
+            #[serde(
+                default,
+                deserialize_with = "deserialize_present_positive",
+                skip_serializing_if = "Option::is_none"
+            )]
             #[schemars(range(min = 1, max = 9_223_372_036_854_775_807_u64))]
             line_end: Option<u64>,
         },

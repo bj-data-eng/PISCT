@@ -470,8 +470,8 @@ const DOCUMENT_SEARCH_USAGE: ToolUsage = ToolUsage::new(
 );
 const ISSUE_CREATE_USAGE: ToolUsage = ToolUsage::new(
     "One through 512 ordered rows attached to existing canonical P/I/S/C/T paths, including completed or archived entities.",
-    "Trusted request-local caller metadata authorizes every attachment and reference; expected_issue_cursor is the current workspace issue cursor.",
-    "Preflights and atomically creates the complete batch, advances the issue cursor once, and returns recognizable summaries with complete next mutation guards.",
+    "Trusted request-local caller metadata authorizes every attachment and reference; file references name present tracked or untracked files in that checked-out worktree, commit references use its canonical Git repository, and expected_issue_cursor is current.",
+    "Preflights exact reference identity and kind, atomically creates the complete batch, advances the issue cursor once, and returns recognizable summaries with complete next mutation guards.",
     "Exact normalized retries return the original byte-equivalent result. A changed stale request returns only the current mutation guard; rebuild the whole batch with that guard.",
     r#"{"expected_issue_cursor":0,"rows":[{"path":"P01/I01","title":"Track integration gap","body":"The adapter contract needs resolution.","priority":"high","labels":[],"attributes":{},"references":[]}]}"#,
 );
@@ -491,7 +491,7 @@ const ISSUE_READ_USAGE: ToolUsage = ToolUsage::new(
 );
 const ISSUE_UPDATE_USAGE: ToolUsage = ToolUsage::new(
     "One through 128 distinct server-owned issue identities with one through 16 ordered edit, comment, or transition actions each.",
-    "Trusted request-local caller metadata authorizes every immutable attachment; expected_issue_cursor and each expected_revision are the current mutation guards.",
+    "Trusted request-local caller metadata authorizes every immutable attachment and replacement reference; files use that checked-out worktree, commits use its canonical Git repository, and all mutation guards are current.",
     "Preflights and atomically applies every action, advances each revision per action and the issue cursor once, and returns complete next mutation guards.",
     "Exact normalized retries return the original byte-equivalent result. A changed stale request returns only the first current complete mutation guard.",
     r#"{"expected_issue_cursor":1,"rows":[{"issue_id":"018f0f5e-89ab-7def-8123-456789abcdef","expected_revision":1,"actions":[{"action":"comment","body":"Captured reproduction."}]}]}"#,

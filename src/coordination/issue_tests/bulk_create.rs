@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 
 use super::issue_store;
 use crate::coordination::{
+    issue_mutation::IssueReferenceAuthority,
     issues::NormalizedIssueCreate,
     lifecycle::LifecycleError,
     role::{
@@ -43,8 +44,13 @@ pub(in crate::coordination) async fn create(
         .workspace_for_repository(repository)
         .await?
         .expect("issue workspace");
+    let reference_authority = IssueReferenceAuthority::for_test(repository);
     store
-        .create_issues(&runtime, NormalizedIssueCreate::try_from(request)?)
+        .create_issues(
+            &runtime,
+            &reference_authority,
+            NormalizedIssueCreate::try_from(request)?,
+        )
         .await
 }
 
@@ -313,10 +319,11 @@ async fn issue_create_lost_acknowledgement_recovers_one_batch_receipt() {
         rows: vec![row(0), row(1)],
     };
     let normalized = NormalizedIssueCreate::try_from(request.clone()).unwrap();
+    let reference_authority = IssueReferenceAuthority::for_test(repository);
     with_interruption(
         MutationClassification::LifecycleIssueMutation,
         InterruptionPoint::AfterCommitBeforeAcknowledge,
-        store.create_issues(&runtime, normalized),
+        store.create_issues(&runtime, &reference_authority, normalized),
     )
     .await
     .expect_err("lost acknowledgement");
@@ -379,10 +386,11 @@ async fn issue_create_invalid_reference_cursor_overflow_and_interruption_write_n
         rows: vec![row(2), row(3)],
     })
     .unwrap();
+    let reference_authority = IssueReferenceAuthority::for_test(repository);
     with_interruption(
         MutationClassification::LifecycleIssueMutation,
         InterruptionPoint::BeforeCommit,
-        store.create_issues(&runtime, interrupted),
+        store.create_issues(&runtime, &reference_authority, interrupted),
     )
     .await
     .expect_err("pre-commit interruption");

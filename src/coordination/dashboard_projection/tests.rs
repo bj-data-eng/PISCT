@@ -1391,6 +1391,7 @@ mod issue {
 
     use super::{DashboardSnapshotError, expect_snapshot, non_expiring_snapshot};
     use crate::coordination::{
+        issue_mutation::IssueReferenceAuthority,
         issue_tests::issue_store,
         issues::NormalizedIssueCreate,
         role::{
@@ -1412,9 +1413,11 @@ mod issue {
             .await
             .unwrap()
             .unwrap();
+        let reference_authority = IssueReferenceAuthority::for_test(repository);
         let created = store
             .create_issues(
                 &runtime,
+                &reference_authority,
                 NormalizedIssueCreate::try_from(IssueCreateRequest {
                     expected_issue_cursor: 0,
                     rows: vec![IssueCreateRowInput {

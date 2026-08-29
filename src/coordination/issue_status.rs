@@ -66,7 +66,6 @@ impl From<serde_json::Error> for IssueReadError {
 pub(super) enum IssueSearchError {
     Lifecycle(LifecycleError),
     Output(ConciseOutputError),
-    NoMatches,
     Stale { fresh_recovery: String },
 }
 
@@ -74,7 +73,7 @@ impl IssueSearchError {
     pub(super) fn fresh_recovery(&self) -> Option<&str> {
         match self {
             Self::Stale { fresh_recovery, .. } => Some(fresh_recovery),
-            Self::Lifecycle(_) | Self::Output(_) | Self::NoMatches => None,
+            Self::Lifecycle(_) | Self::Output(_) => None,
         }
     }
 }
@@ -84,7 +83,6 @@ impl std::fmt::Display for IssueSearchError {
         match self {
             Self::Lifecycle(error) => error.fmt(formatter),
             Self::Output(error) => error.fmt(formatter),
-            Self::NoMatches => formatter.write_str("no issues matched the authorized search"),
             Self::Stale { .. } => formatter.write_str("issue search continuation is stale"),
         }
     }
@@ -279,9 +277,6 @@ async fn search_in_transaction(
         .filter_map(|candidate| rank_candidate(search, candidate))
         .collect::<Vec<_>>();
     ranked.sort_by(|left, right| compare_ranked(search.sort(), left, right));
-    if ranked.is_empty() {
-        return Err(IssueSearchError::NoMatches);
-    }
     let rows = ranked
         .into_iter()
         .map(|ranked| ranked.output(search.sort()))

@@ -2,8 +2,10 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     domain::{
-        EntityId, EventId, GitObjectId, RepositoryRelativePath, WorkspaceId, WorkspaceIncarnationId,
+        CanonicalRepositoryRoot, EntityId, EventId, GitObjectId, RepositoryRelativePath,
+        WorkspaceId, WorkspaceIncarnationId,
     },
+    git_adapter::RepositoryObservation,
     issue_storage,
     issues::{
         IssueCurrent, IssueCursor, IssueId, IssueProvisionalMutation, IssueReference,
@@ -20,6 +22,31 @@ use super::{
 };
 
 const ISSUE_PAYLOAD_LIMIT: usize = 1_048_576;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct IssueReferenceAuthority {
+    worktree_root: CanonicalRepositoryRoot,
+    repository_directory: CanonicalRepositoryRoot,
+}
+
+impl IssueReferenceAuthority {
+    pub(super) fn from_observation(observation: &RepositoryObservation) -> Self {
+        Self {
+            worktree_root: observation.worktree_root().clone(),
+            repository_directory: observation.repository_directory().clone(),
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn for_test(repository: &str) -> Self {
+        let repository = CanonicalRepositoryRoot::normalize(repository.to_owned())
+            .expect("canonical issue-reference test repository");
+        Self {
+            worktree_root: repository.clone(),
+            repository_directory: repository,
+        }
+    }
+}
 
 #[cfg(test)]
 tokio::task_local! {
@@ -155,6 +182,7 @@ impl CoordinationStore {
     pub(super) async fn create_issues(
         &self,
         actor: &WorkspaceRuntime,
+        reference_authority: &IssueReferenceAuthority,
         create: NormalizedIssueCreate,
     ) -> Result<IssueCreateResult, LifecycleError> {
         let request_json = create.canonical_json();
@@ -212,7 +240,7 @@ impl CoordinationStore {
             validate_references(
                 &transaction,
                 actor.workspace_id(),
-                actor.canonical_repository(),
+                reference_authority,
                 row.content().references().iter(),
             )
             .await?;
@@ -268,6 +296,7 @@ impl CoordinationStore {
     pub(super) async fn update_issues(
         &self,
         actor: &WorkspaceRuntime,
+        reference_authority: &IssueReferenceAuthority,
         update: NormalizedIssueUpdate,
     ) -> Result<IssueUpdateResult, LifecycleError> {
         let request_json = update.canonical_json();
@@ -335,7 +364,7 @@ impl CoordinationStore {
                     validate_references(
                         &transaction,
                         actor.workspace_id(),
-                        actor.canonical_repository(),
+                        reference_authority,
                         references.iter(),
                     )
                     .await?;
@@ -430,7 +459,7 @@ fn update_result<'a>(
 async fn validate_references<'a>(
     connection: &turso::Connection,
     workspace_id: &WorkspaceId,
-    repository: &super::domain::CanonicalRepositoryRoot,
+    authority: &IssueReferenceAuthority,
     references: impl Iterator<Item = &'a IssueReference>,
 ) -> Result<(), LifecycleError> {
     for reference in references {
@@ -450,30 +479,58 @@ async fn validate_references<'a>(
             }
             IssueReference::File { path, .. } => {
                 let path = RepositoryRelativePath::normalize(path.clone())?;
-                if !super::git_adapter::issue_file_exists(repository, &path)
-                    .await
-                    .map_err(|error| LifecycleError::IssueReferenceBackend(error.to_string()))?
+                if let Err(error) = super::git_adapter::validate_issue_file_reference(
+                    &authority.worktree_root,
+                    &path,
+                )
+                .await
                 {
-                    return Err(super::issues::IssueModelError::InvalidReference {
-                        reason: "referenced file does not exist in the actor repository",
+                    if let Some(reason) = error.rejection_reason() {
+                        return Err(rejected_reference("file", path.as_str(), reason));
                     }
-                    .into());
+                    return Err(reference_backend_failure("file", path.as_str(), &error));
                 }
             }
             IssueReference::Commit { object_id } => {
                 let object_id = GitObjectId::parse(object_id.clone())?;
-                if !super::git_adapter::issue_commit_exists(repository, &object_id)
-                    .await
-                    .map_err(|error| LifecycleError::IssueReferenceBackend(error.to_string()))?
+                if !super::git_adapter::issue_commit_exists(
+                    &authority.repository_directory,
+                    &object_id,
+                )
+                .await
+                .map_err(|error| reference_backend_failure("commit", object_id.as_str(), &error))?
                 {
-                    return Err(super::issues::IssueModelError::InvalidReference {
-                        reason: "referenced commit does not exist in the actor repository",
-                    }
-                    .into());
+                    return Err(rejected_reference(
+                        "commit",
+                        object_id.as_str(),
+                        "commit does not exist in the authorized repository",
+                    ));
                 }
             }
             IssueReference::Url { .. } => {}
         }
     }
     Ok(())
+}
+
+fn rejected_reference(kind: &'static str, value: &str, reason: &'static str) -> LifecycleError {
+    super::issues::IssueModelError::RejectedReference {
+        reference: format!(
+            "{kind} {}",
+            serde_json::to_string(value).expect("normalized reference value is serializable")
+        ),
+        reason,
+    }
+    .into()
+}
+
+fn reference_backend_failure(
+    kind: &'static str,
+    value: &str,
+    _error: &impl std::error::Error,
+) -> LifecycleError {
+    LifecycleError::IssueReferenceBackend(format!(
+        "cannot inspect {kind} {} in the request-authorized repository",
+        serde_json::to_string(value).expect("normalized reference value is serializable")
+    ))
 }

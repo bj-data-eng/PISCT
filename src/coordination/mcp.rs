@@ -52,6 +52,7 @@ use super::{
     git_publication::{PublicationTarget, RemoteName},
     git_span::{AssignmentGitBasis, AuthorizedWriteSet},
     git_store::{GitCheckoutRequest, ReservationRelease},
+    issue_mutation::IssueReferenceAuthority,
     issue_status::{IssueReadError, IssueSearchError},
     issues::{
         IssueId, IssueModelError, NormalizedFinalIssueRead, NormalizedIssueCreate,
@@ -1954,9 +1955,10 @@ impl CoordinationService {
         let runtime = self
             .resolve_issue_create_authority(&caller, &create)
             .await?;
+        let reference_authority = IssueReferenceAuthority::from_observation(caller.observation());
         let result = self
             .store
-            .create_issues(&runtime, create)
+            .create_issues(&runtime, &reference_authority, create)
             .await
             .map_err(issue_mutation_error)?;
         closed_structured_response(&result).map_err(ToolError::Protocol)
@@ -2043,9 +2045,10 @@ impl CoordinationService {
         let runtime = self
             .resolve_issue_update_authority(&caller, &update)
             .await?;
+        let reference_authority = IssueReferenceAuthority::from_observation(caller.observation());
         let result = self
             .store
-            .update_issues(&runtime, update)
+            .update_issues(&runtime, &reference_authority, update)
             .await
             .map_err(issue_mutation_error)?;
         closed_structured_response(&result).map_err(ToolError::Protocol)
@@ -6121,7 +6124,6 @@ fn issue_search_error(error: IssueSearchError) -> ToolError {
             super::concise_output::ConciseOutputError::ResponseTooLarge,
         ) => issue_failure("response_too_large", error, false, None, None),
         IssueSearchError::Output(error) => issue_corrupt(error),
-        IssueSearchError::NoMatches => issue_not_found(),
         IssueSearchError::Stale { fresh_recovery } => issue_failure(
             "stale_generation",
             "issue search continuation is stale",

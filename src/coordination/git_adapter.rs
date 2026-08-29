@@ -34,6 +34,46 @@ pub(super) enum GitAdapterError {
     Status(StatusError),
 }
 
+#[derive(Debug)]
+pub(super) enum IssueFileReferenceError {
+    Join(tokio::task::JoinError),
+    Missing,
+    OutsideAuthorizedWorktree,
+    WrongKind,
+    Inspection(std::io::Error),
+}
+
+impl IssueFileReferenceError {
+    pub(super) const fn rejection_reason(&self) -> Option<&'static str> {
+        match self {
+            Self::Missing => Some("path is missing from the authorized worktree"),
+            Self::OutsideAuthorizedWorktree => {
+                Some("path resolves outside the authorized worktree")
+            }
+            Self::WrongKind => Some("path is not a file in the authorized worktree"),
+            Self::Join(_) | Self::Inspection(_) => None,
+        }
+    }
+}
+
+impl fmt::Display for IssueFileReferenceError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Join(error) => write!(formatter, "file inspection task failed: {error}"),
+            Self::Missing => formatter.write_str("path is missing from the authorized worktree"),
+            Self::OutsideAuthorizedWorktree => {
+                formatter.write_str("path resolves outside the authorized worktree")
+            }
+            Self::WrongKind => formatter.write_str("path is not a file in the authorized worktree"),
+            Self::Inspection(error) => {
+                write!(formatter, "authorized file inspection failed: {error}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for IssueFileReferenceError {}
+
 impl fmt::Display for GitAdapterError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -157,21 +197,34 @@ pub(super) async fn inspect_worktree(
         .map_err(GitAdapterError::Join)?
 }
 
-pub(super) async fn issue_file_exists(
+pub(super) async fn validate_issue_file_reference(
     worktree_root: &CanonicalRepositoryRoot,
     path: &RepositoryRelativePath,
-) -> Result<bool, GitAdapterError> {
+) -> Result<(), IssueFileReferenceError> {
     let root = PathBuf::from(worktree_root.as_str());
     let relative = PathBuf::from(path.as_str());
     tokio::task::spawn_blocking(move || {
         let candidate = root.join(relative);
-        let Ok(candidate) = candidate.canonicalize() else {
-            return Ok(false);
+        let candidate = match candidate.canonicalize() {
+            Ok(candidate) => candidate,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Err(IssueFileReferenceError::Missing);
+            }
+            Err(error) => return Err(IssueFileReferenceError::Inspection(error)),
         };
-        Ok(candidate.starts_with(&root) && candidate.is_file())
+        if !candidate.starts_with(&root) {
+            return Err(IssueFileReferenceError::OutsideAuthorizedWorktree);
+        }
+        let metadata = candidate
+            .metadata()
+            .map_err(IssueFileReferenceError::Inspection)?;
+        if !metadata.is_file() {
+            return Err(IssueFileReferenceError::WrongKind);
+        }
+        Ok(())
     })
     .await
-    .map_err(GitAdapterError::Join)?
+    .map_err(IssueFileReferenceError::Join)?
 }
 
 pub(super) async fn issue_commit_exists(

@@ -5,6 +5,7 @@ use uuid::Uuid;
 
 use super::{bulk_create, bulk_update, issue_store};
 use crate::coordination::{
+    issue_mutation::IssueReferenceAuthority,
     issues::NormalizedIssueUpdate,
     path::HierarchyPath,
     role::issue_contract::{IssueCreateRequest, IssueCreateResult},
@@ -418,11 +419,13 @@ async fn issue_update_retry_and_guards_survive_restart() {
             .await
             .unwrap()
             .unwrap();
+        let reference_authority = IssueReferenceAuthority::for_test(repository);
         with_interruption(
             MutationClassification::LifecycleIssueMutation,
             InterruptionPoint::BeforeCommit,
             store.update_issues(
                 &runtime,
+                &reference_authority,
                 NormalizedIssueUpdate::try_from(request.clone()).unwrap(),
             ),
         )
@@ -434,6 +437,7 @@ async fn issue_update_retry_and_guards_survive_restart() {
             InterruptionPoint::AfterCommitBeforeAcknowledge,
             store.update_issues(
                 &runtime,
+                &reference_authority,
                 NormalizedIssueUpdate::try_from(request.clone()).unwrap(),
             ),
         )

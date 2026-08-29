@@ -4142,6 +4142,12 @@ async fn accepted_candidate_invalidates_ancestor_and_dependency_closures() {
         .store
         .create_issues(
             &issue_runtime,
+            &crate::coordination::issue_mutation::IssueReferenceAuthority::for_test(
+                ancestor_repository
+                    .canonical_path()
+                    .to_str()
+                    .expect("UTF-8 issue reference repository"),
+            ),
             NormalizedIssueCreate::try_from(IssueCreateRequest {
                 expected_issue_cursor: 0,
                 rows: vec![IssueCreateRowInput {

@@ -69,6 +69,10 @@ pub(super) enum IssueModelError {
     InvalidReference {
         reason: &'static str,
     },
+    RejectedReference {
+        reference: String,
+        reason: &'static str,
+    },
     EmptyEdit,
     DuplicateIssue,
     InvalidSearch {
@@ -158,6 +162,9 @@ impl fmt::Display for IssueModelError {
             }
             Self::InvalidReference { reason } => {
                 write!(formatter, "issue reference is invalid: {reason}")
+            }
+            Self::RejectedReference { reference, reason } => {
+                write!(formatter, "issue reference {reference} is invalid: {reason}")
             }
             Self::EmptyEdit => formatter.write_str("issue edit must replace at least one field"),
             Self::DuplicateIssue => {
@@ -739,7 +746,9 @@ fn normalize_attribute_value(
 pub(super) enum IssueReference {
     File {
         path: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
         line_start: Option<u64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
         line_end: Option<u64>,
     },
     Commit {

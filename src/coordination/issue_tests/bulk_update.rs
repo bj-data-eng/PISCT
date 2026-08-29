@@ -5,6 +5,7 @@ use turso::Value as SqlValue;
 
 use super::issue_store;
 use crate::coordination::{
+    issue_mutation::IssueReferenceAuthority,
     issue_tests::bulk_create,
     issues::NormalizedIssueUpdate,
     lifecycle::LifecycleError,
@@ -42,8 +43,13 @@ pub(super) async fn update(
         .workspace_for_repository(repository)
         .await?
         .expect("issue workspace");
+    let reference_authority = IssueReferenceAuthority::for_test(repository);
     store
-        .update_issues(&runtime, NormalizedIssueUpdate::try_from(request)?)
+        .update_issues(
+            &runtime,
+            &reference_authority,
+            NormalizedIssueUpdate::try_from(request)?,
+        )
         .await
 }
 

@@ -1,4 +1,7 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+};
 
 use super::support::*;
 use super::*;
@@ -9,8 +12,8 @@ use crate::coordination::{
         IssuePriorityInput, IssueStateInput,
         issue_contract::{
             IssueCreateRequest, IssueCreateResult, IssueCreateRowInput, IssueReadRequest,
-            IssueReadResult, IssueSearchRequest, IssueSearchSortInput, IssueUpdateActionInput,
-            IssueUpdateRequest, IssueUpdateResult, IssueUpdateRowInput,
+            IssueReadResult, IssueReferenceInput, IssueSearchRequest, IssueSearchSortInput,
+            IssueUpdateActionInput, IssueUpdateRequest, IssueUpdateResult, IssueUpdateRowInput,
         },
     },
 };
@@ -299,6 +302,262 @@ pub(crate) async fn verify_issue_registry_is_exactly_create_search_read_update()
         assert!(help.starts_with(name));
         assert!(!help.contains("coordinator_issue"));
     }
+}
+
+#[tokio::test]
+async fn empty_issue_search_returns_cursor_and_exact_missing_read_remains_not_found() {
+    let (repository, service, _) = issue_service_fixture().await;
+    let metadata = caller_metadata(&repository.canonical_path());
+    let empty = service
+        .issue_search(
+            Parameters(IssueSearchRequest {
+                scope: "P01".into(),
+                include_descendants: true,
+                query: None,
+                states: None,
+                priorities: None,
+                labels_all: None,
+                labels_any: None,
+                attributes: None,
+                sort: IssueSearchSortInput::UpdatedDesc,
+                limit: 32,
+                issue_cursor: None,
+                after: None,
+            }),
+            metadata.clone(),
+        )
+        .await
+        .expect("empty issue search is a successful page");
+    assert!(empty.structured_content.is_none());
+    assert_eq!(empty.content.len(), 1);
+    assert_eq!(
+        empty.content[0].as_text().expect("search text").text,
+        "--cursor 0\n"
+    );
+
+    let missing = failure(
+        service
+            .issue_read(
+                Parameters(IssueReadRequest {
+                    issue_id: "018f0f5e-89ab-7def-8123-456789abcdef".into(),
+                    activity_after: None,
+                    limit: 8,
+                    issue_cursor: None,
+                }),
+                metadata,
+            )
+            .await
+            .expect_err("exact missing issue identity remains absent"),
+    );
+    assert_eq!(missing["code"], "not_found");
+}
+
+#[tokio::test]
+async fn issue_reference_resolves_against_authorized_repository_root() {
+    let (repository, service, _) = issue_service_fixture().await;
+    let primary = repository.canonical_path();
+    let head = repository.head();
+
+    let mut tracked = create_row("P01", "Tracked evidence", "Primary checkout evidence");
+    tracked.references = vec![
+        IssueReferenceInput::File {
+            path: ".pisct/checks.json".into(),
+            line_start: Some(1),
+            line_end: Some(1),
+        },
+        IssueReferenceInput::Commit {
+            object_id: head.clone(),
+        },
+    ];
+    let tracked: IssueCreateResult = structured(
+        service
+            .issue_create(
+                Parameters(IssueCreateRequest {
+                    expected_issue_cursor: 0,
+                    rows: vec![tracked],
+                }),
+                caller_metadata(&primary),
+            )
+            .await
+            .expect("tracked file in the primary worktree"),
+    );
+    assert_eq!(tracked.issue_cursor, 1);
+
+    fs::write(
+        primary.join("untracked-evidence.txt"),
+        "present but untracked\n",
+    )
+    .expect("untracked evidence");
+    let mut untracked = create_row("P01", "Untracked evidence", "Existing file evidence");
+    untracked.references = vec![IssueReferenceInput::File {
+        path: "untracked-evidence.txt".into(),
+        line_start: None,
+        line_end: None,
+    }];
+    let untracked: IssueCreateResult = structured(
+        service
+            .issue_create(
+                Parameters(IssueCreateRequest {
+                    expected_issue_cursor: 1,
+                    rows: vec![untracked],
+                }),
+                caller_metadata(&primary),
+            )
+            .await
+            .expect("present untracked file retains existing policy"),
+    );
+    assert_eq!(untracked.issue_cursor, 2);
+
+    let linked = repository.add_worktree();
+    fs::write(linked.join("linked-evidence.txt"), "linked worktree only\n")
+        .expect("linked-worktree evidence");
+    let mut linked_row = create_row("P01", "Linked evidence", "Linked checkout evidence");
+    linked_row.references = vec![
+        IssueReferenceInput::File {
+            path: "linked-evidence.txt".into(),
+            line_start: None,
+            line_end: None,
+        },
+        IssueReferenceInput::Commit { object_id: head },
+    ];
+    let linked_created: IssueCreateResult = structured(
+        service
+            .issue_create(
+                Parameters(IssueCreateRequest {
+                    expected_issue_cursor: 2,
+                    rows: vec![linked_row],
+                }),
+                caller_metadata(&linked),
+            )
+            .await
+            .expect("linked worktree file and shared Git object identity"),
+    );
+    assert_eq!(linked_created.issue_cursor, 3);
+
+    let updated: IssueUpdateResult = structured(
+        service
+            .issue_update(
+                Parameters(IssueUpdateRequest {
+                    expected_issue_cursor: 3,
+                    rows: vec![IssueUpdateRowInput {
+                        issue_id: tracked.items[0].summary.issue_id.clone(),
+                        expected_revision: 1,
+                        actions: vec![IssueUpdateActionInput::Edit {
+                            title: None,
+                            body: None,
+                            priority: None,
+                            labels: None,
+                            attributes: None,
+                            references: Some(vec![IssueReferenceInput::File {
+                                path: "linked-evidence.txt".into(),
+                                line_start: None,
+                                line_end: None,
+                            }]),
+                        }],
+                    }],
+                }),
+                caller_metadata(&linked),
+            )
+            .await
+            .expect("replacement references use the current request worktree"),
+    );
+    assert_eq!((updated.issue_cursor, updated.items[0].revision), (4, 2));
+
+    for (path, reason) in [
+        ("missing-evidence.txt", "missing"),
+        (".pisct", "not a file"),
+    ] {
+        let mut row = create_row("P01", "Rejected evidence", "No partial write");
+        row.references = vec![IssueReferenceInput::File {
+            path: path.into(),
+            line_start: None,
+            line_end: None,
+        }];
+        let rejected = failure(
+            service
+                .issue_create(
+                    Parameters(IssueCreateRequest {
+                        expected_issue_cursor: 4,
+                        rows: vec![row],
+                    }),
+                    caller_metadata(&primary),
+                )
+                .await
+                .expect_err("invalid file reference"),
+        );
+        assert_eq!(rejected["code"], "invalid_input");
+        let message = rejected["message"].as_str().expect("bounded message");
+        assert!(
+            message.contains(path),
+            "message omitted {path:?}: {message}"
+        );
+        assert!(
+            message.contains(reason),
+            "message omitted {reason:?}: {message}"
+        );
+        assert!(!message.contains(primary.to_string_lossy().as_ref()));
+    }
+
+    #[cfg(unix)]
+    {
+        let foreign = SubmitRepository::new();
+        fs::write(foreign.root.join("foreign-evidence.txt"), "foreign\n")
+            .expect("foreign evidence");
+        std::os::unix::fs::symlink(
+            foreign.root.join("foreign-evidence.txt"),
+            primary.join("outside-evidence-link"),
+        )
+        .expect("outside symlink");
+        let mut row = create_row("P01", "Outside evidence", "Must remain repository-local");
+        row.references = vec![IssueReferenceInput::File {
+            path: "outside-evidence-link".into(),
+            line_start: None,
+            line_end: None,
+        }];
+        let rejected = failure(
+            service
+                .issue_create(
+                    Parameters(IssueCreateRequest {
+                        expected_issue_cursor: 4,
+                        rows: vec![row],
+                    }),
+                    caller_metadata(&primary),
+                )
+                .await
+                .expect_err("reference outside the authorized worktree"),
+        );
+        assert_eq!(rejected["code"], "invalid_input");
+        let message = rejected["message"].as_str().expect("bounded message");
+        assert!(message.contains("outside-evidence-link"));
+        assert!(message.contains("outside the authorized worktree"));
+        assert!(!message.contains(primary.to_string_lossy().as_ref()));
+        assert!(!message.contains(foreign.root.to_string_lossy().as_ref()));
+    }
+
+    let mut missing_commit = create_row("P01", "Missing commit", "Exact Git rejection");
+    missing_commit.references = vec![IssueReferenceInput::Commit {
+        object_id: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(),
+    }];
+    let rejected = failure(
+        service
+            .issue_create(
+                Parameters(IssueCreateRequest {
+                    expected_issue_cursor: 4,
+                    rows: vec![missing_commit],
+                }),
+                caller_metadata(&linked),
+            )
+            .await
+            .expect_err("missing Git object"),
+    );
+    assert_eq!(rejected["code"], "invalid_input");
+    let message = rejected["message"].as_str().expect("bounded message");
+    assert!(message.contains("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"));
+    assert!(message.contains("commit does not exist"));
+    assert!(!message.contains(primary.to_string_lossy().as_ref()));
+    assert!(!message.contains(linked.to_string_lossy().as_ref()));
+
+    repository.remove_worktree(&linked);
 }
 
 #[tokio::test]
