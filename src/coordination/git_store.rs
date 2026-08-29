@@ -4,7 +4,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fmt,
     io::{self, Write},
-    path::{Path, PathBuf},
+    path::PathBuf,
 };
 
 use turso::{Connection, Error as TursoError, Value};
@@ -14,7 +14,7 @@ use super::{
         ActionKind, AssignmentId, ContentDigest, ContextDigest, CoordinationRole, GitBasisId,
         GitObjectId, GitSpanId, PlanningSnapshotId, RepositoryId, WorkspaceId, WorktreeId,
     },
-    git_adapter::{GitAdapterError, RepositoryObservation, inspect_worktree},
+    git_adapter::{GitAdapterError, RepositoryObservation},
     git_journal::{GitJournalError, append_checkpoint},
     git_span::{
         AssignmentGitBasis, AuthorizedWriteSet, DerivedCommit, DerivedGitSpan, DerivedPathChange,
@@ -29,6 +29,12 @@ use super::{
     store::{CoordinationStore, RetainedRepositoryMutationDiagnostic},
     transaction_boundary::{MutationClassification, MutationProcedure},
 };
+
+#[cfg(test)]
+use std::path::Path;
+
+#[cfg(test)]
+use super::git_adapter::inspect_worktree;
 
 #[cfg(test)]
 use super::{
