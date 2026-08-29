@@ -1623,11 +1623,11 @@ fn run_atomic_issue_log_transport() {
             json!({"issue_id": first_id, "limit": 8}),
         )
         .expect("foreign workspace cannot read main issue");
-    issue_failure(&scenario, &foreign_cannot_read_main, "authorization_denied");
+    issue_failure(&scenario, &foreign_cannot_read_main, "not_found");
     let main_cannot_read_foreign = scenario
         .call_rejected("issue_read", json!({"issue_id": foreign_id, "limit": 8}))
         .expect("main workspace cannot read foreign issue");
-    issue_failure(&scenario, &main_cannot_read_foreign, "authorization_denied");
+    issue_failure(&scenario, &main_cannot_read_foreign, "not_found");
     let main_read = scenario
         .call("issue_read", json!({"issue_id": first_id, "limit": 8}))
         .expect("main workspace remains isolated");
