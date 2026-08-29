@@ -2167,7 +2167,7 @@ fn run_fast_strict_import_and_exclusivity() {
             "project_folder": "../outside-repository",
             "expected_workspace_cursor": 0
         }),
-        "invalid_input",
+        "malformed_input",
         false,
     )
     .expect("out-of-root import rejection");

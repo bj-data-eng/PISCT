@@ -2,23 +2,28 @@ use std::fmt;
 
 use serde_json::Value;
 
-const STABLE_TOOL_ERRORS: [(&str, bool); 16] = [
+const STABLE_TOOL_ERRORS: [(&str, bool); 21] = [
     ("authorization_denied", false),
     ("backend_error", true),
     ("code_exhausted", false),
     ("coordination_rejected", false),
     ("corrupt_ledger", false),
     ("cursor_exhausted", false),
+    ("input_too_large", false),
     ("invalid_input", false),
+    ("malformed_input", false),
+    ("missing_input", false),
     ("not_found", false),
     ("query_too_broad", false),
     ("request_too_large", false),
     ("response_too_large", false),
     ("stale_generation", true),
     ("stale_workspace", true),
+    ("unreadable_input", false),
     ("workspace_ambiguous", true),
     ("workspace_unavailable", true),
     ("workspace_untrusted", false),
+    ("wrong_input_kind", false),
 ];
 const MAX_PUBLIC_GENERATION: u64 = i64::MAX as u64;
 
