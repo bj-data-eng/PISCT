@@ -70,6 +70,20 @@ repository backstop, and project finalization checks release and publication
 consistency. Evidence can be reused only while its Git tree, planning, policy,
 and toolchain basis remain current.
 
+Conformance coverage is provider-qualified. A proof closes only when current-run
+receipts satisfy every declared axis and semantic oracle. MCP stdio, dashboard
+HTTP, dashboard JavaScript under Node, a real browser, an installed Codex host,
+and a real agent are distinct providers; source inspection, bundle validation,
+and synthetic DOM execution cannot substitute for a required live provider.
+
+The generated proof currently closes 56 MCP-stdio rows: compact help and one
+bounded behavior for each of 28 live-discovered public operations. Those rows
+use sealed transport receipts from one byte-verified executable basis. A
+separate UX/profile claim remains open at 14 gap-only rows: dashboard HTTP (1),
+dashboard JavaScript under Node (1), real browser (1), installed Codex (2), and
+exact real-agent profile dispatch (9). These gaps make the domain-wide claim
+fail closed until each provider has its own sealed recorder.
+
 Each role owns and reaps the processes it starts. Unknown processes are blockers,
 not kill targets. The runtime bounds subprocess execution and captures cleanup
 state, but it does not assume that every target repository has a process
