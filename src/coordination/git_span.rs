@@ -535,14 +535,9 @@ fn derive_span_blocking(
             .object()
             .map_err(|error| SpanError::Open(error.to_string()))?;
         let derived = derive_commit_evidence(&repository, commit)?;
-        let changes = derived
-            .changes()
-            .iter()
-            .map(|change| (change.path().clone(), change.kind()))
-            .collect::<std::collections::BTreeMap<_, _>>();
-        for changed_path in changes.keys() {
-            if !basis.authorized_write_set().owns(changed_path) {
-                return Err(SpanError::OutOfScope(changed_path.clone()));
+        for change in derived.changes() {
+            if !basis.authorized_write_set().owns(change.path()) {
+                return Err(SpanError::OutOfScope(change.path().clone()));
             }
         }
         commits.push(derived);
