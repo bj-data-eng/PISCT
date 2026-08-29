@@ -421,6 +421,12 @@ asset_anchors = {
         "<title>PISCT Coordination</title>",
         'class="brand">PISCT Coordination</div>',
         "globalThis.PISCTDashboardRouting",
+        "globalThis.PISCTDashboardRefresh",
+    ],
+    "assets/dashboard-refresh.js": [
+        "root.PISCTDashboardRefresh = api",
+        "VISIBLE_POLL_INTERVAL_MS = 2_000",
+        "TRANSIENT_BACKOFF_MS",
     ],
     "assets/dashboard-routing.js": ["root.PISCTDashboardRouting = api"],
     "assets/widget.html": [

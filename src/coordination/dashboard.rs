@@ -17,6 +17,7 @@ use super::{
 };
 
 const DASHBOARD_HTML: &str = include_str!("../../assets/dashboard.html");
+const DASHBOARD_REFRESH_JS: &str = include_str!("../../assets/dashboard-refresh.js");
 const DASHBOARD_ROUTING_JS: &str = include_str!("../../assets/dashboard-routing.js");
 const SNAPSHOT_UNAVAILABLE_JSON: &[u8] = br#"{"code":"snapshot_unavailable","message":"dashboard snapshot is temporarily unavailable","retryable":true}"#;
 
@@ -132,6 +133,11 @@ async fn route_request(
             request,
             "application/javascript; charset=utf-8",
             DASHBOARD_ROUTING_JS,
+        ),
+        "/dashboard-refresh.js" => static_route(
+            request,
+            "application/javascript; charset=utf-8",
+            DASHBOARD_REFRESH_JS,
         ),
         "/healthz" => health_route(request),
         "/api/snapshot" => snapshot_route(boundary, request).await,
@@ -574,6 +580,17 @@ mod tests {
             health.rsplit_once("\r\n\r\n").map(|(_, body)| body),
             Some(r#"{"local_only":true,"plane":"coordination","status":"ok"}"#)
         );
+
+        let refresh_asset = request(
+            &server,
+            b"GET /dashboard-refresh.js HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+        )
+        .await;
+        assert!(refresh_asset.starts_with("HTTP/1.1 200 OK\r\n"));
+        assert!(refresh_asset.contains(
+            "\r\nContent-Type: application/javascript; charset=utf-8\r\n"
+        ));
+        assert!(refresh_asset.ends_with(DASHBOARD_REFRESH_JS));
 
         let oversized = request(
             &server,

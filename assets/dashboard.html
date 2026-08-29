@@ -196,23 +196,28 @@
     </main>
   </div>
   <script src="/dashboard-routing.js"></script>
+  <script src="/dashboard-refresh.js"></script>
   <script>
     (() => {
       "use strict";
 
       const routing = globalThis.PISCTDashboardRouting;
+      const refresh = globalThis.PISCTDashboardRefresh;
       const tabs = ["Document", "Search", "Issues", "Review", "Assignment", "Verification", "Closure", "Git & Generation"];
       const state = {
         snapshot: null, workspace: null, project: null, entityPath: null,
         tab: "Document", document: null, search: null, issueState: "all"
       };
       let documentRequestEpoch = 0;
+      let localNotice = null;
+      let refreshNotice = null;
       const refs = {
         nav: document.getElementById("workspaceNav"), collapse: document.getElementById("collapseAll"),
         crumbs: document.getElementById("crumbs"), title: document.getElementById("pageTitle"),
         subtitle: document.getElementById("pageSubtitle"), badges: document.getElementById("pageBadges"),
         tabs: document.getElementById("tabs"), notice: document.getElementById("notice"),
-        content: document.getElementById("content")
+        content: document.getElementById("content"), main: document.querySelector("main.main"),
+        sidebar: document.querySelector("aside.sidebar")
       };
 
       function el(tag, className, text) {
@@ -275,10 +280,21 @@
         return body;
       }
 
-      function setNotice(kind, message) {
+      function renderNotice() {
         refs.notice.replaceChildren();
-        if (!message) return;
-        refs.notice.append(el("div", "notice " + kind, message));
+        const notice = refreshNotice || localNotice;
+        if (!notice) return;
+        refs.notice.append(el("div", "notice " + notice.kind, notice.message));
+      }
+
+      function setNotice(kind, message) {
+        localNotice = message ? { kind, message } : null;
+        renderNotice();
+      }
+
+      function setRefreshNotice(kind, message) {
+        refreshNotice = message ? { kind, message } : null;
+        renderNotice();
       }
 
       function badge(label, variant) {
@@ -817,10 +833,81 @@
         render();
       }
 
-      async function refresh() {
-        state.snapshot = await jsonFetch(new URL("/api/snapshot", location.href));
+      async function fetchSnapshot() {
+        let response;
+        try {
+          response = await fetch(new URL("/api/snapshot", location.href));
+        } catch (error) {
+          if (error instanceof Error) error.status = 0;
+          throw error;
+        }
+        let body;
+        try {
+          body = await response.json();
+        } catch (_error) {
+          const error = new Error("Server returned a non-JSON dashboard response");
+          error.status = response.status;
+          error.refreshFailure = "malformed";
+          throw error;
+        }
+        if (!response.ok) {
+          const message = body && typeof body.message === "string"
+            ? body.message
+            : "Dashboard snapshot request failed";
+          const error = new Error(message);
+          error.status = response.status;
+          error.body = body;
+          throw error;
+        }
+        return body;
+      }
+
+      function viewPosition() {
+        return {
+          mainLeft: refs.main.scrollLeft,
+          mainTop: refs.main.scrollTop,
+          sidebarLeft: refs.sidebar.scrollLeft,
+          sidebarTop: refs.sidebar.scrollTop
+        };
+      }
+
+      function restoreViewPosition(position) {
+        refs.main.scrollLeft = position.mainLeft;
+        refs.main.scrollTop = position.mainTop;
+        refs.sidebar.scrollLeft = position.sidebarLeft;
+        refs.sidebar.scrollTop = position.sidebarTop;
+      }
+
+      function applySnapshot(snapshot) {
+        const initial = state.snapshot === null;
+        const selectedDocument = state.document;
+        const loadedSource = refresh.documentViewToken(selectedDocument);
+        const position = viewPosition();
+        state.snapshot = snapshot;
         restoreScope();
+        if (!state.entityPath) {
+          documentRequestEpoch += 1;
+          state.document = null;
+        }
         render();
+        restoreViewPosition(position);
+
+        if (initial && state.entityPath) {
+          void loadDocument(state.entityPath);
+          return;
+        }
+        if (!selectedDocument || !state.entityPath) return;
+        const scope = projectKey();
+        const currentSource = scope && refresh.documentSourceToken(
+          snapshot,
+          scope.workspace,
+          scope.project,
+          state.entityPath,
+          selectedDocument.revision_path
+        );
+        if (loadedSource !== currentSource) {
+          void loadDocument(selectedDocument.revision_path || state.entityPath);
+        }
       }
 
       refs.collapse.addEventListener("click", () => {
@@ -836,18 +923,28 @@
         if (state.tab === "Issues") renderContent();
       });
 
-      async function start() {
-        try {
-          state.snapshot = await jsonFetch(new URL("/api/snapshot", location.href));
-          restoreScope(); render();
-          if (state.entityPath) await loadDocument(state.entityPath);
-        } catch (error) {
-          refs.content.replaceChildren(stateView("Server error", error.message + " Reload the local dashboard to retry.", "error"));
-          refs.crumbs.textContent = "Coordination / unavailable";
-        }
-      }
-
-      start();
+      const refreshController = refresh.createRefreshController({
+        requestSnapshot: fetchSnapshot,
+        validateSnapshot: refresh.isDashboardSnapshot,
+        applySnapshot,
+        onFailure(error, failure) {
+          const recovery = failure.transient
+            ? " Retrying in " + (failure.retryDelayMs / 1_000) + " seconds."
+            : " Automatic retries are paused; focus this window or reload to retry.";
+          setRefreshNotice("stale", "Dashboard data may be stale: " + error.message + "." + recovery);
+          if (state.snapshot === null) {
+            refs.content.replaceChildren(stateView("Server error", error.message + recovery, "error"));
+            refs.crumbs.textContent = "Coordination / unavailable";
+          }
+        },
+        onRecovery() {
+          setRefreshNotice("", "");
+        },
+        visibilitySource: document,
+        focusSource: globalThis,
+        clock: globalThis
+      });
+      refreshController.start();
     })();
   </script>
 </body>
