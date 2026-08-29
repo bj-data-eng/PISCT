@@ -71,7 +71,7 @@ error recovery; copy returned continuation and recovery requests exactly.
 | Reuse a completed generation | `coordinator_reopen` |
 | Preview or apply deterministic plans | `coordinator_generate` |
 | Validate a commit message | `commit_validate` |
-| Open the loopback UI | `dashboard_open` |
+| Obtain or copy the loopback UI URL | `dashboard_open` |
 | Perform explicit recovery, import, or purge | `admin_correct`, `admin_import`, `admin_purge` |
 
 ## Canonical Lifecycle
@@ -197,9 +197,14 @@ current read models only; closure events and receipts retain authority.
   migration.
 - `admin_purge` destroys one whole workspace. Use it only when the user names the
   exact target and the tool's preview and confirmation contract passes.
-- `dashboard_open` is the only dashboard entry point. The loopback dashboard is
-  a read-only `GET`/`HEAD` surface and grants no alternate business, review, SQL,
-  or mutation authority.
+- `dashboard_open` is URL-only and never launches a browser. For obtain/copy
+  intent, return its URL. For explicit open/show intent, use an already-callable
+  system-default-browser facility after retrieving the URL; never use the Codex
+  embedded browser or panel. If that facility is unavailable, return the URL and
+  the exact presentation blocker. Do not install an opener, invent a shell
+  command, or start a development server. The loopback dashboard remains a
+  read-only `GET`/`HEAD` surface with no alternate business, review, SQL, or
+  mutation authority.
 
 If a required tool is unavailable, Git basis conflicts with scope, a worktree is
 reserved, or frozen evidence is stale, return the exact blocker. Never fall back
