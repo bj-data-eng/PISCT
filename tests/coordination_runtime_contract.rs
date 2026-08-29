@@ -329,14 +329,14 @@ fn operation_discovery_exposes_names_descriptors_and_help() {
 }
 
 #[test]
-fn custom_conformance_harness_registers_only_three_tiers_with_libtest_filters() {
+fn custom_conformance_harness_registers_four_cases_with_libtest_filters() {
     let manifest = include_str!("../Cargo.toml");
     let harness = include_str!("mcp_conformance.rs");
     assert!(manifest.contains(
         "name = \"mcp_conformance\"\npath = \"tests/mcp_conformance.rs\"\nharness = false"
     ));
-    assert!(harness.contains("const TESTS: [TestCase; 3]"));
-    for tier in ["fast", "comprehensive", "stress"] {
+    assert!(harness.contains("const TESTS: [TestCase; 4]"));
+    for tier in ["fast", "comprehensive", "stress", "deadline"] {
         assert_eq!(
             harness.matches(&format!("name: \"{tier}\"")).count(),
             1,
