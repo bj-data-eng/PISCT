@@ -381,15 +381,31 @@ pub(super) async fn verify_assignment(
         request.context_digest,
     )
     .await?;
-    let action = validated.action;
-    let frozen = validated.frozen;
-    let accepted = validated.policy;
-    let selected = select_checks(&accepted, &action, request.check_ids)?;
+    verify_validated_assignment(store, workspace_id, &validated, request).await
+}
+
+pub(super) async fn verify_validated_assignment(
+    store: &CoordinationStore,
+    workspace_id: &WorkspaceId,
+    validated: &ValidatedFrozenAssignment,
+    request: VerificationRequest<'_>,
+) -> Result<VerificationBundle, VerificationError> {
+    let action = &validated.action;
+    let frozen = &validated.frozen;
+    let accepted = &validated.policy;
+    if action.role != request.required_role {
+        return Err(VerificationError::Lifecycle(LifecycleError::WrongRole {
+            expected: request.required_role,
+            observed: action.role,
+        }));
+    }
+    validate_frozen(action, frozen, request.generation, request.context_digest)?;
+    let selected = select_checks(accepted, action, request.check_ids)?;
     let (results, mut runtime_omissions) = run_selected_definitions(
         store,
         workspace_id,
-        &action,
-        &frozen,
+        action,
+        frozen,
         selected.definitions,
         VerificationRunContext {
             execution: VerificationExecution::Platform,
@@ -416,7 +432,7 @@ pub(super) async fn verify_assignment(
         .map_err(|_| VerificationError::Internal("required check count overflow".into()))?;
     let mut bundle = VerificationBundle {
         workspace_id: workspace_id.to_string(),
-        path: path.to_string(),
+        path: action.target_path.to_string(),
         generation: request.generation,
         context_digest: request.context_digest.as_str().to_owned(),
         planning_snapshot_digest: frozen.snapshot_digest.as_str().to_owned(),

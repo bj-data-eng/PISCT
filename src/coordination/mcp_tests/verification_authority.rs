@@ -1,7 +1,12 @@
 use super::support::*;
 use super::*;
-use crate::coordination::role::control_contract::CoordinatorSubmitRequest;
+use crate::coordination::role::control_contract::{
+    CoordinatorNextRequest, CoordinatorSubmitRequest,
+};
 use crate::coordination::role::{RequiredGateOutcome, VerificationBundle};
+
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt as _;
 
 fn empty_policy() -> Vec<u8> {
     required_git_policy(
@@ -68,6 +73,158 @@ fn verify_request(assignment: &AssignmentView) -> VerifyRequest {
         context_digest: assignment.context_digest.clone(),
         check_ids: None,
     }
+}
+
+#[cfg(unix)]
+fn blocking_coordinator_policy() -> Vec<u8> {
+    serde_json::to_vec(&serde_json::json!({
+        "schema": 2,
+        "checks": [{
+            "id": "blocking-coordinator-verification",
+            "provider": {
+                "kind": "repository_task",
+                "executable": "checks/blocking-coordinator-verification",
+                "arguments": []
+            },
+            "roles": ["coordinator"],
+            "profiles": ["cycle_unit"],
+            "disposition": "required",
+            "working_directory": {"kind": "repository_root"},
+            "timeout_ms": 5000,
+            "output_limit_bytes": 4096
+        }]
+    }))
+    .expect("blocking coordinator policy")
+}
+
+#[cfg(unix)]
+async fn blocking_coordinator_fixture() -> (
+    SubmitRepository,
+    CoordinationService,
+    WorkspaceId,
+    HierarchyPath,
+    AssignmentView,
+) {
+    let repository = SubmitRepository::new();
+    let executable = repository
+        .canonical_path()
+        .join("checks/blocking-coordinator-verification");
+    fs::create_dir_all(executable.parent().expect("probe parent")).expect("probe directory");
+    fs::write(
+        &executable,
+        b"#!/bin/sh\nset -eu\n: > .git/pisct-verification-started\nwhile [ ! -f .git/pisct-verification-release ]; do sleep 0.01; done\n: > .git/pisct-verification-exited\n",
+    )
+    .expect("probe executable");
+    fs::set_permissions(&executable, fs::Permissions::from_mode(0o755)).expect("probe permissions");
+    repository.write_policy(&blocking_coordinator_policy());
+    repository.commit_all("add blocking verification probe");
+
+    let service = CoordinationService::open_memory_isolated(CoordinationServiceConfig {
+        dashboard: DashboardInfo {
+            dashboard_url: "http://127.0.0.1:1/dashboard".into(),
+            binding: "127.0.0.1:1".into(),
+            local_only: true,
+        },
+    })
+    .await
+    .expect("coordination service");
+    let project = HierarchyPath::parse("P02").expect("project");
+    let caller = caller_workspace(&repository.canonical_path()).await;
+    let workspace_id = service
+        .create_test_project(&caller)
+        .await
+        .expect("workspace");
+    super::workspace_admission::import_submit_project_with_entries(
+        &service,
+        &workspace_id,
+        &project,
+        bootstrap_entries(),
+        &caller,
+    )
+    .await;
+    service
+        .store
+        .start_project_lifecycle(&workspace_id, &project)
+        .await
+        .expect("lifecycle");
+    accept_planning_actions(&service, &workspace_id, &project, &caller).await;
+
+    let worker = service
+        .store
+        .next_action(&workspace_id, &project)
+        .await
+        .expect("worker action");
+    assert_eq!(worker.stage, LifecycleStage::Implementation);
+    let worker = service
+        .checkout_action(worker, &caller)
+        .await
+        .expect("worker checkout");
+    repository.commit_source_change();
+    assert_eq!(
+        verify_outcome(&service, &worker, None).await["state"],
+        "not_applicable"
+    );
+    submit_outcome(&service, &worker, SubmissionOutcome::Completed)
+        .await
+        .expect("worker completion");
+
+    for expected in [
+        LifecycleStage::TaskReview,
+        LifecycleStage::HolisticCycleReview,
+    ] {
+        let review = service
+            .store
+            .next_action(&workspace_id, &project)
+            .await
+            .expect("review action");
+        assert_eq!(review.stage, expected);
+        let review = service
+            .checkout_action(review, &caller)
+            .await
+            .expect("review checkout");
+        assert_eq!(
+            verify_outcome(&service, &review, None).await["state"],
+            "not_applicable"
+        );
+        service
+            .store
+            .transition_boundary_review_accepted_closed(
+                &workspace_id,
+                &HierarchyPath::parse(&review.path).expect("review path"),
+                review.generation,
+                &ContextDigest::parse(&review.context_digest).expect("review context"),
+                usize::MAX,
+            )
+            .await
+            .expect("review acceptance");
+    }
+
+    let publication = service
+        .store
+        .next_action(&workspace_id, &project)
+        .await
+        .expect("cycle publication action");
+    assert_eq!(publication.stage, LifecycleStage::CyclePublication);
+    assert_eq!(publication.role, CoordinationRole::Coordinator);
+    let assignment = service
+        .checkout_action(publication, &caller)
+        .await
+        .expect("cycle publication checkout");
+    (repository, service, workspace_id, project, assignment)
+}
+
+#[cfg(unix)]
+async fn wait_for_verification_marker(path: &Path) {
+    tokio::time::timeout(std::time::Duration::from_millis(500), async {
+        loop {
+            if path.is_file() {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("verification probe starts within control deadline");
 }
 
 #[tokio::test]
@@ -461,6 +618,114 @@ async fn failed_child_bundle_persists_without_advancing_or_offering_a_guard() {
             .current_action_for_request(&workspace_id, &path, assignment.generation, &context,)
             .await
             .expect("failed worker remains current")
+            .0
+            .state,
+        StoredAssignmentState::CheckedOut
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn coordinator_verification_releases_planning_control_while_its_process_runs() {
+    let (repository, service, _workspace_id, _project, assignment) =
+        blocking_coordinator_fixture().await;
+    let git_directory = repository.canonical_path().join(".git");
+    let started = git_directory.join("pisct-verification-started");
+    let release = git_directory.join("pisct-verification-release");
+    let exited = git_directory.join("pisct-verification-exited");
+    let metadata = caller_metadata(&repository.canonical_path());
+    let verify =
+        service.coordinator_verify(Parameters(verify_request(&assignment)), metadata.clone());
+    let inspect_while_running = async {
+        wait_for_verification_marker(&started).await;
+        tokio::time::timeout(
+            std::time::Duration::from_millis(500),
+            service.coordinator_next(
+                Parameters(CoordinatorNextRequest::Inspect {
+                    scope: assignment.path.clone(),
+                }),
+                metadata,
+            ),
+        )
+        .await
+        .expect("inspect completes while verification process remains blocked")
+        .expect("inspect succeeds while verification process remains blocked");
+        assert!(
+            !exited.is_file(),
+            "verification probe must still be blocked"
+        );
+        fs::write(&release, b"release\n").expect("release verification probe");
+    };
+    let (result, ()) = tokio::join!(verify, inspect_while_running);
+    let result = result.expect("coordinator verification");
+    assert_eq!(
+        result
+            .structured_content
+            .as_ref()
+            .expect("verification receipt")["state"],
+        "passed"
+    );
+    assert!(exited.is_file(), "verification process exits before return");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn cancelled_coordinator_verification_reaps_process_without_partial_evidence() {
+    let (repository, service, workspace_id, _project, assignment) =
+        blocking_coordinator_fixture().await;
+    let started = repository
+        .canonical_path()
+        .join(".git/pisct-verification-started");
+    let persisted_before = table_count(&service.store, "coordination_verification_runs").await;
+    let (cancellation, trigger) = RequestCancellation::controlled();
+    let metadata =
+        caller_metadata(&repository.canonical_path()).with_request_cancellation(cancellation);
+    let verify = service.coordinator_verify(Parameters(verify_request(&assignment)), metadata);
+    let cancel_while_running = async {
+        wait_for_verification_marker(&started).await;
+        trigger.cancel();
+    };
+    let (result, ()) = tokio::join!(verify, cancel_while_running);
+    let failure = result
+        .expect_err("cancelled verification must fail")
+        .into_failure();
+    assert_eq!(failure.code, "request_cancelled");
+    assert!(failure.retryable);
+    assert_eq!(
+        table_count(&service.store, "coordination_verification_runs").await,
+        persisted_before,
+        "cancelled verification must not persist evidence"
+    );
+    assert!(
+        service
+            .verification_process_owners()
+            .wait_for_zero_until(
+                tokio::time::Instant::now() + std::time::Duration::from_millis(500)
+            )
+            .await,
+        "cancelled verification process must be reaped"
+    );
+    tokio::time::timeout(
+        std::time::Duration::from_millis(500),
+        service.coordinator_next(
+            Parameters(CoordinatorNextRequest::Inspect {
+                scope: assignment.path.clone(),
+            }),
+            caller_metadata(&repository.canonical_path()),
+        ),
+    )
+    .await
+    .expect("follow-up control read completes after cancellation")
+    .expect("follow-up control read succeeds after cancellation");
+
+    let path = HierarchyPath::parse(&assignment.path).expect("publication path");
+    let context = ContextDigest::parse(&assignment.context_digest).expect("publication context");
+    assert_eq!(
+        service
+            .store
+            .current_action_for_request(&workspace_id, &path, assignment.generation, &context,)
+            .await
+            .expect("publication remains current")
             .0
             .state,
         StoredAssignmentState::CheckedOut

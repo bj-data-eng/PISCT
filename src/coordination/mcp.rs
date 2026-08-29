@@ -125,7 +125,7 @@ use super::{
     verification::{
         VerificationBoundary, VerificationDecision, VerificationError, VerificationProcessOwners,
         VerificationRequest, validate_frozen_assignment, verification_receipt, verification_state,
-        verify_assignment,
+        verify_assignment, verify_validated_assignment,
     },
     workflow::{EnginePrimitive, ReviewKind, SubmissionPolicy, active_workflow},
 };
@@ -2235,54 +2235,108 @@ impl CoordinationService {
             .map_err(caller_workspace_error)?;
         let path = parse_path(&request.path)?;
         let workspace_id = self.resolve_workspace(&caller, &path).await?;
-        let _planning_transition = self.store.planning_transition_guard().await;
         let context = parse_context(&request.context_digest)?;
-        let (action, frozen) = self
-            .store
-            .current_action_for_request(&workspace_id, &path, request.generation, &context)
-            .await
-            .map_err(tool_error)?;
-        if action.role != CoordinationRole::Coordinator {
-            return Err(tool_error(LifecycleError::WrongRole {
-                expected: CoordinationRole::Coordinator,
-                observed: action.role,
-            }));
-        }
-        require_same_worktree(&frozen, &caller)?;
-        self.store
-            .require_action_mutation_allowed(&action)
-            .await
-            .map_err(tool_error)?;
-        let bundle = verify_assignment(
+        let (validated, verification_observation) = {
+            let _planning_transition = cancellation
+                .wait_for(self.store.planning_transition_guard())
+                .await
+                .map_err(|error| request_cancelled_error(error, &path))?;
+            let validated = cancellation
+                .wait_for(validate_frozen_assignment(
+                    &self.store,
+                    &workspace_id,
+                    &path,
+                    Some(VerificationBoundary::Coordinator.required_role()),
+                    request.generation,
+                    &context,
+                ))
+                .await
+                .map_err(|error| request_cancelled_error(error, &path))?
+                .map_err(|error| coordinator_verification_error(error, &path))?;
+            require_same_worktree(&validated.frozen, &caller)?;
+            cancellation
+                .wait_for(
+                    self.store
+                        .require_action_mutation_allowed(&validated.action),
+                )
+                .await
+                .map_err(|error| request_cancelled_error(error, &path))?
+                .map_err(tool_error)?;
+            let verification_observation = cancellation
+                .wait_for(inspect_worktree(caller.worktree_root()))
+                .await
+                .map_err(|error| request_cancelled_error(error, &path))?
+                .map_err(tool_error)?;
+            (validated, verification_observation)
+        };
+        let bundle = verify_validated_assignment(
             &self.store,
             &workspace_id,
-            &path,
+            &validated,
             VerificationRequest::new(
                 VerificationBoundary::Coordinator.required_role(),
                 request.generation,
                 &context,
                 request.check_ids.as_deref(),
-                cancellation,
+                cancellation.clone(),
                 &self.verification_process_owners,
             ),
         )
         .await
-        .map_err(tool_error)?;
+        .map_err(|error| coordinator_verification_error(error, &path))?;
         let decision = VerificationDecision::select(
             VerificationBoundary::Coordinator,
             verification_state(&bundle),
         );
         let receipt = verification_receipt(&bundle);
         preflight_control_result(&receipt, &path)?;
+        let _planning_transition = cancellation
+            .wait_for(self.store.planning_transition_guard())
+            .await
+            .map_err(|error| request_cancelled_error(error, &path))?;
+        let revalidated = cancellation
+            .wait_for(validate_frozen_assignment(
+                &self.store,
+                &workspace_id,
+                &path,
+                Some(VerificationBoundary::Coordinator.required_role()),
+                request.generation,
+                &context,
+            ))
+            .await
+            .map_err(|error| request_cancelled_error(error, &path))?
+            .map_err(|error| coordinator_verification_error(error, &path))?;
+        if revalidated.action != validated.action
+            || revalidated.frozen != validated.frozen
+            || revalidated.policy != validated.policy
+        {
+            return Err(stale_verification_authority(&path));
+        }
+        require_same_worktree(&revalidated.frozen, &caller)?;
+        cancellation
+            .wait_for(
+                self.store
+                    .require_action_mutation_allowed(&revalidated.action),
+            )
+            .await
+            .map_err(|error| request_cancelled_error(error, &path))?
+            .map_err(tool_error)?;
+        let current_observation = cancellation
+            .wait_for(inspect_worktree(caller.worktree_root()))
+            .await
+            .map_err(|error| request_cancelled_error(error, &path))?
+            .map_err(tool_error)?;
+        if current_observation != verification_observation {
+            return Err(stale_verification_authority(&path));
+        }
         if decision.persists() {
-            let git_observation = caller.observation();
             self.store
                 .record_verification_bundle(
                     &workspace_id,
-                    &action,
-                    &frozen,
+                    &revalidated.action,
+                    &revalidated.frozen,
                     &bundle,
-                    git_observation,
+                    &current_observation,
                 )
                 .await
                 .map_err(tool_error)?;
@@ -7054,6 +7108,31 @@ fn assignment_validation_error(error: VerificationError, path: &HierarchyPath) -
             (None, None),
         ),
         error => tool_error(error),
+    }
+}
+
+fn stale_verification_authority(path: &HierarchyPath) -> ToolError {
+    control_failure(
+        "stale_generation",
+        "verification authority or repository state changed while configured checks were running",
+        true,
+        Some(path),
+        Some(inspect_recovery(path)),
+    )
+}
+
+fn coordinator_verification_error(error: VerificationError, path: &HierarchyPath) -> ToolError {
+    match error {
+        VerificationError::Cancelled
+        | VerificationError::Lifecycle(LifecycleError::RequestCancelled) => {
+            request_cancelled_error(super::request_workspace::RequestCancelled, path)
+        }
+        error @ VerificationError::CancelledCleanupIncomplete => {
+            control_failure("process_cleanup_incomplete", error, false, Some(path), None)
+        }
+        VerificationError::Lifecycle(LifecycleError::StaleContext)
+        | VerificationError::StalePolicy => stale_verification_authority(path),
+        error => assignment_validation_error(error, path),
     }
 }
 
