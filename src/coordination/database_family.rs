@@ -2397,6 +2397,16 @@ END;
         }
     }
 
+    fn capture_materialization_prefix(
+        database: &Path,
+        accepted_prefixes: &mut Vec<(&'static str, TestRoot)>,
+        label: &'static str,
+    ) {
+        let snapshot = TestRoot::new(&format!("p14-d15-accepted-prefix-{label}"));
+        copy_database_family_snapshot(database, &snapshot.database());
+        accepted_prefixes.push((label, snapshot));
+    }
+
     async fn sequence_receipt_event_sequence(store: &CoordinationStore) -> u64 {
         let connection = store.database.connect().expect("receipt read connection");
         let mut rows = connection
@@ -2462,15 +2472,17 @@ END;
             .await
             .expect("file-backed materialization successor store");
         let mut accepted_prefixes = Vec::new();
-        let mut capture_prefix = |label: &'static str| {
-            let snapshot = TestRoot::new(&format!("p14-d15-accepted-prefix-{label}"));
-            copy_database_family_snapshot(&database, &snapshot.database());
-            accepted_prefixes.push((label, snapshot));
+        let (store, workspace, _project, repository, _actor_key) = {
+            let mut capture_prefix = |label| {
+                capture_materialization_prefix(&database, &mut accepted_prefixes, label);
+            };
+            Box::pin(accepted_sequence_fixture_from_structured_observed(
+                store,
+                true,
+                &mut capture_prefix,
+            ))
+            .await
         };
-        let (store, workspace, _project, repository, _actor_key) = Box::pin(
-            accepted_sequence_fixture_from_structured_observed(store, true, &mut capture_prefix),
-        )
-        .await;
         let (command, actor, target, original_receipt) =
             immutable_materialization(&store, &workspace).await;
         let materialized_prefix = materialization_prefix_projection(&store).await;
@@ -2529,7 +2541,7 @@ END;
             .execute(&first_edit)
             .await
             .expect("accepted materialized document insert");
-        capture_prefix("first-document-edit");
+        capture_materialization_prefix(&database, &mut accepted_prefixes, "first-document-edit");
         let first_edit_prefix = materialization_prefix_projection(&store).await;
         drop(store);
         assert_closed_materialization_prefix_replays_exactly(
@@ -2579,7 +2591,7 @@ END;
             .execute(&second_edit)
             .await
             .expect("accepted materialized document replacement and move");
-        capture_prefix("second-document-edit");
+        capture_materialization_prefix(&database, &mut accepted_prefixes, "second-document-edit");
 
         let document = store
             .read_document(&workspace, &command.path, 0, 8, 4096)
@@ -2636,7 +2648,6 @@ END;
 
         let final_projection = materialization_prefix_projection(&store).await;
         drop(store);
-        drop(capture_prefix);
         assert_eq!(
             accepted_prefixes
                 .iter()
