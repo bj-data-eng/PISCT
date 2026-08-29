@@ -1,24 +1,292 @@
 #!/bin/sh
 set -eu
 
+case "${1-}" in
+    "") full_validation=1 ;;
+    --profile-contract-self-test) full_validation=0 ;;
+    *)
+        echo "usage: checks/plugin-validation [--profile-contract-self-test]" >&2
+        exit 2
+        ;;
+esac
+
 codex_home="${CODEX_HOME:-"$HOME/.codex"}"
 plugin_validator="$codex_home/skills/.system/plugin-creator/scripts/validate_plugin.py"
 skill_validator="$codex_home/skills/.system/skill-creator/scripts/quick_validate.py"
 
-test -f "$plugin_validator"
-test -f "$skill_validator"
+if [ "$full_validation" -eq 1 ]; then
+    test -f "$plugin_validator"
+    test -f "$skill_validator"
 
-python3 "$plugin_validator" .
-for skill in skills/*; do
-    if [ -f "$skill/SKILL.md" ]; then
-        python3 "$skill_validator" "$skill"
-    fi
-done
+    python3 "$plugin_validator" .
+    for skill in skills/*; do
+        if [ -f "$skill/SKILL.md" ]; then
+            python3 "$skill_validator" "$skill"
+        fi
+    done
+fi
 
 python3 <<'PY'
 import json
 import pathlib
 import re
+import tomllib
+
+
+class ProfileContractError(ValueError):
+    pass
+
+
+PROFILE_KEYS = {
+    "name",
+    "description",
+    "model",
+    "model_reasoning_effort",
+    "sandbox_mode",
+    "developer_instructions",
+}
+REVIEWER_MODEL = "gpt-5.6-terra"
+PROFILE_CONTRACTS = {
+    "pisct-adjudicator": {
+        "model": REVIEWER_MODEL,
+        "skill": "adjudication",
+        "prompt": "reviewer_prompt",
+        "verify": "reviewer_verify",
+        "required": (
+            "pisct-adjudicator role for one canonical disputed-finding path",
+            "remain read-only despite the command-capable sandbox",
+            "do not spawn another agent",
+        ),
+    },
+    "pisct-holistic-reviewer": {
+        "model": REVIEWER_MODEL,
+        "skill": "holistic-review",
+        "prompt": "reviewer_prompt",
+        "verify": "reviewer_verify",
+        "required": (
+            "pisct-holistic-reviewer role for one canonical path",
+            "remain read-only despite the command-capable sandbox",
+            "do not spawn another agent",
+        ),
+    },
+    "pisct-instruction-reviewer": {
+        "model": REVIEWER_MODEL,
+        "skill": "instruction-review",
+        "prompt": "reviewer_prompt",
+        "verify": "reviewer_verify",
+        "required": (
+            "non-delegating instruction-consistency reviewer for one canonical path",
+            "remain read-only despite the command-capable sandbox",
+            "do not coordinate, implement, publish, mutate the plane, or spawn another agent",
+        ),
+    },
+    "pisct-planning-reviewer": {
+        "model": REVIEWER_MODEL,
+        "skill": "planning-review",
+        "prompt": "reviewer_prompt",
+        "verify": "reviewer_verify",
+        "required": (
+            "pisct-planning-reviewer role for one canonical path",
+            "remain read-only despite the command-capable sandbox",
+            "do not spawn another agent",
+        ),
+    },
+    "pisct-root-integration-reviewer": {
+        "model": REVIEWER_MODEL,
+        "skill": "root-integration-review",
+        "prompt": "reviewer_prompt",
+        "verify": "reviewer_verify",
+        "required": (
+            "pisct-root-integration-reviewer role for one canonical path",
+            "remain read-only despite the command-capable sandbox",
+            "do not spawn another agent",
+        ),
+    },
+    "pisct-sprawl-reviewer": {
+        "model": REVIEWER_MODEL,
+        "skill": "sprawl-review",
+        "prompt": "reviewer_prompt",
+        "verify": "reviewer_verify",
+        "required": (
+            "pisct-sprawl-reviewer role for one canonical path",
+            "remain read-only despite the command-capable sandbox",
+            "may spawn only fresh zero-history pisct-sprawl-sub-reviewer profiles",
+            "then reconcile their evidence yourself",
+            "never mutate git or the plane, implement an opportunity, delegate synthesis, or issue another workflow verdict",
+            "including all leaf assignments",
+        ),
+    },
+    "pisct-sprawl-sub-reviewer": {
+        "model": REVIEWER_MODEL,
+        "skill": "sprawl-review",
+        "prompt": "reviewer_prompt",
+        "verify": "reviewer_verify",
+        "required": (
+            "pisct-sprawl-sub-reviewer role for one canonical path and parent-assigned partition",
+            "remain read-only despite the command-capable sandbox",
+            "never spawn an agent, mutate git or the plane, implement work, reconcile whole-repository coverage, or issue a sprawl-review status",
+        ),
+    },
+    "pisct-task-reviewer": {
+        "model": REVIEWER_MODEL,
+        "skill": "task-review",
+        "prompt": "reviewer_prompt",
+        "verify": "reviewer_verify",
+        "required": (
+            "pisct-task-reviewer role for one canonical path",
+            "remain read-only despite the command-capable sandbox",
+            "do not spawn another agent",
+        ),
+    },
+    "pisct-worker": {
+        "model": "gpt-5.6-sol",
+        "skill": "worker",
+        "prompt": "worker_prompt",
+        "verify": "worker_verify",
+        "required": (
+            "act only on one scoped implementation task, focused fix, or authorized diagnostic-instrumentation task",
+            "do not coordinate or review",
+            "do not mutate the coordination plane, publish, or spawn another agent",
+        ),
+    },
+}
+COMMON_INSTRUCTION_CONTRACT = (
+    "obey its frozen envelope",
+    "stop immediately",
+    "return that exact blocker without inspecting mcp configuration or coordination storage",
+    "before returning, terminate and wait for every process and session you started",
+)
+
+
+def normalized(value):
+    return " ".join(value.lower().replace("`", "").split())
+
+
+def validate_profiles(sources):
+    expected_paths = {
+        f"agent-profiles/{name}.toml" for name in PROFILE_CONTRACTS
+    }
+    observed = {}
+    for path, source in sorted(sources.items()):
+        try:
+            profile = tomllib.loads(source)
+        except (tomllib.TOMLDecodeError, TypeError) as error:
+            raise ProfileContractError(f"malformed profile TOML in {path}: {error}") from error
+        if not isinstance(profile, dict) or set(profile) != PROFILE_KEYS:
+            raise ProfileContractError(
+                f"profile {path} keys must be exact: {sorted(PROFILE_KEYS)}"
+            )
+        name = profile.get("name")
+        if not isinstance(name, str) or name not in PROFILE_CONTRACTS:
+            raise ProfileContractError(f"unexpected profile identity in {path}: {name!r}")
+        if name in observed:
+            raise ProfileContractError(
+                f"duplicate profile identity {name}: {observed[name]} and {path}"
+            )
+        observed[name] = path
+        if path != f"agent-profiles/{name}.toml":
+            raise ProfileContractError(f"profile filename/name mismatch in {path}: {name}")
+
+        contract = PROFILE_CONTRACTS[name]
+        if profile.get("model") != contract["model"]:
+            raise ProfileContractError(f"profile {name} changed its exact model")
+        if profile.get("model_reasoning_effort") != "high":
+            raise ProfileContractError(f"profile {name} changed reasoning effort")
+        if profile.get("sandbox_mode") != "workspace-write":
+            raise ProfileContractError(f"profile {name} changed sandbox contract")
+        if not isinstance(profile.get("description"), str) or not profile["description"].strip():
+            raise ProfileContractError(f"profile {name} has no description")
+        instructions = profile.get("developer_instructions")
+        if not isinstance(instructions, str):
+            raise ProfileContractError(f"profile {name} instructions must be text")
+        compact = normalized(instructions)
+        skills = re.findall(r"\$pisct:([a-z][a-z0-9-]*)", instructions)
+        if skills != [contract["skill"]]:
+            raise ProfileContractError(
+                f"profile {name} focused skill mismatch: {skills!r}"
+            )
+        required = (
+            contract["prompt"],
+            contract["verify"],
+            *COMMON_INSTRUCTION_CONTRACT,
+            *contract["required"],
+        )
+        missing = [anchor for anchor in required if normalized(anchor) not in compact]
+        if missing:
+            raise ProfileContractError(
+                f"profile {name} omitted role contract: {missing}"
+            )
+        wrong_entry_points = (
+            ("worker_prompt", "worker_verify")
+            if name != "pisct-worker"
+            else ("reviewer_prompt", "reviewer_verify")
+        )
+        if any(entry_point in compact for entry_point in wrong_entry_points):
+            raise ProfileContractError(f"profile {name} crosses its role entry-point boundary")
+        if name != "pisct-worker" and "remain read-only" not in compact:
+            raise ProfileContractError(f"profile {name} omitted read-only authority")
+
+    actual_paths = set(sources)
+    if actual_paths != expected_paths or set(observed) != set(PROFILE_CONTRACTS):
+        raise ProfileContractError(
+            "profile source inventory mismatch: "
+            f"missing={sorted(expected_paths - actual_paths)} "
+            f"unexpected={sorted(actual_paths - expected_paths)}"
+        )
+
+
+profile_root = pathlib.Path("agent-profiles")
+profile_sources = {}
+for profile_path in profile_root.glob("*.toml"):
+    if profile_path.is_symlink() or not profile_path.is_file():
+        raise SystemExit(f"profile source must be a regular file: {profile_path}")
+    raw = profile_path.read_bytes()
+    if b"\r" in raw or not raw.endswith(b"\n") or raw.endswith(b"\n\n"):
+        raise SystemExit(f"profile source has invalid line endings: {profile_path}")
+    try:
+        profile_sources[profile_path.as_posix()] = raw.decode("utf-8")
+    except UnicodeDecodeError as error:
+        raise SystemExit(f"profile source is not UTF-8: {profile_path}: {error}") from error
+
+try:
+    validate_profiles(profile_sources)
+except ProfileContractError as error:
+    raise SystemExit(str(error)) from error
+print("PASS exact nine shipped PISCT profile contracts")
+
+
+def require_fixture_failure(label, sources, expected):
+    try:
+        validate_profiles(sources)
+    except ProfileContractError as error:
+        if expected not in str(error):
+            raise SystemExit(
+                f"{label} fixture failed with the wrong diagnostic: {error}"
+            ) from error
+        return
+    raise SystemExit(f"{label} profile fixture was incorrectly accepted")
+
+
+missing_fixture = dict(profile_sources)
+missing_fixture.pop("agent-profiles/pisct-worker.toml")
+require_fixture_failure("missing", missing_fixture, "profile source inventory mismatch")
+
+duplicate_fixture = dict(profile_sources)
+duplicate_fixture["agent-profiles/zz-pisct-worker-copy.toml"] = profile_sources[
+    "agent-profiles/pisct-worker.toml"
+]
+require_fixture_failure("duplicate", duplicate_fixture, "duplicate profile identity")
+
+malformed_fixture = dict(profile_sources)
+malformed_fixture["agent-profiles/pisct-worker.toml"] = 'name = ["pisct-worker"\n'
+require_fixture_failure("malformed", malformed_fixture, "malformed profile TOML")
+
+invalid_fixture = dict(profile_sources)
+invalid_fixture["agent-profiles/pisct-worker.toml"] = invalid_fixture[
+    "agent-profiles/pisct-worker.toml"
+].replace('model = "gpt-5.6-sol"', 'model = "gpt-5.6-terra"')
+require_fixture_failure("invalid contract", invalid_fixture, "changed its exact model")
+print("PASS missing, duplicate, malformed, and invalid profile fixtures fail closed")
 
 manifest = json.loads(pathlib.Path(".codex-plugin/plugin.json").read_text(encoding="utf-8"))
 expected_url = "https://github.com/bj-data-eng/pisct"
@@ -42,5 +310,62 @@ if any(token in encoded for token in forbidden):
     raise SystemExit("plugin manifest retains a former-domain token")
 if manifest.get("skills") != "./skills/" or manifest.get("mcpServers") != "./.mcp.json":
     raise SystemExit("plugin distribution paths drifted")
+if any(key in manifest for key in ("agents", "agentProfiles", "hooks")):
+    raise SystemExit("plugin manifest must not claim profile registration or installer hooks")
+if pathlib.Path(".codex/agents").exists():
+    raise SystemExit("PISCT must not copy source profiles into repository-local .codex/agents")
+
+host_blocker = (
+    "P14-EXT01: this Codex host does not expose plugin-relative "
+    "agent-profile registration, so exact PISCT profile dispatch is unavailable."
+)
+fallback_prohibition = (
+    "Do not substitute a generic agent, copy profiles into a target .codex/agents/ "
+    "directory, edit global Codex configuration, or add an installer hook."
+)
+for path in (
+    pathlib.Path("skills/workflow/SKILL.md"),
+    pathlib.Path("skills/coordination/SKILL.md"),
+):
+    text = " ".join(path.read_text(encoding="utf-8").replace("`", "").split())
+    if host_blocker not in text or fallback_prohibition not in text:
+        raise SystemExit(f"{path} omitted the exact host-profile blocker contract")
+long_description = manifest.get("interface", {}).get("longDescription", "")
+for anchor in (
+    "workflow catalog v10",
+    "fresh-only pisct:coordination:v12 persistence family",
+    "ships and validates nine exact source profiles",
+    host_blocker,
+    fallback_prohibition,
+):
+    if anchor not in long_description:
+        raise SystemExit(f"plugin long description omitted contract: {anchor}")
+
+mcp = json.loads(pathlib.Path(".mcp.json").read_text(encoding="utf-8"))
+server = mcp.get("mcpServers", {}).get("pisct-coordination")
+expected_server = {
+    "command": "cargo",
+    "args": [
+        "run",
+        "--release",
+        "--offline",
+        "--locked",
+        "--quiet",
+        "--manifest-path",
+        "./Cargo.toml",
+        "--bin",
+        "pisct-mcp",
+        "--",
+        "serve",
+    ],
+    "cwd": ".",
+    "env": {"CODEX_MCP_PROTOCOL_VERSION": "2026-07-28"},
+    "env_vars": ["PISCT_COORDINATION_DB", "PISCT_DASHBOARD_ADDR"],
+    "startup_timeout_sec": 600,
+    "tool_timeout_sec": 120,
+}
+if server != expected_server:
+    raise SystemExit("MCP registration drifted from optimized locked/offline startup")
+print("PASS optimized MCP registration and exact host-profile blocker")
 print("PASS canonical PISCT plugin contract")
 PY

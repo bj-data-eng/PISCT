@@ -24,6 +24,8 @@ if [ "$base_sha" != "--schema-claim-fixture" ]; then
             -- --exact --nocapture
     )
     export schema_contract_evidence
+
+    checks/plugin-validation --profile-contract-self-test
 fi
 
 python3 - "$base_sha" <<'PY'
@@ -320,42 +322,7 @@ if not isinstance(plugin, dict):
     raise SystemExit("plugin manifest root must be an object")
 print("PASS plugin JSON")
 
-expected_profiles = {
-    "pisct-adjudicator": ("reviewer_prompt", "reviewer_verify"),
-    "pisct-holistic-reviewer": ("reviewer_prompt", "reviewer_verify"),
-    "pisct-instruction-reviewer": ("reviewer_prompt", "reviewer_verify"),
-    "pisct-planning-reviewer": ("reviewer_prompt", "reviewer_verify"),
-    "pisct-root-integration-reviewer": ("reviewer_prompt", "reviewer_verify"),
-    "pisct-sprawl-reviewer": ("reviewer_prompt", "reviewer_verify"),
-    "pisct-sprawl-sub-reviewer": ("reviewer_prompt", "reviewer_verify"),
-    "pisct-task-reviewer": ("reviewer_prompt", "reviewer_verify"),
-    "pisct-worker": ("worker_prompt", "worker_verify"),
-}
-observed_profiles = {}
-for path in sorted(profile_paths):
-    profile = tomllib.loads(decoded[path])
-    name = profile.get("name")
-    if name in observed_profiles or name not in expected_profiles:
-        raise SystemExit(f"unexpected or duplicate custom profile in {path}: {name}")
-    if path != f"agent-profiles/{name}.toml":
-        raise SystemExit(f"profile filename/name mismatch in {path}: {name}")
-    instructions = profile.get("developer_instructions", "")
-    if not re.search(r"\$pisct:[a-z][a-z0-9-]*", instructions):
-        raise SystemExit(f"profile {name} omitted its focused $pisct skill")
-    if profile.get("sandbox_mode") != "workspace-write":
-        raise SystemExit(f"profile {name} changed sandbox contract")
-    prompt, verify = expected_profiles[name]
-    for anchor in [prompt, verify, "spawn another agent" if name not in {
-        "pisct-instruction-reviewer",
-        "pisct-sprawl-reviewer",
-        "pisct-sprawl-sub-reviewer",
-    } else "remain read-only"]:
-        if anchor.lower() not in instructions.lower():
-            raise SystemExit(f"profile {name} omitted final role contract: {anchor}")
-    observed_profiles[name] = path
-if set(observed_profiles) != set(expected_profiles):
-    raise SystemExit(f"custom profile inventory mismatch: {sorted(observed_profiles)}")
-print("PASS custom profile contracts")
+print("PASS custom profile contracts (checks/plugin-validation)")
 
 manifest = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))
 package = manifest["package"]
@@ -390,6 +357,7 @@ if (
     or server.get("args")
     != [
         "run",
+        "--release",
         "--offline",
         "--locked",
         "--quiet",
@@ -400,8 +368,16 @@ if (
         "--",
         "serve",
     ]
+    or server.get("env") != {"CODEX_MCP_PROTOCOL_VERSION": "2026-07-28"}
+    or server.get("env_vars")
+    != ["PISCT_COORDINATION_DB", "PISCT_DASHBOARD_ADDR"]
+    or server.get("startup_timeout_sec") != 600
+    or server.get("tool_timeout_sec") != 120
 ):
-    raise SystemExit("MCP registration command drifted from the compiled stdio server")
+    raise SystemExit(
+        "MCP registration drifted from release/offline/locked/quiet startup, "
+        "600-second startup allowance, or protocol opt-in"
+    )
 
 expected_url = "https://github.com/bj-data-eng/pisct"
 if plugin.get("name") != "pisct":
@@ -653,7 +629,8 @@ required_anchors = {
         "direct-reopen reconciliation",
     ],
     "docs/coordination-authority.md": [
-        "exact v8 server",
+        "workflow catalog v10",
+        "persistence family `pisct:coordination:v12`",
         "reviewed declaration and predecessor graph",
         "not a boundary-review level",
         "task, cycle, initiative, and project reviews",
@@ -764,19 +741,14 @@ if not str(plugin.get("version", "")).startswith(package["version"] + "+"):
     raise SystemExit("plugin/package version mismatch")
 long_description = plugin.get("interface", {}).get("longDescription", "")
 for anchor in [
-    "exact fresh-only local v8 coordination plane",
+    "workflow catalog v10",
+    "fresh-only pisct:coordination:v12 persistence family",
     "compiled 28-tool contract",
     "stateless MCP 2026-07-28 and RMCP 3.1.2",
-    "fresh request metadata",
-    "Inspect bounded eligible work without mutation",
-    "dependencies wait for accepted reviews",
-    "never a sequence boundary",
-    "materialize ready cycles only from the exact inspected guarded request",
-    "single concise or structured representation",
-    "bounded read-only presentation",
-    "Directly reuse one closed P/I/S/C/T generation",
-    "no reopen affordance",
-    "derives product, language, package, workspace, integration, generator, and hosting facts",
+    "ships and validates nine exact source profiles",
+    "P14-EXT01: this Codex host does not expose plugin-relative agent-profile registration, so exact PISCT profile dispatch is unavailable.",
+    "Do not substitute a generic agent, copy profiles into a target .codex/agents/ directory, edit global Codex configuration, or add an installer hook.",
+    "derives repository-specific product, language, package, workspace, integration, generator, and hosting facts",
 ]:
     if anchor not in long_description:
         raise SystemExit(f"plugin authority description missing: {anchor}")
@@ -826,12 +798,14 @@ stale_claims = [
     "/api/coordinator/" + "edit",
     "/api/coordinator/" + "publish-revision",
     "typed section insertion/edit/move/archive/restore " + "actions",
+    "exact " + "v8 server",
+    "exact fresh-only local " + "v8 coordination plane",
 ]
 for path, text in decoded.items():
     present = [claim for claim in stale_claims if claim in text]
     if present:
         raise SystemExit(f"stale authority claim in {path}: {present}")
-print("PASS authority comparisons (RMCP/MCP, registration, v8, 28 tools, guidance)")
+print("PASS authority comparisons (RMCP/MCP, release registration, v12 persistence, 28 tools, guidance)")
 PY
 
 cargo test --offline --locked --lib \
@@ -919,4 +893,4 @@ case "$database_path" in
     *) echo "print-path did not return an absolute path" >&2; exit 1 ;;
 esac
 
-echo "PASS authority comparisons (compiled descriptors, atomic transport, v8 storage, 28-tool discovery/help)"
+echo "PASS authority comparisons (compiled descriptors, atomic transport, v12 storage, 28-tool discovery/help)"

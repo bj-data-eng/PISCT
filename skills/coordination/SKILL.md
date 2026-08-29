@@ -27,8 +27,8 @@ review-verdict, publication, purge, or direct-database authority.
   database, transport, or host registration. If an operation is absent, return
   the tool-unavailable blocker; do not reconstruct it from source or storage.
 
-Contract identity is MCP `2026-07-28`, RMCP `=3.1.2`, catalog
-`pisct:coordination:v10`, schema digest
+Contract identity is MCP `2026-07-28`, RMCP `=3.1.2`, workflow catalog v10,
+persistence family `pisct:coordination:v12`, schema digest
 `sha256:79842b1989042b5137c1512f40b0398c6f14856c9216a51126306ea42058bad6`,
 `workflow_contract_digest`
 `sha256:4ea7509734f026ff6b52925d20501a4f782dcc2f9f2a6436cbdaa76f10891fdc`,
@@ -102,6 +102,16 @@ error recovery; copy returned continuation and recovery requests exactly.
    Review every completed task immediately rather than batching at cycle end.
    Read fresh state for each decision; never reconstruct it from chat, generated
    files, old responses, or local bookkeeping.
+
+The nine checked-in profiles are source artifacts, not proof that the host can
+dispatch them. When exact profile dispatch is rejected, return this diagnostic
+exactly:
+
+`P14-EXT01: this Codex host does not expose plugin-relative agent-profile registration, so exact PISCT profile dispatch is unavailable.`
+
+Do not substitute a generic agent, copy profiles into a target
+`.codex/agents/` directory, edit global Codex configuration, or add an installer
+hook. Do not attempt registration or installation from a plane operation.
 
 Stale prompts, changed Git bases, superseded revisions, and mismatched worktrees
 fail closed. Refresh the prompt or status and rebuild the guarded request; never

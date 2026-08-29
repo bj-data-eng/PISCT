@@ -100,7 +100,14 @@ or reasoning override. Never reuse a completed identity or substitute a generic
 profile. With v2, set exact `agent_type`, unique `task_name`, and
 `fork_turns: "none"`; with v1, set exact `agent_type` and `fork_context: false`,
 then close the returned identity after its terminal result. If the exact profile
-is unavailable, return a tooling blocker.
+is unavailable, return this diagnostic exactly:
+
+`P14-EXT01: this Codex host does not expose plugin-relative agent-profile registration, so exact PISCT profile dispatch is unavailable.`
+
+Do not substitute a generic agent, copy profiles into a target
+`.codex/agents/` directory, edit global Codex configuration, or add an installer
+hook. Source validation proves the shipped profiles; it cannot make an
+unsupported host register them.
 
 After dispatch, complete independent ready work or call `wait_agent` with
 `timeout_ms=900_000`. Process results and newly unblocked work before waiting
