@@ -437,8 +437,14 @@ mod dependency {
             .next_action(&workspace_id, &first)
             .await
             .expect("task review");
-        let review_context =
-            checkout_lifecycle_action(&store, &repository, review.clone(), 302).await;
+        let review_context = checkout_verified_lifecycle_action(
+            &store,
+            &workspace_id,
+            &repository,
+            review.clone(),
+            302,
+        )
+        .await;
         store
             .transition_assignment(
                 &workspace_id,
@@ -921,7 +927,11 @@ async fn profile_bound_verification_bundle_replays_with_original_digest() {
     record_passed_lifecycle_verification(&store, &workspace_id, &repository, &checked_out, &frozen)
         .await;
 
-    let original = verification_bundle_row(&store).await;
+    let assignment_id = checked_out
+        .assignment_id
+        .as_ref()
+        .expect("checked-out implementation assignment");
+    let original = verification_bundle_row(&store, assignment_id).await;
     let original_json: serde_json::Value =
         serde_json::from_str(&original.1).expect("legacy bundle JSON");
     assert!(original_json.get("omitted_checks").is_none());
@@ -943,7 +953,10 @@ async fn profile_bound_verification_bundle_replays_with_original_digest() {
 
     store.rebuild_projections().await.expect("legacy replay");
 
-    assert_eq!(verification_bundle_row(&store).await, original);
+    assert_eq!(
+        verification_bundle_row(&store, assignment_id).await,
+        original
+    );
 }
 
 #[tokio::test]
@@ -1035,20 +1048,31 @@ async fn corrected_verification_bundle_replays_cleanup_and_omitted_evidence() {
     let connection = store.database.connect().expect("verification connection");
     let mut rows = connection
         .sql_query(
-            "SELECT 1 FROM coordination_verification_runs LIMIT 1",
-            Vec::<turso::Value>::new(),
+            "SELECT 1 FROM coordination_verification_runs
+             WHERE assignment_id = ? LIMIT 1",
+            vec![turso::Value::Text(
+                checked_out
+                    .assignment_id
+                    .as_ref()
+                    .expect("checked-out implementation assignment")
+                    .to_string(),
+            )],
         )
         .await
         .expect("verification row query");
     assert!(rows.next().await.expect("verification row read").is_none());
 }
 
-async fn verification_bundle_row(store: &CoordinationStore) -> (String, String) {
+async fn verification_bundle_row(
+    store: &CoordinationStore,
+    assignment_id: &super::domain::AssignmentId,
+) -> (String, String) {
     let connection = store.database.connect().expect("verification connection");
     let mut rows = connection
         .sql_query(
-            "SELECT bundle_digest, bundle_json FROM coordination_verification_runs",
-            Vec::<turso::Value>::new(),
+            "SELECT bundle_digest, bundle_json FROM coordination_verification_runs
+             WHERE assignment_id = ?",
+            vec![turso::Value::Text(assignment_id.to_string())],
         )
         .await
         .expect("verification row query");
@@ -1334,8 +1358,14 @@ async fn completed_implementation_selects_task_review_before_next_task_or_holist
         assert_eq!(review.action, StoredActionKind::Review);
         assert_eq!(review.stage, LifecycleStage::TaskReview);
         assert_eq!(review.target_path, implementation.target_path);
-        let review_context =
-            checkout_lifecycle_action(&store, &repository, review.clone(), index * 2 + 3).await;
+        let review_context = checkout_verified_lifecycle_action(
+            &store,
+            &workspace_id,
+            &repository,
+            review.clone(),
+            index * 2 + 3,
+        )
+        .await;
         store
             .transition_assignment(
                 &workspace_id,
@@ -1405,8 +1435,14 @@ async fn reopening_accepted_task_rewinds_its_recursive_dependency_closure() {
             .next_action(&workspace_id, &project)
             .await
             .expect("task review");
-        let review_context =
-            checkout_lifecycle_action(&store, &repository, review.clone(), index * 2 + 3).await;
+        let review_context = checkout_verified_lifecycle_action(
+            &store,
+            &workspace_id,
+            &repository,
+            review.clone(),
+            index * 2 + 3,
+        )
+        .await;
         store
             .transition_assignment(
                 &workspace_id,
@@ -1486,8 +1522,14 @@ async fn reopening_accepted_task_rewinds_its_recursive_dependency_closure() {
         .next_action(&workspace_id, &project)
         .await
         .expect("first replacement review");
-    let first_review_context =
-        checkout_lifecycle_action(&store, &repository, first_review.clone(), 7).await;
+    let first_review_context = checkout_verified_lifecycle_action(
+        &store,
+        &workspace_id,
+        &repository,
+        first_review.clone(),
+        7,
+    )
+    .await;
     store
         .transition_assignment(
             &workspace_id,
@@ -1967,11 +2009,11 @@ pub(super) async fn checkout_verified_lifecycle_action(
     index: usize,
 ) -> ContextDigest {
     let context = checkout_lifecycle_action(store, repository, action.clone(), index).await;
+    let (checked_out, frozen) = store
+        .current_action_for_request(workspace, &action.target_path, action.generation, &context)
+        .await
+        .expect("checked-out verified lifecycle action");
     if action.role == CoordinationRole::Worker {
-        let (checked_out, frozen) = store
-            .current_action_for_request(workspace, &action.target_path, action.generation, &context)
-            .await
-            .expect("checked-out verified lifecycle action");
         record_passed_lifecycle_verification_with_id(
             store,
             workspace,
@@ -1979,6 +2021,15 @@ pub(super) async fn checkout_verified_lifecycle_action(
             &checked_out,
             &frozen,
             "worker-task-review-only",
+        )
+        .await;
+    } else {
+        record_not_applicable_lifecycle_verification(
+            store,
+            workspace,
+            repository,
+            &checked_out,
+            &frozen,
         )
         .await;
     }
