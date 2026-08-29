@@ -587,9 +587,9 @@ mod tests {
         )
         .await;
         assert!(refresh_asset.starts_with("HTTP/1.1 200 OK\r\n"));
-        assert!(refresh_asset.contains(
-            "\r\nContent-Type: application/javascript; charset=utf-8\r\n"
-        ));
+        assert!(
+            refresh_asset.contains("\r\nContent-Type: application/javascript; charset=utf-8\r\n")
+        );
         assert!(refresh_asset.ends_with(DASHBOARD_REFRESH_JS));
 
         let oversized = request(

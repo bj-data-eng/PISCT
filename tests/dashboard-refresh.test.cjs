@@ -81,8 +81,18 @@ function snapshot(generation = 1) {
         title: "Project",
         repository_root: "/workspace",
         lifecycle_stage: "implementation",
-        planning: {},
-        closure: {},
+        planning: {
+          accepted: null,
+          candidate: null,
+          interrupted_stage: null,
+          session: null
+        },
+        closure: {
+          sprawl: [],
+          resolutions: [],
+          cleanup: [],
+          finalization: null
+        },
         reconciliation: null,
         cycle_declarations: [],
         entities: [{
@@ -103,6 +113,140 @@ function snapshot(generation = 1) {
         git: { bases: [], spans: [] },
         generation: []
       }]
+    }]
+  };
+}
+
+function contractSnapshot() {
+  const value = snapshot(3);
+  const project = value.workspaces[0].projects[0];
+  project.entities.push(
+    { path: "P01/I01", parent_path: "P01", kind: "initiative", title: "Initiative", archived: false, generation: 2, revisions: ["P01/I01/V01"] },
+    { path: "P01/I01/S01", parent_path: "P01/I01", kind: "sequence", title: "Sequence", archived: false, generation: 2, revisions: ["P01/I01/S01/V01"] },
+    { path: "P01/I01/S01/C01", parent_path: "P01/I01/S01", kind: "cycle", title: "Cycle", archived: false, generation: 2, revisions: ["P01/I01/S01/C01/V01"] },
+    { path: "P01/I01/S01/C01/T01", parent_path: "P01/I01/S01/C01", kind: "task", title: "Task", archived: false, generation: 2, revisions: ["P01/I01/S01/C01/T01/V01"] }
+  );
+  project.cycle_declarations = [{
+    path: "P01/I01/S01/C01",
+    sequence_path: "P01/I01/S01",
+    sequence_generation: "2",
+    specification_sections: [{ revision_path: "P01/I01/S01/V01", section_id: "section-a" }],
+    materialized: true,
+    cycle_generation: "2"
+  }];
+  project.closure = {
+    sprawl: [{
+      result_id: "sprawl-a",
+      initiative_path: "P01/I01",
+      verdict: "clean",
+      result_digest: "sprawl-digest"
+    }],
+    resolutions: [{
+      link_id: "resolution-a",
+      source_initiative_path: "P01/I01",
+      state: "resolved",
+      planning_snapshot_digest: "planning-digest"
+    }],
+    cleanup: [{
+      attempt_id: "cleanup-a",
+      cycle_path: "P01/I01/S01/C01",
+      state: "accepted",
+      remote_readback_sha: "head"
+    }],
+    finalization: {
+      project_path: "P01",
+      version_decision: { classification: "patch", result_version: "0.9.1" },
+      finalization_digest: "finalization-digest"
+    }
+  };
+  project.reconciliation = {
+    selected_path: "P01/I01/S01/C01/T01",
+    selected_generation: "2",
+    opened_reconciliation: [{
+      path: "P01/I01/S01/C01/T01",
+      document_generation: "2",
+      state: "open_reconciliation"
+    }],
+    affected_pending_actions: [{
+      path: "P01/I01/S01/C01/T01",
+      action_generation: "3",
+      action_id: "action-a",
+      state: "pending",
+      waits_for: []
+    }],
+    retained_sibling_receipt_count: "0"
+  };
+  project.assignments = [{
+    path: "P01/I01/S01/C01/T01",
+    generation: 2,
+    role: "worker",
+    action: "implement",
+    stage: "implementation",
+    state: "checked_out",
+    dependencies: [],
+    eligible: false,
+    review_level: null
+  }];
+  project.findings = [{
+    finding_id: "finding-a",
+    kind: "implementation",
+    section_id: "section-a",
+    severity: "high",
+    summary: "Finding",
+    detail: "Detail",
+    disposition: "open",
+    stale: false
+  }];
+  project.issues = [{
+    issue_id: "issue-a",
+    title: "Issue",
+    state: "open",
+    priority: "normal",
+    attachment: "P01/I01/S01/C01/T01",
+    revision: "1",
+    comment_count: "0",
+    updated_sequence: "9"
+  }];
+  project.issue_total = "1";
+  project.verification = [{
+    required_gate: "passed",
+    results: [{ id: "focused", class: "passed", output_truncated: false }]
+  }];
+  project.git = {
+    bases: [{
+      branch: "main",
+      base_commit: "base",
+      base_tree: "tree",
+      status_digest: "status",
+      worktree_root: "/workspace"
+    }],
+    spans: [{ target_path: "P01/I01/S01/C01/T01", head_commit: "head" }]
+  };
+  project.generation = [{
+    state: "recorded",
+    snapshot_digest: "snapshot",
+    resulting_commit: "head",
+    project_folder: "plans/P01",
+    failure: null
+  }];
+  return value;
+}
+
+function documentView(generation) {
+  return {
+    path: "P01",
+    revision_path: null,
+    title: "Project",
+    generation,
+    total_sections: 1,
+    sections: [{
+      section_id: "section-a",
+      parent_section_id: null,
+      number: null,
+      heading: "Purpose",
+      body: "Body",
+      kind: "purpose",
+      archived: false
     }]
   };
 }
@@ -156,6 +300,35 @@ test("validates the snapshot before it can reach presentation state", () => {
   const malformed = snapshot();
   delete malformed.workspaces[0].projects[0].entities;
   assert.equal(refresh.isDashboardSnapshot(malformed), false);
+});
+
+test("validates every consumed snapshot row, relationship, enum, counter, and identity", () => {
+  const valid = contractSnapshot();
+  assert.equal(refresh.isDashboardSnapshot(valid), true);
+
+  const corruptions = [
+    (value) => { value.workspaces[0].cursor = Number.MAX_SAFE_INTEGER + 1; },
+    (value) => { value.workspaces.push(structuredClone(value.workspaces[0])); },
+    (value) => { value.workspaces[0].projects[0].entities[1].parent_path = "P01/I99"; },
+    (value) => { value.workspaces[0].projects[0].entities[1].revisions[0] = "P01/V01"; },
+    (value) => { value.workspaces[0].projects[0].assignments[0].role = "author"; },
+    (value) => { value.workspaces[0].projects[0].cycle_declarations[0].sequence_path = "P01/I01/S02"; },
+    (value) => { delete value.workspaces[0].projects[0].cycle_declarations[0].specification_sections[0].revision_path; },
+    (value) => { value.workspaces[0].projects[0].reconciliation.opened_reconciliation[0].state = "closed"; },
+    (value) => { value.workspaces[0].projects[0].closure.sprawl[0].verdict = "accepted"; },
+    (value) => { delete value.workspaces[0].projects[0].git.bases[0].base_tree; },
+    (value) => { value.workspaces[0].projects[0].git.spans[0].target_path = "P02"; },
+    (value) => { value.workspaces[0].projects[0].generation[0].state = "mystery"; },
+    (value) => { value.workspaces[0].projects[0].findings[0].disposition = "ignored"; },
+    (value) => { value.workspaces[0].projects[0].findings.push(structuredClone(value.workspaces[0].projects[0].findings[0])); },
+    (value) => { delete value.workspaces[0].projects[0].issues[0].updated_sequence; },
+    (value) => { value.workspaces[0].projects[0].issue_total = "01"; }
+  ];
+  for (const corrupt of corruptions) {
+    const value = structuredClone(valid);
+    corrupt(value);
+    assert.equal(refresh.isDashboardSnapshot(value), false);
+  }
 });
 
 test("never overlaps snapshot requests and coalesces active signals once", async () => {
@@ -305,4 +478,84 @@ test("tracks a selected document by draft generation or immutable revision", () 
     refresh.documentViewToken({ generation: null, revision_path: "P01/V01" }),
     "revision:P01/V01"
   );
+});
+
+test("ignores a deferred generation-two document after generation three becomes current", async () => {
+  const requests = [deferred(), deferred()];
+  const workspace = `repo-sha256:${"a".repeat(64)}`;
+  let expectedGeneration = 2;
+  let currentDocument = documentView(1);
+  const requested = [];
+  const applied = [];
+  const controller = refresh.createDocumentRefreshController({
+    currentTarget: () => ({
+      workspace,
+      project: "P01",
+      entityPath: "P01",
+      revisionPath: null,
+      sourceToken: `draft:${expectedGeneration}`
+    }),
+    currentDocument: () => currentDocument,
+    requestDocument: (request) => {
+      requested.push(request.sourceToken);
+      return requests[requested.length - 1].promise;
+    },
+    applyDocument: (document) => {
+      currentDocument = document;
+      applied.push(document.generation);
+    }
+  });
+
+  const generationTwo = controller.refreshNow();
+  await settle();
+  expectedGeneration = 3;
+  const generationThree = controller.refreshNow();
+  await settle();
+  assert.deepEqual(requested, ["draft:2", "draft:3"]);
+
+  requests[0].resolve(documentView(2));
+  assert.equal(await generationTwo, "stale");
+  assert.deepEqual(applied, []);
+  assert.equal(currentDocument.generation, 1, "a stale response must not replace the last good document");
+
+  requests[1].resolve(documentView(3));
+  assert.equal(await generationThree, "applied");
+  assert.deepEqual(applied, [3]);
+});
+
+test("retains a document across transient failure and recovers on the next snapshot refresh", async () => {
+  const workspace = `repo-sha256:${"a".repeat(64)}`;
+  const outcomes = [
+    Object.assign(new Error("temporarily unavailable"), { status: 503 }),
+    documentView(2)
+  ];
+  let currentDocument = documentView(1);
+  const failures = [];
+  const recoveries = [];
+  const controller = refresh.createDocumentRefreshController({
+    currentTarget: () => ({
+      workspace,
+      project: "P01",
+      entityPath: "P01",
+      revisionPath: null,
+      sourceToken: "draft:2"
+    }),
+    currentDocument: () => currentDocument,
+    requestDocument: async () => {
+      const outcome = outcomes.shift();
+      if (outcome instanceof Error) throw outcome;
+      return outcome;
+    },
+    applyDocument: (document) => { currentDocument = document; },
+    onFailure: (error) => failures.push(error.message),
+    onRecovery: () => recoveries.push(true)
+  });
+
+  assert.equal(await controller.refreshNow(), "failed");
+  assert.equal(currentDocument.generation, 1, "failure retains the last good document");
+  assert.deepEqual(failures, ["temporarily unavailable"]);
+
+  assert.equal(await controller.refreshNow(), "applied", "the next current snapshot retries stale content");
+  assert.equal(currentDocument.generation, 2);
+  assert.equal(recoveries.length, 1);
 });

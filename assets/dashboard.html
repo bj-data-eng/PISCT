@@ -206,9 +206,10 @@
       const tabs = ["Document", "Search", "Issues", "Review", "Assignment", "Verification", "Closure", "Git & Generation"];
       const state = {
         snapshot: null, workspace: null, project: null, entityPath: null,
-        tab: "Document", document: null, search: null, issueState: "all"
+        tab: "Document", document: null, documentTarget: null, documentError: null,
+        search: null, issueState: "all"
       };
-      let documentRequestEpoch = 0;
+      let documentController = null;
       let localNotice = null;
       let refreshNotice = null;
       const refs = {
@@ -233,15 +234,6 @@
           && routing.isCanonicalProjectPath(state.project.path)
           ? { workspace: state.workspace.workspace_key, project: state.project.path }
           : null;
-      }
-
-      function isCurrentDocumentRequest(request) {
-        const scope = projectKey();
-        return request.epoch === documentRequestEpoch
-          && scope
-          && scope.workspace === request.workspace
-          && scope.project === request.project
-          && state.entityPath === request.entityPath;
       }
 
       function authoritativeWorkspaces() {
@@ -327,10 +319,11 @@
         if (selectedPath !== project.path
             && !project.entities.some((entity) => entity.path === selectedPath)) return;
         state.workspace = workspace; state.project = project;
-        state.entityPath = selectedPath; state.document = null;
+        state.entityPath = selectedPath;
+        selectDocumentTarget(selectedPath);
         replaceRoute();
         render();
-        loadDocument(state.entityPath);
+        void documentController.refreshNow();
       }
 
       function renderNavigation() {
@@ -431,7 +424,7 @@
           active.focus();
           active.scrollIntoView({ block: "nearest", inline: "nearest" });
         }
-        if (name === "Document" && !state.document) loadDocument(state.entityPath);
+        if (name === "Document" && !state.document) void documentController.refreshNow();
       }
 
       function handleTabKey(event, index) {
@@ -475,6 +468,9 @@
       }
 
       function renderDocument() {
+        if (!state.document && state.documentError) {
+          return stateView("Document unavailable", state.documentError, "error");
+        }
         if (!state.document) return stateView("Loading document", "Reading the selected draft and ISO section tree.");
         const shell = el("div");
         const toolbar = el("div", "toolbar");
@@ -511,7 +507,8 @@
           row.append(el("strong", "", match.heading), el("div", "code", match.path + (match.revision_path ? " · " + match.revision_path.split("/").at(-1) : " · draft")), el("p", "", match.excerpt));
           row.addEventListener("click", () => {
             state.tab = "Document"; state.entityPath = match.path; replaceRoute();
-            render(); loadDocument(match.revision_path || match.path);
+            selectDocumentTarget(match.revision_path || match.path);
+            render(); void documentController.refreshNow();
           });
           results.append(row);
         });
@@ -786,6 +783,7 @@
           .every((name) => url.searchParams.getAll(name).length === 1);
         if (!exactRoute) {
           state.workspace = null; state.project = null; state.entityPath = null;
+          state.documentTarget = null;
           return;
         }
         const workspaceKey = url.searchParams.get("workspace");
@@ -794,6 +792,7 @@
         if (!routing.isWorkspaceProvenanceKey(workspaceKey)
             || !routing.isCanonicalProjectPath(projectPath)) {
           state.workspace = null; state.project = null; state.entityPath = null;
+          state.documentTarget = null;
           return;
         }
         const workspace = authoritativeWorkspaces()
@@ -808,29 +807,64 @@
         state.workspace = validPath ? workspace : null;
         state.project = validPath ? project : null;
         state.entityPath = validPath ? requestedPath : null;
-      }
-
-      async function loadDocument(path) {
-        const scope = projectKey();
-        if (!path || !scope || !state.entityPath) return;
-        const request = {
-          epoch: ++documentRequestEpoch,
-          workspace: scope.workspace,
-          project: scope.project,
-          entityPath: state.entityPath
-        };
-        state.document = null; renderContent();
-        try {
-          const loadedDocument = await jsonFetch(endpoint("/api/document", { path }));
-          if (!isCurrentDocumentRequest(request)) return;
-          state.document = loadedDocument; setNotice("", "");
-        }
-        catch (error) {
-          if (!isCurrentDocumentRequest(request)) return;
-          refs.content.replaceChildren(stateView(error.status >= 500 ? "Server error" : "Document unavailable", error.message, "error"));
+        if (!validPath) {
+          state.documentTarget = null;
           return;
         }
-        render();
+        const retainedRevision = state.documentTarget
+          && state.documentTarget.workspace === workspaceKey
+          && state.documentTarget.project === projectPath
+          && state.documentTarget.entityPath === requestedPath
+          ? state.documentTarget.revisionPath
+          : null;
+        const entity = project.entities.find((item) => item.path === requestedPath);
+        state.documentTarget = {
+          workspace: workspaceKey,
+          project: projectPath,
+          entityPath: requestedPath,
+          revisionPath: retainedRevision && entity.revisions.includes(retainedRevision)
+            ? retainedRevision
+            : null
+        };
+      }
+
+      function selectDocumentTarget(path) {
+        const scope = projectKey();
+        if (!path || !scope || !state.entityPath) return false;
+        const entity = state.project.entities.find((item) => item.path === state.entityPath);
+        const revisionPath = path === state.entityPath ? null : path;
+        if (!entity || (revisionPath && !entity.revisions.includes(revisionPath))) return false;
+        const next = {
+          workspace: scope.workspace,
+          project: scope.project,
+          entityPath: state.entityPath,
+          revisionPath
+        };
+        const changed = !state.documentTarget
+          || state.documentTarget.workspace !== next.workspace
+          || state.documentTarget.project !== next.project
+          || state.documentTarget.entityPath !== next.entityPath
+          || state.documentTarget.revisionPath !== next.revisionPath;
+        if (changed) {
+          documentController?.invalidate();
+          state.document = null;
+          state.documentError = null;
+        }
+        state.documentTarget = next;
+        return true;
+      }
+
+      function currentDocumentTarget() {
+        if (!state.snapshot || !state.documentTarget) return null;
+        const target = state.documentTarget;
+        const sourceToken = refresh.documentSourceTokenFromValidatedSnapshot(
+          state.snapshot,
+          target.workspace,
+          target.project,
+          target.entityPath,
+          target.revisionPath
+        );
+        return sourceToken ? { ...target, sourceToken } : null;
       }
 
       async function fetchSnapshot() {
@@ -879,35 +913,17 @@
       }
 
       function applySnapshot(snapshot) {
-        const initial = state.snapshot === null;
-        const selectedDocument = state.document;
-        const loadedSource = refresh.documentViewToken(selectedDocument);
         const position = viewPosition();
         state.snapshot = snapshot;
         restoreScope();
         if (!state.entityPath) {
-          documentRequestEpoch += 1;
+          documentController.invalidate();
           state.document = null;
+          state.documentError = null;
         }
         render();
         restoreViewPosition(position);
-
-        if (initial && state.entityPath) {
-          void loadDocument(state.entityPath);
-          return;
-        }
-        if (!selectedDocument || !state.entityPath) return;
-        const scope = projectKey();
-        const currentSource = scope && refresh.documentSourceToken(
-          snapshot,
-          scope.workspace,
-          scope.project,
-          state.entityPath,
-          selectedDocument.revision_path
-        );
-        if (loadedSource !== currentSource) {
-          void loadDocument(selectedDocument.revision_path || state.entityPath);
-        }
+        if (state.entityPath) void documentController.refreshNow();
       }
 
       refs.collapse.addEventListener("click", () => {
@@ -921,6 +937,36 @@
 
       globalThis.addEventListener("resize", () => {
         if (state.tab === "Issues") renderContent();
+      });
+
+      documentController = refresh.createDocumentRefreshController({
+        currentTarget: currentDocumentTarget,
+        currentDocument: () => state.document,
+        requestDocument(request) {
+          const url = new URL("/api/document", location.href);
+          url.searchParams.set("workspace", request.workspace);
+          url.searchParams.set("project", request.project);
+          url.searchParams.set("path", request.path);
+          return jsonFetch(url);
+        },
+        validateDocument: refresh.isDashboardDocument,
+        applyDocument(documentView) {
+          state.document = documentView;
+          state.documentError = null;
+          setNotice("", "");
+          render();
+        },
+        onLoading(_request, loading) {
+          if (!loading.retainedDocument) renderContent();
+        },
+        onFailure(error) {
+          state.documentError = error.message;
+          setNotice("error", "Document refresh failed: " + error.message + ". Retrying after the next current snapshot.");
+          renderContent();
+        },
+        onRecovery() {
+          setNotice("", "");
+        }
       });
 
       const refreshController = refresh.createRefreshController({

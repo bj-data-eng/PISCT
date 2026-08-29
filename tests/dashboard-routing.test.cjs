@@ -13,6 +13,18 @@ test("dashboard asset exposes only read-only coordination controls", () => {
   assert.doesNotMatch(html, /\/api\/coordinator\/(?:edit|publish-revision|reopen)/u);
   assert.doesNotMatch(html, /(?:Insert section|Apply edit|Publish revision)/u);
   assert.match(html, /"Closure"/u);
+  const inline = [...html.matchAll(/<script>([\s\S]*?)<\/script>/gu)];
+  assert.equal(inline.length, 1);
+  assert.doesNotThrow(() => Function(inline[0][1]));
+});
+
+test("dashboard-open guidance selects only the explicit external presentation path", () => {
+  const guidance = readFileSync(path.join(__dirname, "../skills/coordination/SKILL.md"), "utf8");
+  assert.match(guidance, /dashboard_open` is URL-only and never launches a browser/u);
+  assert.match(guidance, /For obtain\/copy\s+intent, return its URL/u);
+  assert.match(guidance, /For explicit open\/show intent, use an already-callable\s+system-default-browser facility/u);
+  assert.match(guidance, /never use the Codex\s+embedded browser or panel/u);
+  assert.match(guidance, /If that facility is unavailable, return the URL and\s+the exact presentation blocker/u);
 });
 
 test("presents bounded current planning and closure facts", () => {
