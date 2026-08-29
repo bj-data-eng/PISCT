@@ -1,6 +1,6 @@
 {
   "name": "pisct",
-  "version": "0.9.0+codex.20260829172000",
+  "version": "0.9.0+codex.20260829181210",
   "description": "Fresh-only standalone MCP 2026-07-28 coordination with exact reviewed PISCT work and read-only dashboard facts.",
   "author": {
     "name": "bj-data-eng",
