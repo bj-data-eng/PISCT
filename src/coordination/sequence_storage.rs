@@ -795,6 +795,93 @@ pub(super) async fn validated_graph_for_candidate(
     }))
 }
 
+pub(super) async fn seed_candidate_graph_for_core_replay(
+    authority: &Connection,
+    projection: &Connection,
+    workspace_id: &WorkspaceId,
+    candidate: &FrozenSequenceCandidate,
+) -> Result<(), LifecycleError> {
+    let events = read_sequence_events(authority, workspace_id, &candidate.sequence_path).await?;
+    let event_index = events
+        .iter()
+        .position(|event| {
+            event.generation == candidate.generation
+                && event.sequence_digest == candidate.sequence_digest
+        })
+        .ok_or_else(|| {
+            LifecycleError::Corrupt(
+                "frozen sequence candidate has no exact sequence event authority".into(),
+            )
+        })?;
+    let state = reduce_events(&events[..=event_index])?;
+    let graph_key = format!("{}\u{0}{}", workspace_id, candidate.sequence_path);
+    let graph = state.graphs.get(&graph_key).ok_or_else(|| {
+        LifecycleError::Corrupt(
+            "frozen sequence candidate has no reduced sequence graph authority".into(),
+        )
+    })?;
+    if graph.generation != candidate.generation
+        || graph.sequence_digest != candidate.sequence_digest
+        || graph.declarations != candidate.declarations
+        || graph.edges != candidate.edges
+    {
+        return Err(LifecycleError::Corrupt(
+            "frozen sequence candidate differs from its reduced sequence authority".into(),
+        ));
+    }
+    for event in &events[..=event_index] {
+        let inserted = projection
+            .sql_execute(
+                "INSERT OR IGNORE INTO coordination_sequence_events (
+                    sequence, event_id, workspace_sequence, workspace_id, kind,
+                    sequence_path, generation, sequence_digest, fact_json
+                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                vec![
+                    Value::Integer(to_i64(event.sequence)?),
+                    Value::Text(event.event_id.clone()),
+                    Value::Integer(to_i64(event.workspace_sequence)?),
+                    Value::Text(event.workspace_id.clone()),
+                    Value::Text(event.kind.clone()),
+                    Value::Text(event.sequence_path.clone()),
+                    Value::Integer(to_i64(event.generation)?),
+                    Value::Text(event.sequence_digest.clone()),
+                    Value::Text(event.fact_json.clone()),
+                ],
+            )
+            .await?;
+        if inserted == 0 {
+            let mut rows = projection
+                .sql_query(
+                    "SELECT event_id, workspace_sequence, workspace_id, kind,
+                            sequence_path, generation, sequence_digest, fact_json
+                     FROM coordination_sequence_events WHERE sequence = ? LIMIT 2",
+                    vec![Value::Integer(to_i64(event.sequence)?)],
+                )
+                .await?;
+            let row = rows.next().await?.ok_or_else(|| {
+                LifecycleError::Corrupt(
+                    "sequence replay seed conflicted without its exact event".into(),
+                )
+            })?;
+            if row.get::<String>(0)? != event.event_id
+                || from_i64(row.get::<i64>(1)?)? != event.workspace_sequence
+                || row.get::<String>(2)? != event.workspace_id
+                || row.get::<String>(3)? != event.kind
+                || row.get::<String>(4)? != event.sequence_path
+                || from_i64(row.get::<i64>(5)?)? != event.generation
+                || row.get::<String>(6)? != event.sequence_digest
+                || row.get::<String>(7)? != event.fact_json
+                || rows.next().await?.is_some()
+            {
+                return Err(LifecycleError::Corrupt(
+                    "sequence replay seed differs from immutable authority".into(),
+                ));
+            }
+        }
+    }
+    rewrite_workspace_projection(projection, workspace_id, &state).await
+}
+
 pub(super) async fn require_new_candidate_semantics(
     connection: &Connection,
     workspace_id: &WorkspaceId,
@@ -1124,9 +1211,19 @@ pub(super) async fn clear_for_rebuild(
     connection: &Connection,
 ) -> Result<(), CoordinationStoreError> {
     connection
+        .sql_execute_batch("DELETE FROM coordination_sequence_candidate_projection;")
+        .await?;
+    clear_graph_projection_for_replay(connection).await?;
+    Ok(())
+}
+
+#[cfg(test)]
+pub(super) async fn clear_graph_projection_for_replay(
+    connection: &Connection,
+) -> Result<(), CoordinationStoreError> {
+    connection
         .sql_execute_batch(
-            "DELETE FROM coordination_sequence_candidate_projection;
-             DELETE FROM coordination_sequence_edge_projection;
+            "DELETE FROM coordination_sequence_edge_projection;
              DELETE FROM coordination_sequence_declaration_projection;
              DELETE FROM coordination_sequence_projection;",
         )

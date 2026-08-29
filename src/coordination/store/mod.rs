@@ -1989,7 +1989,8 @@ impl CoordinationStore {
                  DELETE FROM coordination_workspace_projection;",
             )
             .await?;
-        apply_replay_events(&transaction, &events).await?;
+        apply_replay_events(&transaction, &transaction, true, &events).await?;
+        super::sequence_storage::clear_graph_projection_for_replay(&transaction).await?;
         super::closure_storage::rebuild_all(&transaction)
             .await
             .map_err(|error| CoordinationStoreError::CorruptLedger {
@@ -3134,7 +3135,7 @@ pub(super) async fn validate_core_ledger_read_only(
     let scratch = Builder::new_local(":memory:").build().await?;
     let scratch_connection = scratch.connect()?;
     install_current_schema(&scratch_connection).await?;
-    apply_replay_events(&scratch_connection, &events).await
+    apply_replay_events(&scratch_connection, source, false, &events).await
 }
 
 async fn validate_raw_event_relations(
@@ -3497,11 +3498,38 @@ fn validate_replay_envelope(
 }
 
 async fn apply_replay_events(
-    connection: &Connection,
+    projection: &Connection,
+    authority: &Connection,
+    causal_authority_prevalidated: bool,
     events: &[ReplayEvent],
 ) -> Result<(), CoordinationStoreError> {
     for event in events {
         let sequence = event.envelope.sequence;
+        if let StoredEventPayload::Planning(PlanningEventPayload::RevisionPublished(revision)) =
+            &event.payload
+            && let Some(candidate) = revision.sequence_candidate.as_ref()
+            && let Err(error) = super::sequence_storage::seed_candidate_graph_for_core_replay(
+                authority,
+                projection,
+                &event.envelope.workspace_id,
+                candidate,
+            )
+            .await
+        {
+            return Err(corrupt_ledger(sequence, error));
+        }
+        if let Some(path) = event.envelope.subject_path.as_ref()
+            && let Err(error) = super::lifecycle::sequence_materialization::seed_materialized_document_for_core_replay(
+                authority,
+                projection,
+                &event.envelope.workspace_id,
+                path,
+                causal_authority_prevalidated,
+            )
+            .await
+        {
+            return Err(corrupt_ledger(sequence, error));
+        }
         let previous_allocation_cursor = event
             .envelope
             .allocation_cursor
@@ -3524,7 +3552,7 @@ async fn apply_replay_events(
             mode: EventApplicationMode::ProjectionRebuild,
         };
         if let Err(error) = apply_payload(
-            connection,
+            projection,
             &event.payload,
             event.envelope.workspace_sequence,
             sequence,

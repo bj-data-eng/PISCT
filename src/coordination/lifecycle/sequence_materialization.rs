@@ -733,6 +733,190 @@ fn validate_materialization_event(
     Ok(())
 }
 
+async fn materialized_entity_document_is_present(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    event: &CycleMaterializedEvent,
+) -> Result<bool, LifecycleError> {
+    let mut entity_rows = connection
+        .sql_query(
+            "SELECT entity_id, workspace_id, kind, parent_entity_id, owner_key,
+                    canonical_path, numeric_code
+             FROM coordination_entity_projection
+             WHERE entity_id = ? OR (workspace_id = ? AND canonical_path = ?)
+             ORDER BY entity_id LIMIT 3",
+            vec![
+                Value::Text(event.entity_id.to_string()),
+                Value::Text(workspace_id.to_string()),
+                Value::Text(event.command.path.to_string()),
+            ],
+        )
+        .await?;
+    let Some(entity) = entity_rows.next().await? else {
+        let mut document_rows = connection
+            .sql_query(
+                "SELECT document_id FROM coordination_document_projection
+                 WHERE document_id = ? OR (workspace_id = ? AND entity_id = ?)
+                 LIMIT 1",
+                vec![
+                    Value::Text(event.document_id.to_string()),
+                    Value::Text(workspace_id.to_string()),
+                    Value::Text(event.entity_id.to_string()),
+                ],
+            )
+            .await?;
+        if document_rows.next().await?.is_some() {
+            return Err(LifecycleError::Corrupt(
+                "materialized cycle document exists without its exact entity".into(),
+            ));
+        }
+        return Ok(false);
+    };
+    if entity.get::<String>(0)? != event.entity_id.to_string()
+        || entity.get::<String>(1)? != workspace_id.to_string()
+        || entity.get::<String>(2)? != "cycle"
+        || entity.get::<Option<String>>(3)? != Some(event.parent_entity_id.to_string())
+        || entity.get::<String>(4)? != event.parent_entity_id.to_string()
+        || entity.get::<String>(5)? != event.command.path.to_string()
+        || entity.get::<i64>(6)? != i64::from(event.command.path.numeric_code().get())
+        || entity_rows.next().await?.is_some()
+    {
+        return Err(LifecycleError::Corrupt(
+            "materialized cycle entity identity diverges".into(),
+        ));
+    }
+
+    let mut document_rows = connection
+        .sql_query(
+            "SELECT document_id, workspace_id, entity_id
+             FROM coordination_document_projection
+             WHERE document_id = ? OR (workspace_id = ? AND entity_id = ?)
+             ORDER BY document_id LIMIT 3",
+            vec![
+                Value::Text(event.document_id.to_string()),
+                Value::Text(workspace_id.to_string()),
+                Value::Text(event.entity_id.to_string()),
+            ],
+        )
+        .await?;
+    let document = document_rows.next().await?.ok_or_else(|| {
+        LifecycleError::Corrupt("materialized cycle entity has no document".into())
+    })?;
+    if document.get::<String>(0)? != event.document_id.to_string()
+        || document.get::<String>(1)? != workspace_id.to_string()
+        || document.get::<String>(2)? != event.entity_id.to_string()
+        || document_rows.next().await?.is_some()
+    {
+        return Err(LifecycleError::Corrupt(
+            "materialized cycle document identity diverges".into(),
+        ));
+    }
+    Ok(true)
+}
+
+async fn projection_rebuild_is_active(connection: &Connection) -> Result<bool, LifecycleError> {
+    let mut rows = connection
+        .sql_query(
+            "SELECT 1 FROM coordination_purge_guard
+             WHERE workspace_id = 'pisct-projection-rebuild' LIMIT 1",
+            Vec::<Value>::new(),
+        )
+        .await?;
+    Ok(rows.next().await?.is_some())
+}
+
+pub(in crate::coordination) async fn seed_materialized_document_for_core_replay(
+    authority: &Connection,
+    projection: &Connection,
+    workspace_id: &WorkspaceId,
+    path: &HierarchyPath,
+    causal_authority_prevalidated: bool,
+) -> Result<(), LifecycleError> {
+    if path.kind() != EntityKind::Cycle {
+        return Ok(());
+    }
+    let mut rows = authority
+        .sql_query(
+            "SELECT sequence, workspace_id, historical_allocation_cursor,
+                    historical_allocation_source, historical_allocation_event_sequence,
+                    command_digest, command_json, payload_json
+             FROM coordination_role_events
+             WHERE workspace_id = ? AND command_kind = 'cycle_materialized'
+               AND subject_path = ?
+             ORDER BY sequence LIMIT 2",
+            vec![
+                Value::Text(workspace_id.to_string()),
+                Value::Text(path.to_string()),
+            ],
+        )
+        .await?;
+    let Some(row) = rows.next().await? else {
+        return Ok(());
+    };
+    if rows.next().await?.is_some() {
+        return Err(LifecycleError::Corrupt(
+            "cycle has duplicate materialization replay authority".into(),
+        ));
+    }
+    let event_sequence = super::from_i64(row.get::<i64>(0)?)?;
+    let stored_workspace_id = WorkspaceId::parse(row.get::<String>(1)?)?;
+    let historical_allocation_cursor = WorkspaceAllocationCursor::from_sql(row.get::<i64>(2)?)?;
+    let historical_allocation_source = row.get::<String>(3)?;
+    let historical_allocation_event_sequence = super::from_i64(row.get::<i64>(4)?)?;
+    let command_digest = row.get::<String>(5)?;
+    let command_json = row.get::<String>(6)?;
+    let payload_json = row.get::<String>(7)?;
+    let payload = serde_json::from_str::<RoleEventPayload>(&payload_json)?;
+    let RoleEventPayload::CycleMaterialized { materialization } = payload else {
+        return Err(LifecycleError::Corrupt(
+            "cycle materialization replay authority has the wrong payload".into(),
+        ));
+    };
+    let canonical_command = serde_json::to_string(&materialization.command)?;
+    let canonical_payload = serde_json::to_string(&RoleEventPayload::CycleMaterialized {
+        materialization: materialization.clone(),
+    })?;
+    if stored_workspace_id != *workspace_id
+        || materialization.command.path != *path
+        || canonical_command != command_json
+        || sha256::digest_hex(command_json.as_bytes()) != command_digest
+        || canonical_payload != payload_json
+    {
+        return Err(LifecycleError::Corrupt(
+            "cycle materialization replay authority diverges".into(),
+        ));
+    }
+    validate_materialization_event(workspace_id, &materialization)?;
+    if !causal_authority_prevalidated {
+        validate_causal_allocation_authority(
+            authority,
+            workspace_id,
+            event_sequence,
+            historical_allocation_cursor,
+            &historical_allocation_source,
+            historical_allocation_event_sequence,
+            &materialization,
+        )
+        .await?;
+    }
+    if materialized_entity_document_is_present(projection, workspace_id, &materialization).await? {
+        return Ok(());
+    }
+    insert_entity_document(
+        projection,
+        workspace_id,
+        &materialization.entity_id,
+        Some(&materialization.parent_entity_id),
+        &materialization.document_id,
+        path,
+        &materialization.title,
+        0,
+        event_sequence,
+    )
+    .await?;
+    Ok(())
+}
+
 async fn validate_current_materialization_projection(
     connection: &Connection,
     workspace_id: &WorkspaceId,
@@ -786,35 +970,9 @@ async fn validate_historical_materialization_projection(
     workspace_sequence: u64,
 ) -> Result<(), LifecycleError> {
     let command = &event.command;
-    let mut entity_rows = connection
-        .sql_query(
-            "SELECT entity.parent_entity_id, entity.owner_key,
-                    entity.canonical_path, entity.numeric_code, document.document_id
-             FROM coordination_entity_projection entity
-             LEFT JOIN coordination_document_projection document
-               ON document.workspace_id = entity.workspace_id
-              AND document.entity_id = entity.entity_id
-             WHERE entity.workspace_id = ? AND entity.entity_id = ?
-               AND entity.kind = 'cycle' LIMIT 2",
-            vec![
-                Value::Text(workspace_id.to_string()),
-                Value::Text(event.entity_id.to_string()),
-            ],
-        )
-        .await?;
-    let entity = entity_rows
-        .next()
-        .await?
-        .ok_or_else(|| LifecycleError::Corrupt("materialized cycle entity is missing".into()))?;
-    if entity.get::<Option<String>>(0)?.as_deref() != Some(&event.parent_entity_id.to_string())
-        || entity.get::<String>(1)? != event.parent_entity_id.to_string()
-        || entity.get::<String>(2)? != command.path.to_string()
-        || entity.get::<i64>(3)? != i64::from(command.path.numeric_code().get())
-        || entity.get::<Option<String>>(4)?.as_deref() != Some(&event.document_id.to_string())
-        || entity_rows.next().await?.is_some()
-    {
+    if !materialized_entity_document_is_present(connection, workspace_id, event).await? {
         return Err(LifecycleError::Corrupt(
-            "materialized cycle entity or document diverges".into(),
+            "materialized cycle entity is missing".into(),
         ));
     }
 
@@ -1191,18 +1349,26 @@ pub(in crate::coordination) async fn apply_cycle_materialized(
             "cycle materialization event changed the reserved identity".into(),
         ));
     }
-    insert_entity_document(
-        connection,
-        workspace_id,
-        &event.entity_id,
-        Some(&event.parent_entity_id),
-        &event.document_id,
-        &command.path,
-        &event.title,
-        0,
-        event_sequence,
-    )
-    .await?;
+    if materialized_entity_document_is_present(connection, workspace_id, event).await? {
+        if !projection_rebuild_is_active(connection).await? {
+            return Err(LifecycleError::Corrupt(
+                "cycle materialization encountered an existing projection outside replay".into(),
+            ));
+        }
+    } else {
+        insert_entity_document(
+            connection,
+            workspace_id,
+            &event.entity_id,
+            Some(&event.parent_entity_id),
+            &event.document_id,
+            &command.path,
+            &event.title,
+            0,
+            event_sequence,
+        )
+        .await?;
+    }
     let next = cursor.checked_next()?;
     let affected = connection
         .sql_execute(

@@ -893,17 +893,23 @@ mod tests {
         bootstrap::NormalizedBootstrapImport,
         bootstrap_tests::{canonical_projects, child_entry, project_entry, strict_packet},
         command_boundary::{CoordinationCommandBoundary, PublishDocumentRevision},
+        direct_reopen_tests::accepted_sequence_fixture_from_structured,
+        document::{
+            DocumentEditBatch, DocumentEditOperation, NormalizedEditDocument, SectionContent,
+            SectionPlacement,
+        },
         domain::{
-            AssignmentId, CanonicalRepositoryRoot, CommandId, EntityId, GitOperationId,
-            NormalizedCommand, PlanningSnapshotId, Title, WorkspaceAllocationCursor,
-            WorkspaceDisplayLabel, WorkspaceId, WorkspaceProvenanceKey,
+            AssignmentId, Body, CanonicalRepositoryRoot, CommandId, EntityId,
+            FrozenWorkspaceAuthority, GitOperationId, NormalizedCommand, PlanningSnapshotId,
+            SectionId, SectionKind, Title, WorkspaceAllocationCursor, WorkspaceDisplayLabel,
+            WorkspaceId, WorkspaceProvenanceKey,
         },
         git_publication::{PublicationTarget, RemoteName},
         lifecycle::sequence_materialization::AuthoredCycleMaterialization,
         path::HierarchyPath,
         role::{
             CoordinatorCreateReference, SequenceEditInput,
-            control_contract::PredecessorPublicationInput,
+            control_contract::{CycleMaterializedReceipt, PredecessorPublicationInput},
         },
         runtime::{CoordinationRuntimeConfig, DEFAULT_DASHBOARD_ADDRESS},
         schema::{CANONICAL_SCHEMA_IDENTITY, SchemaContract, SchemaObject},
@@ -2239,6 +2245,134 @@ END;
         (store, workspace, dependent, actor)
     }
 
+    async fn immutable_materialization(
+        store: &CoordinationStore,
+        workspace: &WorkspaceId,
+    ) -> (
+        AuthoredCycleMaterialization,
+        FrozenWorkspaceAuthority,
+        FrozenWorkspaceAuthority,
+        CycleMaterializedReceipt,
+    ) {
+        let connection = store
+            .database
+            .connect()
+            .expect("immutable materialization connection");
+        let mut rows = connection
+            .sql_query(
+                "SELECT command_json, payload_json
+                 FROM coordination_role_events
+                 WHERE workspace_id = ? AND command_kind = 'cycle_materialized'
+                 ORDER BY sequence LIMIT 2",
+                vec![Value::Text(workspace.to_string())],
+            )
+            .await
+            .expect("immutable materialization query");
+        let row = rows
+            .next()
+            .await
+            .expect("immutable materialization row read")
+            .expect("immutable materialization event");
+        let command = serde_json::from_str::<AuthoredCycleMaterialization>(
+            &row.get::<String>(0)
+                .expect("immutable materialization command"),
+        )
+        .expect("canonical immutable materialization command");
+        let payload = serde_json::from_str::<JsonValue>(
+            &row.get::<String>(1)
+                .expect("immutable materialization payload"),
+        )
+        .expect("canonical immutable materialization payload");
+        assert!(
+            rows.next()
+                .await
+                .expect("immutable materialization uniqueness")
+                .is_none()
+        );
+        let event = &payload["materialization"];
+        (
+            command,
+            serde_json::from_value(event["actor"].clone())
+                .expect("immutable materialization actor"),
+            serde_json::from_value(event["target"].clone())
+                .expect("immutable materialization target"),
+            serde_json::from_value(event["result"].clone())
+                .expect("immutable materialization receipt"),
+        )
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct MaterializationPrefixProjection {
+        planning: Vec<u8>,
+        role: Vec<u8>,
+        sequence: Vec<u8>,
+    }
+
+    async fn materialization_prefix_projection(
+        store: &CoordinationStore,
+    ) -> MaterializationPrefixProjection {
+        let connection = store.database.connect().expect("prefix connection");
+        MaterializationPrefixProjection {
+            planning: store
+                .planning_state_bytes()
+                .await
+                .expect("prefix planning projection"),
+            role: store
+                .role_projection_bytes()
+                .await
+                .expect("prefix role projection"),
+            sequence: super::super::sequence_storage::projection_snapshot_bytes(&connection)
+                .await
+                .expect("prefix sequence projection"),
+        }
+    }
+
+    fn copy_closed_database_family(source: &Path, target: &Path) {
+        for suffix in ["", "-wal"] {
+            let source_file = family_sidecar(source, suffix);
+            if source_file.exists() {
+                fs::copy(&source_file, family_sidecar(target, suffix))
+                    .expect("closed database-family scratch copy");
+            }
+        }
+    }
+
+    async fn assert_closed_materialization_prefix_replays_exactly(
+        authoritative_root: &TestRoot,
+        database: &Path,
+        label: &str,
+        expected: &MaterializationPrefixProjection,
+    ) {
+        let authoritative_before = tree_snapshot(&authoritative_root.path);
+        let scratch = TestRoot::new(&format!("p14-d15-prefix-{label}"));
+        let scratch_database = scratch.database();
+        copy_closed_database_family(database, &scratch_database);
+
+        let scratch_store = CoordinationStore::open_isolated(&scratch_database)
+            .await
+            .expect("accepted prefix reopens from its scratch copy");
+        assert_eq!(
+            materialization_prefix_projection(&scratch_store).await,
+            *expected,
+            "{label} prefix changed during fresh-store admission"
+        );
+        scratch_store
+            .rebuild_projections()
+            .await
+            .expect("accepted prefix rebuilds from immutable authority");
+        assert_eq!(
+            materialization_prefix_projection(&scratch_store).await,
+            *expected,
+            "{label} prefix changed during replay"
+        );
+        drop(scratch_store);
+        assert_eq!(
+            tree_snapshot(&authoritative_root.path),
+            authoritative_before,
+            "{label} scratch replay mutated authoritative evidence"
+        );
+    }
+
     async fn sequence_receipt_event_sequence(store: &CoordinationStore) -> u64 {
         let connection = store.database.connect().expect("receipt read connection");
         let mut rows = connection
@@ -2290,6 +2424,270 @@ END;
             .expect("exact dependent retry survives reopen");
         assert_eq!(retry.workspace_cursor, 5);
         drop(reopened);
+    }
+
+    #[tokio::test]
+    async fn materialization_successor_document_restarts_replays_and_retries_exactly() {
+        let root = TestRoot::new("p14-d15-materialization-successor-restart");
+        let database = root.database();
+        let store = CoordinationStore::open_isolated(&database)
+            .await
+            .expect("file-backed materialization successor store");
+        let (store, workspace, _project, repository, _actor_key) =
+            accepted_sequence_fixture_from_structured(store, true).await;
+        let (command, actor, target, original_receipt) =
+            immutable_materialization(&store, &workspace).await;
+        let materialized_prefix = materialization_prefix_projection(&store).await;
+        drop(store);
+        assert_closed_materialization_prefix_replays_exactly(
+            &root,
+            &database,
+            "materialized",
+            &materialized_prefix,
+        )
+        .await;
+
+        let store = CoordinationStore::open_isolated(&database)
+            .await
+            .expect("materialized prefix reopens for accepted document edits");
+        assert_eq!(
+            materialization_prefix_projection(&store).await,
+            materialized_prefix
+        );
+        let container = SectionId::generate();
+        let detail = SectionId::generate();
+        let first_edit = NormalizedCommand::EditDocument(NormalizedEditDocument::new(
+            CommandId::generate(),
+            workspace.clone(),
+            store
+                .core_workspace_cursor(&workspace)
+                .await
+                .expect("first edit workspace sequence"),
+            command.path.clone(),
+            DocumentEditBatch::new(
+                0,
+                vec![
+                    DocumentEditOperation::Insert {
+                        section_id: container.clone(),
+                        placement: SectionPlacement::root(1).expect("container placement"),
+                        content: SectionContent::new(
+                            Title::normalize("Container title").expect("container title"),
+                            Body::normalize("Container body").expect("container body"),
+                            SectionKind::Narrative,
+                        ),
+                    },
+                    DocumentEditOperation::Insert {
+                        section_id: detail.clone(),
+                        placement: SectionPlacement::root(2).expect("detail placement"),
+                        content: SectionContent::new(
+                            Title::normalize("Initial detail title").expect("detail title"),
+                            Body::normalize("Initial detail body").expect("detail body"),
+                            SectionKind::Evidence,
+                        ),
+                    },
+                ],
+            )
+            .expect("first accepted document edit"),
+        ));
+        store
+            .execute(&first_edit)
+            .await
+            .expect("accepted materialized document insert");
+        let first_edit_prefix = materialization_prefix_projection(&store).await;
+        drop(store);
+        assert_closed_materialization_prefix_replays_exactly(
+            &root,
+            &database,
+            "first-document-edit",
+            &first_edit_prefix,
+        )
+        .await;
+
+        let store = CoordinationStore::open_isolated(&database)
+            .await
+            .expect("first document-edit prefix reopens");
+        assert_eq!(
+            materialization_prefix_projection(&store).await,
+            first_edit_prefix
+        );
+        let second_edit = NormalizedCommand::EditDocument(NormalizedEditDocument::new(
+            CommandId::generate(),
+            workspace.clone(),
+            store
+                .core_workspace_cursor(&workspace)
+                .await
+                .expect("second edit workspace sequence"),
+            command.path.clone(),
+            DocumentEditBatch::new(
+                1,
+                vec![
+                    DocumentEditOperation::Replace {
+                        section_id: detail.clone(),
+                        content: SectionContent::new(
+                            Title::normalize("Accepted detail title").expect("accepted title"),
+                            Body::normalize("Accepted detail body").expect("accepted body"),
+                            SectionKind::Evidence,
+                        ),
+                    },
+                    DocumentEditOperation::Move {
+                        section_id: detail.clone(),
+                        placement: SectionPlacement::child(container.clone(), 1)
+                            .expect("accepted nested placement"),
+                    },
+                ],
+            )
+            .expect("second accepted document edit"),
+        ));
+        store
+            .execute(&second_edit)
+            .await
+            .expect("accepted materialized document replacement and move");
+
+        let document = store
+            .read_document(&workspace, &command.path, 0, 8, 4096)
+            .await
+            .expect("exact current materialized document");
+        assert_eq!(document.title().as_str(), "Materialized reviewed cycle");
+        assert_eq!(document.generation(), Some(2));
+        assert_eq!(document.total_sections(), 2);
+        assert_eq!(document.sections()[0].section_id(), &container);
+        assert_eq!(document.sections()[0].heading().as_str(), "Container title");
+        assert_eq!(document.sections()[0].body().as_str(), "Container body");
+        assert_eq!(document.sections()[1].section_id(), &detail);
+        assert_eq!(document.sections()[1].parent_section_id(), Some(&container));
+        assert_eq!(
+            document.sections()[1].heading().as_str(),
+            "Accepted detail title"
+        );
+        assert_eq!(
+            document.sections()[1].body().as_str(),
+            "Accepted detail body"
+        );
+        assert_eq!(
+            document.sections()[1].display_number().map(String::as_str),
+            Some("01.01")
+        );
+        let connection = store.database.connect().expect("last-sequence connection");
+        let mut rows = connection
+            .sql_query(
+                "SELECT document.last_sequence,
+                        (SELECT MAX(sequence) FROM coordination_events
+                         WHERE workspace_id = document.workspace_id)
+                 FROM coordination_document_projection document
+                 JOIN coordination_entity_projection entity
+                   ON entity.workspace_id = document.workspace_id
+                  AND entity.entity_id = document.entity_id
+                 WHERE document.workspace_id = ? AND entity.canonical_path = ? LIMIT 2",
+                vec![
+                    Value::Text(workspace.to_string()),
+                    Value::Text(command.path.to_string()),
+                ],
+            )
+            .await
+            .expect("last-sequence query");
+        let row = rows
+            .next()
+            .await
+            .expect("last-sequence row read")
+            .expect("materialized document last sequence");
+        assert_eq!(row.get::<i64>(0).unwrap(), row.get::<i64>(1).unwrap());
+        assert!(
+            rows.next()
+                .await
+                .expect("last-sequence uniqueness")
+                .is_none()
+        );
+        drop(rows);
+        drop(connection);
+
+        let final_projection = materialization_prefix_projection(&store).await;
+        drop(store);
+        assert_closed_materialization_prefix_replays_exactly(
+            &root,
+            &database,
+            "second-document-edit",
+            &final_projection,
+        )
+        .await;
+
+        let reopened = CoordinationStore::open_isolated(&database)
+            .await
+            .expect("fresh store admits materialization with successor edits");
+        assert_eq!(
+            materialization_prefix_projection(&reopened).await,
+            final_projection,
+            "fresh-store projection differs from the accepted current projection"
+        );
+        let retry = reopened
+            .materialize_cycle(command.clone(), actor, target)
+            .await
+            .expect("original exact materialization retry after durable successor edits");
+        assert_eq!(
+            serde_json::to_vec(&retry).expect("retry receipt JSON"),
+            serde_json::to_vec(&original_receipt).expect("original receipt JSON")
+        );
+        drop(reopened);
+
+        let corrupt = TestRoot::new("p14-d15-materialization-successor-corrupt");
+        let corrupt_database = corrupt.database();
+        copy_closed_database_family(&database, &corrupt_database);
+        let corrupt_store = CoordinationStore::open_isolated(&corrupt_database)
+            .await
+            .expect("corruption scratch store");
+        let connection = corrupt_store
+            .database
+            .connect()
+            .expect("corrupt event sequence connection");
+        let mut rows = connection
+            .sql_query(
+                "SELECT sequence FROM coordination_role_events
+                 WHERE workspace_id = ? AND command_kind = 'cycle_materialized'
+                   AND subject_path = ? LIMIT 2",
+                vec![
+                    Value::Text(workspace.to_string()),
+                    Value::Text(command.path.to_string()),
+                ],
+            )
+            .await
+            .expect("corrupt event sequence query");
+        let corrupt_sequence = u64::try_from(
+            rows.next()
+                .await
+                .expect("corrupt event sequence row")
+                .expect("dependent materialization event")
+                .get::<i64>(0)
+                .expect("dependent materialization sequence"),
+        )
+        .expect("nonnegative dependent materialization sequence");
+        assert!(
+            rows.next()
+                .await
+                .expect("dependent materialization uniqueness")
+                .is_none()
+        );
+        drop(rows);
+        drop(connection);
+        replace_role_event_column(
+            &corrupt_store,
+            "UPDATE coordination_role_events SET command_digest = ?
+             WHERE workspace_id = ? AND command_kind = 'cycle_materialized'
+               AND subject_path = ?",
+            vec![
+                Value::Text(format!("sha256:{}", "0".repeat(64))),
+                Value::Text(workspace.to_string()),
+                Value::Text(command.path.to_string()),
+            ],
+        )
+        .await;
+        drop(corrupt_store);
+        assert_corrupt_ledger_rejection(
+            &corrupt,
+            &corrupt_database,
+            corrupt_sequence,
+            "role command digest mismatch",
+        )
+        .await;
+        drop(repository);
     }
 
     async fn replace_role_event_column(

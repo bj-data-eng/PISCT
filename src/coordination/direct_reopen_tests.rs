@@ -14,6 +14,7 @@ use super::{
         LifecycleError, StoredActionKind, sequence_materialization::AuthoredCycleMaterialization,
     },
     path::HierarchyPath,
+    planning_review::NormalizedPlanningReviewReport,
     review_graph::{
         BoundaryReviewBasis, ReviewDecisionFact, ReviewDisposition, ReviewGraphFact,
         ReviewGraphMutation,
@@ -21,7 +22,8 @@ use super::{
     review_graph_storage,
     role::{
         CoordinatorCreateReference, CoordinatorEditRequest, LifecycleStageInput,
-        PlanningSessionStateInput, SequenceEditInput, SpecificationSectionInput, SubmissionOutcome,
+        PlanningReviewDispositionInput, PlanningReviewReportInput, PlanningSessionStateInput,
+        SequenceEditInput, SpecificationSectionInput, SubmissionOutcome,
         control_contract::PredecessorPublicationInput,
         direct_reopen_contract::{CoordinatorReopenRequest, CoordinatorReopenResult},
     },
@@ -29,7 +31,8 @@ use super::{
         PolicyRepository, checkout_lifecycle_action, checkout_verified_lifecycle_action,
         complete_project, lifecycle_store_isolated_with_task_count,
         lifecycle_store_with_task_count_and_dependencies, lifecycle_unstarted_store_from,
-        record_passed_lifecycle_verification_with_id, return_lifecycle_action,
+        record_not_applicable_lifecycle_verification, record_passed_lifecycle_verification_with_id,
+        return_lifecycle_action,
     },
     sequence::AuthoredSequenceEdits,
     sha256,
@@ -124,6 +127,33 @@ pub(super) async fn accepted_sequence_fixture(
 async fn accepted_sequence_fixture_from(
     store: CoordinationStore,
     materialize_first: bool,
+) -> (
+    CoordinationStore,
+    WorkspaceId,
+    HierarchyPath,
+    PolicyRepository,
+    WorkspaceProvenanceKey,
+) {
+    accepted_sequence_fixture_from_mode(store, materialize_first, false).await
+}
+
+pub(super) async fn accepted_sequence_fixture_from_structured(
+    store: CoordinationStore,
+    materialize_first: bool,
+) -> (
+    CoordinationStore,
+    WorkspaceId,
+    HierarchyPath,
+    PolicyRepository,
+    WorkspaceProvenanceKey,
+) {
+    accepted_sequence_fixture_from_mode(store, materialize_first, true).await
+}
+
+async fn accepted_sequence_fixture_from_mode(
+    store: CoordinationStore,
+    materialize_first: bool,
+    structured_acceptance: bool,
 ) -> (
     CoordinationStore,
     WorkspaceId,
@@ -259,8 +289,65 @@ async fn accepted_sequence_fixture_from(
     )
     .await
     .expect("reviewed planning snapshot");
-    complete_project(&store, &workspace, &project, &repository).await;
-    transition_latest_accepted_sequence_candidates(&store, &workspace, &project).await;
+    if structured_acceptance {
+        let review = store
+            .next_action(&workspace, &project)
+            .await
+            .expect("structured sequence planning review");
+        let context = checkout_lifecycle_action(&store, &repository, review.clone(), 200).await;
+        let (checked_out, frozen) = store
+            .current_action_for_request(
+                &workspace,
+                &review.target_path,
+                review.generation,
+                &context,
+            )
+            .await
+            .expect("checked-out structured sequence planning review");
+        record_not_applicable_lifecycle_verification(
+            &store,
+            &workspace,
+            &repository,
+            &checked_out,
+            &frozen,
+        )
+        .await;
+        store
+            .transition_assignment(
+                &workspace,
+                &review.target_path,
+                review.generation,
+                &context,
+                SubmissionOutcome::Completed,
+            )
+            .await
+            .expect("complete structured sequence planning review");
+        let report = NormalizedPlanningReviewReport::for_submission(
+            LifecycleStage::PlanningReview,
+            SubmissionOutcome::Accepted,
+            None,
+            Some(PlanningReviewReportInput {
+                disposition: PlanningReviewDispositionInput::Clean,
+                findings: Vec::new(),
+            }),
+        )
+        .expect("valid structured clean planning report")
+        .expect("present structured clean planning report");
+        store
+            .transition_structured_planning_review(
+                &workspace,
+                &review.target_path,
+                review.generation,
+                &context,
+                SubmissionOutcome::Accepted,
+                report,
+            )
+            .await
+            .expect("accept structured sequence planning review");
+    } else {
+        complete_project(&store, &workspace, &project, &repository).await;
+        transition_latest_accepted_sequence_candidates(&store, &workspace, &project).await;
+    }
     let identity = repository.path().join(".git").canonicalize().unwrap();
     let runtime = store
         .workspace_for_repository(&identity.to_string_lossy())
