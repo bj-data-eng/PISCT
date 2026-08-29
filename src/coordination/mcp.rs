@@ -998,6 +998,63 @@ async fn pause_after_edit_planning_transition_for_test() {
 #[cfg(not(test))]
 async fn pause_after_edit_planning_transition_for_test() {}
 
+#[cfg(test)]
+#[derive(Clone)]
+pub(super) struct VerificationPersistenceCheckpoint {
+    reached: std::sync::Arc<tokio::sync::Notify>,
+    resume: std::sync::Arc<tokio::sync::Notify>,
+}
+
+#[cfg(test)]
+impl VerificationPersistenceCheckpoint {
+    pub(super) fn new() -> Self {
+        Self {
+            reached: std::sync::Arc::new(tokio::sync::Notify::new()),
+            resume: std::sync::Arc::new(tokio::sync::Notify::new()),
+        }
+    }
+
+    pub(super) async fn reached(&self) {
+        self.reached.notified().await;
+    }
+
+    pub(super) fn resume(&self) {
+        self.resume.notify_one();
+    }
+}
+
+#[cfg(test)]
+tokio::task_local! {
+    static VERIFICATION_PERSISTENCE_CHECKPOINT: VerificationPersistenceCheckpoint;
+}
+
+#[cfg(test)]
+pub(super) async fn with_verification_persistence_checkpoint<F>(
+    checkpoint: VerificationPersistenceCheckpoint,
+    future: F,
+) -> F::Output
+where
+    F: std::future::Future,
+{
+    VERIFICATION_PERSISTENCE_CHECKPOINT
+        .scope(checkpoint, future)
+        .await
+}
+
+#[cfg(test)]
+async fn pause_before_verification_persistence_for_test() {
+    let checkpoint = VERIFICATION_PERSISTENCE_CHECKPOINT
+        .try_with(Clone::clone)
+        .ok();
+    if let Some(checkpoint) = checkpoint {
+        checkpoint.reached.notify_one();
+        checkpoint.resume.notified().await;
+    }
+}
+
+#[cfg(not(test))]
+async fn pause_before_verification_persistence_for_test() {}
+
 #[tool_router(router = tool_router)]
 impl CoordinationService {
     pub(super) async fn serve<R, W>(
@@ -2330,16 +2387,17 @@ impl CoordinationService {
             return Err(stale_verification_authority(&path));
         }
         if decision.persists() {
-            self.store
-                .record_verification_bundle(
-                    &workspace_id,
-                    &revalidated.action,
-                    &revalidated.frozen,
-                    &bundle,
-                    &current_observation,
-                )
-                .await
-                .map_err(tool_error)?;
+            pause_before_verification_persistence_for_test().await;
+            Box::pin(self.store.record_verification_bundle_cancellable(
+                &workspace_id,
+                &revalidated.action,
+                &revalidated.frozen,
+                &bundle,
+                &current_observation,
+                &cancellation,
+            ))
+            .await
+            .map_err(|error| coordinator_verification_persistence_error(error, &path))?;
         }
         closed_structured_response(&receipt).map_err(ToolError::Protocol)
     }
@@ -7132,6 +7190,18 @@ fn coordinator_verification_error(error: VerificationError, path: &HierarchyPath
         VerificationError::Lifecycle(LifecycleError::StaleContext)
         | VerificationError::StalePolicy => stale_verification_authority(path),
         error => assignment_validation_error(error, path),
+    }
+}
+
+fn coordinator_verification_persistence_error(
+    error: LifecycleError,
+    path: &HierarchyPath,
+) -> ToolError {
+    match error {
+        LifecycleError::RequestCancelled => {
+            request_cancelled_error(super::request_workspace::RequestCancelled, path)
+        }
+        error => tool_error(error),
     }
 }
 

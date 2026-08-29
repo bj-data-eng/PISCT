@@ -750,3 +750,78 @@ async fn cancelled_coordinator_verification_reaps_process_without_partial_eviden
         StoredAssignmentState::CheckedOut
     );
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn post_process_cancellation_rolls_back_verification_and_allows_exact_retry() {
+    let (repository, service, _workspace_id, _project, assignment) =
+        blocking_coordinator_fixture().await;
+    let git_directory = repository.canonical_path().join(".git");
+    let started = git_directory.join("pisct-verification-started");
+    let release = git_directory.join("pisct-verification-release");
+    let exited = git_directory.join("pisct-verification-exited");
+    let persisted_before = table_count(&service.store, "coordination_verification_runs").await;
+    let (cancellation, trigger) = RequestCancellation::controlled();
+    let checkpoint = VerificationPersistenceCheckpoint::new();
+    let verify_call = Box::pin(service.coordinator_verify(
+        Parameters(verify_request(&assignment)),
+        caller_metadata(&repository.canonical_path()).with_request_cancellation(cancellation),
+    ));
+    let verify = with_verification_persistence_checkpoint(checkpoint.clone(), verify_call);
+    let cancel_before_persistence = async {
+        wait_for_verification_marker(&started).await;
+        fs::write(&release, b"release\n").expect("release verification probe");
+        wait_for_verification_marker(&exited).await;
+        tokio::time::timeout(std::time::Duration::from_millis(500), checkpoint.reached())
+            .await
+            .expect("verification reaches persistence boundary within control deadline");
+        trigger.cancel();
+        checkpoint.resume();
+    };
+    let (result, ()) = tokio::join!(verify, cancel_before_persistence);
+    let failure = result
+        .expect_err("post-process cancellation must fail")
+        .into_failure();
+    assert_eq!(failure.code, "request_cancelled");
+    assert!(failure.retryable);
+    assert_eq!(
+        table_count(&service.store, "coordination_verification_runs").await,
+        persisted_before,
+        "post-process cancellation must not persist verification evidence"
+    );
+    tokio::time::timeout(
+        std::time::Duration::from_millis(500),
+        service.coordinator_next(
+            Parameters(CoordinatorNextRequest::Inspect {
+                scope: assignment.path.clone(),
+            }),
+            caller_metadata(&repository.canonical_path()),
+        ),
+    )
+    .await
+    .expect("follow-up control read completes after post-process cancellation")
+    .expect("follow-up control read succeeds after post-process cancellation");
+
+    let first = Box::pin(service.coordinator_verify(
+        Parameters(verify_request(&assignment)),
+        caller_metadata(&repository.canonical_path()),
+    ))
+    .await
+    .expect("retry after post-process cancellation");
+    assert_eq!(
+        table_count(&service.store, "coordination_verification_runs").await,
+        persisted_before + 1
+    );
+    let retry = Box::pin(service.coordinator_verify(
+        Parameters(verify_request(&assignment)),
+        caller_metadata(&repository.canonical_path()),
+    ))
+    .await
+    .expect("exact verification retry after cancellation recovery");
+    assert_eq!(retry.structured_content, first.structured_content);
+    assert_eq!(
+        table_count(&service.store, "coordination_verification_runs").await,
+        persisted_before + 1,
+        "exact retry after cancellation recovery must remain idempotent"
+    );
+}

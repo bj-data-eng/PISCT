@@ -8456,6 +8456,26 @@ impl CoordinationStore {
         bundle: &super::role::VerificationBundle,
         git_observation: &RepositoryObservation,
     ) -> Result<u64, LifecycleError> {
+        Box::pin(self.record_verification_bundle_cancellable(
+            workspace_id,
+            action,
+            context,
+            bundle,
+            git_observation,
+            &RequestCancellation::pending(),
+        ))
+        .await
+    }
+
+    pub(super) async fn record_verification_bundle_cancellable(
+        &self,
+        workspace_id: &WorkspaceId,
+        action: &ActionRecord,
+        context: &FrozenAssignmentContext,
+        bundle: &super::role::VerificationBundle,
+        git_observation: &RepositoryObservation,
+        cancellation: &RequestCancellation,
+    ) -> Result<u64, LifecycleError> {
         let workflow_contract_digest = active_workflow()
             .map_err(|error| LifecycleError::Corrupt(error.to_string()))?
             .contract_digest()
@@ -8506,24 +8526,10 @@ impl CoordinationStore {
             .assignment_id
             .clone()
             .ok_or_else(|| LifecycleError::Corrupt("verification assignment is missing".into()))?;
-        let connection = self.database.connect()?;
-        let existing = scalar_u64(
-            &connection,
-            "SELECT COUNT(*) FROM coordination_verification_runs
-             WHERE assignment_id = ? AND bundle_digest = ? AND git_observation_digest = ?",
-            vec![
-                Value::Text(assignment_id.to_string()),
-                Value::Text(bundle.bundle_digest.clone()),
-                Value::Text(git_observation_digest.clone()),
-            ],
-        )
-        .await?;
-        if existing == 1 {
-            return role_cursor(&connection, workspace_id).await;
-        }
+        let exact_observation_digest = git_observation_digest.clone();
         let payload = RoleEventPayload::VerificationRecorded {
             run_id: super::domain::VerificationRunId::generate().to_string(),
-            assignment_id,
+            assignment_id: assignment_id.clone(),
             context_digest: context.context_digest.clone(),
             policy_blob_id: context.policy_blob_id.clone(),
             policy_digest: context.policy_digest.clone(),
@@ -8532,14 +8538,43 @@ impl CoordinationStore {
             git_observation_digest,
             git_observation_json,
         };
-        self.append_role_event(
-            workspace_id,
-            "verification_recorded",
-            &action.target_path,
-            &payload,
-            &payload,
-        )
-        .await
+        let _writer = cancellation.wait_for(self.writer.lock()).await?;
+        let mut connection = self.database.connect()?;
+        let transaction = cancellation
+            .wait_for(begin_role_event_mutation(
+                &mut connection,
+                MutationClassification::LifecycleVerificationRecorded,
+            ))
+            .await??;
+        let attempt = cancellation
+            .wait_for(async {
+                let existing = scalar_u64(
+                    &transaction,
+                    "SELECT COUNT(*) FROM coordination_verification_runs
+                     WHERE assignment_id = ? AND bundle_digest = ?
+                       AND git_observation_digest = ?",
+                    vec![
+                        Value::Text(assignment_id.to_string()),
+                        Value::Text(bundle.bundle_digest.clone()),
+                        Value::Text(exact_observation_digest),
+                    ],
+                )
+                .await?;
+                if existing == 1 {
+                    return role_cursor(&transaction, workspace_id).await;
+                }
+                append_role_event_in_transaction(
+                    &transaction,
+                    workspace_id,
+                    "verification_recorded",
+                    &action.target_path,
+                    &payload,
+                    &payload,
+                )
+                .await
+            })
+            .await;
+        finish_cancellable_planning_edit(transaction, attempt, cancellation).await
     }
 
     pub(super) async fn require_terminal_verification_gate(
