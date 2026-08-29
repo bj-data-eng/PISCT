@@ -60,8 +60,8 @@ pub(crate) const EXPECTED_TOOLS: [ExpectedTool; 28] = [
         false,
         true,
         false,
-        0xe142_37e3_240b_0dfc,
-        0x27cb_cfd4_e319_9d76,
+        0x8ae1_6457_279a_653a,
+        0x5b9d_ea57_7138_af3a,
     ),
     expected_tool(
         "admin_purge",
@@ -177,7 +177,7 @@ pub(crate) const EXPECTED_TOOLS: [ExpectedTool; 28] = [
         false,
         true,
         false,
-        0x94a0_89c1_339f_a3d7,
+        0xcc21_a324_04c6_b8f6,
         0x58ab_17e0_a8e6_83c0,
     ),
     expected_tool(
@@ -222,8 +222,8 @@ pub(crate) const EXPECTED_TOOLS: [ExpectedTool; 28] = [
         false,
         true,
         false,
-        0x86d0_8160_b813_32a0,
-        0x7589_1293_90af_28c4,
+        0x9149_8720_2722_9780,
+        0x34a9_66f9_8792_ccaa,
     ),
     expected_tool(
         "issue_read",
@@ -231,7 +231,7 @@ pub(crate) const EXPECTED_TOOLS: [ExpectedTool; 28] = [
         false,
         true,
         false,
-        0x76f5_08ab_87ea_a42d,
+        0x2ad4_74bd_3a6d_2cad,
         0x8d82_9f8a_3bef_7cff,
     ),
     expected_tool(
@@ -240,8 +240,8 @@ pub(crate) const EXPECTED_TOOLS: [ExpectedTool; 28] = [
         false,
         true,
         false,
-        0x7868_96bf_14b1_7d33,
-        0x2e6e_ddcb_4483_8d02,
+        0x6ecf_e403_6d2c_3f29,
+        0x3106_1a3b_4a35_039d,
     ),
     expected_tool(
         "issue_update",
@@ -249,8 +249,8 @@ pub(crate) const EXPECTED_TOOLS: [ExpectedTool; 28] = [
         false,
         true,
         false,
-        0xa508_7771_6be0_6131,
-        0xe25c_ad82_f714_4b39,
+        0xde51_35e8_22e2_c9e1,
+        0xaf7a_16b5_ca85_ff16,
     ),
     expected_tool(
         "reviewer_prompt",
@@ -267,7 +267,7 @@ pub(crate) const EXPECTED_TOOLS: [ExpectedTool; 28] = [
         false,
         true,
         false,
-        0x24e8_b24a_d40a_06a2,
+        0xd9be_d094_6fff_70b9,
         0xe83a_4fa2_6b18_1b4a,
     ),
     expected_tool(
@@ -294,7 +294,7 @@ pub(crate) const EXPECTED_TOOLS: [ExpectedTool; 28] = [
         false,
         true,
         false,
-        0x139b_4dbf_7e07_e68c,
+        0x9da4_73cb_c999_cf0b,
         0x840b_aab9_2904_2644,
     ),
 ];
