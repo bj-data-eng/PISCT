@@ -109,11 +109,13 @@ impl DeadlineHarness {
     }
 }
 
+fn require_release_deadline_execution() {
+    #[cfg(debug_assertions)]
+    panic!("deadline conformance must run with cargo test --release");
+}
+
 pub(crate) fn run_deadline() {
-    assert!(
-        !cfg!(debug_assertions),
-        "deadline conformance must run with cargo test --release"
-    );
+    require_release_deadline_execution();
     run_proof(
         "release_deadline_inventory_is_exact_for_28_tools_and_25_nonverification_tools",
         release_deadline_inventory_is_exact_for_28_tools_and_25_nonverification_tools,
@@ -1927,9 +1929,8 @@ fn allocate_initiatives(
     planning: &PlanningAuthority,
     count: usize,
 ) -> Result<Vec<String>, String> {
-    let mut cursor = planning.next_workspace_cursor;
     let mut paths = Vec::with_capacity(count);
-    for index in 1..=count {
+    for (cursor, index) in (planning.next_workspace_cursor..).zip(1..=count) {
         let path = format!("P01/I{index:02}");
         let created = timed_success(
             harness,
@@ -1947,7 +1948,6 @@ fn allocate_initiatives(
         {
             return Err(format!("initiative allocation drifted: {created}"));
         }
-        cursor += 1;
         paths.push(path);
     }
     Ok(paths)
