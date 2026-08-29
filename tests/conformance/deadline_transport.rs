@@ -24,6 +24,7 @@ const LOCAL_E2E_DEADLINE: Duration = Duration::from_millis(750);
 const VERIFICATION_REQUEST_DEADLINE: Duration = Duration::from_secs(6);
 const CONTENTION_REQUESTS: usize = 1_000;
 const CONTENTION_IN_FLIGHT: usize = 32;
+const LEGAL_NONVERIFICATION_VARIANTS: usize = 61;
 const MAX_EDIT_OPERATIONS: usize = 128;
 const MAX_DOCUMENT_SECTIONS: usize = 512;
 const MAX_SEARCH_CANDIDATES: usize = 4_096;
@@ -118,6 +119,10 @@ pub(crate) fn run_deadline() {
         release_deadline_inventory_is_exact_for_28_tools_and_25_nonverification_tools,
     );
     run_proof(
+        "every_closed_top_level_nonverification_variant_meets_both_deadlines",
+        every_closed_top_level_nonverification_variant_meets_both_deadlines,
+    );
+    run_proof(
         "all_non_verification_operations_meet_500ms_control_deadline",
         all_non_verification_operations_meet_500ms_control_deadline,
     );
@@ -195,6 +200,764 @@ fn release_deadline_inventory_is_exact_for_28_tools_and_25_nonverification_tools
         ));
     }
     harness.finish()
+}
+
+fn every_closed_top_level_nonverification_variant_meets_both_deadlines() -> Result<(), String> {
+    let harness = DeadlineHarness::new_prepared("deadline-legal-variants", |fixture| {
+        fixture.install_strict_import_packet().map(|_| ())
+    })?;
+    let tools = harness
+        .client
+        .request("tools/list", json!({}))
+        .map_err(|error| error.to_string())?;
+    let compiled = compiled_top_level_variants(&tools)?;
+    let calls = legal_variant_calls();
+    if compiled.len() != LEGAL_NONVERIFICATION_VARIANTS
+        || calls.len() != LEGAL_NONVERIFICATION_VARIANTS
+    {
+        return Err(format!(
+            "expected {LEGAL_NONVERIFICATION_VARIANTS} closed legal variants, compiled={} authored={}",
+            compiled.len(),
+            calls.len()
+        ));
+    }
+    let authored = calls.keys().cloned().collect::<BTreeSet<_>>();
+    if authored != compiled {
+        let missing = compiled.difference(&authored).collect::<Vec<_>>();
+        let surplus = authored.difference(&compiled).collect::<Vec<_>>();
+        return Err(format!(
+            "legal variant corpus differs from compiled schemas: missing={missing:?} surplus={surplus:?}"
+        ));
+    }
+    for ((tool, variant), arguments) in calls {
+        let label = format!("{tool} legal variant {variant}");
+        let timed = timed_record(
+            &harness.client,
+            &tool,
+            arguments,
+            Some(harness.metadata.clone()),
+            LOCAL_E2E_DEADLINE,
+        )?;
+        require_public_variant_result(timed.value, &label)?;
+    }
+    harness.finish()
+}
+
+fn compiled_top_level_variants(tools_result: &Value) -> Result<BTreeSet<(String, String)>, String> {
+    let tools = tools_result
+        .get("tools")
+        .and_then(Value::as_array)
+        .ok_or_else(|| format!("tools/list omitted its compiled descriptors: {tools_result}"))?;
+    let mut variants = BTreeSet::new();
+    for tool in tools {
+        let name = tool
+            .get("name")
+            .and_then(Value::as_str)
+            .ok_or_else(|| format!("compiled tool descriptor omitted its name: {tool}"))?;
+        if VERIFICATION_TOOLS.contains(&name) {
+            continue;
+        }
+        let schema = tool
+            .get("inputSchema")
+            .ok_or_else(|| format!("{name} omitted its compiled input schema"))?;
+        let leaves = closed_variant_leaves(schema, true)?;
+        if leaves.is_empty() {
+            return Err(format!("{name} compiled schema yielded no legal variant"));
+        }
+        for leaf in leaves {
+            let label = if leaf.is_empty() {
+                "single".to_owned()
+            } else {
+                leaf.join("/")
+            };
+            if !variants.insert((name.to_owned(), label.clone())) {
+                return Err(format!(
+                    "{name} compiled schema yielded duplicate legal variant {label}"
+                ));
+            }
+        }
+    }
+    Ok(variants)
+}
+
+fn closed_variant_leaves(schema: &Value, root: bool) -> Result<Vec<Vec<String>>, String> {
+    if let Some(branches) = schema_union(schema) {
+        if branches.iter().any(schema_is_null) {
+            return Ok(vec![Vec::new()]);
+        }
+        if branches.len() == 1 {
+            return closed_variant_leaves(
+                branches
+                    .first()
+                    .expect("single schema union has one branch"),
+                false,
+            );
+        }
+        let mut leaves = Vec::new();
+        for branch in branches {
+            let selectors = schema_branch_selectors(branch)?;
+            if selectors.is_empty() {
+                return Err(format!(
+                    "required closed schema union has an untagged branch: {branch}"
+                ));
+            }
+            let nested = closed_object_children(branch)?;
+            for selector in selectors {
+                for tail in &nested {
+                    let mut leaf = vec![selector.clone()];
+                    leaf.extend(tail.iter().cloned());
+                    leaves.push(leaf);
+                }
+            }
+        }
+        return Ok(leaves);
+    }
+    if schema.get("type").and_then(Value::as_str) == Some("array") {
+        if schema.get("minItems").and_then(Value::as_u64).unwrap_or(0) == 0 {
+            return Ok(vec![Vec::new()]);
+        }
+        let items = schema
+            .get("items")
+            .ok_or_else(|| format!("required nonempty array omitted items schema: {schema}"))?;
+        return closed_variant_leaves(items, false);
+    }
+    if schema.get("type").and_then(Value::as_str) != Some("object") {
+        return Ok(vec![Vec::new()]);
+    }
+    if root
+        && let Some(mode) = schema
+            .pointer("/properties/mode/enum")
+            .and_then(Value::as_array)
+        && mode.len() > 1
+    {
+        return mode
+            .iter()
+            .map(|value| {
+                value
+                    .as_str()
+                    .map(|value| vec![value.to_owned()])
+                    .ok_or_else(|| format!("top-level mode is not a string: {value}"))
+            })
+            .collect();
+    }
+    closed_object_children(schema)
+}
+
+fn closed_object_children(schema: &Value) -> Result<Vec<Vec<String>>, String> {
+    let required = schema
+        .get("required")
+        .and_then(Value::as_array)
+        .map(|fields| {
+            fields
+                .iter()
+                .filter_map(Value::as_str)
+                .collect::<BTreeSet<_>>()
+        })
+        .unwrap_or_default();
+    let Some(properties) = schema.get("properties").and_then(Value::as_object) else {
+        return Ok(vec![Vec::new()]);
+    };
+    let mut leaves = vec![Vec::new()];
+    for (name, property) in properties {
+        if !required.contains(name.as_str()) {
+            continue;
+        }
+        let nested = closed_variant_leaves(property, false)?;
+        if nested.iter().all(Vec::is_empty) {
+            continue;
+        }
+        let mut combined = Vec::new();
+        for prefix in &leaves {
+            for suffix in &nested {
+                let mut leaf = prefix.clone();
+                leaf.extend(suffix.iter().cloned());
+                combined.push(leaf);
+            }
+        }
+        leaves = combined;
+    }
+    Ok(leaves)
+}
+
+fn schema_union(schema: &Value) -> Option<&Vec<Value>> {
+    schema
+        .get("oneOf")
+        .or_else(|| schema.get("anyOf"))
+        .and_then(Value::as_array)
+}
+
+fn schema_is_null(schema: &Value) -> bool {
+    schema.get("type").and_then(Value::as_str) == Some("null")
+}
+
+fn schema_branch_selectors(branch: &Value) -> Result<Vec<String>, String> {
+    if let Some(values) = branch.get("enum").and_then(Value::as_array) {
+        return values
+            .iter()
+            .map(|value| {
+                value
+                    .as_str()
+                    .map(str::to_owned)
+                    .ok_or_else(|| format!("closed scalar variant is not a string: {value}"))
+            })
+            .collect();
+    }
+    let Some(properties) = branch.get("properties").and_then(Value::as_object) else {
+        return Ok(Vec::new());
+    };
+    for selector in [
+        "operation",
+        "concern",
+        "mode",
+        "action",
+        "kind",
+        "target",
+        "disposition",
+    ] {
+        let Some(property) = properties.get(selector) else {
+            continue;
+        };
+        if let Some(value) = property.get("const").and_then(Value::as_str) {
+            return Ok(vec![value.to_owned()]);
+        }
+        if let Some(values) = property.get("enum").and_then(Value::as_array) {
+            return values
+                .iter()
+                .map(|value| {
+                    value.as_str().map(str::to_owned).ok_or_else(|| {
+                        format!("closed {selector} variant is not a string: {value}")
+                    })
+                })
+                .collect();
+        }
+    }
+    Ok(Vec::new())
+}
+
+fn legal_variant_calls() -> BTreeMap<(String, String), Value> {
+    let mut calls = BTreeMap::new();
+    let path = "P99";
+    let task = "P99/I01/S01/C01/T01";
+    let cycle = "P99/I01/S01/C01";
+    let sequence = "P99/I01/S01";
+    let revision = "P99/V01";
+    let context_digest = format!("sha256:{}", "0".repeat(64));
+    let object_digest = format!("sha256:{}", "1".repeat(64));
+    let section_id = "018f0000-0000-7000-8000-000000000001";
+    let issue_id = "018f0000-0000-7000-8000-000000000002";
+    let finding_id = "018f0000-0000-7000-8000-000000000003";
+    let authorization = json!({
+        "session_id":"018f0000-0000-7000-8000-000000000004",
+        "project_path":path,
+        "generation":1,
+        "context_digest":context_digest
+    });
+
+    add_variant(
+        &mut calls,
+        "coordinator_start",
+        "single",
+        json!({"path":path}),
+    );
+    add_variant(
+        &mut calls,
+        "coordinator_next",
+        "inspect",
+        json!({"mode":"inspect","scope":path}),
+    );
+    add_variant(
+        &mut calls,
+        "coordinator_next",
+        "checkout",
+        json!({
+            "mode":"checkout","scope":path,
+            "selection":{"path":task,"generation":1,"role":"worker",
+                "action":"implement","eligibility_digest":object_digest,
+                "affordance_cursor":0}
+        }),
+    );
+    add_variant(
+        &mut calls,
+        "coordinator_prompt",
+        "assignment",
+        json!({"mode":"assignment","path":path,"generation":1,
+            "context_digest":context_digest}),
+    );
+    add_variant(
+        &mut calls,
+        "coordinator_prompt",
+        "planning",
+        json!({"mode":"planning","path":path}),
+    );
+    add_variant(
+        &mut calls,
+        "coordinator_create",
+        "allocate",
+        json!({"operation":"allocate","parent":path,"title":"Deadline variant",
+            "expected_workspace_cursor":0}),
+    );
+    add_variant(
+        &mut calls,
+        "coordinator_create",
+        "materialize_cycle",
+        json!({
+            "operation":"materialize_cycle","path":cycle,"expected_workspace_cursor":0,
+            "authorization":authorization,"sequence_path":sequence,"sequence_generation":1,
+            "sequence_digest":object_digest,"predecessor_publications":[],
+            "availability_digest":object_digest
+        }),
+    );
+    add_variant(
+        &mut calls,
+        "coordinator_reopen",
+        "single",
+        json!({"path":path,"expected_generation":1,"reason":"deadline variant"}),
+    );
+    add_variant(
+        &mut calls,
+        "coordinator_edit",
+        "single",
+        json!({"path":path,"expected_generation":0}),
+    );
+
+    add_variant(
+        &mut calls,
+        "coordinator_publish",
+        "document_revision",
+        json!({"command":{"operation":"document_revision","path":path,
+            "expected_generation":0}}),
+    );
+    add_variant(
+        &mut calls,
+        "coordinator_publish",
+        "planning_snapshot",
+        json!({"command":{"operation":"planning_snapshot","path":path,
+            "session_id":"018f0000-0000-7000-8000-000000000004","generation":1,
+            "context_digest":context_digest,"repository_basis_digest":object_digest,
+            "revisions":[]}}),
+    );
+    add_variant(
+        &mut calls,
+        "coordinator_publish",
+        "planning_resolution",
+        json!({"command":{"operation":"planning_resolution","path":path,
+            "link_id":"018f0000-0000-7000-8000-000000000005",
+            "planning":{"project_path":path,"project_generation":1,
+                "snapshot_id":"018f0000-0000-7000-8000-000000000006",
+                "snapshot_digest":object_digest,
+                "review_receipt_id":"018f0000-0000-7000-8000-000000000007",
+                "review_receipt_digest":object_digest},
+            "source_evidence_id":"018f0000-0000-7000-8000-000000000008",
+            "source_evidence_digest":object_digest,
+            "targets":[{"path":task,"generation":1,"target_kind":"changed"}]}}),
+    );
+    for (operation, target) in [
+        ("publication_prepare", "push"),
+        ("publication_prepare", "fsck"),
+        ("publication_attestation", "push"),
+        ("publication_attestation", "fsck"),
+    ] {
+        let target = if target == "push" {
+            json!({"target":"push","remote":"origin","destination":"refs/heads/main"})
+        } else {
+            json!({"target":"fsck"})
+        };
+        let mut command = json!({
+            "operation":operation,"path":path,"target":target,"snapshot_digest":object_digest
+        });
+        if operation == "publication_attestation" {
+            let object = command.as_object_mut().expect("publication command object");
+            object.insert("expected_head".into(), Value::String("0".repeat(40)));
+            object.insert(
+                "prepared_operation_digest".into(),
+                Value::String(object_digest.clone()),
+            );
+            object.insert(
+                "one_use_proof".into(),
+                Value::String("deadline-proof".into()),
+            );
+        }
+        let target_label = command
+            .pointer("/target/target")
+            .and_then(Value::as_str)
+            .expect("publication target")
+            .to_owned();
+        add_variant(
+            &mut calls,
+            "coordinator_publish",
+            &format!("{operation}/{target_label}"),
+            json!({"command":command}),
+        );
+    }
+
+    let submission = |outcome: Value| {
+        json!({"path":path,"generation":1,"context_digest":context_digest,
+            "outcome":outcome})
+    };
+    for (variant, outcome) in [
+        (
+            "blocked",
+            json!({"disposition":"blocked","summary":"deadline variant"}),
+        ),
+        (
+            "returned_assignment",
+            json!({"disposition":"returned_assignment","summary":"deadline variant"}),
+        ),
+        ("completed", json!({"disposition":"completed"})),
+        (
+            "sprawl",
+            json!({"disposition":"sprawl","verdict":"clean","normalized_result":"{}"}),
+        ),
+        (
+            "accepted/planning",
+            json!({"disposition":"accepted","report":{"kind":"planning",
+                "disposition":"clean"}}),
+        ),
+        (
+            "accepted/boundary",
+            json!({"disposition":"accepted","report":{"kind":"boundary",
+                "disposition":"clean"}}),
+        ),
+        (
+            "changes_requested/planning",
+            json!({"disposition":"changes_requested","report":{"kind":"planning",
+                "disposition":"changes_requested","findings":[{
+                    "revision_path":revision,"section_id":section_id,"severity":"low",
+                    "summary":"Deadline variant","detail":"Deadline variant detail"}]}}),
+        ),
+        (
+            "changes_requested/boundary",
+            json!({"disposition":"changes_requested","report":{"kind":"boundary",
+                "disposition":"changes_requested","findings":[{
+                    "task_path":task,"task_generation":1,"severity":"low",
+                    "summary":"Deadline variant","detail":"Deadline variant detail"}]}}),
+        ),
+        ("withdraw_candidate", json!("withdraw_candidate")),
+        ("return_planning_session", json!("return_planning_session")),
+    ] {
+        add_variant(
+            &mut calls,
+            "coordinator_submit",
+            variant,
+            submission(outcome),
+        );
+    }
+    for (variant, authority_root) in [
+        (
+            "cycle_cleanup/cleaned",
+            json!({"disposition":"cleaned","authority_root":"/tmp/P99",
+                "cargo_invocation":"cargo clean","succeeded":true,
+                "outcome_evidence":"deadline variant"}),
+        ),
+        (
+            "cycle_cleanup/not_applicable",
+            json!({"disposition":"not_applicable","authority_root":"/tmp/P99",
+                "repository_kind_evidence":"deadline variant"}),
+        ),
+    ] {
+        add_variant(
+            &mut calls,
+            "coordinator_submit",
+            variant,
+            submission(json!({
+                "disposition":"cycle_cleanup","result":"accepted","attempt_generation":1,
+                "publication":{"publication_id":"018f0000-0000-7000-8000-000000000009",
+                    "publication_digest":object_digest,"remote_readback_sha":"0".repeat(40)},
+                "process_audit":{"all_owned_processes_closed":true,
+                    "evidence":"deadline variant"},
+                "authority_roots":[authority_root]
+            })),
+        );
+    }
+
+    for (variant, request) in [
+        ("workspace", json!({"concern":"workspace"})),
+        ("scope", json!({"concern":"scope","path":path})),
+        (
+            "review_records",
+            json!({"concern":"review_records","path":path}),
+        ),
+        ("recovery", json!({"concern":"recovery","path":path})),
+    ] {
+        add_variant(&mut calls, "coordinator_status", variant, request);
+    }
+    add_variant(
+        &mut calls,
+        "coordinator_generate",
+        "preview",
+        json!({"path":path,"mode":"preview"}),
+    );
+    add_variant(
+        &mut calls,
+        "coordinator_generate",
+        "apply",
+        json!({"path":path,"mode":"apply","basis":{"snapshot_digest":object_digest,
+            "candidate_digest":object_digest,"drift_digest":object_digest,"drift":[]}}),
+    );
+    for tool in ["worker_prompt", "reviewer_prompt"] {
+        add_variant(
+            &mut calls,
+            tool,
+            "single",
+            json!({"path":path,"generation":1,"context_digest":context_digest}),
+        );
+    }
+
+    for (selection, source, variant) in [
+        (
+            "outline",
+            json!({"kind":"revision","revision_path":revision}),
+            "outline/revision",
+        ),
+        (
+            "outline",
+            json!({"kind":"draft","path":path,"generation":0,
+                "basis_digest":object_digest}),
+            "outline/draft",
+        ),
+        (
+            "sections",
+            json!({"kind":"revision","revision_path":revision}),
+            "sections/revision",
+        ),
+        (
+            "sections",
+            json!({"kind":"draft","path":path,"generation":0,
+                "basis_digest":object_digest}),
+            "sections/draft",
+        ),
+    ] {
+        let selection = if selection == "outline" {
+            json!({"kind":"outline","source":source})
+        } else {
+            json!({"kind":"sections","items":[{"source":source,
+                "section_id":section_id}]})
+        };
+        add_variant(
+            &mut calls,
+            "document_read",
+            variant,
+            json!({"selection":selection,"limit":1}),
+        );
+    }
+    for (variant, basis) in [
+        (
+            "assignment",
+            json!({"kind":"assignment","path":path,"generation":1,
+                "context_digest":context_digest}),
+        ),
+        (
+            "accepted",
+            json!({"kind":"accepted","project_path":path,
+                "snapshot_id":"018f0000-0000-7000-8000-00000000000a",
+                "snapshot_digest":object_digest}),
+        ),
+        (
+            "candidate",
+            json!({"kind":"candidate","project_path":path,
+                "snapshot_id":"018f0000-0000-7000-8000-00000000000b",
+                "snapshot_digest":object_digest}),
+        ),
+        ("drafts", json!({"kind":"drafts","scope":path})),
+        (
+            "explicit_revisions",
+            json!({"kind":"explicit_revisions","revision_paths":[revision]}),
+        ),
+    ] {
+        add_variant(
+            &mut calls,
+            "document_search",
+            variant,
+            json!({"basis":basis,"scope":path,
+                "query":{"kind":"literal","value":"deadline"},
+                "fields":["body"],"archived":"exclude","limit":1}),
+        );
+    }
+
+    add_variant(
+        &mut calls,
+        "issue_create",
+        "single",
+        json!({"expected_issue_cursor":0,"rows":[{"path":path,
+            "title":"Deadline variant","body":"Deadline variant","priority":"normal",
+            "labels":[],"attributes":{},"references":[]}]}),
+    );
+    add_variant(
+        &mut calls,
+        "issue_search",
+        "single",
+        json!({"scope":path,"include_descendants":false,"sort":"updated_desc","limit":1}),
+    );
+    add_variant(
+        &mut calls,
+        "issue_read",
+        "single",
+        json!({"issue_id":issue_id,"limit":1}),
+    );
+    for (variant, action) in [
+        ("edit", json!({"action":"edit","title":"Deadline variant"})),
+        (
+            "comment",
+            json!({"action":"comment","body":"Deadline variant"}),
+        ),
+        (
+            "transition",
+            json!({"action":"transition","state":"blocked","reason":"Deadline variant"}),
+        ),
+    ] {
+        add_variant(
+            &mut calls,
+            "issue_update",
+            variant,
+            json!({"expected_issue_cursor":0,"rows":[{"issue_id":issue_id,
+                "expected_revision":1,"actions":[action]}]}),
+        );
+    }
+    add_variant(
+        &mut calls,
+        "git_evidence",
+        "single",
+        json!({"path":path,"aggregation":"direct","limit":1}),
+    );
+    add_variant(
+        &mut calls,
+        "commit_validate",
+        "single",
+        json!({"message":"not a canonical commit message"}),
+    );
+    add_variant(&mut calls, "dashboard_open", "single", json!({"path":path}));
+    add_variant(
+        &mut calls,
+        "tool_help",
+        "single",
+        json!({"tool":"tool_help"}),
+    );
+
+    for (variant, correction) in [
+        (
+            "return_assignment",
+            json!({"operation":"return_assignment","path":path,"generation":1,
+                "context_digest":context_digest,"reason":"Deadline variant"}),
+        ),
+        (
+            "reopen_accepted",
+            json!({"operation":"reopen_accepted","path":path,"generation":1,
+                "context_digest":context_digest,"reason":"Deadline variant"}),
+        ),
+        (
+            "resolve_finding",
+            json!({"operation":"resolve_finding","path":path,"generation":1,
+                "context_digest":context_digest,"finding_id":finding_id,
+                "reason":"Deadline variant"}),
+        ),
+        (
+            "release_reservation",
+            json!({"operation":"release_reservation","path":path,"generation":1,
+                "reason":"Deadline variant"}),
+        ),
+    ] {
+        add_variant(
+            &mut calls,
+            "admin_correct",
+            variant,
+            json!({"correction":correction}),
+        );
+    }
+    add_variant(
+        &mut calls,
+        "admin_import",
+        "single",
+        json!({"project_folder":"plans/P01-imported-fixture","expected_workspace_cursor":0}),
+    );
+    add_variant(&mut calls, "admin_purge", "single", json!({"path":path}));
+    calls
+}
+
+fn add_variant(
+    calls: &mut BTreeMap<(String, String), Value>,
+    tool: &str,
+    variant: &str,
+    arguments: Value,
+) {
+    let replaced = calls.insert((tool.to_owned(), variant.to_owned()), arguments);
+    assert!(
+        replaced.is_none(),
+        "duplicate authored legal variant {tool}/{variant}"
+    );
+}
+
+fn require_public_variant_result(record: ToolCallWireRecord, label: &str) -> Result<(), String> {
+    match record.outcome {
+        ToolCallOutcome::Success(_) => Ok(()),
+        ToolCallOutcome::Failure(error) => error
+            .structured_tool_failure()
+            .map(|_| ())
+            .map_err(|detail| format!("{label} did not reach public semantics: {detail}; {error}")),
+    }
+}
+
+fn require_public_tool_failure_shape(error: &HarnessError, label: &str) -> Result<(), String> {
+    if error.class != FailureClass::McpTool {
+        return Err(format!(
+            "{label} returned {:?}, expected a public MCP tool failure",
+            error.class
+        ));
+    }
+    let failure = error
+        .response
+        .as_ref()
+        .and_then(|response| response.get("structuredContent"))
+        .ok_or_else(|| format!("{label} public failure omitted structuredContent: {error}"))?;
+    if failure
+        .get("code")
+        .and_then(Value::as_str)
+        .is_none_or(str::is_empty)
+        || failure
+            .get("message")
+            .and_then(Value::as_str)
+            .is_none_or(str::is_empty)
+        || failure.get("retryable").and_then(Value::as_bool).is_none()
+    {
+        return Err(format!(
+            "{label} public failure omitted code, message, or retryable: {failure}"
+        ));
+    }
+    Ok(())
+}
+
+fn require_schema_boundary_tool_failure(
+    error: &HarnessError,
+    label: &str,
+    expected_detail: &str,
+) -> Result<(), String> {
+    if error.class != FailureClass::McpTool {
+        return Err(format!(
+            "{label} returned {:?}, expected an MCP tool schema-boundary failure",
+            error.class
+        ));
+    }
+    let response = error
+        .response
+        .as_ref()
+        .ok_or_else(|| format!("{label} schema-boundary failure omitted its response: {error}"))?;
+    if response.get("isError").and_then(Value::as_bool) != Some(true)
+        || response.get("structuredContent").is_some()
+    {
+        return Err(format!(
+            "{label} did not retain the schema-boundary MCP error shape: {response}"
+        ));
+    }
+    let detail = response
+        .pointer("/content/0/text")
+        .and_then(Value::as_str)
+        .ok_or_else(|| format!("{label} schema-boundary failure omitted text: {response}"))?;
+    if !detail.starts_with("failed to deserialize parameters:") || !detail.contains(expected_detail)
+    {
+        return Err(format!(
+            "{label} returned an unexpected schema-boundary diagnostic: {detail}"
+        ));
+    }
+    Ok(())
 }
 
 fn all_non_verification_operations_meet_500ms_control_deadline() -> Result<(), String> {
@@ -328,12 +1091,21 @@ fn all_non_verification_operations_meet_500ms_control_deadline() -> Result<(), S
             tool,
             arguments,
             Some(harness.metadata.clone()),
-            LOCAL_CONTROL_DEADLINE,
+            LOCAL_E2E_DEADLINE,
         )?;
-        if tool != "commit_validate" && matches!(timed.value.outcome, ToolCallOutcome::Success(_)) {
-            return Err(format!(
-                "{tool} accepted its malformed or inapplicable request"
-            ));
+        if tool == "commit_validate" {
+            require_success(timed.value, tool)?;
+        } else {
+            let error = require_failure(timed.value, tool)?;
+            if tool == "tool_help" {
+                require_schema_boundary_tool_failure(
+                    &error,
+                    tool,
+                    "unknown variant `not_registered`",
+                )?;
+            } else {
+                require_public_tool_failure_shape(&error, tool)?;
+            }
         }
     }
     harness.finish()
@@ -356,7 +1128,7 @@ fn release_transport_1000_request_contention_meets_750ms_each() -> Result<(), St
             .client
             .finish_tool_call_recorded_with_deadline(call, LOCAL_E2E_DEADLINE)
             .map_err(|error| error.to_string())?;
-        require_within("contention tool_help", timed.elapsed, LOCAL_E2E_DEADLINE)?;
+        require_timed_deadlines("contention tool_help", &timed, LOCAL_E2E_DEADLINE)?;
         require_success(timed.value, "contention tool_help")?;
         completed += 1;
         if started < CONTENTION_REQUESTS {
@@ -371,6 +1143,8 @@ fn release_transport_1000_request_contention_meets_750ms_each() -> Result<(), St
         || peak != CONTENTION_IN_FLIGHT
         || after.request_count - before.request_count != CONTENTION_REQUESTS as u64
         || after.request_latency_count - before.request_latency_count != CONTENTION_REQUESTS as u64
+        || after.request_control_latency_count - before.request_control_latency_count
+            != CONTENTION_REQUESTS as u64
         || after.tool_call_count - before.tool_call_count != CONTENTION_REQUESTS as u64
         || after.request_live != 0
         || after.request_peak != CONTENTION_IN_FLIGHT as u64
@@ -423,11 +1197,7 @@ fn concurrent_bounded_edits_complete_without_head_of_line_stall() -> Result<(), 
             .client
             .finish_tool_call_recorded_with_deadline(call, LOCAL_E2E_DEADLINE)
             .map_err(|error| error.to_string())?;
-        require_within(
-            "concurrent coordinator_edit",
-            timed.elapsed,
-            LOCAL_E2E_DEADLINE,
-        )?;
+        require_timed_deadlines("concurrent coordinator_edit", &timed, LOCAL_E2E_DEADLINE)?;
         require_success(timed.value, "concurrent coordinator_edit")?;
     }
     harness.finish()
@@ -462,9 +1232,9 @@ fn live_cancelled_request_releases_transport_and_followup_meets_deadline() -> Re
         .client
         .finish_tool_call_recorded_with_deadline(followup, LOCAL_CONTROL_DEADLINE)
         .map_err(|error| error.to_string())?;
-    require_within(
+    require_timed_deadlines(
         "independent cancellation follow-up",
-        followup.elapsed,
+        &followup,
         LOCAL_CONTROL_DEADLINE,
     )?;
     require_success(followup.value, "independent cancellation follow-up")?;
@@ -1027,9 +1797,9 @@ fn run_segmented_verification(
             .client
             .finish_tool_call_recorded_with_deadline(pending, LOCAL_CONTROL_DEADLINE)
             .map_err(|error| error.to_string())?;
-        require_within(
+        require_timed_deadlines(
             &format!("independent inspect during {tool}"),
-            timed.elapsed,
+            &timed,
             LOCAL_CONTROL_DEADLINE,
         )?;
         require_success(timed.value, &format!("independent inspect during {tool}"))?;
@@ -1242,8 +2012,21 @@ fn timed_record(
     let timed = client
         .finish_tool_call_recorded_with_deadline(pending, deadline)
         .map_err(|error| error.to_string())?;
-    require_within(tool, timed.elapsed, deadline)?;
+    require_timed_deadlines(tool, &timed, deadline)?;
     Ok(timed)
+}
+
+fn require_timed_deadlines<T>(
+    label: &str,
+    timed: &Timed<T>,
+    end_to_end_deadline: Duration,
+) -> Result<(), String> {
+    require_within(
+        &format!("{label} server-control proxy"),
+        timed.control_elapsed,
+        LOCAL_CONTROL_DEADLINE,
+    )?;
+    require_within(label, timed.elapsed, end_to_end_deadline)
 }
 
 fn require_within(label: &str, elapsed: Duration, deadline: Duration) -> Result<(), String> {

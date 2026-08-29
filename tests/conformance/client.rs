@@ -23,7 +23,13 @@ use super::{
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
-type PendingSender = SyncSender<Result<Value, HarnessError>>;
+type PendingSender = SyncSender<Result<ReceivedResponse, HarnessError>>;
+
+#[derive(Debug)]
+struct ReceivedResponse {
+    value: Value,
+    arrived_at: Instant,
+}
 
 #[derive(Debug)]
 struct ClientState {
@@ -49,8 +55,9 @@ pub(crate) struct McpClient {
 pub(crate) struct PendingRequest {
     id: u64,
     method: String,
-    receiver: Receiver<Result<Value, HarnessError>>,
+    receiver: Receiver<Result<ReceivedResponse, HarnessError>>,
     started_at: Instant,
+    write_completed_at: Instant,
 }
 
 #[derive(Debug)]
@@ -64,6 +71,7 @@ pub(crate) struct PendingToolCall {
 pub(crate) struct Timed<T> {
     pub(crate) value: T,
     pub(crate) elapsed: Duration,
+    pub(crate) control_elapsed: Duration,
 }
 
 #[derive(Debug, Clone)]
@@ -172,12 +180,14 @@ impl McpClient {
                 .remove(&id);
             return Err(error);
         }
+        let write_completed_at = Instant::now();
         self.state.metrics.request_started();
         Ok(PendingRequest {
             id,
             method: method.to_owned(),
             receiver,
             started_at,
+            write_completed_at,
         })
     }
 
@@ -202,6 +212,7 @@ impl McpClient {
             method,
             receiver,
             started_at,
+            write_completed_at,
         } = pending;
         let remaining = timeout.saturating_sub(started_at.elapsed());
         let response = match self.await_response(
@@ -212,7 +223,7 @@ impl McpClient {
         ) {
             Ok(response) => response,
             Err(error) => {
-                self.state.metrics.request_completed(started_at.elapsed());
+                self.state.metrics.request_failed(started_at.elapsed());
                 self.state
                     .pending
                     .lock()
@@ -221,11 +232,17 @@ impl McpClient {
                 return Err(error);
             }
         };
-        let elapsed = started_at.elapsed();
-        self.state.metrics.request_completed(elapsed);
+        let elapsed = response.arrived_at.saturating_duration_since(started_at);
+        let control_elapsed = response
+            .arrived_at
+            .saturating_duration_since(write_completed_at);
+        self.state
+            .metrics
+            .request_completed(elapsed, control_elapsed);
         Ok(Timed {
-            value: response,
+            value: response.value,
             elapsed,
+            control_elapsed,
         })
     }
 
@@ -379,6 +396,7 @@ impl McpClient {
                 outcome,
             },
             elapsed: timed.elapsed,
+            control_elapsed: timed.control_elapsed,
         })
     }
 
@@ -415,7 +433,7 @@ impl McpClient {
                             request.id
                         ),
                     )
-                    .with_response(response));
+                    .with_response(response.value));
             }
             Ok(Err(error)) => return Err(error),
             Err(TryRecvError::Disconnected) => {
@@ -528,13 +546,13 @@ impl McpClient {
             .clone()
     }
 
-    fn await_response(
+    fn await_response<T>(
         &self,
-        receiver: &Receiver<Result<Value, HarnessError>>,
+        receiver: &Receiver<Result<T, HarnessError>>,
         timeout: Duration,
         timeout_detail: impl Into<String>,
         disconnected_detail: impl Into<String>,
-    ) -> Result<Value, HarnessError> {
+    ) -> Result<T, HarnessError> {
         match receiver.recv_timeout(timeout) {
             Ok(response) => response,
             Err(mpsc::RecvTimeoutError::Timeout) => Err(self
@@ -602,10 +620,13 @@ fn spawn_stdout_reader(
             match read_protocol_message(&mut reader) {
                 Ok(None) => break,
                 Ok(Some((response, wire_bytes))) => {
+                    let arrived_at = Instant::now();
                     state.metrics.record_received_bytes(wire_bytes);
                     diagnostics.lock().expect("diagnostics lock").last_message =
                         Some(bounded_json(&response));
-                    if let Err(error) = route_response(&state.pending, &unsolicited, response) {
+                    if let Err(error) =
+                        route_response(&state.pending, &unsolicited, response, arrived_at)
+                    {
                         terminate_transport(&state, &unsolicited, error, &diagnostics);
                         return;
                     }
@@ -660,11 +681,15 @@ fn route_response(
     pending: &Mutex<BTreeMap<u64, PendingSender>>,
     unsolicited: &SyncSender<Result<Value, HarnessError>>,
     response: Value,
+    arrived_at: Instant,
 ) -> Result<(), HarnessError> {
     if let Some(id) = response.get("id").and_then(Value::as_u64)
         && let Some(sender) = pending.lock().expect("pending requests lock").remove(&id)
     {
-        let _ = sender.send(Ok(response));
+        let _ = sender.send(Ok(ReceivedResponse {
+            value: response,
+            arrived_at,
+        }));
         return Ok(());
     }
     unsolicited.try_send(Ok(response)).map_err(|error| {

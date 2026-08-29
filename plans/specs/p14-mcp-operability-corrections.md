@@ -537,17 +537,27 @@ parallel registry.
 
 PISCT commands perform bounded local validation, SQLite/Turso transactions, Git
 reads, or already-configured process work. Two hard constants own timing:
-`LOCAL_CONTROL_DEADLINE_MS = 500` from complete request admission through the
-server's final response write attempt, and `LOCAL_E2E_DEADLINE_MS = 750` from a
-local release client's request write through its complete response read. Any
-breach is a concrete performance/liveness failure, never ordinary background
-work described as “in flight.”
+`LOCAL_CONTROL_DEADLINE_MS = 500` for server-controlled work and
+`LOCAL_E2E_DEADLINE_MS = 750` for the complete local transport. The release
+harness observes the first as the **server-control proxy** from the client's
+completed request write and flush through complete response arrival at its
+stdout reader. It observes end to end from immediately before that request
+write through the same arrival. Any breach is a concrete performance/liveness
+failure, never ordinary background work described as “in flight.”
 
 The deadlines apply to all 25 operations other than `coordinator_verify`,
 `worker_verify`, and `reviewer_verify`, covering every legal operation variant
-and at least one malformed, stale, or inapplicable path per operation. The
-release conformance fixture runs 1,000 total requests with 32 in flight and
-requires every individual request to meet the 750 ms deadline. Maximum-bound
+and at least one malformed, stale, or inapplicable path per operation. “Every
+legal variant” means every leaf of a mandatory closed top-level request union,
+including required wrappers and required nonempty item paths; optional or
+zero-length collection unions and ordinary field-value combinations do not
+expand the matrix. The semantic top-level generation `mode` is also closed.
+The release conformance fixture derives this inventory from the compiled input
+schemas, runs 1,000 total requests with 32 in flight, and requires every
+individual request to meet both observable deadlines.
+Malformed closed-enum input may fail at transport deserialization before a
+semantic `structuredContent` result exists; that case must retain the public MCP
+error envelope and an exact schema-boundary diagnostic. Maximum-bound
 cases include a 10,000-line body below the one-MiB request limit, 128 edit
 operations, 512 stored sections, 4,096 search/graph candidates, and maximum
 bounded result pages where applicable. Import timing covers the largest

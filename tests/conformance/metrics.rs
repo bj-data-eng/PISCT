@@ -23,6 +23,8 @@ struct MetricCounters {
     request_peak: AtomicU64,
     request_latency_count: AtomicU64,
     request_latency_us_max: AtomicU64,
+    request_control_latency_count: AtomicU64,
+    request_control_latency_us_max: AtomicU64,
     tool_call_count: AtomicU64,
     sent_bytes: AtomicU64,
     received_bytes: AtomicU64,
@@ -42,6 +44,8 @@ pub(super) struct MetricsSnapshot {
     pub(super) request_peak: u64,
     pub(super) request_latency_count: u64,
     pub(super) request_latency_us_max: u64,
+    pub(super) request_control_latency_count: u64,
+    pub(super) request_control_latency_us_max: u64,
     pub(super) tool_call_count: u64,
     pub(super) sent_bytes: u64,
     pub(super) received_bytes: u64,
@@ -63,6 +67,8 @@ impl ScenarioMetrics {
                 request_peak: AtomicU64::new(0),
                 request_latency_count: AtomicU64::new(0),
                 request_latency_us_max: AtomicU64::new(0),
+                request_control_latency_count: AtomicU64::new(0),
+                request_control_latency_us_max: AtomicU64::new(0),
                 tool_call_count: AtomicU64::new(0),
                 sent_bytes: AtomicU64::new(0),
                 received_bytes: AtomicU64::new(0),
@@ -94,7 +100,24 @@ impl ScenarioMetrics {
         self.inner.request_peak.fetch_max(live, Ordering::Relaxed);
     }
 
-    pub(super) fn request_completed(&self, duration: Duration) {
+    pub(super) fn request_completed(&self, duration: Duration, control_duration: Duration) {
+        let previous = self.inner.request_live.fetch_sub(1, Ordering::Relaxed);
+        assert!(previous > 0, "conformance request accounting underflow");
+        self.inner
+            .request_latency_count
+            .fetch_add(1, Ordering::Relaxed);
+        self.inner
+            .request_latency_us_max
+            .fetch_max(bounded_u64(duration.as_micros()), Ordering::Relaxed);
+        self.inner
+            .request_control_latency_count
+            .fetch_add(1, Ordering::Relaxed);
+        self.inner
+            .request_control_latency_us_max
+            .fetch_max(bounded_u64(control_duration.as_micros()), Ordering::Relaxed);
+    }
+
+    pub(super) fn request_failed(&self, duration: Duration) {
         let previous = self.inner.request_live.fetch_sub(1, Ordering::Relaxed);
         assert!(previous > 0, "conformance request accounting underflow");
         self.inner
@@ -148,6 +171,14 @@ impl ScenarioMetrics {
             request_peak: self.inner.request_peak.load(Ordering::Relaxed),
             request_latency_count: self.inner.request_latency_count.load(Ordering::Relaxed),
             request_latency_us_max: self.inner.request_latency_us_max.load(Ordering::Relaxed),
+            request_control_latency_count: self
+                .inner
+                .request_control_latency_count
+                .load(Ordering::Relaxed),
+            request_control_latency_us_max: self
+                .inner
+                .request_control_latency_us_max
+                .load(Ordering::Relaxed),
             tool_call_count: self.inner.tool_call_count.load(Ordering::Relaxed),
             sent_bytes: self.inner.sent_bytes.load(Ordering::Relaxed),
             received_bytes: self.inner.received_bytes.load(Ordering::Relaxed),
@@ -181,7 +212,8 @@ impl ScenarioMetrics {
             "PISCT_CONFORMANCE_METRICS scenario={scenario} seed=none \
 duration_ms={} startup_count={} startup_us_total={} startup_us_max={} \
 requests={} request_live={} request_peak={} request_latency_count={} \
-request_latency_us_max={} tool_calls={} sent_bytes={} received_bytes={} \
+request_latency_us_max={} request_control_latency_count={} \
+request_control_latency_us_max={} tool_calls={} sent_bytes={} received_bytes={} \
 process_total={} process_peak={} process_live={}",
             snapshot.duration_ms,
             snapshot.startup_count,
@@ -192,6 +224,8 @@ process_total={} process_peak={} process_live={}",
             snapshot.request_peak,
             snapshot.request_latency_count,
             snapshot.request_latency_us_max,
+            snapshot.request_control_latency_count,
+            snapshot.request_control_latency_us_max,
             snapshot.tool_call_count,
             snapshot.sent_bytes,
             snapshot.received_bytes,
