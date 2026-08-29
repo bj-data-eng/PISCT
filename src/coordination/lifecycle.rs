@@ -70,6 +70,7 @@ use super::{
         InvalidatedReview, NormalizedReopenCommand, OpenedReconciliation, ReopenModelError,
         ReseededAction, SelectiveReopenClosure, StoredReopenReceipt,
     },
+    request_workspace::{RequestCancellation, RequestCancelled},
     review_graph::{
         ActionPrerequisitesFact, BoundaryReviewBasis, BoundaryReviewFindingFact,
         ReviewDecisionFact, ReviewDisposition, ReviewFindingSeverity, ReviewGraphFact,
@@ -163,6 +164,7 @@ pub(super) enum LifecycleError {
     ReplanningUnavailable(LifecycleStage),
     PlanningCandidateActive(HierarchyPath),
     InvalidDependencyEdit(String),
+    RequestCancelled,
     Sequence(super::sequence::SequenceModelError),
     StaleSequenceCursor {
         expected: u64,
@@ -294,6 +296,7 @@ impl fmt::Display for LifecycleError {
             Self::InvalidDependencyEdit(reason) => {
                 write!(formatter, "dependency edit is invalid: {reason}")
             }
+            Self::RequestCancelled => formatter.write_str("request was cancelled"),
             Self::Sequence(error) => error.fmt(formatter),
             Self::StaleSequenceCursor { expected, observed } => write!(
                 formatter,
@@ -459,6 +462,12 @@ impl From<super::sequence::SequenceModelError> for LifecycleError {
 impl From<ReopenModelError> for LifecycleError {
     fn from(error: ReopenModelError) -> Self {
         Self::Reopen(error)
+    }
+}
+
+impl From<RequestCancelled> for LifecycleError {
+    fn from(_: RequestCancelled) -> Self {
+        Self::RequestCancelled
     }
 }
 
@@ -1961,6 +1970,57 @@ async fn pause_after_causal_authority_query_for_test() {
 
 #[cfg(not(test))]
 async fn pause_after_causal_authority_query_for_test() {}
+
+#[cfg(test)]
+#[derive(Clone)]
+pub(super) struct PlanningEditTransactionCheckpoint {
+    reached: Arc<Notify>,
+}
+
+#[cfg(test)]
+impl PlanningEditTransactionCheckpoint {
+    pub(super) fn new() -> Self {
+        Self {
+            reached: Arc::new(Notify::new()),
+        }
+    }
+
+    pub(super) async fn reached(&self) {
+        self.reached.notified().await;
+    }
+}
+
+#[cfg(test)]
+tokio::task_local! {
+    static PLANNING_EDIT_TRANSACTION_CHECKPOINT: PlanningEditTransactionCheckpoint;
+}
+
+#[cfg(test)]
+pub(super) async fn with_planning_edit_transaction_checkpoint<F>(
+    checkpoint: PlanningEditTransactionCheckpoint,
+    future: F,
+) -> F::Output
+where
+    F: std::future::Future,
+{
+    PLANNING_EDIT_TRANSACTION_CHECKPOINT
+        .scope(checkpoint, future)
+        .await
+}
+
+#[cfg(test)]
+async fn pause_after_planning_edit_transaction_for_test() {
+    let checkpoint = PLANNING_EDIT_TRANSACTION_CHECKPOINT
+        .try_with(Clone::clone)
+        .ok();
+    if let Some(checkpoint) = checkpoint {
+        checkpoint.reached.notify_one();
+        std::future::pending::<()>().await;
+    }
+}
+
+#[cfg(not(test))]
+async fn pause_after_planning_edit_transaction_for_test() {}
 
 const BATCHED_CAUSAL_ALLOCATION_AUTHORITY_SQL: &str =
     "SELECT role.sequence, role.workspace_id, role.event_id,
@@ -7705,32 +7765,50 @@ impl CoordinationStore {
         removals: Vec<HierarchyPath>,
     ) -> Result<u64, LifecycleError> {
         let _planning_transition = self.planning_transition_guard().await;
-        let _writer = self.writer.lock().await;
-        let mut connection = self.database.connect()?;
-        let transaction = begin_role_event_mutation(
-            &mut connection,
-            MutationClassification::LifecycleDependenciesEdited,
-        )
-        .await?;
-        let result = edit_action_dependencies_in_transaction(
-            &transaction,
+        let cancellation = RequestCancellation::pending();
+        self.edit_action_dependencies_under_planning_transition(
             workspace_id,
             path,
             generation,
             additions,
             removals,
+            &cancellation,
         )
-        .await;
-        match result {
-            Ok(cursor) => {
-                transaction.commit().await?;
-                Ok(cursor)
-            }
-            Err(error) => {
-                transaction.rollback().await?;
-                Err(error)
-            }
-        }
+        .await
+    }
+
+    pub(super) async fn edit_action_dependencies_under_planning_transition(
+        &self,
+        workspace_id: &WorkspaceId,
+        path: &HierarchyPath,
+        generation: u64,
+        additions: Vec<HierarchyPath>,
+        removals: Vec<HierarchyPath>,
+        cancellation: &RequestCancellation,
+    ) -> Result<u64, LifecycleError> {
+        let _writer = cancellation.wait_for(self.writer.lock()).await?;
+        let mut connection = self.database.connect()?;
+        let transaction = cancellation
+            .wait_for(begin_role_event_mutation(
+                &mut connection,
+                MutationClassification::LifecycleDependenciesEdited,
+            ))
+            .await??;
+        let attempt = cancellation
+            .wait_for(async {
+                pause_after_planning_edit_transaction_for_test().await;
+                edit_action_dependencies_in_transaction(
+                    &transaction,
+                    workspace_id,
+                    path,
+                    generation,
+                    additions,
+                    removals,
+                )
+                .await
+            })
+            .await;
+        finish_cancellable_planning_edit(transaction, attempt, cancellation).await
     }
 
     pub(super) async fn edit_document_and_action_dependencies(
@@ -7743,36 +7821,85 @@ impl CoordinationStore {
         removals: Vec<HierarchyPath>,
     ) -> Result<u64, LifecycleError> {
         let _planning_transition = self.planning_transition_guard().await;
-        let _writer = self.writer.lock().await;
-        let mut connection = self.database.connect()?;
-        let transaction = begin_role_event_mutation(
-            &mut connection,
-            MutationClassification::LifecycleDependenciesEdited,
+        let cancellation = RequestCancellation::pending();
+        self.edit_document_and_action_dependencies_under_planning_transition(
+            workspace_id,
+            document_command,
+            path,
+            generation,
+            additions,
+            removals,
+            &cancellation,
         )
-        .await?;
-        let result = async {
-            execute_in_transaction(&transaction, document_command).await?;
-            edit_action_dependencies_in_transaction(
-                &transaction,
-                workspace_id,
-                path,
-                generation,
-                additions,
-                removals,
-            )
-            .await
-        }
-        .await;
-        match result {
-            Ok(cursor) => {
-                transaction.commit().await?;
-                Ok(cursor)
-            }
-            Err(error) => {
-                transaction.rollback().await?;
-                Err(error)
-            }
-        }
+        .await
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the atomic planning edit retains its document, dependency, and cancellation guards"
+    )]
+    pub(super) async fn edit_document_and_action_dependencies_under_planning_transition(
+        &self,
+        workspace_id: &WorkspaceId,
+        document_command: &NormalizedCommand,
+        path: &HierarchyPath,
+        generation: u64,
+        additions: Vec<HierarchyPath>,
+        removals: Vec<HierarchyPath>,
+        cancellation: &RequestCancellation,
+    ) -> Result<u64, LifecycleError> {
+        let _writer = cancellation.wait_for(self.writer.lock()).await?;
+        let mut connection = self.database.connect()?;
+        let transaction = cancellation
+            .wait_for(begin_role_event_mutation(
+                &mut connection,
+                MutationClassification::LifecycleDependenciesEdited,
+            ))
+            .await??;
+        let attempt = cancellation
+            .wait_for(async {
+                pause_after_planning_edit_transaction_for_test().await;
+                execute_in_transaction(&transaction, document_command).await?;
+                edit_action_dependencies_in_transaction(
+                    &transaction,
+                    workspace_id,
+                    path,
+                    generation,
+                    additions,
+                    removals,
+                )
+                .await
+            })
+            .await;
+        finish_cancellable_planning_edit(transaction, attempt, cancellation).await
+    }
+
+    pub(super) async fn edit_document_under_planning_transition(
+        &self,
+        document_command: &NormalizedCommand,
+        cancellation: &RequestCancellation,
+    ) -> Result<CommandResult, LifecycleError> {
+        let _writer = cancellation.wait_for(self.writer.lock()).await?;
+        let mut connection = self.database.connect()?;
+        let transaction = cancellation
+            .wait_for(super::transaction_boundary::begin_mutation(
+                &mut connection,
+                MutationProcedure::ExecuteCoordinationCommand,
+                document_command.mutation_classification(),
+            ))
+            .await??;
+        let attempt = cancellation
+            .wait_for(async {
+                let result = execute_in_transaction(&transaction, document_command)
+                    .await
+                    .map_err(LifecycleError::from);
+                if result.is_ok() {
+                    pause_after_planning_edit_transaction_for_test().await;
+                }
+                result
+            })
+            .await;
+        finish_cancellable_planning_edit(transaction, attempt, cancellation).await
     }
 
     pub(super) async fn reopen_accepted(
@@ -9042,6 +9169,31 @@ async fn begin_role_event_mutation<'connection>(
     )
     .await
     .map_err(LifecycleError::Backend)
+}
+
+pub(in crate::coordination) async fn finish_cancellable_planning_edit<T>(
+    transaction: MutationTransaction<'_>,
+    attempt: Result<Result<T, LifecycleError>, RequestCancelled>,
+    cancellation: &RequestCancellation,
+) -> Result<T, LifecycleError> {
+    match attempt {
+        Err(cancelled) => {
+            transaction.rollback().await?;
+            Err(cancelled.into())
+        }
+        Ok(Ok(_)) if cancellation.is_cancelled() => {
+            transaction.rollback().await?;
+            Err(RequestCancelled.into())
+        }
+        Ok(Ok(result)) => {
+            transaction.commit().await?;
+            Ok(result)
+        }
+        Ok(Err(error)) => {
+            transaction.rollback().await?;
+            Err(error)
+        }
+    }
 }
 
 async fn edit_action_dependencies_in_transaction(

@@ -934,6 +934,61 @@ pub struct CoordinationService {
     verification_process_owners: VerificationProcessOwners,
 }
 
+#[cfg(test)]
+#[derive(Clone)]
+pub(super) struct PlanningTransitionCheckpoint {
+    reached: std::sync::Arc<tokio::sync::Notify>,
+    resume: std::sync::Arc<tokio::sync::Notify>,
+}
+
+#[cfg(test)]
+impl PlanningTransitionCheckpoint {
+    pub(super) fn new() -> Self {
+        Self {
+            reached: std::sync::Arc::new(tokio::sync::Notify::new()),
+            resume: std::sync::Arc::new(tokio::sync::Notify::new()),
+        }
+    }
+
+    pub(super) async fn reached(&self) {
+        self.reached.notified().await;
+    }
+
+    pub(super) fn resume(&self) {
+        self.resume.notify_one();
+    }
+}
+
+#[cfg(test)]
+tokio::task_local! {
+    static PLANNING_TRANSITION_CHECKPOINT: PlanningTransitionCheckpoint;
+}
+
+#[cfg(test)]
+pub(super) async fn with_planning_transition_checkpoint<F>(
+    checkpoint: PlanningTransitionCheckpoint,
+    future: F,
+) -> F::Output
+where
+    F: std::future::Future,
+{
+    PLANNING_TRANSITION_CHECKPOINT
+        .scope(checkpoint, future)
+        .await
+}
+
+#[cfg(test)]
+async fn pause_after_edit_planning_transition_for_test() {
+    let checkpoint = PLANNING_TRANSITION_CHECKPOINT.try_with(Clone::clone).ok();
+    if let Some(checkpoint) = checkpoint {
+        checkpoint.reached.notify_one();
+        checkpoint.resume.notified().await;
+    }
+}
+
+#[cfg(not(test))]
+async fn pause_after_edit_planning_transition_for_test() {}
+
 #[tool_router(router = tool_router)]
 impl CoordinationService {
     pub(super) async fn serve<R, W>(
@@ -2075,17 +2130,22 @@ impl CoordinationService {
         Parameters(request): Parameters<CoordinatorEditRequest>,
         metadata: CallerMetadata,
     ) -> Result<Json<CoordinatorEditResult>, ToolError> {
+        let cancellation = metadata.request_cancellation();
         let caller = CallerWorkspace::resolve(&metadata)
             .await
             .map_err(caller_workspace_error)?;
         let path = parse_path(&request.path)?;
         let workspace_id = self.resolve_workspace(&caller, &path).await?;
         let project = project_of(&path);
-        let _planning_transition = self.store.planning_transition_guard().await;
-        let current_session = self
-            .store
-            .planning_session_view(&workspace_id, &project)
+        let _planning_transition = cancellation
+            .wait_for(self.store.planning_transition_guard())
             .await
+            .map_err(|error| request_cancelled_error(error, &path))?;
+        pause_after_edit_planning_transition_for_test().await;
+        let current_session = cancellation
+            .wait_for(self.store.planning_session_view(&workspace_id, &project))
+            .await
+            .map_err(|error| request_cancelled_error(error, &path))?
             .map_err(tool_error)?;
         if let Some(current) = current_session {
             let supplied = request.planning_session.as_ref().ok_or_else(|| {
@@ -2101,33 +2161,25 @@ impl CoordinationService {
                     "planning-session edit guard is stale or candidate review is immutable",
                 ));
             }
-            self.store
-                .validate_planning_session_edit_authority(
+            cancellation
+                .wait_for(self.store.validate_planning_session_edit_authority(
                     &workspace_id,
                     &project,
                     &path,
                     &supplied.session_id,
                     supplied.generation,
                     &parse_context(&supplied.context_digest)?,
-                )
+                ))
                 .await
+                .map_err(|error| request_cancelled_error(error, &path))?
                 .map_err(tool_error)?;
-            self.store
-                .open_planning_session(
-                    &workspace_id,
-                    &project,
-                    caller.repository_directory(),
-                    caller.observation().worktree_root(),
-                )
-                .await
-                .map_err(|error| planning_prompt_error(error, &project))?;
         } else {
             if request.planning_session.is_some() {
                 return Err(invalid("planning-session edit guard is no longer current"));
             }
         }
         CoordinationCommandBoundary::new(self.store.clone())
-            .edit_in_workspace_under_planning_transition(&workspace_id, request)
+            .edit_in_workspace_under_planning_transition(&workspace_id, request, &cancellation)
             .await
             .map(Json)
     }
@@ -5935,6 +5987,13 @@ fn control_failure(
     }))
 }
 
+pub(super) fn request_cancelled_error(
+    error: super::request_workspace::RequestCancelled,
+    path: &HierarchyPath,
+) -> ToolError {
+    control_failure("request_cancelled", error, true, Some(path), None)
+}
+
 fn direct_reopen_invalid_input(error: impl ToString) -> ToolError {
     control_failure("invalid_input", error, false, None, None)
 }
@@ -6813,6 +6872,9 @@ pub(super) fn status_error(error: LifecycleError, path: &HierarchyPath) -> ToolE
 
 pub(super) fn dependency_edit_error(error: LifecycleError, path: &HierarchyPath) -> ToolError {
     match error {
+        LifecycleError::RequestCancelled => {
+            request_cancelled_error(super::request_workspace::RequestCancelled, path)
+        }
         LifecycleError::StaleGeneration { expected, observed } => create_failure(
             "stale_generation",
             format!("assignment generation is stale: requested {observed}, current {expected}"),
@@ -6852,6 +6914,19 @@ pub(super) fn dependency_edit_error(error: LifecycleError, path: &HierarchyPath)
             None,
             (None, None),
         ),
+    }
+}
+
+pub(super) fn planning_document_edit_error(
+    error: LifecycleError,
+    path: &HierarchyPath,
+) -> ToolError {
+    match error {
+        LifecycleError::RequestCancelled => {
+            request_cancelled_error(super::request_workspace::RequestCancelled, path)
+        }
+        LifecycleError::Store(error) => command_error(error),
+        error => dependency_edit_error(error, path),
     }
 }
 

@@ -7,6 +7,7 @@ use crate::coordination::{
     path::{EntityKind, HierarchyPath, RevisionPath},
     planning_store::advance_sequence_document_generation,
     reopen_contracts::StoredReopenReceipt,
+    request_workspace::RequestCancellation,
     role::SequenceEditResult,
     sequence::{
         NormalizedSequenceEdits, StoredSequenceDeclaration, StoredSequenceEdge,
@@ -88,6 +89,7 @@ impl CoordinationStore {
         dependency_removals: Vec<HierarchyPath>,
     ) -> Result<SequenceEditResult, LifecycleError> {
         let _planning_transition = self.planning_transition_guard().await;
+        let cancellation = RequestCancellation::pending();
         self.edit_sequence_under_planning_transition(
             workspace_id,
             path,
@@ -97,6 +99,7 @@ impl CoordinationStore {
             document_command,
             dependency_additions,
             dependency_removals,
+            &cancellation,
         )
         .await
     }
@@ -115,6 +118,7 @@ impl CoordinationStore {
         document_command: Option<&NormalizedCommand>,
         dependency_additions: Vec<HierarchyPath>,
         dependency_removals: Vec<HierarchyPath>,
+        cancellation: &RequestCancellation,
     ) -> Result<SequenceEditResult, LifecycleError> {
         if !dependency_additions.is_empty() || !dependency_removals.is_empty() {
             return Err(LifecycleError::InvalidDependencyEdit(
@@ -143,34 +147,31 @@ impl CoordinationStore {
             .into());
         }
 
-        let _writer = self.writer.lock().await;
+        let _writer = cancellation.wait_for(self.writer.lock()).await?;
         let mut connection = self.database.connect()?;
-        let transaction = begin_mutation(
-            &mut connection,
-            MutationProcedure::AppendRoleEvent,
-            MutationClassification::LifecycleSequenceEdited,
-        )
-        .await?;
-        let attempt = edit_sequence_in_transaction(
-            &transaction,
-            workspace_id,
-            path,
-            expected_generation,
-            expected_workspace_cursor,
-            &edits,
-            document_command,
-        )
-        .await;
-        match attempt {
-            Ok(result) => {
-                transaction.commit().await?;
-                Ok(result)
-            }
-            Err(error) => {
-                transaction.rollback().await?;
-                Err(error)
-            }
-        }
+        let transaction = cancellation
+            .wait_for(begin_mutation(
+                &mut connection,
+                MutationProcedure::AppendRoleEvent,
+                MutationClassification::LifecycleSequenceEdited,
+            ))
+            .await??;
+        let attempt = cancellation
+            .wait_for(async {
+                super::pause_after_planning_edit_transaction_for_test().await;
+                edit_sequence_in_transaction(
+                    &transaction,
+                    workspace_id,
+                    path,
+                    expected_generation,
+                    expected_workspace_cursor,
+                    &edits,
+                    document_command,
+                )
+                .await
+            })
+            .await;
+        super::finish_cancellable_planning_edit(transaction, attempt, cancellation).await
     }
 }
 

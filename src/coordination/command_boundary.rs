@@ -25,6 +25,7 @@ use super::{
     },
     path::{EntityKind, HierarchyPath, RevisionPath},
     planning_store::load_document,
+    request_workspace::{RequestCancellation, RequestCancelled},
     review_status::ReviewStatusError,
     role::{
         CoordinatorEditRequest, CoordinatorEditResult, DependencyEditInput,
@@ -1452,8 +1453,14 @@ impl CoordinationCommandBoundary {
     ) -> Result<CoordinatorEditResult, ToolError> {
         let path = parse_path(&request.path)?;
         let workspace_id = self.resolve_workspace(workspace_key, &path).await?;
-        self.edit_resolved(&workspace_id, path, request, false)
-            .await
+        self.edit_resolved(
+            &workspace_id,
+            path,
+            request,
+            false,
+            &RequestCancellation::pending(),
+        )
+        .await
     }
 
     #[cfg(test)]
@@ -1464,17 +1471,29 @@ impl CoordinationCommandBoundary {
     ) -> Result<CoordinatorEditResult, ToolError> {
         let path = parse_path(&request.path)?;
         self.require_project_registered(workspace_id, &path).await?;
-        self.edit_resolved(workspace_id, path, request, false).await
+        self.edit_resolved(
+            workspace_id,
+            path,
+            request,
+            false,
+            &RequestCancellation::pending(),
+        )
+        .await
     }
 
     pub(super) async fn edit_in_workspace_under_planning_transition(
         &self,
         workspace_id: &WorkspaceId,
         request: CoordinatorEditRequest,
+        cancellation: &RequestCancellation,
     ) -> Result<CoordinatorEditResult, ToolError> {
         let path = parse_path(&request.path)?;
-        self.require_project_registered(workspace_id, &path).await?;
-        self.edit_resolved(workspace_id, path, request, true).await
+        cancellation
+            .wait_for(self.require_project_registered(workspace_id, &path))
+            .await
+            .map_err(|error| planning_edit_cancelled(error, &path))??;
+        self.edit_resolved(workspace_id, path, request, true, cancellation)
+            .await
     }
 
     async fn edit_resolved(
@@ -1483,6 +1502,7 @@ impl CoordinationCommandBoundary {
         path: HierarchyPath,
         request: CoordinatorEditRequest,
         planning_transition_held: bool,
+        cancellation: &RequestCancellation,
     ) -> Result<CoordinatorEditResult, ToolError> {
         if !request.sequence_operations.is_empty() && !request.dependency_operations.is_empty() {
             return Err(invalid(
@@ -1538,10 +1558,10 @@ impl CoordinationCommandBoundary {
                 .collect::<Result<Vec<_>, _>>()?;
             let batch =
                 DocumentEditBatch::new(expected_generation, operations).map_err(tool_error)?;
-            let core_cursor = self
-                .store
-                .core_workspace_cursor(workspace_id)
+            let core_cursor = cancellation
+                .wait_for(self.store.core_workspace_cursor(workspace_id))
                 .await
+                .map_err(|error| planning_edit_cancelled(error, &path))?
                 .map_err(tool_error)?;
             Some(NormalizedCommand::EditDocument(
                 NormalizedEditDocument::new(
@@ -1569,6 +1589,7 @@ impl CoordinationCommandBoundary {
                         document_command.as_ref(),
                         additions,
                         removals,
+                        cancellation,
                     )
                     .await
             } else {
@@ -1590,8 +1611,10 @@ impl CoordinationCommandBoundary {
         }
         let section_receipts = if let Some(command) = document_command.as_ref() {
             let connection = self.store.database.connect().map_err(tool_error)?;
-            let (_, draft) = load_document(&connection, workspace_id, &path)
+            let (_, draft) = cancellation
+                .wait_for(load_document(&connection, workspace_id, &path))
                 .await
+                .map_err(|error| planning_edit_cancelled(error, &path))?
                 .map_err(tool_error)?;
             Some(document_section_receipts(command, &path, &draft))
         } else {
@@ -1602,35 +1625,69 @@ impl CoordinationCommandBoundary {
             additions.is_empty() && removals.is_empty(),
         ) {
             (Some(command), true) => {
-                self.store
-                    .execute(command)
-                    .await
-                    .map_err(super::mcp::command_error)?;
+                if planning_transition_held {
+                    self.store
+                        .edit_document_under_planning_transition(command, cancellation)
+                        .await
+                        .map_err(|error| super::mcp::planning_document_edit_error(error, &path))?;
+                } else {
+                    self.store
+                        .execute(command)
+                        .await
+                        .map_err(super::mcp::command_error)?;
+                }
             }
             (Some(command), false) => {
-                self.store
-                    .edit_document_and_action_dependencies(
-                        workspace_id,
-                        command,
-                        &path,
-                        expected_generation,
-                        additions,
-                        removals,
-                    )
-                    .await
-                    .map_err(|error| dependency_edit_error(error, &path))?;
+                let result = if planning_transition_held {
+                    self.store
+                        .edit_document_and_action_dependencies_under_planning_transition(
+                            workspace_id,
+                            command,
+                            &path,
+                            expected_generation,
+                            additions,
+                            removals,
+                            cancellation,
+                        )
+                        .await
+                } else {
+                    self.store
+                        .edit_document_and_action_dependencies(
+                            workspace_id,
+                            command,
+                            &path,
+                            expected_generation,
+                            additions,
+                            removals,
+                        )
+                        .await
+                };
+                result.map_err(|error| dependency_edit_error(error, &path))?;
             }
             (None, false) => {
-                self.store
-                    .edit_action_dependencies(
-                        workspace_id,
-                        &path,
-                        expected_generation,
-                        additions,
-                        removals,
-                    )
-                    .await
-                    .map_err(|error| dependency_edit_error(error, &path))?;
+                let result = if planning_transition_held {
+                    self.store
+                        .edit_action_dependencies_under_planning_transition(
+                            workspace_id,
+                            &path,
+                            expected_generation,
+                            additions,
+                            removals,
+                            cancellation,
+                        )
+                        .await
+                } else {
+                    self.store
+                        .edit_action_dependencies(
+                            workspace_id,
+                            &path,
+                            expected_generation,
+                            additions,
+                            removals,
+                        )
+                        .await
+                };
+                result.map_err(|error| dependency_edit_error(error, &path))?;
             }
             (None, true) => unreachable!("empty edit batch rejected before normalization"),
         }
@@ -2157,4 +2214,8 @@ fn dependency_paths(
         }
     }
     Ok((additions, removals))
+}
+
+fn planning_edit_cancelled(error: RequestCancelled, path: &HierarchyPath) -> ToolError {
+    super::mcp::request_cancelled_error(error, path)
 }

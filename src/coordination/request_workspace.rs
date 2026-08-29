@@ -1,5 +1,6 @@
 use std::{
     fmt,
+    future::Future,
     path::{Path, PathBuf},
 };
 
@@ -35,6 +36,8 @@ pub(super) struct CallerMetadata {
     _client_info_json: Option<serde_json::Value>,
     resolved_workspace: Option<CallerWorkspace>,
     request_context: Option<rmcp::service::RequestContext<rmcp::RoleServer>>,
+    #[cfg(test)]
+    test_cancellation: Option<RequestCancellation>,
 }
 
 impl CallerMetadata {
@@ -95,6 +98,8 @@ impl CallerMetadata {
             _client_info_json: client_info_json,
             resolved_workspace: None,
             request_context: None,
+            #[cfg(test)]
+            test_cancellation: None,
         })
     }
 
@@ -150,9 +155,21 @@ impl CallerMetadata {
     }
 
     pub(super) fn request_cancellation(&self) -> RequestCancellation {
+        #[cfg(test)]
+        if let Some(cancellation) = self.test_cancellation.as_ref() {
+            return cancellation.clone();
+        }
         RequestCancellation {
             context: self.request_context.clone(),
+            #[cfg(test)]
+            test_receiver: None,
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn with_request_cancellation(mut self, cancellation: RequestCancellation) -> Self {
+        self.test_cancellation = Some(cancellation);
+        self
     }
 
     #[cfg(test)]
@@ -184,19 +201,99 @@ where
 #[derive(Debug, Clone)]
 pub(super) struct RequestCancellation {
     context: Option<rmcp::service::RequestContext<rmcp::RoleServer>>,
+    #[cfg(test)]
+    test_receiver: Option<tokio::sync::watch::Receiver<bool>>,
 }
 
 impl RequestCancellation {
-    #[cfg(test)]
     pub(super) const fn pending() -> Self {
-        Self { context: None }
+        Self {
+            context: None,
+            #[cfg(test)]
+            test_receiver: None,
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn controlled() -> (Self, RequestCancellationTrigger) {
+        let (sender, receiver) = tokio::sync::watch::channel(false);
+        (
+            Self {
+                context: None,
+                test_receiver: Some(receiver),
+            },
+            RequestCancellationTrigger(sender),
+        )
     }
 
     pub(super) async fn cancelled(self) {
-        match self.context {
-            Some(context) => context.ct.cancelled().await,
-            None => std::future::pending().await,
+        if let Some(context) = self.context {
+            context.ct.cancelled().await;
+            return;
         }
+        #[cfg(test)]
+        if let Some(mut receiver) = self.test_receiver {
+            while !*receiver.borrow_and_update() {
+                if receiver.changed().await.is_err() {
+                    std::future::pending::<()>().await;
+                }
+            }
+            return;
+        }
+        std::future::pending().await
+    }
+
+    pub(super) fn is_cancelled(&self) -> bool {
+        if self
+            .context
+            .as_ref()
+            .is_some_and(|context| context.ct.is_cancelled())
+        {
+            return true;
+        }
+        #[cfg(test)]
+        if self
+            .test_receiver
+            .as_ref()
+            .is_some_and(|receiver| *receiver.borrow())
+        {
+            return true;
+        }
+        false
+    }
+
+    pub(super) async fn wait_for<F>(&self, future: F) -> Result<F::Output, RequestCancelled>
+    where
+        F: Future,
+    {
+        tokio::pin!(future);
+        tokio::select! {
+            biased;
+            () = self.clone().cancelled() => Err(RequestCancelled),
+            output = &mut future => Ok(output),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct RequestCancelled;
+
+impl fmt::Display for RequestCancelled {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("request was cancelled")
+    }
+}
+
+impl std::error::Error for RequestCancelled {}
+
+#[cfg(test)]
+#[derive(Debug, Clone)]
+pub(super) struct RequestCancellationTrigger(tokio::sync::watch::Sender<bool>);
+
+#[cfg(test)]
+impl RequestCancellationTrigger {
+    pub(super) fn cancel(&self) {
+        self.0.send_replace(true);
     }
 }
 

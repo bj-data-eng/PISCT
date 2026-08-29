@@ -6,6 +6,7 @@ pub(crate) mod coordinator_reopen;
 pub(crate) mod dashboard_runtime;
 pub(crate) mod diagnostic_reads;
 pub(crate) mod document_tools;
+mod edit_liveness;
 pub(crate) mod evidence_reads;
 mod hierarchy_lifecycle;
 pub(crate) mod issue_tools;
