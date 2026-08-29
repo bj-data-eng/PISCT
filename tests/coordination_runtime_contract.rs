@@ -365,7 +365,7 @@ fn conformance_source_retains_no_inactive_legacy_transport_oracle() {
     }
 }
 
-const FINAL_GUIDANCE: [(&str, &str); 18] = [
+const FINAL_GUIDANCE: [(&str, &str); 17] = [
     ("README.md", include_str!("../README.md")),
     (
         "docs/getting-started.md",
@@ -420,10 +420,6 @@ const FINAL_GUIDANCE: [(&str, &str); 18] = [
     (
         "agent-profiles/pisct-sprawl-sub-reviewer.toml",
         include_str!("../agent-profiles/pisct-sprawl-sub-reviewer.toml"),
-    ),
-    (
-        "checks/guidance-validation",
-        include_str!("../checks/guidance-validation"),
     ),
     ("Cargo.toml", include_str!("../Cargo.toml")),
 ];

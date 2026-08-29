@@ -83,10 +83,9 @@ checks/node-tests
 checks/plugin-validation
 ```
 
-`checks/guidance-validation` additionally requires the exact full lowercase Git
-SHA documented by its usage output. The `pisct-mcp serve` command is a
-long-running host operation, not a verification gate; the repository does not
-define a complete manual start, stop, and audit command set for it.
+The `pisct-mcp serve` command is a long-running host operation, not a
+verification gate; the repository does not define a complete manual start,
+stop, and audit command set for it.
 
 Discovery is complete when ownership, product boundary, public entry points,
 dependency facts, generated-artifact policy, verification sources, and the

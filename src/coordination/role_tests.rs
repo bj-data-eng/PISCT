@@ -702,10 +702,6 @@ fn every_process_provider_maps_to_fixed_non_shell_arguments() {
             "checks/plugin-validation",
             include_bytes!("../../checks/plugin-validation").as_slice(),
         ),
-        (
-            "checks/guidance-validation",
-            include_bytes!("../../checks/guidance-validation").as_slice(),
-        ),
     ] {
         let path = repository.path().join(path);
         fs::write(&path, bytes).expect("repository task");
@@ -825,17 +821,6 @@ fn every_process_provider_maps_to_fixed_non_shell_arguments() {
             .to_string_lossy()
     );
     assert!(commands["plugin-validation"].arguments.is_empty());
-    assert_eq!(
-        commands["guidance-validation"].executable,
-        repository
-            .path()
-            .join("checks/guidance-validation")
-            .to_string_lossy()
-    );
-    assert_eq!(
-        commands["guidance-validation"].arguments,
-        ["8ffeeb70b6dcecca7035db2ecb20cef0813c83db"]
-    );
 }
 
 #[tokio::test]

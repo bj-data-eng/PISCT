@@ -96,5 +96,4 @@ Use the initiative-level gate selected by PISCT rather than treating every edit
 as a full-gate event. Its registered required checks are defined in
 [`.pisct/checks.json`](../.pisct/checks.json) and include formatting, Rust tests,
 conformance, required Clippy, release build, Node tests, plugin validation, and
-guidance validation. Run `checks/guidance-validation` only with the exact base
-commit required by that script.
+Git integrity.
