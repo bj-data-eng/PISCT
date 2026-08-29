@@ -1,6 +1,35 @@
 use super::support::*;
 use super::*;
 
+#[test]
+fn admin_import_io_errors_distinguish_unreadable_from_transient_backend_failure() {
+    let unreadable = classify_import_io(
+        std::io::Error::from(std::io::ErrorKind::PermissionDenied),
+        "manifest.json".into(),
+    );
+    assert_eq!(unreadable.code(), "unreadable_input");
+    assert!(!unreadable.retryable());
+    assert_eq!(
+        unreadable.public_message(),
+        "bootstrap input 'manifest.json' is not readable"
+    );
+
+    for kind in [
+        std::io::ErrorKind::Interrupted,
+        std::io::ErrorKind::WouldBlock,
+        std::io::ErrorKind::TimedOut,
+        std::io::ErrorKind::Other,
+    ] {
+        let transient = classify_import_io(std::io::Error::from(kind), "manifest.json".into());
+        assert_eq!(transient.code(), "backend_error");
+        assert!(transient.retryable());
+        assert_eq!(
+            transient.public_message(),
+            "bootstrap input 'manifest.json' could not be read because a runtime or resource is temporarily unavailable"
+        );
+    }
+}
+
 #[tokio::test]
 async fn start_decisions_preserve_wire_result_and_execution_binding() {
     for explicit in [false, true] {
