@@ -9,6 +9,64 @@ mod coordination {
 
     include!("../src/coordination/mod.rs");
 
+    pub(crate) fn synthesize_conformance_import_packet(
+        project_folder: &str,
+        project_path: &str,
+        entries: Vec<(String, Vec<u8>)>,
+    ) -> Result<Vec<(String, Vec<u8>)>, String> {
+        let project = path::HierarchyPath::parse(project_path)
+            .map_err(|error| format!("import fixture project path is invalid: {error}"))?;
+        bootstrap::BootstrapPacket::from_entries(project_folder.to_owned(), project, entries)
+            .map(|packet| packet.entries())
+            .map_err(|error| format!("import fixture packet is invalid: {error}"))
+    }
+
+    pub(crate) fn count_conformance_verification_runs(
+        database_path: &std::path::Path,
+        target_path: &str,
+        lifecycle_stage: &str,
+    ) -> Result<u64, String> {
+        use transaction_boundary::StoreSql as _;
+        use turso::Value;
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|error| format!("verification census runtime failed: {error}"))?;
+        runtime.block_on(async {
+            let store = store::CoordinationStore::open_isolated(database_path)
+                .await
+                .map_err(|error| format!("verification census open failed: {error}"))?;
+            let connection = store
+                .database
+                .connect()
+                .map_err(|error| format!("verification census connection failed: {error}"))?;
+            let mut rows = connection
+                .sql_query(
+                    "SELECT COUNT(*)
+                     FROM coordination_verification_runs verification
+                     JOIN coordination_action_projection action
+                       ON action.assignment_id = verification.assignment_id
+                     WHERE action.target_path = ? AND action.lifecycle_stage = ?",
+                    vec![
+                        Value::Text(target_path.to_owned()),
+                        Value::Text(lifecycle_stage.to_owned()),
+                    ],
+                )
+                .await
+                .map_err(|error| format!("verification census query failed: {error}"))?;
+            let row = rows
+                .next()
+                .await
+                .map_err(|error| format!("verification census row failed: {error}"))?
+                .ok_or_else(|| "verification census returned no row".to_owned())?;
+            let count = row
+                .get::<i64>(0)
+                .map_err(|error| format!("verification census value failed: {error}"))?;
+            u64::try_from(count).map_err(|_| "verification census was negative".to_owned())
+        })
+    }
+
     pub(crate) fn rebuild_conformance_projections(
         database_path: &std::path::Path,
     ) -> Result<(), String> {
@@ -28,7 +86,10 @@ mod coordination {
     }
 }
 
-pub(crate) use coordination::{CoordinationService, ToolName};
+pub(crate) use coordination::{
+    CoordinationService, ToolName, count_conformance_verification_runs,
+    synthesize_conformance_import_packet,
+};
 
 mod conformance;
 
@@ -38,7 +99,7 @@ struct TestCase {
     run: fn(),
 }
 
-const TESTS: [TestCase; 3] = [
+const TESTS: [TestCase; 4] = [
     TestCase {
         name: "fast",
         ignored: false,
@@ -53,6 +114,11 @@ const TESTS: [TestCase; 3] = [
         name: "stress",
         ignored: true,
         run: conformance::run_stress,
+    },
+    TestCase {
+        name: "deadline",
+        ignored: true,
+        run: conformance::run_deadline,
     },
 ];
 

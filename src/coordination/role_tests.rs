@@ -689,6 +689,10 @@ fn every_process_provider_maps_to_fixed_non_shell_arguments() {
             include_bytes!("../../checks/conformance-stress").as_slice(),
         ),
         (
+            "checks/conformance-deadlines",
+            include_bytes!("../../checks/conformance-deadlines").as_slice(),
+        ),
+        (
             "checks/plugin-validation",
             include_bytes!("../../checks/plugin-validation").as_slice(),
         ),
@@ -791,6 +795,14 @@ fn every_process_provider_maps_to_fixed_non_shell_arguments() {
             .to_string_lossy()
     );
     assert!(commands["rust-conformance-stress"].arguments.is_empty());
+    assert_eq!(
+        commands["rust-conformance-deadlines"].executable,
+        repository
+            .path()
+            .join("checks/conformance-deadlines")
+            .to_string_lossy()
+    );
+    assert!(commands["rust-conformance-deadlines"].arguments.is_empty());
     assert_eq!(
         commands["node-tests"].executable,
         repository

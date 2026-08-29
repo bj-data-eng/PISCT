@@ -5,6 +5,7 @@
 
 mod client;
 mod contract;
+mod deadline_transport;
 mod direct_reopen_transport;
 mod error;
 mod fixture;
@@ -28,6 +29,7 @@ mod selectable_multilevel_review_transport;
 mod structured_planning_review_transport;
 
 pub(crate) use contract::{EXPECTED_RESOURCE_URI, EXPECTED_TOOLS, validate_discovery};
+pub(crate) use deadline_transport::run_deadline;
 pub(crate) use error::FailureClass;
 pub(crate) use fixture::ScenarioFixture;
 pub(crate) use lifecycle::{Action, LifecycleScenario, revision_paths};

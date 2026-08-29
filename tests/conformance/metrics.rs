@@ -105,6 +105,11 @@ impl ScenarioMetrics {
             .fetch_max(bounded_u64(duration.as_micros()), Ordering::Relaxed);
     }
 
+    pub(super) fn request_abandoned(&self) {
+        let previous = self.inner.request_live.fetch_sub(1, Ordering::Relaxed);
+        assert!(previous > 0, "conformance request accounting underflow");
+    }
+
     pub(super) fn record_tool_call(&self) {
         self.inner.tool_call_count.fetch_add(1, Ordering::Relaxed);
     }

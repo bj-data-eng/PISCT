@@ -73,6 +73,22 @@
       "output_limit_bytes": 1048576
     },
     {
+      "id": "rust-conformance-deadlines",
+      "provider": {
+        "kind": "repository_task",
+        "executable": "checks/conformance-deadlines",
+        "arguments": []
+      },
+      "roles": ["reviewer", "coordinator"],
+      "profiles": ["initiative_full"],
+      "disposition": "required",
+      "working_directory": {
+        "kind": "repository_root"
+      },
+      "timeout_ms": 900000,
+      "output_limit_bytes": 1048576
+    },
+    {
       "id": "rust-clippy-required",
       "provider": {
         "kind": "cargo",

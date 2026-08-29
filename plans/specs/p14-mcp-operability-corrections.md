@@ -549,10 +549,17 @@ and at least one malformed, stale, or inapplicable path per operation. The
 release conformance fixture runs 1,000 total requests with 32 in flight and
 requires every individual request to meet the 750 ms deadline. Maximum-bound
 cases include a 10,000-line body below the one-MiB request limit, 128 edit
-operations, 512 stored sections, 4,096 search/graph candidates, a 64-MiB import
-packet, 512 Git-evidence commits with 1,024 changed paths per admitted commit,
-and maximum bounded result pages where applicable. A case uses only the limits
-owned by its operation; inapplicable maxima are not fabricated.
+operations, 512 stored sections, 4,096 search/graph candidates, and maximum
+bounded result pages where applicable. Import timing covers the largest
+canonical packet jointly admissible under the four-MiB per-entry bound and the
+manifest's required copy of section content, plus deterministic rejection of an
+authored 64-MiB packet that violates the per-entry invariant. Git evidence uses
+two jointly admissible maxima under its one-MiB aggregate input bound: 512
+minimal commits and one admitted commit with 1,024 changed paths. Their
+512-by-1,024 Cartesian product is not a legal maximum and must reject at the
+aggregate bound. The harness never raises a source-owned limit or duplicates
+data differently to manufacture an impossible state. A case uses only the
+limits owned by its operation; inapplicable maxima are not fabricated.
 
 For the three verification operations, request validation, policy selection,
 process spawn, and post-process persistence each meet the 500 ms control

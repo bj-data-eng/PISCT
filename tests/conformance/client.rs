@@ -5,7 +5,7 @@ use std::{
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
-        mpsc::{self, Receiver, SyncSender, TrySendError},
+        mpsc::{self, Receiver, SyncSender, TryRecvError, TrySendError},
     },
     thread::{self, JoinHandle},
     time::{Duration, Instant},
@@ -386,7 +386,8 @@ impl McpClient {
         &self,
         pending: &PendingToolCall,
         reason: &str,
-    ) -> Result<(), HarnessError> {
+    ) -> Result<Instant, HarnessError> {
+        let notification_started = Instant::now();
         self.send_raw_notification(&json!({
             "jsonrpc": "2.0",
             "method": "notifications/cancelled",
@@ -394,7 +395,52 @@ impl McpClient {
                 "requestId": pending.request.id,
                 "reason": reason
             }
-        }))
+        }))?;
+        Ok(notification_started)
+    }
+
+    pub(crate) fn discard_cancelled_tool_call(
+        &self,
+        pending: PendingToolCall,
+    ) -> Result<(), HarnessError> {
+        let PendingToolCall { name, request, .. } = pending;
+        let mut requests = self.state.pending.lock().expect("pending requests lock");
+        match request.receiver.try_recv() {
+            Ok(Ok(response)) => {
+                return Err(self
+                    .error(
+                        FailureClass::Protocol,
+                        format!(
+                            "cancelled {name} request {} produced a response instead of suppressing it",
+                            request.id
+                        ),
+                    )
+                    .with_response(response));
+            }
+            Ok(Err(error)) => return Err(error),
+            Err(TryRecvError::Disconnected) => {
+                return Err(self.error(
+                    FailureClass::Process,
+                    format!(
+                        "cancelled {name} request {} lost its pending response channel",
+                        request.id
+                    ),
+                ));
+            }
+            Err(TryRecvError::Empty) => {}
+        }
+        if requests.remove(&request.id).is_none() {
+            return Err(self.error(
+                FailureClass::Protocol,
+                format!(
+                    "cancelled {name} request {} left the pending map before explicit retirement",
+                    request.id
+                ),
+            ));
+        }
+        drop(requests);
+        self.state.metrics.request_abandoned();
+        Ok(())
     }
 
     pub(crate) fn send_raw_for_response(&self, line: &str) -> Result<Value, HarnessError> {
