@@ -357,54 +357,68 @@ async fn accepted_sequence_fixture_from_mode(
     let actor = runtime.provenance_key().clone();
 
     if materialize_first {
-        let available = store
-            .sequence_availability(&workspace, &sequence)
-            .await
-            .expect("reviewed sequence availability")
-            .into_iter()
-            .next()
-            .expect("first future cycle");
-        assert_eq!(available.declaration.path, "P02/I01/S01/C02");
-        let authority = runtime.frozen_authority();
-        store
-            .materialize_cycle(
-                AuthoredCycleMaterialization {
-                    actor_workspace: actor.clone(),
-                    path: HierarchyPath::parse(&available.declaration.path).unwrap(),
-                    expected_workspace_cursor: WorkspaceAllocationCursor::new(
-                        store.workspace_cursor(&workspace).await.unwrap(),
-                    )
-                    .unwrap(),
-                    authorization: CoordinatorCreateReference {
-                        session_id: uuid::Uuid::now_v7().to_string(),
-                        project_path: available.sequence_path.clone(),
-                        generation: available.sequence_generation,
-                        context_digest: available.sequence_digest.clone(),
-                    },
-                    sequence_path: sequence.clone(),
-                    sequence_generation: available.sequence_generation,
-                    sequence_digest: available.sequence_digest,
-                    predecessor_publications: available
-                        .predecessor_publications
-                        .into_iter()
-                        .map(|receipt| PredecessorPublicationInput {
-                            cycle_path: receipt.cycle_path,
-                            cycle_generation: receipt.cycle_generation,
-                            publication_receipt_id: receipt.publication_receipt_id,
-                            remote: receipt.remote,
-                            remote_main_commit: receipt.remote_main_commit,
-                        })
-                        .collect(),
-                    availability_digest: available.availability_digest,
-                },
-                authority.clone(),
-                authority,
-            )
-            .await
-            .expect("materialize reviewed declaration");
+        materialize_first_available_cycle(&store, &workspace, &sequence, &actor).await;
     }
 
     (store, workspace, project, repository, actor)
+}
+
+async fn materialize_first_available_cycle(
+    store: &CoordinationStore,
+    workspace: &WorkspaceId,
+    sequence: &HierarchyPath,
+    actor: &WorkspaceProvenanceKey,
+) {
+    let available = store
+        .sequence_availability(workspace, sequence)
+        .await
+        .expect("reviewed sequence availability")
+        .into_iter()
+        .next()
+        .expect("first future cycle");
+    assert_eq!(available.declaration.path, "P02/I01/S01/C02");
+    let runtime = store
+        .workspace_for_provenance(actor)
+        .await
+        .expect("materialization workspace lookup")
+        .expect("materialization workspace");
+    let authority = runtime.frozen_authority();
+    store
+        .materialize_cycle(
+            AuthoredCycleMaterialization {
+                actor_workspace: actor.clone(),
+                path: HierarchyPath::parse(&available.declaration.path).unwrap(),
+                expected_workspace_cursor: WorkspaceAllocationCursor::new(
+                    store.workspace_cursor(workspace).await.unwrap(),
+                )
+                .unwrap(),
+                authorization: CoordinatorCreateReference {
+                    session_id: uuid::Uuid::now_v7().to_string(),
+                    project_path: available.sequence_path.clone(),
+                    generation: available.sequence_generation,
+                    context_digest: available.sequence_digest.clone(),
+                },
+                sequence_path: sequence.clone(),
+                sequence_generation: available.sequence_generation,
+                sequence_digest: available.sequence_digest,
+                predecessor_publications: available
+                    .predecessor_publications
+                    .into_iter()
+                    .map(|receipt| PredecessorPublicationInput {
+                        cycle_path: receipt.cycle_path,
+                        cycle_generation: receipt.cycle_generation,
+                        publication_receipt_id: receipt.publication_receipt_id,
+                        remote: receipt.remote,
+                        remote_main_commit: receipt.remote_main_commit,
+                    })
+                    .collect(),
+                availability_digest: available.availability_digest,
+            },
+            authority.clone(),
+            authority,
+        )
+        .await
+        .expect("materialize reviewed declaration");
 }
 
 async fn transition_latest_accepted_sequence_candidates(
@@ -2804,8 +2818,9 @@ pub(super) mod sequence {
             false,
         )
         .await;
+        let sequence = HierarchyPath::parse("P02/I01/S01").expect("sequence path");
         let request = CoordinatorReopenRequest {
-            path: "P02/I01/S01".into(),
+            path: sequence.to_string(),
             expected_generation: 1,
             reason: "reauthor only future unmaterialized sequence authority".into(),
         };
@@ -2895,6 +2910,23 @@ pub(super) mod sequence {
             .expect("reopened sequence planning review");
         let reviewer_context =
             checkout_lifecycle_action(&store, &repository, reviewer.clone(), 200).await;
+        let (checked_out, frozen) = store
+            .current_action_for_request(
+                &workspace,
+                &reviewer.target_path,
+                reviewer.generation,
+                &reviewer_context,
+            )
+            .await
+            .expect("checked-out reopened sequence planning review");
+        record_not_applicable_lifecycle_verification(
+            &store,
+            &workspace,
+            &repository,
+            &checked_out,
+            &frozen,
+        )
+        .await;
         store
             .transition_assignment(
                 &workspace,
@@ -2905,17 +2937,28 @@ pub(super) mod sequence {
             )
             .await
             .expect("complete reopened sequence planning review");
+        let report = NormalizedPlanningReviewReport::for_submission(
+            LifecycleStage::PlanningReview,
+            SubmissionOutcome::Accepted,
+            None,
+            Some(PlanningReviewReportInput {
+                disposition: PlanningReviewDispositionInput::Clean,
+                findings: Vec::new(),
+            }),
+        )
+        .expect("valid clean reopened planning report")
+        .expect("present clean reopened planning report");
         store
-            .transition_assignment(
+            .transition_structured_planning_review(
                 &workspace,
                 &reviewer.target_path,
                 reviewer.generation,
                 &reviewer_context,
                 SubmissionOutcome::Accepted,
+                report,
             )
             .await
             .expect("cleanly accept reconciled sequence candidate");
-        transition_latest_accepted_sequence_candidates(&store, &workspace, &project).await;
         let states = accepted_candidate_states(&store, &workspace).await;
         assert!(
             states
@@ -2927,6 +2970,7 @@ pub(super) mod sequence {
                 .iter()
                 .any(|(generation, _, state)| { *generation == 2 && state == "accepted" })
         );
+        materialize_first_available_cycle(&store, &workspace, &sequence, &actor).await;
         let committed = durable_state(&store, &workspace).await;
         assert_eq!(
             store
