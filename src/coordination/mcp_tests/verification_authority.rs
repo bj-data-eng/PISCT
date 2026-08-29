@@ -634,6 +634,7 @@ async fn coordinator_verification_releases_planning_control_while_its_process_ru
     let release = git_directory.join("pisct-verification-release");
     let exited = git_directory.join("pisct-verification-exited");
     let metadata = caller_metadata(&repository.canonical_path());
+    let persisted_before = table_count(&service.store, "coordination_verification_runs").await;
     let verify =
         service.coordinator_verify(Parameters(verify_request(&assignment)), metadata.clone());
     let inspect_while_running = async {
@@ -666,6 +667,24 @@ async fn coordinator_verification_releases_planning_control_while_its_process_ru
         "passed"
     );
     assert!(exited.is_file(), "verification process exits before return");
+    assert_eq!(
+        table_count(&service.store, "coordination_verification_runs").await,
+        persisted_before + 1
+    );
+
+    let retry = service
+        .coordinator_verify(
+            Parameters(verify_request(&assignment)),
+            caller_metadata(&repository.canonical_path()),
+        )
+        .await
+        .expect("exact coordinator verification retry");
+    assert_eq!(retry.structured_content, result.structured_content);
+    assert_eq!(
+        table_count(&service.store, "coordination_verification_runs").await,
+        persisted_before + 1,
+        "exact retry must preserve the original immutable evidence"
+    );
 }
 
 #[cfg(unix)]
