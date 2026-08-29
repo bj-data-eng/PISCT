@@ -75,6 +75,11 @@ not kill targets. The runtime bounds subprocess execution and captures cleanup
 state, but it does not assume that every target repository has a process
 supervisor.
 
+Server recovery and host transport recovery are separate. A new PISCT process
+can reopen valid durable state; it cannot rebind a closed Codex stdio channel.
+Codex owns same-session MCP reload, and PISCT does not add a supervisor around
+that host boundary.
+
 ## Local presentation
 
 The dashboard is deliberately loopback-only and read-only. It renders bounded

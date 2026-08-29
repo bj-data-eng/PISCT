@@ -38,6 +38,14 @@ Use the MCP `dashboard_open` operation to obtain the actual URL. The dashboard
 serves bounded current state and document/search views; it is not an alternate
 write or review interface.
 
+## Recover a closed plugin transport
+
+A newly launched PISCT server reopens a valid v12 database, but the server cannot
+write on or rebind an already-closed Codex stdio channel. Use the host's existing
+MCP reload facility to establish a new connection in the same application
+session. Do not add a PISCT process supervisor or expect the plugin process to
+restart its own host transport.
+
 ## Start coordinated work
 
 Once the plugin is available in the agent environment:

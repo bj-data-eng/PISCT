@@ -113,6 +113,13 @@ Do not substitute a generic agent, copy profiles into a target
 `.codex/agents/` directory, edit global Codex configuration, or add an installer
 hook. Do not attempt registration or installation from a plane operation.
 
+A newly launched PISCT server reopens valid durable state, but it cannot write on
+or rebind an already-closed Codex stdio channel. The host must invoke its existing
+MCP reload facility. Do not start a PISCT supervisor or promise automatic
+reconnection. Report the blocker exactly:
+
+`P14-EXT02: PISCT can reopen durable state, but cannot rebind an already-closed Codex stdio transport; the host must invoke MCP reload.`
+
 Stale prompts, changed Git bases, superseded revisions, and mismatched worktrees
 fail closed. Refresh the prompt or status and rebuild the guarded request; never
 guess a generation or cursor. A returned child result releases its reservation,

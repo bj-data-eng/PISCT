@@ -128,6 +128,10 @@ ownership is a blocker; never kill by command resemblance. Incomplete cleanup
 blocks the transition; it is not a test failure and does not invalidate already
 established correctness evidence.
 
+PISCT may reopen durable state in a new server process; it cannot rebind a closed
+Codex stdio transport. The host owns same-session MCP reload. Never add a PISCT
+supervisor or claim automatic reconnect.
+
 ## Coordinator Gates
 
 - The coordinator is the sole plane writer; workers and reviewers are read-only
