@@ -1532,31 +1532,55 @@ async fn live_front_door_blocks_cleanup_until_an_admin_returns_a_fresh_generatio
     );
     let (repository, service, workspace_id, project) = submit_project_fixture(&policy).await;
     let caller = caller_workspace(&repository.canonical_path()).await;
-    accept_planning_actions(&service, &workspace_id, &project, &caller).await;
-    let cleanup =
-        advance_to_cycle_cleanup(&repository, &service, &workspace_id, &project, &caller).await;
-    let cleanup_prompt = frozen_prompt_for_assignment(&service, &workspace_id, &cleanup).await;
+    Box::pin(accept_planning_actions(
+        &service,
+        &workspace_id,
+        &project,
+        &caller,
+    ))
+    .await;
+    let cleanup = Box::pin(advance_to_cycle_cleanup(
+        &repository,
+        &service,
+        &workspace_id,
+        &project,
+        &caller,
+    ))
+    .await;
+    let cleanup_prompt = Box::pin(frozen_prompt_for_assignment(
+        &service,
+        &workspace_id,
+        &cleanup,
+    ))
+    .await;
     let cleanup_publication = cleanup_prompt
         .cycle_cleanup_publication
         .expect("cleanup prompt publication readback");
     assert_eq!(cleanup_publication.remote_readback_sha.len(), 40);
 
-    let generic = submit_completed_through_closed_front_door(&service, &cleanup, &caller)
-        .await
-        .expect_err("cleanup must reject the generic completed outcome");
+    let generic = Box::pin(submit_completed_through_closed_front_door(
+        &service, &cleanup, &caller,
+    ))
+    .await
+    .expect_err("cleanup must reject the generic completed outcome");
     assert!(generic.into_failure().message.contains("cleanup"));
 
-    let blocked_request = cycle_cleanup_request(&service, &workspace_id, &cleanup, false).await;
+    let blocked_request = Box::pin(cycle_cleanup_request(
+        &service,
+        &workspace_id,
+        &cleanup,
+        false,
+    ))
+    .await;
     let mut wrong_value = serde_json::to_value(&blocked_request).expect("cleanup request JSON");
     wrong_value["outcome"]["publication"]["publication_digest"] =
         serde_json::Value::String(format!("sha256:{}", "f".repeat(64)));
-    let wrong = service
-        .submit_closed(
-            serde_json::from_value(wrong_value).expect("wrong publication request"),
-            &caller,
-        )
-        .await
-        .expect_err("wrong cleanup publication must fail");
+    let wrong = Box::pin(service.submit_closed(
+        serde_json::from_value(wrong_value).expect("wrong publication request"),
+        &caller,
+    ))
+    .await
+    .expect_err("wrong cleanup publication must fail");
     assert!(
         wrong
             .into_failure()
@@ -1568,8 +1592,7 @@ async fn live_front_door_blocks_cleanup_until_an_admin_returns_a_fresh_generatio
         0
     );
 
-    let blocked = service
-        .submit_closed(blocked_request.clone(), &caller)
+    let blocked = Box::pin(service.submit_closed(blocked_request.clone(), &caller))
         .await
         .expect("blocked cleanup receipt");
     assert_eq!(blocked.outcome, SubmissionDisposition::Blocked);
@@ -1579,21 +1602,19 @@ async fn live_front_door_blocks_cleanup_until_an_admin_returns_a_fresh_generatio
             _
         ))
     ));
-    let exact_retry = service
-        .submit_closed(blocked_request.clone(), &caller)
+    let exact_retry = Box::pin(service.submit_closed(blocked_request.clone(), &caller))
         .await
         .expect("exact blocked cleanup retry");
     assert_eq!(blocked, exact_retry);
     let mut changed_value = serde_json::to_value(&blocked_request).expect("blocked request JSON");
     changed_value["outcome"]["failure_summary"] =
         serde_json::Value::String("a different failure under the reused generation".into());
-    service
-        .submit_closed(
-            serde_json::from_value(changed_value).expect("changed blocked request"),
-            &caller,
-        )
-        .await
-        .expect_err("changed blocked cleanup retry must fail");
+    Box::pin(service.submit_closed(
+        serde_json::from_value(changed_value).expect("changed blocked request"),
+        &caller,
+    ))
+    .await
+    .expect_err("changed blocked cleanup retry must fail");
     assert_eq!(
         table_count(&service.store, "coordination_cycle_cleanup_attempts").await,
         1
@@ -1663,6 +1684,10 @@ async fn live_front_door_blocks_cleanup_until_an_admin_returns_a_fresh_generatio
         LifecycleStageInput::from_stage(LifecycleStage::CycleCleanup)
     );
     assert_eq!(retry.generation, cleanup.generation + 1);
+    assert_eq!(
+        Box::pin(verify_outcome(&service, &retry, None)).await["state"],
+        "not_applicable"
+    );
 
     let accepted_request = cycle_cleanup_request(&service, &workspace_id, &retry, true).await;
     let accepted = service
@@ -2621,7 +2646,7 @@ async fn advance_to_cycle_cleanup(
         let verification = verify_outcome(service, &action, None).await;
         assert!(matches!(
             verification["state"].as_str(),
-            Some("passed" | "incomplete")
+            Some("passed" | "incomplete" | "not_applicable")
         ));
         if expected == LifecycleStage::CyclePublication {
             let prepared = service
@@ -4142,11 +4167,8 @@ async fn accepted_candidate_invalidates_ancestor_and_dependency_closures() {
         .store
         .create_issues(
             &issue_runtime,
-            &crate::coordination::issue_mutation::IssueReferenceAuthority::for_test(
-                ancestor_repository
-                    .canonical_path()
-                    .to_str()
-                    .expect("UTF-8 issue reference repository"),
+            &crate::coordination::issue_mutation::IssueReferenceAuthority::from_observation(
+                ancestor_caller.observation(),
             ),
             NormalizedIssueCreate::try_from(IssueCreateRequest {
                 expected_issue_cursor: 0,
@@ -5877,6 +5899,10 @@ async fn accept_current_planning_review(
         .checkout_action(review, caller)
         .await
         .expect("planning review checkout");
+    assert_eq!(
+        verify_outcome(service, &assignment, None).await["state"],
+        "not_applicable"
+    );
     submit_outcome(service, &assignment, SubmissionOutcome::Completed)
         .await
         .expect("planning review completion");
