@@ -742,48 +742,50 @@ pub(super) async fn tamper_role_event_payload(
         .expect("tamper role event");
 }
 
-pub(super) async fn submit_outcome(
-    service: &CoordinationService,
-    assignment: &AssignmentView,
+pub(super) fn submit_outcome<'a>(
+    service: &'a CoordinationService,
+    assignment: &'a AssignmentView,
     outcome: SubmissionOutcome,
-) -> Result<OperationResult, ToolError> {
-    let caller = caller_workspace(Path::new(&assignment.repository.worktree_root)).await;
-    if assignment.stage == LifecycleStageInput::PlanningReview
-        && outcome == SubmissionOutcome::Returned
-    {
-        return service
-            .correct(
-                AdminCorrectionRequest {
-                    correction: AdminCorrectionOperation::ReturnAssignment {
-                        path: assignment.path.clone(),
-                        generation: assignment.generation,
-                        context_digest: assignment.context_digest.clone(),
-                        reason: "planning-review test recovery".into(),
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<OperationResult, ToolError>> + 'a>> {
+    Box::pin(async move {
+        let caller = caller_workspace(Path::new(&assignment.repository.worktree_root)).await;
+        if assignment.stage == LifecycleStageInput::PlanningReview
+            && outcome == SubmissionOutcome::Returned
+        {
+            return service
+                .correct(
+                    AdminCorrectionRequest {
+                        correction: AdminCorrectionOperation::ReturnAssignment {
+                            path: assignment.path.clone(),
+                            generation: assignment.generation,
+                            context_digest: assignment.context_digest.clone(),
+                            reason: "planning-review test recovery".into(),
+                        },
                     },
+                    &caller,
+                )
+                .await;
+        }
+        let review_report = (assignment.stage == LifecycleStageInput::PlanningReview
+            && outcome == SubmissionOutcome::Accepted)
+            .then_some(crate::coordination::role::PlanningReviewReportInput {
+                disposition: crate::coordination::role::PlanningReviewDispositionInput::Clean,
+                findings: Vec::new(),
+            });
+        service
+            .submit(
+                CoordinatorSubmitRequest {
+                    path: assignment.path.clone(),
+                    generation: assignment.generation,
+                    context_digest: assignment.context_digest.clone(),
+                    outcome,
+                    summary: None,
+                    review_report,
                 },
                 &caller,
             )
-            .await;
-    }
-    let review_report = (assignment.stage == LifecycleStageInput::PlanningReview
-        && outcome == SubmissionOutcome::Accepted)
-        .then_some(crate::coordination::role::PlanningReviewReportInput {
-            disposition: crate::coordination::role::PlanningReviewDispositionInput::Clean,
-            findings: Vec::new(),
-        });
-    service
-        .submit(
-            CoordinatorSubmitRequest {
-                path: assignment.path.clone(),
-                generation: assignment.generation,
-                context_digest: assignment.context_digest.clone(),
-                outcome,
-                summary: None,
-                review_report,
-            },
-            &caller,
-        )
-        .await
+            .await
+    })
 }
 
 pub(super) async fn table_count(store: &CoordinationStore, table: &str) -> u64 {
@@ -987,65 +989,67 @@ pub(super) fn git(root: &Path, arguments: &[&str]) -> String {
         .trim()
         .into()
 }
-pub(super) async fn accept_planning_actions(
-    service: &CoordinationService,
-    workspace_id: &WorkspaceId,
-    project: &HierarchyPath,
-    caller: &CallerWorkspace,
-) {
-    let verification_runs_before =
-        table_count(&service.store, "coordination_verification_runs").await;
-    let action = service
-        .store
-        .next_action(workspace_id, project)
-        .await
-        .expect("initial imported planning review");
-    assert_eq!(action.role, CoordinationRole::Reviewer);
-    assert_eq!(action.stage, LifecycleStage::PlanningReview);
-    let assignment = service
-        .checkout_action(action, caller)
-        .await
-        .expect("planning review checkout");
-    let verification = service
-        .reviewer_verify(
-            Parameters(VerifyRequest {
-                path: assignment.path.clone(),
-                generation: assignment.generation,
-                context_digest: assignment.context_digest.clone(),
-                check_ids: None,
-            }),
-            caller_metadata(caller.worktree_root()),
-        )
-        .await
-        .expect("not-applicable verification output");
-    assert_eq!(
-        verification
-            .structured_content
-            .expect("structured verification")["state"],
-        "not_applicable"
-    );
-    service
-        .submit_closed(
-            FinalCoordinatorSubmitRequest {
-                path: assignment.path.clone(),
-                session_id: None,
-                generation: assignment.generation,
-                context_digest: assignment.context_digest.clone(),
-                outcome: serde_json::from_value(serde_json::json!({
-                    "disposition": "accepted",
-                    "report": {"kind": "planning", "disposition": "clean"}
-                }))
-                .expect("planning acceptance input"),
-            },
-            caller,
-        )
-        .await
-        .expect("planning review acceptance");
-    assert_eq!(
-        table_count(&service.store, "coordination_verification_runs").await,
-        verification_runs_before + 1,
-        "coordinator submission owns not-applicable child gate evidence"
-    );
+pub(super) fn accept_planning_actions<'a>(
+    service: &'a CoordinationService,
+    workspace_id: &'a WorkspaceId,
+    project: &'a HierarchyPath,
+    caller: &'a CallerWorkspace,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + 'a>> {
+    Box::pin(async move {
+        let verification_runs_before =
+            table_count(&service.store, "coordination_verification_runs").await;
+        let action = service
+            .store
+            .next_action(workspace_id, project)
+            .await
+            .expect("initial imported planning review");
+        assert_eq!(action.role, CoordinationRole::Reviewer);
+        assert_eq!(action.stage, LifecycleStage::PlanningReview);
+        let assignment = service
+            .checkout_action(action, caller)
+            .await
+            .expect("planning review checkout");
+        let verification = service
+            .reviewer_verify(
+                Parameters(VerifyRequest {
+                    path: assignment.path.clone(),
+                    generation: assignment.generation,
+                    context_digest: assignment.context_digest.clone(),
+                    check_ids: None,
+                }),
+                caller_metadata(caller.worktree_root()),
+            )
+            .await
+            .expect("not-applicable verification output");
+        assert_eq!(
+            verification
+                .structured_content
+                .expect("structured verification")["state"],
+            "not_applicable"
+        );
+        service
+            .submit_closed(
+                FinalCoordinatorSubmitRequest {
+                    path: assignment.path.clone(),
+                    session_id: None,
+                    generation: assignment.generation,
+                    context_digest: assignment.context_digest.clone(),
+                    outcome: serde_json::from_value(serde_json::json!({
+                        "disposition": "accepted",
+                        "report": {"kind": "planning", "disposition": "clean"}
+                    }))
+                    .expect("planning acceptance input"),
+                },
+                caller,
+            )
+            .await
+            .expect("planning review acceptance");
+        assert_eq!(
+            table_count(&service.store, "coordination_verification_runs").await,
+            verification_runs_before + 1,
+            "coordinator submission owns not-applicable child gate evidence"
+        );
+    })
 }
 
 pub(super) async fn verify_outcome(

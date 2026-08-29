@@ -3557,44 +3557,48 @@ impl CoordinationService {
     }
 
     #[cfg(test)]
-    async fn checkout_action(
-        &self,
+    fn checkout_action<'a>(
+        &'a self,
         action: ActionRecord,
-        caller: &CallerWorkspace,
-    ) -> Result<AssignmentView, ToolError> {
-        let prepared = self
-            .prepare_checkout_action(action.clone(), caller, None)
-            .await?;
-        let CheckoutMutation::Reserve(checkout) = prepared.mutation else {
-            unreachable!("test checkout helper always prepares pending work")
-        };
-        self.store
-            .register_and_checkout_git_assignment(checkout.git_request)
-            .await
-            .map_err(tool_error)?;
-        self.store
-            .record_assignment_checkout(action.clone(), checkout.context, checkout.authority)
-            .await
-            .map_err(tool_error)?;
-        let checked_out = self
-            .store
-            .next_action(&action.workspace_id, &action.target_path)
-            .await
-            .map_err(tool_error)?;
-        self.store
-            .assignment_view_for_action(&checked_out)
-            .await
-            .map_err(tool_error)
+        caller: &'a CallerWorkspace,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<AssignmentView, ToolError>> + 'a>>
+    {
+        Box::pin(async move {
+            let prepared = self
+                .prepare_checkout_action(action.clone(), caller, None)
+                .await?;
+            let CheckoutMutation::Reserve(checkout) = prepared.mutation else {
+                unreachable!("test checkout helper always prepares pending work")
+            };
+            self.store
+                .register_and_checkout_git_assignment(checkout.git_request)
+                .await
+                .map_err(tool_error)?;
+            self.store
+                .record_assignment_checkout(action.clone(), checkout.context, checkout.authority)
+                .await
+                .map_err(tool_error)?;
+            let checked_out = self
+                .store
+                .next_action(&action.workspace_id, &action.target_path)
+                .await
+                .map_err(tool_error)?;
+            self.store
+                .assignment_view_for_action(&checked_out)
+                .await
+                .map_err(tool_error)
+        })
     }
 
     #[cfg(test)]
-    async fn submit_closed(
-        &self,
+    fn submit_closed<'a>(
+        &'a self,
         request: FinalCoordinatorSubmitRequest,
-        caller: &CallerWorkspace,
-    ) -> Result<SubmissionReceipt, ToolError> {
+        caller: &'a CallerWorkspace,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<SubmissionReceipt, ToolError>> + 'a>,
+    > {
         Box::pin(self.submit_closed_cancellable(request, caller, RequestCancellation::pending()))
-            .await
     }
 
     async fn submit_closed_cancellable(

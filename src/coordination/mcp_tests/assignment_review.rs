@@ -3387,604 +3387,622 @@ async fn revised_snapshot_rolls_back_core_and_role_together_after_quiescence() {
 
 #[tokio::test]
 async fn returned_candidate_preserves_accepted_execution_and_rejects_nested_publication() {
-    let policy = required_git_policy(&["later-holistic-check"], &["reviewer"], &["cycle_unit"]);
-    let (repository, service, workspace_id, project) =
-        submit_project_fixture_with_entries(&policy, three_independent_task_entries()).await;
-    let caller = caller_workspace(&repository.canonical_path()).await;
-    accept_planning_actions(&service, &workspace_id, &project, &caller).await;
-    let first_worker = service
-        .store
-        .next_action(&workspace_id, &project)
-        .await
-        .expect("accepted-basis implementation");
-    let first_assignment = service
-        .checkout_action(first_worker, &caller)
-        .await
-        .expect("first implementation checkout");
-    repository.commit_source_change();
-    submit_outcome(&service, &first_assignment, SubmissionOutcome::Completed)
-        .await
-        .expect("first implementation completion");
-    let first_review = service
-        .store
-        .next_action(&workspace_id, &project)
-        .await
-        .expect("first task review");
-    let first_review_assignment = service
-        .checkout_action(first_review, &caller)
-        .await
-        .expect("first task review checkout");
-    submit_outcome(
-        &service,
-        &first_review_assignment,
-        SubmissionOutcome::Completed,
-    )
-    .await
-    .expect("first task review completion");
-    submit_outcome(
-        &service,
-        &first_review_assignment,
-        SubmissionOutcome::Accepted,
-    )
-    .await
-    .expect("first task review acceptance");
+    returned_candidate_preservation_case().await;
+}
 
-    let worker = service
-        .store
-        .next_action(&workspace_id, &project)
-        .await
-        .expect("second accepted-basis implementation");
-    let worker_action_id = worker.action_id.clone();
-    let worker_assignment = service
-        .checkout_action(worker, &caller)
-        .await
-        .expect("second implementation checkout");
-    assert!(
-        service
-            .store
-            .active_git_reservation(&workspace_id, &repository.canonical_path())
-            .await
-            .expect("worker reservation")
-            .is_some()
-    );
-    submit_outcome(&service, &worker_assignment, SubmissionOutcome::Returned)
-        .await
-        .expect("return worker before candidate publication");
-    assert_eq!(
-        service
-            .store
-            .active_git_reservation(&workspace_id, &repository.canonical_path())
-            .await
-            .expect("returned worker reservation"),
-        None
-    );
-    let session = service
-        .store
-        .open_planning_session(
-            &workspace_id,
-            &project,
-            caller.repository_directory(),
-            caller.observation().worktree_root(),
-        )
-        .await
-        .expect("replacement planning session");
-    let accepted_before = planning_basis(&service.store, &workspace_id, &project).await;
-    let finding_id = record_planning_finding(
-        &service.store,
-        &workspace_id,
-        &project,
-        "P02/I01/S01/C01/T02",
-    )
-    .await;
-    let protected_evidence_before = protected_evidence_bytes(&service.store, &workspace_id).await;
-    let revisions = prepare_revised_document_snapshot(
-        &service,
-        &caller,
-        &workspace_id,
-        &project,
-        "P02/I01/S01/C01/T02",
-        "Candidate objective that will be returned.",
-    )
-    .await;
-    service
-        .publish(
-            CoordinatorPublishRequest {
-                command: CoordinatorPublishOperation::PlanningSnapshot {
-                    path: project.to_string(),
-                    session_id: session.session_id.clone(),
-                    generation: session.generation,
-                    context_digest: session.context_digest.clone(),
-                    repository_basis_digest: session.repository_basis_digest.clone(),
-                    revisions,
-                },
-            },
-            &caller,
-        )
-        .await
-        .expect("candidate proposal");
-    let proposed = planning_basis(&service.store, &workspace_id, &project).await;
-    assert_eq!(proposed.0, accepted_before.0);
-    assert!(proposed.1.is_some());
-    assert_eq!(proposed.2.as_deref(), Some("implementation"));
-    assert!(!action_is_invalidated(&service.store, &worker_action_id).await);
-    assert_eq!(
-        service
-            .store
-            .active_git_reservation(&workspace_id, &repository.canonical_path())
-            .await
-            .expect("preserved worker reservation"),
-        None
-    );
-    let review_before_rebuild = service
-        .store
-        .next_action(&workspace_id, &project)
-        .await
-        .expect("candidate review before rebuild");
-    assert_eq!(review_before_rebuild.stage, LifecycleStage::PlanningReview);
-    let role_before_rebuild = service
-        .store
-        .role_projection_bytes()
-        .await
-        .expect("active candidate projection before rebuild");
-    service
-        .store
-        .rebuild_projections()
-        .await
-        .expect("active candidate replay");
-    assert_eq!(
-        service
-            .store
-            .role_projection_bytes()
-            .await
-            .expect("active candidate projection after rebuild"),
-        role_before_rebuild
-    );
-    assert_eq!(
-        planning_basis(&service.store, &workspace_id, &project).await,
-        proposed
-    );
-    assert_eq!(
-        service
-            .store
-            .active_git_reservation(&workspace_id, &repository.canonical_path())
-            .await
-            .expect("worker reservation after active candidate replay"),
-        None
-    );
-    assert_eq!(
-        service
+fn returned_candidate_preservation_case() -> std::pin::Pin<Box<dyn std::future::Future<Output = ()>>>
+{
+    Box::pin(async move {
+        let policy = required_git_policy(&["later-holistic-check"], &["reviewer"], &["cycle_unit"]);
+        let (repository, service, workspace_id, project) =
+            submit_project_fixture_with_entries(&policy, three_independent_task_entries()).await;
+        let caller = caller_workspace(&repository.canonical_path()).await;
+        accept_planning_actions(&service, &workspace_id, &project, &caller).await;
+        let first_worker = service
             .store
             .next_action(&workspace_id, &project)
             .await
-            .expect("candidate review after rebuild"),
-        review_before_rebuild
-    );
-    let frozen_role = service
-        .store
-        .role_projection_bytes()
-        .await
-        .expect("role projection before frozen worker submissions");
-    let verification_count = table_count(&service.store, "coordination_verification_runs").await;
-    for outcome in [SubmissionOutcome::Returned, SubmissionOutcome::Completed] {
-        let failure = submit_outcome(&service, &worker_assignment, outcome)
+            .expect("accepted-basis implementation");
+        let first_assignment = service
+            .checkout_action(first_worker, &caller)
             .await
-            .expect_err("accepted-basis submission must freeze during candidate review")
-            .into_failure();
-        assert!(
-            failure.message.contains("assignment context is stale"),
-            "unexpected frozen-submission failure: {}",
-            failure.message
+            .expect("first implementation checkout");
+        repository.commit_source_change();
+        assert_eq!(
+            verify_outcome(&service, &first_assignment, None).await["state"],
+            "not_applicable"
         );
-    }
-    let verification_failure = service
-        .coordinator_verify(
-            Parameters(VerifyRequest {
-                path: worker_assignment.path.clone(),
-                generation: worker_assignment.generation,
-                context_digest: worker_assignment.context_digest.clone(),
-                check_ids: None,
-            }),
-            caller_metadata(&repository.canonical_path()),
+        submit_outcome(&service, &first_assignment, SubmissionOutcome::Completed)
+            .await
+            .expect("first implementation completion");
+        let first_review = service
+            .store
+            .next_action(&workspace_id, &project)
+            .await
+            .expect("first task review");
+        let first_review_assignment = service
+            .checkout_action(first_review, &caller)
+            .await
+            .expect("first task review checkout");
+        assert_eq!(
+            verify_outcome(&service, &first_review_assignment, None).await["state"],
+            "not_applicable"
+        );
+        submit_outcome(
+            &service,
+            &first_review_assignment,
+            SubmissionOutcome::Completed,
         )
         .await
-        .expect_err("persisted worker verification must freeze during candidate review")
-        .into_failure();
-    assert!(
-        verification_failure
-            .message
-            .contains("assignment context is stale"),
-        "unexpected frozen-verification failure: {}",
-        verification_failure.message
-    );
-    assert_eq!(
+        .expect("first task review completion");
+        submit_outcome(
+            &service,
+            &first_review_assignment,
+            SubmissionOutcome::Accepted,
+        )
+        .await
+        .expect("first task review acceptance");
+
+        let worker = service
+            .store
+            .next_action(&workspace_id, &project)
+            .await
+            .expect("second accepted-basis implementation");
+        let worker_action_id = worker.action_id.clone();
+        let worker_assignment = service
+            .checkout_action(worker, &caller)
+            .await
+            .expect("second implementation checkout");
+        assert!(
+            service
+                .store
+                .active_git_reservation(&workspace_id, &repository.canonical_path())
+                .await
+                .expect("worker reservation")
+                .is_some()
+        );
+        submit_outcome(&service, &worker_assignment, SubmissionOutcome::Returned)
+            .await
+            .expect("return worker before candidate publication");
+        assert_eq!(
+            service
+                .store
+                .active_git_reservation(&workspace_id, &repository.canonical_path())
+                .await
+                .expect("returned worker reservation"),
+            None
+        );
+        let session = service
+            .store
+            .open_planning_session(
+                &workspace_id,
+                &project,
+                caller.repository_directory(),
+                caller.observation().worktree_root(),
+            )
+            .await
+            .expect("replacement planning session");
+        let accepted_before = planning_basis(&service.store, &workspace_id, &project).await;
+        let finding_id = record_planning_finding(
+            &service.store,
+            &workspace_id,
+            &project,
+            "P02/I01/S01/C01/T02",
+        )
+        .await;
+        let protected_evidence_before =
+            protected_evidence_bytes(&service.store, &workspace_id).await;
+        let revisions = prepare_revised_document_snapshot(
+            &service,
+            &caller,
+            &workspace_id,
+            &project,
+            "P02/I01/S01/C01/T02",
+            "Candidate objective that will be returned.",
+        )
+        .await;
         service
+            .publish(
+                CoordinatorPublishRequest {
+                    command: CoordinatorPublishOperation::PlanningSnapshot {
+                        path: project.to_string(),
+                        session_id: session.session_id.clone(),
+                        generation: session.generation,
+                        context_digest: session.context_digest.clone(),
+                        repository_basis_digest: session.repository_basis_digest.clone(),
+                        revisions,
+                    },
+                },
+                &caller,
+            )
+            .await
+            .expect("candidate proposal");
+        let proposed = planning_basis(&service.store, &workspace_id, &project).await;
+        assert_eq!(proposed.0, accepted_before.0);
+        assert!(proposed.1.is_some());
+        assert_eq!(proposed.2.as_deref(), Some("implementation"));
+        assert!(!action_is_invalidated(&service.store, &worker_action_id).await);
+        assert_eq!(
+            service
+                .store
+                .active_git_reservation(&workspace_id, &repository.canonical_path())
+                .await
+                .expect("preserved worker reservation"),
+            None
+        );
+        let review_before_rebuild = service
+            .store
+            .next_action(&workspace_id, &project)
+            .await
+            .expect("candidate review before rebuild");
+        assert_eq!(review_before_rebuild.stage, LifecycleStage::PlanningReview);
+        let role_before_rebuild = service
             .store
             .role_projection_bytes()
             .await
-            .expect("role projection after frozen worker submissions"),
-        frozen_role
-    );
-    assert_eq!(
-        table_count(&service.store, "coordination_verification_runs").await,
-        verification_count
-    );
-    assert_eq!(
+            .expect("active candidate projection before rebuild");
         service
             .store
-            .active_git_reservation(&workspace_id, &repository.canonical_path())
+            .rebuild_projections()
             .await
-            .expect("worker reservation after frozen submissions"),
-        None
-    );
-    assert_eq!(
-        protected_evidence_bytes(&service.store, &workspace_id).await,
-        protected_evidence_before
-    );
-    let accepted_before_guards =
-        accepted_action_ids(&service.store, &workspace_id, "P02/I01/S01/C01/T01").await;
-    let third_dependencies_before =
-        action_dependencies(&service.store, &workspace_id, "P02/I01/S01/C01/T03").await;
-    let role_before_guards = service
-        .store
-        .role_projection_bytes()
-        .await
-        .expect("role projection before candidate mutation guards");
-    let dependency_error = service
-        .store
-        .edit_action_dependencies(
-            &workspace_id,
-            &HierarchyPath::parse("P02/I01/S01/C01/T03").expect("third task path"),
-            1,
-            vec![HierarchyPath::parse("P02/I01/S01/C01/T01").expect("dependency task path")],
-            Vec::new(),
-        )
-        .await
-        .expect_err("candidate review must freeze dependency edits");
-    assert!(matches!(
-        dependency_error,
-        LifecycleError::PlanningCandidateActive(_)
-    ));
-    let reopen_error = service
-        .admin_correct(
-            Parameters(AdminCorrectionRequest {
-                correction: AdminCorrectionOperation::ReopenAccepted {
-                    path: first_review_assignment.path.clone(),
-                    generation: first_review_assignment.generation,
-                    context_digest: first_review_assignment.context_digest.clone(),
-                    reason: "candidate review must freeze accepted correction".into(),
-                },
-            }),
-            caller_metadata(&repository.canonical_path()),
-        )
-        .await
-        .err()
-        .expect("candidate review must freeze accepted reopening")
-        .into_failure();
-    assert!(
-        reopen_error.message.contains("planning candidate"),
-        "unexpected candidate correction failure: {}",
-        reopen_error.message
-    );
-    let finding_error = service
-        .admin_correct(
-            Parameters(AdminCorrectionRequest {
-                correction: AdminCorrectionOperation::ResolveFinding {
+            .expect("active candidate replay");
+        assert_eq!(
+            service
+                .store
+                .role_projection_bytes()
+                .await
+                .expect("active candidate projection after rebuild"),
+            role_before_rebuild
+        );
+        assert_eq!(
+            planning_basis(&service.store, &workspace_id, &project).await,
+            proposed
+        );
+        assert_eq!(
+            service
+                .store
+                .active_git_reservation(&workspace_id, &repository.canonical_path())
+                .await
+                .expect("worker reservation after active candidate replay"),
+            None
+        );
+        assert_eq!(
+            service
+                .store
+                .next_action(&workspace_id, &project)
+                .await
+                .expect("candidate review after rebuild"),
+            review_before_rebuild
+        );
+        let frozen_role = service
+            .store
+            .role_projection_bytes()
+            .await
+            .expect("role projection before frozen worker submissions");
+        let verification_count =
+            table_count(&service.store, "coordination_verification_runs").await;
+        for outcome in [SubmissionOutcome::Returned, SubmissionOutcome::Completed] {
+            let failure = submit_outcome(&service, &worker_assignment, outcome)
+                .await
+                .expect_err("accepted-basis submission must freeze during candidate review")
+                .into_failure();
+            assert!(
+                failure.message.contains("assignment context is stale"),
+                "unexpected frozen-submission failure: {}",
+                failure.message
+            );
+        }
+        let verification_failure = service
+            .coordinator_verify(
+                Parameters(VerifyRequest {
                     path: worker_assignment.path.clone(),
                     generation: worker_assignment.generation,
                     context_digest: worker_assignment.context_digest.clone(),
-                    finding_id: finding_id.clone(),
-                    reason: "candidate review must freeze accepted finding resolution".into(),
-                },
-            }),
-            caller_metadata(&repository.canonical_path()),
-        )
-        .await
-        .err()
-        .expect("candidate review must freeze accepted finding resolution")
-        .into_failure();
-    assert!(
-        finding_error
-            .message
-            .contains("assignment context is stale"),
-        "unexpected candidate finding failure: {}",
-        finding_error.message
-    );
-    assert_eq!(
-        service
+                    check_ids: None,
+                }),
+                caller_metadata(&repository.canonical_path()),
+            )
+            .await
+            .expect_err("persisted worker verification must freeze during candidate review")
+            .into_failure();
+        assert!(
+            verification_failure
+                .message
+                .contains("verification authority or repository state changed"),
+            "unexpected frozen-verification failure: {}",
+            verification_failure.message
+        );
+        assert_eq!(
+            service
+                .store
+                .role_projection_bytes()
+                .await
+                .expect("role projection after frozen worker submissions"),
+            frozen_role
+        );
+        assert_eq!(
+            table_count(&service.store, "coordination_verification_runs").await,
+            verification_count
+        );
+        assert_eq!(
+            service
+                .store
+                .active_git_reservation(&workspace_id, &repository.canonical_path())
+                .await
+                .expect("worker reservation after frozen submissions"),
+            None
+        );
+        assert_eq!(
+            protected_evidence_bytes(&service.store, &workspace_id).await,
+            protected_evidence_before
+        );
+        let accepted_before_guards =
+            accepted_action_ids(&service.store, &workspace_id, "P02/I01/S01/C01/T01").await;
+        let third_dependencies_before =
+            action_dependencies(&service.store, &workspace_id, "P02/I01/S01/C01/T03").await;
+        let role_before_guards = service
             .store
             .role_projection_bytes()
             .await
-            .expect("role projection after candidate mutation guards"),
-        role_before_guards
-    );
-    assert_eq!(
-        accepted_action_ids(&service.store, &workspace_id, "P02/I01/S01/C01/T01",).await,
-        accepted_before_guards
-    );
-    assert_eq!(
-        action_dependencies(&service.store, &workspace_id, "P02/I01/S01/C01/T03",).await,
-        third_dependencies_before
-    );
+            .expect("role projection before candidate mutation guards");
+        let dependency_error = service
+            .store
+            .edit_action_dependencies(
+                &workspace_id,
+                &HierarchyPath::parse("P02/I01/S01/C01/T03").expect("third task path"),
+                1,
+                vec![HierarchyPath::parse("P02/I01/S01/C01/T01").expect("dependency task path")],
+                Vec::new(),
+            )
+            .await
+            .expect_err("candidate review must freeze dependency edits");
+        assert!(matches!(
+            dependency_error,
+            LifecycleError::PlanningCandidateActive(_)
+        ));
+        let reopen_error = service
+            .admin_correct(
+                Parameters(AdminCorrectionRequest {
+                    correction: AdminCorrectionOperation::ReopenAccepted {
+                        path: first_review_assignment.path.clone(),
+                        generation: first_review_assignment.generation,
+                        context_digest: first_review_assignment.context_digest.clone(),
+                        reason: "candidate review must freeze accepted correction".into(),
+                    },
+                }),
+                caller_metadata(&repository.canonical_path()),
+            )
+            .await
+            .err()
+            .expect("candidate review must freeze accepted reopening")
+            .into_failure();
+        assert!(
+            reopen_error.message.contains("planning candidate"),
+            "unexpected candidate correction failure: {}",
+            reopen_error.message
+        );
+        let finding_error = service
+            .admin_correct(
+                Parameters(AdminCorrectionRequest {
+                    correction: AdminCorrectionOperation::ResolveFinding {
+                        path: worker_assignment.path.clone(),
+                        generation: worker_assignment.generation,
+                        context_digest: worker_assignment.context_digest.clone(),
+                        finding_id: finding_id.clone(),
+                        reason: "candidate review must freeze accepted finding resolution".into(),
+                    },
+                }),
+                caller_metadata(&repository.canonical_path()),
+            )
+            .await
+            .err()
+            .expect("candidate review must freeze accepted finding resolution")
+            .into_failure();
+        assert!(
+            finding_error
+                .message
+                .contains("assignment context is stale"),
+            "unexpected candidate finding failure: {}",
+            finding_error.message
+        );
+        assert_eq!(
+            service
+                .store
+                .role_projection_bytes()
+                .await
+                .expect("role projection after candidate mutation guards"),
+            role_before_guards
+        );
+        assert_eq!(
+            accepted_action_ids(&service.store, &workspace_id, "P02/I01/S01/C01/T01",).await,
+            accepted_before_guards
+        );
+        assert_eq!(
+            action_dependencies(&service.store, &workspace_id, "P02/I01/S01/C01/T03",).await,
+            third_dependencies_before
+        );
 
-    let nested_revisions = prepare_revised_document_snapshot(
-        &service,
-        &caller,
-        &workspace_id,
-        &project,
-        "P02/I01/S01/C01/T02",
-        "A second candidate must not replace the active candidate.",
-    )
-    .await;
-    let core_before_nested = service
-        .store
-        .core_workspace_cursor(&workspace_id)
-        .await
-        .expect("core cursor before nested proposal");
-    let role_before_nested = service
-        .store
-        .role_projection_bytes()
-        .await
-        .expect("role projection before nested proposal");
-    let nested = service
-        .publish(
-            CoordinatorPublishRequest {
-                command: CoordinatorPublishOperation::PlanningSnapshot {
-                    path: project.to_string(),
-                    session_id: session.session_id.clone(),
-                    generation: session.generation,
-                    context_digest: session.context_digest.clone(),
-                    repository_basis_digest: session.repository_basis_digest.clone(),
-                    revisions: nested_revisions,
-                },
-            },
+        let nested_revisions = prepare_revised_document_snapshot(
+            &service,
             &caller,
+            &workspace_id,
+            &project,
+            "P02/I01/S01/C01/T02",
+            "A second candidate must not replace the active candidate.",
         )
-        .await
-        .expect_err("nested planning candidate must be rejected");
-    let nested = nested.into_failure();
-    assert!(
-        nested.message.contains("already has a planning candidate"),
-        "unexpected nested-candidate failure: {}",
-        nested.message
-    );
-    assert_eq!(
-        service
+        .await;
+        let core_before_nested = service
             .store
             .core_workspace_cursor(&workspace_id)
             .await
-            .expect("core cursor after nested proposal"),
-        core_before_nested
-    );
-    assert_eq!(
-        service
+            .expect("core cursor before nested proposal");
+        let role_before_nested = service
             .store
             .role_projection_bytes()
             .await
-            .expect("role projection after nested proposal"),
-        role_before_nested
-    );
+            .expect("role projection before nested proposal");
+        let nested = service
+            .publish(
+                CoordinatorPublishRequest {
+                    command: CoordinatorPublishOperation::PlanningSnapshot {
+                        path: project.to_string(),
+                        session_id: session.session_id.clone(),
+                        generation: session.generation,
+                        context_digest: session.context_digest.clone(),
+                        repository_basis_digest: session.repository_basis_digest.clone(),
+                        revisions: nested_revisions,
+                    },
+                },
+                &caller,
+            )
+            .await
+            .expect_err("nested planning candidate must be rejected");
+        let nested = nested.into_failure();
+        assert!(
+            nested.message.contains("already has a planning candidate"),
+            "unexpected nested-candidate failure: {}",
+            nested.message
+        );
+        assert_eq!(
+            service
+                .store
+                .core_workspace_cursor(&workspace_id)
+                .await
+                .expect("core cursor after nested proposal"),
+            core_before_nested
+        );
+        assert_eq!(
+            service
+                .store
+                .role_projection_bytes()
+                .await
+                .expect("role projection after nested proposal"),
+            role_before_nested
+        );
 
-    let review = service
-        .store
-        .next_action(&workspace_id, &project)
-        .await
-        .expect("candidate review");
-    let review_worktree = repository.add_worktree();
-    service
-        .store
-        .register_git_worktree(&workspace_id, &project, &review_worktree)
-        .await
-        .expect("candidate review worktree");
-    let review_caller = caller_workspace(&review_worktree).await;
-    let review_assignment = service
-        .checkout_action(review, &review_caller)
-        .await
-        .expect("candidate review checkout");
-    let review_reservation = service
-        .store
-        .active_git_reservation(&workspace_id, &review_worktree)
-        .await
-        .expect("review reservation")
-        .expect("active review reservation");
-    let role_before_return_failure = service
-        .store
-        .role_projection_bytes()
-        .await
-        .expect("role projection before return failure");
-    let basis_before_return_failure = planning_basis(&service.store, &workspace_id, &project).await;
-    let connection = service.store.database.connect().expect("connection");
-    connection
-        .sql_execute_batch(
-            "CREATE TRIGGER fail_planning_return
+        let review = service
+            .store
+            .next_action(&workspace_id, &project)
+            .await
+            .expect("candidate review");
+        let review_worktree = repository.add_worktree();
+        service
+            .store
+            .register_git_worktree(&workspace_id, &project, &review_worktree)
+            .await
+            .expect("candidate review worktree");
+        let review_caller = caller_workspace(&review_worktree).await;
+        let review_assignment = service
+            .checkout_action(review, &review_caller)
+            .await
+            .expect("candidate review checkout");
+        let review_reservation = service
+            .store
+            .active_git_reservation(&workspace_id, &review_worktree)
+            .await
+            .expect("review reservation")
+            .expect("active review reservation");
+        let role_before_return_failure = service
+            .store
+            .role_projection_bytes()
+            .await
+            .expect("role projection before return failure");
+        let basis_before_return_failure =
+            planning_basis(&service.store, &workspace_id, &project).await;
+        let connection = service.store.database.connect().expect("connection");
+        connection
+            .sql_execute_batch(
+                "CREATE TRIGGER fail_planning_return
              BEFORE INSERT ON coordination_role_events
              WHEN NEW.command_kind = 'planning_snapshot_administratively_returned'
              BEGIN
                  SELECT RAISE(ABORT, 'forced planning return failure');
              END;",
-        )
-        .await
-        .expect("return failure trigger");
-    submit_outcome(&service, &review_assignment, SubmissionOutcome::Returned)
-        .await
-        .expect_err("forced planning return must fail");
-    connection
-        .sql_execute_batch("DROP TRIGGER fail_planning_return;")
-        .await
-        .expect("drop return failure trigger");
-    assert_eq!(
-        service
-            .store
-            .role_projection_bytes()
-            .await
-            .expect("role projection after return failure"),
-        role_before_return_failure
-    );
-    assert_eq!(
-        planning_basis(&service.store, &workspace_id, &project).await,
-        basis_before_return_failure
-    );
-    assert_eq!(
-        service
-            .store
-            .active_git_reservation(&workspace_id, &review_worktree)
-            .await
-            .expect("review reservation after return failure"),
-        Some(review_reservation)
-    );
-    let review_path = HierarchyPath::parse(&review_assignment.path).expect("review path");
-    let review_context =
-        ContextDigest::parse(review_assignment.context_digest.clone()).expect("review context");
-    assert_eq!(
-        service
-            .store
-            .current_action_for_request(
-                &workspace_id,
-                &review_path,
-                review_assignment.generation,
-                &review_context,
             )
             .await
-            .expect("review remains current after return failure")
-            .0
-            .state,
-        StoredAssignmentState::CheckedOut
-    );
-    submit_outcome(&service, &review_assignment, SubmissionOutcome::Returned)
-        .await
-        .expect("candidate review return");
-    assert_eq!(
-        service
-            .store
-            .active_git_reservation(&workspace_id, &review_worktree)
+            .expect("return failure trigger");
+        submit_outcome(&service, &review_assignment, SubmissionOutcome::Returned)
             .await
-            .expect("review reservation after return"),
-        None
-    );
+            .expect_err("forced planning return must fail");
+        connection
+            .sql_execute_batch("DROP TRIGGER fail_planning_return;")
+            .await
+            .expect("drop return failure trigger");
+        assert_eq!(
+            service
+                .store
+                .role_projection_bytes()
+                .await
+                .expect("role projection after return failure"),
+            role_before_return_failure
+        );
+        assert_eq!(
+            planning_basis(&service.store, &workspace_id, &project).await,
+            basis_before_return_failure
+        );
+        assert_eq!(
+            service
+                .store
+                .active_git_reservation(&workspace_id, &review_worktree)
+                .await
+                .expect("review reservation after return failure"),
+            Some(review_reservation)
+        );
+        let review_path = HierarchyPath::parse(&review_assignment.path).expect("review path");
+        let review_context =
+            ContextDigest::parse(review_assignment.context_digest.clone()).expect("review context");
+        assert_eq!(
+            service
+                .store
+                .current_action_for_request(
+                    &workspace_id,
+                    &review_path,
+                    review_assignment.generation,
+                    &review_context,
+                )
+                .await
+                .expect("review remains current after return failure")
+                .0
+                .state,
+            StoredAssignmentState::CheckedOut
+        );
+        submit_outcome(&service, &review_assignment, SubmissionOutcome::Returned)
+            .await
+            .expect("candidate review return");
+        assert_eq!(
+            service
+                .store
+                .active_git_reservation(&workspace_id, &review_worktree)
+                .await
+                .expect("review reservation after return"),
+            None
+        );
 
-    assert_eq!(
-        service
-            .store
-            .lifecycle_status(&workspace_id, &project)
+        assert_eq!(
+            service
+                .store
+                .lifecycle_status(&workspace_id, &project)
+                .await
+                .expect("resumed lifecycle")
+                .scope
+                .expect("scoped status")
+                .lifecycle_stage,
+            LifecycleStageInput::Implementation
+        );
+        let returned = planning_basis(&service.store, &workspace_id, &project).await;
+        assert_eq!(returned.0, accepted_before.0);
+        assert_eq!(returned.1, None);
+        assert_eq!(returned.2, None);
+        assert!(!action_is_invalidated(&service.store, &worker_action_id).await);
+        assert_eq!(
+            active_action(
+                &service.store,
+                &workspace_id,
+                "P02/I01/S01/C01/T02",
+                "implement",
+            )
             .await
-            .expect("resumed lifecycle")
-            .scope
-            .expect("scoped status")
-            .lifecycle_stage,
-        LifecycleStageInput::Implementation
-    );
-    let returned = planning_basis(&service.store, &workspace_id, &project).await;
-    assert_eq!(returned.0, accepted_before.0);
-    assert_eq!(returned.1, None);
-    assert_eq!(returned.2, None);
-    assert!(!action_is_invalidated(&service.store, &worker_action_id).await);
-    assert_eq!(
-        active_action(
-            &service.store,
-            &workspace_id,
-            "P02/I01/S01/C01/T02",
-            "implement",
-        )
-        .await
-        .1,
-        "returned"
-    );
-    assert_eq!(
+            .1,
+            "returned"
+        );
+        assert_eq!(
+            service
+                .store
+                .active_git_reservation(&workspace_id, &repository.canonical_path())
+                .await
+                .expect("worker reservation after return"),
+            None
+        );
+        assert_eq!(
+            protected_evidence_bytes(&service.store, &workspace_id).await,
+            protected_evidence_before
+        );
+        assert!(finding_is_current(&service.store, &finding_id).await);
+        assert_eq!(
+            accepted_action_ids(&service.store, &workspace_id, "P02/I01/S01/C01/T01",).await,
+            accepted_before_guards
+        );
+        assert_eq!(
+            action_dependencies(&service.store, &workspace_id, "P02/I01/S01/C01/T03",).await,
+            third_dependencies_before
+        );
         service
-            .store
-            .active_git_reservation(&workspace_id, &repository.canonical_path())
+            .worker_prompt(
+                Parameters(PromptRequest {
+                    path: worker_assignment.path.clone(),
+                    generation: worker_assignment.generation,
+                    context_digest: worker_assignment.context_digest.clone(),
+                }),
+                caller_metadata(&repository.canonical_path()),
+            )
             .await
-            .expect("worker reservation after return"),
-        None
-    );
-    assert_eq!(
-        protected_evidence_bytes(&service.store, &workspace_id).await,
-        protected_evidence_before
-    );
-    assert!(finding_is_current(&service.store, &finding_id).await);
-    assert_eq!(
-        accepted_action_ids(&service.store, &workspace_id, "P02/I01/S01/C01/T01",).await,
-        accepted_before_guards
-    );
-    assert_eq!(
-        action_dependencies(&service.store, &workspace_id, "P02/I01/S01/C01/T03",).await,
-        third_dependencies_before
-    );
-    service
-        .worker_prompt(
-            Parameters(PromptRequest {
-                path: worker_assignment.path.clone(),
-                generation: worker_assignment.generation,
-                context_digest: worker_assignment.context_digest.clone(),
-            }),
-            caller_metadata(&repository.canonical_path()),
-        )
-        .await
-        .expect_err("returned accepted-basis worker remains unavailable");
-    submit_outcome(&service, &review_assignment, SubmissionOutcome::Returned)
-        .await
-        .expect_err("returned candidate result must be stale");
+            .expect_err("returned accepted-basis worker remains unavailable");
+        submit_outcome(&service, &review_assignment, SubmissionOutcome::Returned)
+            .await
+            .expect_err("returned candidate result must be stale");
 
-    let before_rebuild = service
-        .store
-        .role_projection_bytes()
-        .await
-        .expect("role projection before returned replay");
-    service
-        .store
-        .rebuild_projections()
-        .await
-        .expect("returned candidate replay");
-    assert_eq!(
-        service
+        let before_rebuild = service
             .store
             .role_projection_bytes()
             .await
-            .expect("role projection after returned replay"),
-        before_rebuild
-    );
-    let assignments_before_corrupt_rebuild = service
-        .store
-        .assignment_projection_bytes()
-        .await
-        .expect("assignments before corrupt return replay");
-    let basis_before_corrupt_rebuild =
-        planning_basis(&service.store, &workspace_id, &project).await;
-    tamper_role_event_payload(
-        &service.store,
-        "planning_snapshot_administratively_returned",
-        |payload| {
-            payload["recovery"]["discarded_action_ids"]
-                .as_array_mut()
-                .expect("discarded action array")
-                .push(serde_json::json!(worker_action_id));
-        },
-    )
-    .await;
-    let replay_error = service
-        .store
-        .rebuild_projections()
-        .await
-        .expect_err("tampered return closure must fail replay");
-    assert!(
-        replay_error
-            .to_string()
-            .contains("returned planning candidate discard set is invalid"),
-        "unexpected corrupt-return replay error: {replay_error}"
-    );
-    assert_eq!(
+            .expect("role projection before returned replay");
         service
+            .store
+            .rebuild_projections()
+            .await
+            .expect("returned candidate replay");
+        assert_eq!(
+            service
+                .store
+                .role_projection_bytes()
+                .await
+                .expect("role projection after returned replay"),
+            before_rebuild
+        );
+        let assignments_before_corrupt_rebuild = service
             .store
             .assignment_projection_bytes()
             .await
-            .expect("assignments after corrupt return replay"),
-        assignments_before_corrupt_rebuild
-    );
-    assert_eq!(
-        planning_basis(&service.store, &workspace_id, &project).await,
-        basis_before_corrupt_rebuild
-    );
-    assert!(!action_is_invalidated(&service.store, &worker_action_id).await);
-    repository.remove_worktree(&review_worktree);
+            .expect("assignments before corrupt return replay");
+        let basis_before_corrupt_rebuild =
+            planning_basis(&service.store, &workspace_id, &project).await;
+        tamper_role_event_payload(
+            &service.store,
+            "planning_snapshot_administratively_returned",
+            |payload| {
+                payload["recovery"]["discarded_action_ids"]
+                    .as_array_mut()
+                    .expect("discarded action array")
+                    .push(serde_json::json!(worker_action_id));
+            },
+        )
+        .await;
+        let replay_error = service
+            .store
+            .rebuild_projections()
+            .await
+            .expect_err("tampered return closure must fail replay");
+        assert!(
+            replay_error
+                .to_string()
+                .contains("returned planning candidate discard set is invalid"),
+            "unexpected corrupt-return replay error: {replay_error}"
+        );
+        assert_eq!(
+            service
+                .store
+                .assignment_projection_bytes()
+                .await
+                .expect("assignments after corrupt return replay"),
+            assignments_before_corrupt_rebuild
+        );
+        assert_eq!(
+            planning_basis(&service.store, &workspace_id, &project).await,
+            basis_before_corrupt_rebuild
+        );
+        assert!(!action_is_invalidated(&service.store, &worker_action_id).await);
+        repository.remove_worktree(&review_worktree);
+    })
 }
 
 #[tokio::test]
