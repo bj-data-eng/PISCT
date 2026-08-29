@@ -388,7 +388,7 @@ const COORDINATOR_EDIT_USAGE: ToolUsage = ToolUsage::new(
     "Existing P/I/S/C/T document path; sequence operations apply only to S paths, and dependency operations remain task-only.",
     "The caller workspace is registered, expected_generation matches, and any current planning session supplies its exact drafting guard; candidate-review sessions are immutable.",
     "Atomically applies document and sequence authoring for reviewed declarations and returns either the exact document receipt or sequence_edited generation, workspace cursor, allocated paths, and sequence digest; legacy task dependency edits remain supported but cannot be combined with sequence operations, and declarations never create lifecycle cycle work.",
-    "Read the current document or status after stale_generation or stale_workspace_cursor, then rebuild the complete atomic batch; invalid or inapplicable batches write nothing.",
+    "Read the current document or status after stale_generation, then rebuild the complete atomic batch from the returned inspect recovery; invalid or inapplicable batches write nothing.",
     r#"{"path":"P01/I01/S01","expected_generation":0,"document_operations":[],"dependency_operations":[],"sequence_operations":[{"operation":"declare_cycle","title":"Build","outcome":"Implement one bounded cycle","repository":"pisct","specification_sections":[{"path":"P01","section_id":"01890f4e-7b6a-7001-8000-000000000001"}],"entry_conditions":["Reviewed sequence"],"exit_evidence":["Published main"],"handoff":"Review handoff"}],"expected_workspace_cursor":3}"#,
 );
 const COORDINATOR_PUBLISH_USAGE: ToolUsage = ToolUsage::new(
@@ -820,5 +820,11 @@ mod tests {
                 assert!(!help.contains(rejected), "{name} exposed {rejected}");
             }
         }
+        let edit_help = CoordinationService::describe_tool(ToolName::CoordinatorEdit)
+            .expect("registered coordinator_edit")
+            .compact();
+        assert!(edit_help.contains("stale_generation"));
+        assert!(edit_help.contains("inspect recovery"));
+        assert!(!edit_help.contains("stale_workspace_cursor"));
     }
 }
