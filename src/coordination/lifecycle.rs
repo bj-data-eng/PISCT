@@ -133,6 +133,7 @@ pub(super) enum LifecycleError {
     Serialize(serde_json::Error),
     Model(super::domain::ModelError),
     UnknownScope(HierarchyPath),
+    NoCurrentAssignment(HierarchyPath),
     NotStarted(HierarchyPath),
     NoEligibleAction(HierarchyPath),
     CheckoutAffordanceChanged {
@@ -240,6 +241,9 @@ impl fmt::Display for LifecycleError {
             }
             Self::Model(error) => error.fmt(formatter),
             Self::UnknownScope(path) => write!(formatter, "scope '{path}' does not exist"),
+            Self::NoCurrentAssignment(path) => {
+                write!(formatter, "scope '{path}' has no current assignment")
+            }
             Self::NotStarted(path) => write!(formatter, "project '{path}' is not started"),
             Self::NoEligibleAction(path) => {
                 write!(
@@ -6530,7 +6534,9 @@ impl CoordinationStore {
         let Some(row) = rows.next().await? else {
             let current = match current_action(&connection, workspace_id, path).await {
                 Ok(current) => current,
-                Err(LifecycleError::UnknownScope(_)) => {
+                Err(
+                    LifecycleError::UnknownScope(_) | LifecycleError::NoCurrentAssignment(_),
+                ) => {
                     return Err(LifecycleError::StaleContext);
                 }
                 Err(error) => return Err(error),
@@ -14572,10 +14578,10 @@ async fn current_action(
             ],
         )
         .await?;
-    let row = rows
-        .next()
-        .await?
-        .ok_or_else(|| LifecycleError::UnknownScope(path.clone()))?;
+    let Some(row) = rows.next().await? else {
+        require_entity_exists(connection, workspace_id, path).await?;
+        return Err(LifecycleError::NoCurrentAssignment(path.clone()));
+    };
     read_action(connection, &row.get::<String>(0)?).await
 }
 
@@ -15482,7 +15488,7 @@ async fn validate_live_assignment_authority(
     let current = match current_action(connection, &action.workspace_id, &action.target_path).await
     {
         Ok(current) => current,
-        Err(LifecycleError::UnknownScope(_)) => {
+        Err(LifecycleError::UnknownScope(_) | LifecycleError::NoCurrentAssignment(_)) => {
             return Err(LifecycleError::AuthorizationDenied(
                 "assignment is no longer current".into(),
             ));

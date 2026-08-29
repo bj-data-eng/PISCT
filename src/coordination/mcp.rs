@@ -4589,7 +4589,7 @@ impl CoordinationService {
             .store
             .current_action_for_role(&workspace_id, &project, CoordinationRole::Coordinator)
             .await
-            .map_err(tool_error)?;
+            .map_err(|error| current_assignment_error(error, &project))?;
         require_same_worktree(&frozen, caller)?;
         let candidate = self
             .store
@@ -4963,7 +4963,7 @@ impl CoordinationService {
                     .store
                     .current_action_any_role(&workspace_id, &path)
                     .await
-                    .map_err(tool_error)?;
+                    .map_err(|error| current_assignment_error(error, &path))?;
                 require_same_worktree(&frozen, caller)?;
                 let context = frozen.context_digest;
                 if workflow_review_kind(action.stage) == Some(ReviewKind::Planning) {
@@ -6414,6 +6414,21 @@ fn stale_affordance(scope: &HierarchyPath) -> ToolError {
         Some(scope),
         Some(inspect_recovery(scope)),
     )
+}
+
+fn current_assignment_error(error: LifecycleError, path: &HierarchyPath) -> ToolError {
+    match error {
+        error @ (LifecycleError::NoCurrentAssignment(_) | LifecycleError::WrongRole { .. }) => {
+            control_failure(
+                "action_unavailable",
+                error,
+                true,
+                Some(path),
+                Some(inspect_recovery(path)),
+            )
+        }
+        error => tool_error(error),
+    }
 }
 
 fn control_failure(

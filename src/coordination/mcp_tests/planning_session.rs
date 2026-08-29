@@ -345,6 +345,95 @@ async fn planning_prompt_opens_initial_and_active_sessions_without_assignment() 
 }
 
 #[tokio::test]
+async fn planning_draft_assignment_only_operations_preserve_existing_scope_identity() {
+    let (repository, service, workspace_id, project) = started_planning_fixture().await;
+    let guard = public_planning_guard(&service, &repository.canonical_path(), &project).await;
+    let before =
+        PlanningPublicationAtomicState::capture(&service.store, &workspace_id, &project).await;
+    let expected_recovery = serde_json::json!({
+        "mode": "inspect",
+        "scope": project.to_string(),
+    });
+
+    let generation = service
+        .coordinator_generate(
+            Parameters(CoordinatorGenerateRequest {
+                path: project.to_string(),
+                mode: GenerationMode::Preview,
+                basis: None,
+            }),
+            caller_metadata(&repository.canonical_path()),
+        )
+        .await
+        .expect_err("planning draft has no generated-planning assignment");
+    let generation = tool_failure_json(generation);
+    assert_eq!(generation["code"], "action_unavailable");
+    assert_eq!(generation["path"], project.to_string());
+    assert_eq!(generation["recovery"], expected_recovery);
+    assert!(
+        !generation["message"]
+            .as_str()
+            .expect("generation failure message")
+            .contains("does not exist")
+    );
+
+    let release = service
+        .admin_correct(
+            Parameters(AdminCorrectionRequest {
+                correction: AdminCorrectionOperation::ReleaseReservation {
+                    path: project.to_string(),
+                    generation: guard.generation,
+                    reason: "adversarial release without an assignment".into(),
+                },
+            }),
+            caller_metadata(&repository.canonical_path()),
+        )
+        .await
+        .err()
+        .expect("planning draft has no reservation to release");
+    let release = tool_failure_json(release);
+    assert_eq!(release["code"], "action_unavailable");
+    assert_eq!(release["path"], project.to_string());
+    assert_eq!(release["recovery"], expected_recovery);
+    assert!(
+        !release["message"]
+            .as_str()
+            .expect("release failure message")
+            .contains("does not exist")
+    );
+
+    let missing_path = format!("{project}/I99");
+    let missing = service
+        .admin_correct(
+            Parameters(AdminCorrectionRequest {
+                correction: AdminCorrectionOperation::ReleaseReservation {
+                    path: missing_path.clone(),
+                    generation: guard.generation,
+                    reason: "adversarial release for an unknown scope".into(),
+                },
+            }),
+            caller_metadata(&repository.canonical_path()),
+        )
+        .await
+        .err()
+        .expect("unknown scope has no reservation to release");
+    let missing = tool_failure_json(missing);
+    assert_eq!(missing["code"], "coordination_rejected");
+    assert_eq!(missing["path"], serde_json::Value::Null);
+    assert!(
+        missing["message"]
+            .as_str()
+            .expect("missing-scope failure message")
+            .contains("does not exist")
+    );
+    assert_eq!(
+        PlanningPublicationAtomicState::capture(&service.store, &workspace_id, &project).await,
+        before,
+        "inapplicable and unknown-scope commands must not mutate planning or assignments"
+    );
+}
+
+#[tokio::test]
 async fn public_section_identity_round_trips_across_every_drafting_capable_state() {
     let mut acquisition_failures = Vec::new();
 
