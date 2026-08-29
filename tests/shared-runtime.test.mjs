@@ -298,7 +298,6 @@ async function checkout(client, scope) {
 async function acceptReview(client, action, kind) {
   await client.tool("reviewer_prompt", actionGuard(action));
   await client.tool("reviewer_verify", actionGuard(action));
-  await client.tool("coordinator_verify", actionGuard(action));
   await client.tool("coordinator_submit", {
     ...actionGuard(action),
     outcome: {
@@ -390,7 +389,7 @@ test("two stdio clients share one coordination service and recover after leader 
   assert.deepEqual(
     receiptBranches.map((branch) => Object.keys(branch.properties).sort()).sort(),
     [
-      ["context_digest", "detail", "operation", "path", "publication_preparation", "review_report", "workspace_cursor"],
+      ["context_digest", "detail", "operation", "path", "publication_preparation", "review_report", "section_receipts", "workspace_cursor"],
       ["allocated_paths", "generation", "operation", "path", "sequence_digest", "workspace_cursor"]
     ].sort()
   );
@@ -521,7 +520,7 @@ test("two stdio clients share one coordination service and recover after leader 
     limit: 1
   });
   assert.equal(search.structuredContent, undefined);
-  const [sourceToken, locator] = search.content[0].text.split(" ", 2);
+  const [sourceToken, sectionId] = search.content[0].text.split(" ", 2);
   const [, draftGuard] = sourceToken.split("draft:");
   const [draftPath, guard] = draftGuard.split("/G");
   const [generation, basisDigest] = guard.split("@");
@@ -535,7 +534,7 @@ test("two stdio clients share one coordination service and recover after leader 
           generation: Number(generation),
           basis_digest: basisDigest
         },
-        locator
+        section_id: sectionId
       }]
     },
     limit: 1
@@ -667,7 +666,6 @@ test("leader and follower execute direct reopen against one closed hierarchy", a
       cwd: runtime.workspace
     });
     await leader.tool("worker_verify", actionGuard(worker));
-    await leader.tool("coordinator_verify", actionGuard(worker));
     await leader.tool("coordinator_submit", {
       ...actionGuard(worker), outcome: { disposition: "completed" }
     });
@@ -749,7 +747,6 @@ test("leader and follower execute direct reopen against one closed hierarchy", a
   assert.equal(sprawl.stage, "sprawl_review");
   await follower.tool("reviewer_prompt", actionGuard(sprawl));
   await follower.tool("reviewer_verify", actionGuard(sprawl));
-  await follower.tool("coordinator_verify", actionGuard(sprawl));
   await follower.tool("coordinator_submit", {
     ...actionGuard(sprawl), outcome: { disposition: "completed" }
   });

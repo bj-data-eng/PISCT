@@ -439,7 +439,6 @@ fn verify_and_complete_worker(
         }
     };
     call(scenario, "worker_verify", action_guard(action))?;
-    call(scenario, "coordinator_verify", action_guard(action))?;
     call(
         scenario,
         "coordinator_submit",
@@ -521,7 +520,6 @@ fn accept_review_from(
         "role=reviewer action=review stage=task_review",
     )?;
     call(scenario, "reviewer_verify", action_guard(action))?;
-    call(scenario, "coordinator_verify", action_guard(action))?;
     call(
         scenario,
         "coordinator_submit",
@@ -573,7 +571,6 @@ fn accept_boundary_from(
         &format!("role=reviewer action=review stage={expected_stage}"),
     )?;
     scenario.call_from(worktree, "reviewer_verify", action_guard(action))?;
-    scenario.call_from(worktree, "coordinator_verify", action_guard(action))?;
     scenario.call_from(
         worktree,
         "coordinator_submit",
@@ -675,7 +672,6 @@ fn complete_sprawl(scenario: &mut LifecycleScenario, worktree: &Path) -> Result<
     require_action(scenario, &sprawl, "reviewer", "review", "sprawl_review")?;
     scenario.call_from(worktree, "reviewer_prompt", action_guard(&sprawl))?;
     scenario.call_from(worktree, "reviewer_verify", action_guard(&sprawl))?;
-    scenario.call_from(worktree, "coordinator_verify", action_guard(&sprawl))?;
     scenario.call_from(worktree, "coordinator_submit", completed_request(&sprawl))?;
     Ok(())
 }

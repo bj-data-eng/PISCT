@@ -2393,7 +2393,6 @@ fn complete_generated_sprawl(scenario: &mut LifecycleScenario) -> Result<(), Str
     let sprawl = scenario.next("P01/I01")?;
     require_action(scenario, &sprawl, "reviewer", "review", "sprawl_review")?;
     scenario.prompt(&sprawl)?;
-    scenario.call("reviewer_verify", guard(&sprawl))?;
     scenario.verify(&sprawl)?;
     scenario.submit(&sprawl, "completed")?;
     Ok(())

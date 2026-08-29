@@ -267,8 +267,9 @@ impl LifecycleScenario {
     }
 
     pub(crate) fn verify(&mut self, action: &Action) -> Result<Value, String> {
+        let tool = self.verification_tool(action)?;
         self.call(
-            "coordinator_verify",
+            tool,
             json!({
                 "path": action.path,
                 "generation": action.generation,
@@ -281,8 +282,9 @@ impl LifecycleScenario {
         &mut self,
         action: &Action,
     ) -> Result<ToolCallWireRecord, String> {
+        let tool = self.verification_tool(action)?;
         self.call_recorded(
-            "coordinator_verify",
+            tool,
             json!({
                 "path": action.path,
                 "generation": action.generation,
@@ -1198,6 +1200,15 @@ impl LifecycleScenario {
             "coordinator" => Ok("coordinator_prompt"),
             "worker" => Ok("worker_prompt"),
             "reviewer" => Ok("reviewer_prompt"),
+            role => Err(self.decorate(format!("unknown assignment role {role}"))),
+        }
+    }
+
+    fn verification_tool(&self, action: &Action) -> Result<&'static str, String> {
+        match action.role.as_str() {
+            "coordinator" => Ok("coordinator_verify"),
+            "worker" => Ok("worker_verify"),
+            "reviewer" => Ok("reviewer_verify"),
             role => Err(self.decorate(format!("unknown assignment role {role}"))),
         }
     }

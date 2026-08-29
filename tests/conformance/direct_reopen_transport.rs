@@ -585,7 +585,6 @@ fn complete_closure_protocol(scenario: &mut LifecycleScenario) -> Result<(), Str
         "sprawl_review",
     )?;
     scenario.prompt(&sprawl)?;
-    scenario.call("reviewer_verify", action_guard(&sprawl))?;
     scenario.verify(&sprawl)?;
     scenario.submit(&sprawl, "completed")?;
 
@@ -765,7 +764,6 @@ fn implement_and_review(
         "pub fn direct_reopen_transport_fixture() {}\n",
         "test(conformance): prepare direct reopen fixture",
     )?;
-    scenario.call("worker_verify", action_guard(&worker))?;
     scenario.verify(&worker)?;
     scenario.submit(&worker, "completed")?;
 
@@ -776,7 +774,6 @@ fn implement_and_review(
 
 fn accept_review(scenario: &mut LifecycleScenario, action: &Action) -> Result<(), String> {
     scenario.prompt(action)?;
-    scenario.call("reviewer_verify", action_guard(action))?;
     scenario.verify(action)?;
     scenario.call(
         "coordinator_submit",
