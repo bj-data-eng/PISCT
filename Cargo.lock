@@ -2412,6 +2412,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "pisct-git"
+version = "0.1.0"
+dependencies = [
+ "gix",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-util",
+]
+
+[[package]]
 name = "pisct-mcp"
 version = "0.1.0"
 dependencies = [
@@ -3313,6 +3324,7 @@ dependencies = [
  "bytes",
  "futures-core",
  "futures-sink",
+ "futures-util",
  "pin-project-lite",
  "tokio",
 ]

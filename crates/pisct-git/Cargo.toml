@@ -1,0 +1,30 @@
+[package]
+name = "pisct-git"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97"
+license = "MIT"
+description = "Passive Git observation and evidence kernel for PISCT"
+publish = false
+
+[lib]
+name = "pisct_git"
+path = "src/lib.rs"
+
+[dependencies]
+gix = { version = "=0.87.1", default-features = false, features = ["status", "sha1", "sha256"] }
+serde = { version = "1.0", features = ["derive"] }
+tokio = { version = "1.48", features = ["rt", "sync"] }
+tokio-util = { version = "0.7", features = ["rt"] }
+
+[dev-dependencies]
+serde_json = "1.0"
+tokio = { version = "1.48", features = ["macros", "rt-multi-thread", "sync", "time"] }
+
+[lints.rust]
+unsafe_code = "forbid"
+unfulfilled_lint_expectations = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+disallowed_methods = "deny"
