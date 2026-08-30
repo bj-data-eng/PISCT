@@ -6,7 +6,8 @@ runtime while keeping Gitoxide and blocking filesystem work private.
 
 `GitRuntime` is the sole async boundary. It observes worktrees, verifies commit
 membership, reads bounded committed blobs, resolves explicitly authorized live
-file references, and limits admitted blocking work. Shutdown closes admission,
+file references, and derives or verifies deterministic commit-DAG spans. Its
+cloneable handle limits admitted blocking work; shutdown closes admission,
 drains accepted work, and retains owned task failures.
 
 The crate reads trusted local worktrees. It never commits, updates references,

@@ -11,6 +11,7 @@ mod limits;
 mod model;
 mod object;
 mod runtime;
+mod span;
 mod status;
 
 pub use error::{BuildError, ErrorKind, GitError, Phase};
@@ -22,3 +23,7 @@ pub use model::{
     SubmoduleWorktrees, SymlinkPolicy,
 };
 pub use runtime::GitRuntime;
+pub use span::{
+    ChangeScope, CommitEvidence, ParentDiff, PathChange, PathChangeKind, PathSelector,
+    PathSelectorKind, SpanBasis, SpanEvidence, TreeEntryMode, TreeEntryState,
+};
