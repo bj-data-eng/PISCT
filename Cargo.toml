@@ -40,3 +40,16 @@ unfulfilled_lint_expectations = "warn"
 [lints.clippy]
 all = { level = "warn", priority = -1 }
 disallowed_methods = "deny"
+
+[workspace]
+members = [
+    ".",
+    "crates/pisct-state-machine",
+    "crates/pisct-state-machine-macros",
+]
+default-members = [
+    ".",
+    "crates/pisct-state-machine",
+    "crates/pisct-state-machine-macros",
+]
+resolver = "3"

@@ -1,0 +1,22 @@
+[package]
+name = "pisct-state-machine-macros"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97"
+publish = false
+license = "MIT"
+description = "Private compile-time program compiler for pisct-state-machine"
+
+[lib]
+proc-macro = true
+
+[dependencies]
+proc-macro2 = "=1.0.107"
+quote = "=1.0.47"
+syn = { version = "=2.0.119", features = ["extra-traits", "full", "parsing", "printing"] }
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
