@@ -5,6 +5,7 @@ use turso::{
 
 use crate::{Error, Result};
 
+/// A deferred transaction entered with SQLite query-only enforcement enabled.
 pub(crate) struct Deferred<'connection>(Transaction<'connection>);
 
 impl<'connection> Deferred<'connection> {
@@ -51,6 +52,7 @@ impl<'connection> Deferred<'connection> {
     }
 }
 
+/// An immediate transaction entered with SQLite query-only enforcement disabled.
 pub(crate) struct Immediate<'connection>(Transaction<'connection>);
 
 impl<'connection> Immediate<'connection> {
@@ -93,8 +95,8 @@ impl<'connection> Immediate<'connection> {
         query_map(&self.0, sql, params, map).await
     }
 
-    /// The sole mutation boundary; read capabilities have no corresponding
-    /// method and therefore cannot issue writes.
+    /// The sole explicit mutation boundary; deferred operations are also
+    /// protected by the connection-local query-only guard.
     #[expect(
         clippy::disallowed_methods,
         reason = "this is the sole write-capability statement boundary"

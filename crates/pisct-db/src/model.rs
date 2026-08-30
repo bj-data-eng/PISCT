@@ -6,11 +6,13 @@ use std::{
 };
 
 macro_rules! local_positive_integer {
-    ($name:ident) => {
+    ($name:ident, $documentation:literal) => {
+        #[doc = $documentation]
         #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
         pub struct $name(NonZeroI64);
 
         impl $name {
+            /// Constructs an identity only when `value` is positive.
             #[must_use]
             pub const fn new(value: i64) -> Option<Self> {
                 match NonZeroI64::new(value) {
@@ -19,6 +21,7 @@ macro_rules! local_positive_integer {
                 }
             }
 
+            /// Returns the positive integer representation.
             #[must_use]
             pub const fn get(self) -> i64 {
                 self.0.get()
@@ -33,16 +36,18 @@ macro_rules! local_positive_integer {
     };
 }
 
-local_positive_integer!(DocumentId);
-local_positive_integer!(EntityId);
-local_positive_integer!(Revision);
+local_positive_integer!(DocumentId, "A compact database-local document identity.");
+local_positive_integer!(EntityId, "A compact database-local entity identity.");
+local_positive_integer!(Revision, "A positive immutable document revision number.");
 
 impl Revision {
+    /// The first revision of every document.
     pub const INITIAL: Self = match Self::new(1) {
         Some(revision) => revision,
         None => unreachable!(),
     };
 
+    /// Advances the revision without wrapping the integer range.
     #[must_use]
     pub const fn checked_next(self) -> Option<Self> {
         match self.get().checked_add(1) {
@@ -52,10 +57,12 @@ impl Revision {
     }
 }
 
+/// An exact nonempty name for an input-fact relation.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct RelationName(Box<str>);
 
 impl RelationName {
+    /// Preserves `value` exactly and rejects only an empty string.
     pub fn new(value: impl Into<Box<str>>) -> Result<Self, EmptyRelationName> {
         let value = value.into();
         if value.is_empty() {
@@ -65,11 +72,13 @@ impl RelationName {
         }
     }
 
+    /// Borrows the exact stored name.
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
     }
 
+    /// Consumes the name without copying its string.
     #[must_use]
     pub fn into_boxed_str(self) -> Box<str> {
         self.0
@@ -88,6 +97,7 @@ impl fmt::Display for RelationName {
     }
 }
 
+/// Returned when a relation name is empty.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct EmptyRelationName;
 
@@ -100,21 +110,25 @@ impl fmt::Display for EmptyRelationName {
 impl std::error::Error for EmptyRelationName {}
 
 macro_rules! opaque_bytes {
-    ($name:ident) => {
+    ($name:ident, $documentation:literal) => {
+        #[doc = $documentation]
         #[derive(Clone, Eq, Hash, Ord, PartialEq, PartialOrd)]
         pub struct $name(Box<[u8]>);
 
         impl $name {
+            /// Stores the supplied bytes without interpretation.
             #[must_use]
             pub fn new(bytes: impl Into<Box<[u8]>>) -> Self {
                 Self(bytes.into())
             }
 
+            /// Borrows the exact stored bytes.
             #[must_use]
             pub fn as_bytes(&self) -> &[u8] {
                 &self.0
             }
 
+            /// Consumes the value without copying its bytes.
             #[must_use]
             pub fn into_bytes(self) -> Box<[u8]> {
                 self.0
@@ -138,11 +152,18 @@ macro_rules! opaque_bytes {
     };
 }
 
-opaque_bytes!(FactTuple);
-opaque_bytes!(FactProvenance);
-opaque_bytes!(DocumentBody);
-opaque_bytes!(EntityAddress);
+opaque_bytes!(FactTuple, "An adapter-encoded fact tuple.");
+opaque_bytes!(
+    FactProvenance,
+    "Optional adapter-owned provenance for one input fact."
+);
+opaque_bytes!(DocumentBody, "An opaque immutable document body.");
+opaque_bytes!(
+    EntityAddress,
+    "An exact adapter-owned unique entity address."
+);
 
+/// The set identity of an input fact.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct FactKey {
     relation: RelationName,
@@ -150,22 +171,29 @@ pub struct FactKey {
 }
 
 impl FactKey {
+    /// Combines one relation with one exact tuple.
     #[must_use]
     pub const fn new(relation: RelationName, tuple: FactTuple) -> Self {
         Self { relation, tuple }
     }
 
+    /// Borrows the fact's relation.
     #[must_use]
     pub const fn relation(&self) -> &RelationName {
         &self.relation
     }
 
+    /// Borrows the fact's tuple.
     #[must_use]
     pub const fn tuple(&self) -> &FactTuple {
         &self.tuple
     }
 }
 
+/// One authoritative input fact with optional ancillary provenance.
+///
+/// Equality, ordering, and hashing use only [`FactKey`]. Provenance is stored
+/// and conflict-checked but does not change the logical set member.
 #[derive(Clone, Debug)]
 pub struct InputFact {
     key: FactKey,
@@ -173,16 +201,19 @@ pub struct InputFact {
 }
 
 impl InputFact {
+    /// Constructs an input fact from its set key and ancillary provenance.
     #[must_use]
     pub const fn new(key: FactKey, provenance: Option<FactProvenance>) -> Self {
         Self { key, provenance }
     }
 
+    /// Borrows the fact's set key.
     #[must_use]
     pub const fn key(&self) -> &FactKey {
         &self.key
     }
 
+    /// Borrows optional provenance.
     #[must_use]
     pub const fn provenance(&self) -> Option<&FactProvenance> {
         self.provenance.as_ref()
@@ -215,6 +246,7 @@ impl Hash for InputFact {
     }
 }
 
+/// One loaded immutable document revision.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DocumentRecord {
     document_id: DocumentId,
@@ -236,22 +268,26 @@ impl DocumentRecord {
         }
     }
 
+    /// Returns the document identity.
     #[must_use]
     pub const fn document_id(&self) -> DocumentId {
         self.document_id
     }
 
+    /// Returns this record's immutable revision.
     #[must_use]
     pub const fn revision(&self) -> Revision {
         self.revision
     }
 
+    /// Borrows the opaque body.
     #[must_use]
     pub const fn body(&self) -> &DocumentBody {
         &self.body
     }
 }
 
+/// One loaded stable entity record.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct EntityRecord {
     entity_id: EntityId,
@@ -264,11 +300,13 @@ impl EntityRecord {
         Self { entity_id, address }
     }
 
+    /// Returns the database-local entity identity.
     #[must_use]
     pub const fn entity_id(&self) -> EntityId {
         self.entity_id
     }
 
+    /// Borrows the adapter-owned address.
     #[must_use]
     pub const fn address(&self) -> &EntityAddress {
         &self.address

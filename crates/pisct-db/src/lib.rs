@@ -1,9 +1,5 @@
 #![forbid(unsafe_code)]
-
-//! Local Turso persistence for PISCT stores.
-//!
-//! [`Database`] is the only backend handle exposed by this crate. Turso,
-//! SQL, schema installation, and transaction capabilities remain private.
+#![doc = include_str!("../README.md")]
 
 mod change;
 mod database;

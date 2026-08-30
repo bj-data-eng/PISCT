@@ -19,6 +19,9 @@ use crate::{
 };
 
 /// A cloneable handle to one retained local database connection.
+///
+/// One external leader must open a file once and distribute clones. Multiple
+/// independently opened owners for the same file are outside this contract.
 #[derive(Clone)]
 pub struct Database {
     inner: Arc<Inner>,
@@ -34,7 +37,7 @@ struct Inner {
 }
 
 impl Database {
-    /// Opens or creates a file-backed PISCT database.
+    /// Opens or creates a file-backed PISCT database for one owner session.
     pub async fn open(path: impl AsRef<Path>) -> Result<Self> {
         let path = path.as_ref();
         let Some(path) = path.to_str() else {

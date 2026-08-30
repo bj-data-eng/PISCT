@@ -8,6 +8,9 @@ use crate::model::{
     Revision,
 };
 
+/// A prepared initial document write with an owner-session-bound identity.
+///
+/// Obtain this command from [`crate::Database::prepare_document`].
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DocumentCreate {
     document_id: DocumentId,
@@ -20,17 +23,20 @@ impl DocumentCreate {
         Self { document_id, body }
     }
 
+    /// Returns the preallocated database-local identity.
     #[must_use]
     pub const fn document_id(&self) -> DocumentId {
         self.document_id
     }
 
+    /// Borrows the initial immutable body.
     #[must_use]
     pub const fn body(&self) -> &DocumentBody {
         &self.body
     }
 }
 
+/// A compare-and-swap request for one new immutable document revision.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DocumentRevision {
     document_id: DocumentId,
@@ -39,6 +45,7 @@ pub struct DocumentRevision {
 }
 
 impl DocumentRevision {
+    /// Creates a revision request guarded by the exact expected revision.
     #[must_use]
     pub const fn new(
         document_id: DocumentId,
@@ -52,46 +59,59 @@ impl DocumentRevision {
         }
     }
 
+    /// Returns the target document identity.
     #[must_use]
     pub const fn document_id(&self) -> DocumentId {
         self.document_id
     }
 
+    /// Returns the revision that must still be current.
     #[must_use]
     pub const fn expected_revision(&self) -> Revision {
         self.expected_revision
     }
 
+    /// Borrows the proposed immutable body.
     #[must_use]
     pub const fn body(&self) -> &DocumentBody {
         &self.body
     }
 }
 
+/// A request to allocate one entity for an exact unique address.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct EntityCreate {
     address: EntityAddress,
 }
 
 impl EntityCreate {
+    /// Creates an entity request for an adapter-owned address.
     #[must_use]
     pub const fn new(address: EntityAddress) -> Self {
         Self { address }
     }
 
+    /// Borrows the requested address.
     #[must_use]
     pub const fn address(&self) -> &EntityAddress {
         &self.address
     }
 }
 
+/// A conflict detected while normalizing a write batch.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum BatchError {
+    /// One fact key was both asserted and retracted.
     FactChangeConflict { key: FactKey },
+    /// Duplicate assertions supplied different provenance.
     FactProvenanceConflict { key: FactKey },
+    /// One prepared document identity supplied different initial bodies.
     DocumentCreateConflict { document_id: DocumentId },
+    /// One document was both created and revised.
     CreateAndReviseDocument { document_id: DocumentId },
+    /// One document received multiple revision requests.
     MultipleDocumentRevisions { document_id: DocumentId },
+    /// One entity address was created more than once.
     DuplicateEntityAddress { address: EntityAddress },
 }
 
@@ -133,6 +153,7 @@ impl fmt::Display for BatchError {
 
 impl std::error::Error for BatchError {}
 
+/// A normalized deterministic set of changes committed atomically.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct WriteBatch {
     assertions: BTreeMap<FactKey, InputFact>,
@@ -143,6 +164,7 @@ pub struct WriteBatch {
 }
 
 impl WriteBatch {
+    /// Constructs an empty neutral batch.
     #[must_use]
     pub const fn new() -> Self {
         Self {
@@ -154,6 +176,7 @@ impl WriteBatch {
         }
     }
 
+    /// Adds or coalesces one fact assertion.
     pub fn assert_fact(&mut self, fact: InputFact) -> Result<(), BatchError> {
         let key = fact.key().clone();
         if self.retractions.contains(&key) {
@@ -170,6 +193,7 @@ impl WriteBatch {
         Ok(())
     }
 
+    /// Adds or coalesces one fact retraction.
     pub fn retract_fact(&mut self, key: FactKey) -> Result<(), BatchError> {
         if self.assertions.contains_key(&key) {
             return Err(BatchError::FactChangeConflict { key });
@@ -179,6 +203,7 @@ impl WriteBatch {
         Ok(())
     }
 
+    /// Adds or coalesces one prepared document creation.
     pub fn create_document(&mut self, create: DocumentCreate) -> Result<(), BatchError> {
         let document_id = create.document_id();
         if self.document_revisions.contains_key(&document_id) {
@@ -196,6 +221,7 @@ impl WriteBatch {
         Ok(())
     }
 
+    /// Adds one guarded document revision.
     pub fn revise_document(&mut self, revision: DocumentRevision) -> Result<(), BatchError> {
         let document_id = revision.document_id();
         if self.document_creates.contains_key(&document_id) {
@@ -209,6 +235,7 @@ impl WriteBatch {
         Ok(())
     }
 
+    /// Adds one unique-address entity creation.
     pub fn create_entity(&mut self, create: EntityCreate) -> Result<(), BatchError> {
         let address = create.address().clone();
         if self.entity_creates.contains_key(&address) {
@@ -219,6 +246,7 @@ impl WriteBatch {
         Ok(())
     }
 
+    /// Reports whether the normalized batch contains no operations.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.assertions.is_empty()
@@ -228,6 +256,7 @@ impl WriteBatch {
             && self.entity_creates.is_empty()
     }
 
+    /// Returns the number of normalized operations.
     #[must_use]
     pub fn operation_count(&self) -> usize {
         self.assertions.len()
@@ -237,22 +266,27 @@ impl WriteBatch {
             + self.entity_creates.len()
     }
 
+    /// Iterates fact assertions in deterministic key order.
     pub fn asserted_facts(&self) -> impl ExactSizeIterator<Item = &InputFact> {
         self.assertions.values()
     }
 
+    /// Iterates fact retractions in deterministic key order.
     pub fn retracted_fact_keys(&self) -> impl ExactSizeIterator<Item = &FactKey> {
         self.retractions.iter()
     }
 
+    /// Iterates document creations in identity order.
     pub fn document_creates(&self) -> impl ExactSizeIterator<Item = &DocumentCreate> {
         self.document_creates.values()
     }
 
+    /// Iterates document revisions in identity order.
     pub fn document_revisions(&self) -> impl ExactSizeIterator<Item = &DocumentRevision> {
         self.document_revisions.values()
     }
 
+    /// Iterates entity creations in address order.
     pub fn entity_creates(&self) -> impl ExactSizeIterator<Item = &EntityCreate> {
         self.entity_creates.values()
     }
@@ -264,6 +298,7 @@ impl Default for WriteBatch {
     }
 }
 
+/// The exact committed records and fact counts produced by one batch.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct WriteResult {
     inserted_fact_count: u64,
@@ -291,26 +326,31 @@ impl WriteResult {
         }
     }
 
+    /// Returns the number of newly inserted facts.
     #[must_use]
     pub const fn inserted_fact_count(&self) -> u64 {
         self.inserted_fact_count
     }
 
+    /// Returns the number of existing facts removed.
     #[must_use]
     pub const fn retracted_fact_count(&self) -> u64 {
         self.retracted_fact_count
     }
 
+    /// Borrows created initial document revisions in deterministic order.
     #[must_use]
     pub fn created_documents(&self) -> &[DocumentRecord] {
         &self.created_documents
     }
 
+    /// Borrows newly committed document revisions in deterministic order.
     #[must_use]
     pub fn revised_documents(&self) -> &[DocumentRecord] {
         &self.revised_documents
     }
 
+    /// Borrows newly allocated entities in deterministic order.
     #[must_use]
     pub fn created_entities(&self) -> &[EntityRecord] {
         &self.created_entities

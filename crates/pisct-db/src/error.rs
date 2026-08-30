@@ -2,23 +2,36 @@ use std::{error::Error as StdError, fmt, path::PathBuf};
 
 use crate::{DocumentId, EntityAddress, EntityId, FactKey, Revision};
 
+/// The crate-owned result type.
 pub type Result<T> = std::result::Result<T, Error>;
 
 /// Stable classification for failures at the persistence boundary.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ErrorKind {
+    /// The supplied database file path is unusable.
     InvalidPath,
+    /// Local filesystem setup failed.
     Filesystem,
+    /// The file is marked for another application.
     ForeignDatabase,
+    /// The file uses a schema version this crate will not migrate.
     UnsupportedVersion,
+    /// Required schema structure or stored invariants are corrupt.
     InvalidSchema,
+    /// A required stored object does not exist.
     NotFound,
+    /// A compare-and-swap precondition is stale.
     Stale,
+    /// Existing state conflicts with the requested meaning.
     Conflict,
+    /// A positive integer identity or revision range is exhausted.
     Exhausted,
+    /// Turso rejected or could not complete an operation.
     Backend,
+    /// Both an operation and its explicit rollback failed.
     Cleanup,
+    /// A write commit returned without a knowable outcome.
     CommitOutcomeUnknown,
 }
 
@@ -30,6 +43,7 @@ pub struct BackendError {
 }
 
 impl BackendError {
+    /// Returns the stable operation that reached the backend failure.
     pub fn operation(&self) -> &'static str {
         self.operation
     }
@@ -108,6 +122,7 @@ pub enum Error {
 }
 
 impl Error {
+    /// Returns a stable class without exposing the backend implementation.
     pub const fn kind(&self) -> ErrorKind {
         match self {
             Self::InvalidPath(_) => ErrorKind::InvalidPath,
