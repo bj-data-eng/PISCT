@@ -469,3 +469,715 @@ impl fmt::Display for ServeError {
 }
 
 impl std::error::Error for ServeError {}
+
+#[cfg(test)]
+mod wire_tests {
+    use std::{
+        collections::BTreeMap,
+        future::Future,
+        sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        },
+        time::Duration,
+    };
+
+    use schemars::JsonSchema;
+    use serde::{Deserialize, Serialize};
+    use serde_json::{Value, json};
+    use tokio::{
+        io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader, DuplexStream, duplex},
+        sync::Notify,
+        task::JoinHandle,
+        time::{sleep, timeout},
+    };
+
+    use super::{ServeError, Server};
+    use crate::{
+        ServeExit, ServerConfig, ServerIdentity, ServerLimits, Shutdown, Tool, ToolContext,
+        ToolPolicy,
+    };
+
+    const IO_TIMEOUT: Duration = Duration::from_secs(2);
+    const NO_RESPONSE_WINDOW: Duration = Duration::from_millis(100);
+
+    #[derive(Clone, Default)]
+    struct TestHost {
+        state: Arc<TestState>,
+    }
+
+    #[derive(Default)]
+    struct TestState {
+        invocations: AtomicUsize,
+        blocking_started: AtomicUsize,
+        blocking_dropped: AtomicUsize,
+        release: Notify,
+    }
+
+    #[derive(Deserialize, JsonSchema)]
+    #[serde(deny_unknown_fields)]
+    struct ObserveInput {
+        payload: NestedPayload,
+        fail: bool,
+    }
+
+    #[derive(Deserialize, JsonSchema)]
+    #[serde(deny_unknown_fields)]
+    struct NestedPayload {
+        value: String,
+    }
+
+    #[derive(JsonSchema, Serialize)]
+    struct ObserveSuccess {
+        echoed: String,
+        request_id: String,
+        client_name: Option<String>,
+        metadata: BTreeMap<String, Value>,
+    }
+
+    #[derive(JsonSchema, Serialize)]
+    struct TestFailure {
+        kind: String,
+    }
+
+    struct Observe;
+
+    impl Tool<TestHost> for Observe {
+        const NAME: &'static str = "a.observe";
+        const TITLE: Option<&'static str> = Some("Observe request context");
+        const DESCRIPTION: &'static str = "Returns typed input and opaque request context";
+        const POLICY: ToolPolicy = ToolPolicy::READ_ONLY.closed_world();
+
+        type Input = ObserveInput;
+        type Success = ObserveSuccess;
+        type Failure = TestFailure;
+
+        fn invoke(
+            host: &TestHost,
+            input: Self::Input,
+            context: ToolContext,
+        ) -> impl Future<Output = Result<Self::Success, Self::Failure>> + Send {
+            host.state.invocations.fetch_add(1, Ordering::SeqCst);
+            let result = if input.fail {
+                Err(TestFailure {
+                    kind: "semantic_rejection".to_owned(),
+                })
+            } else {
+                Ok(ObserveSuccess {
+                    echoed: input.payload.value,
+                    request_id: context.request_id().to_string(),
+                    client_name: context.client().map(|client| client.name().to_owned()),
+                    metadata: context.custom_metadata().clone(),
+                })
+            };
+            std::future::ready(result)
+        }
+    }
+
+    struct Blocking;
+
+    impl Tool<TestHost> for Blocking {
+        const NAME: &'static str = "m.block";
+        const DESCRIPTION: &'static str = "Blocks until released by the test host";
+        const POLICY: ToolPolicy = ToolPolicy::READ_ONLY.closed_world();
+
+        type Input = crate::Empty;
+        type Success = crate::Empty;
+        type Failure = crate::Never;
+
+        fn invoke(
+            host: &TestHost,
+            _input: Self::Input,
+            _context: ToolContext,
+        ) -> impl Future<Output = Result<Self::Success, Self::Failure>> + Send {
+            let state = Arc::clone(&host.state);
+            async move {
+                state.invocations.fetch_add(1, Ordering::SeqCst);
+                state.blocking_started.fetch_add(1, Ordering::SeqCst);
+                let _drop_guard = DropGuard(Arc::clone(&state));
+                state.release.notified().await;
+                Ok(crate::Empty::new())
+            }
+        }
+    }
+
+    struct DropGuard(Arc<TestState>);
+
+    impl Drop for DropGuard {
+        fn drop(&mut self) {
+            self.0.blocking_dropped.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    #[derive(Deserialize, JsonSchema)]
+    #[serde(deny_unknown_fields)]
+    struct ZetaInput {
+        value: u64,
+    }
+
+    #[derive(JsonSchema, Serialize)]
+    struct ZetaSuccess {
+        value: u64,
+    }
+
+    struct Zeta;
+
+    impl Tool<TestHost> for Zeta {
+        const NAME: &'static str = "z.echo";
+        const DESCRIPTION: &'static str = "Returns one unsigned integer";
+        const POLICY: ToolPolicy = ToolPolicy::READ_ONLY.closed_world();
+
+        type Input = ZetaInput;
+        type Success = ZetaSuccess;
+        type Failure = crate::Never;
+
+        fn invoke(
+            host: &TestHost,
+            input: Self::Input,
+            _context: ToolContext,
+        ) -> impl Future<Output = Result<Self::Success, Self::Failure>> + Send {
+            host.state.invocations.fetch_add(1, Ordering::SeqCst);
+            std::future::ready(Ok(ZetaSuccess { value: input.value }))
+        }
+    }
+
+    crate::tool_catalog! {
+        catalog TestCatalog for TestHost { Zeta, Blocking, Observe }
+    }
+
+    struct Harness {
+        input: DuplexStream,
+        output: BufReader<DuplexStream>,
+        task: JoinHandle<Result<ServeExit, ServeError>>,
+        shutdown: Shutdown,
+        host: TestHost,
+    }
+
+    impl Harness {
+        fn start(max_frame_bytes: usize, max_concurrent_calls: usize) -> Self {
+            let (input, server_reader) = duplex(64 * 1024);
+            let (server_writer, output) = duplex(64 * 1024);
+            let host = TestHost::default();
+            let identity =
+                ServerIdentity::new("wire-test", "0.1.0").expect("test server identity is valid");
+            let limits = ServerLimits::new(max_frame_bytes, max_concurrent_calls)
+                .expect("test server limits are positive");
+            let config = ServerConfig::new(identity).with_limits(limits);
+            let server: Server<TestHost, TestCatalog> =
+                TestCatalog::bind(config, host.clone()).expect("test catalog binds");
+            let shutdown = Shutdown::new();
+            let task_shutdown = shutdown.clone();
+            let task = tokio::spawn(async move {
+                server
+                    .serve_io(server_reader, server_writer, task_shutdown)
+                    .await
+            });
+
+            Self {
+                input,
+                output: BufReader::new(output),
+                task,
+                shutdown,
+                host,
+            }
+        }
+
+        async fn send(&mut self, message: Value) {
+            let encoded = serde_json::to_vec(&message).expect("wire fixture serializes");
+            self.send_raw(&encoded).await;
+            self.input
+                .write_all(b"\n")
+                .await
+                .expect("write request delimiter");
+            self.input.flush().await.expect("flush request");
+        }
+
+        async fn send_raw(&mut self, bytes: &[u8]) {
+            self.input
+                .write_all(bytes)
+                .await
+                .expect("write raw request bytes");
+        }
+
+        async fn receive(&mut self) -> Value {
+            let mut line = String::new();
+            let read = timeout(IO_TIMEOUT, self.output.read_line(&mut line))
+                .await
+                .expect("server response timed out")
+                .expect("read server response");
+            assert_ne!(read, 0, "server output closed before a response arrived");
+            serde_json::from_str(&line).expect("server response is JSON")
+        }
+
+        async fn expect_no_response(&mut self) {
+            let mut line = String::new();
+            assert!(
+                timeout(NO_RESPONSE_WINDOW, self.output.read_line(&mut line))
+                    .await
+                    .is_err(),
+                "cancelled request unexpectedly produced: {line}"
+            );
+        }
+
+        async fn finish_with_eof(mut self) -> Result<ServeExit, ServeError> {
+            self.input.shutdown().await.expect("close server input");
+            timeout(IO_TIMEOUT, self.task)
+                .await
+                .expect("server did not stop at EOF")
+                .expect("server task joins")
+        }
+
+        async fn finish_with_shutdown(self) -> Result<ServeExit, ServeError> {
+            self.shutdown.cancel();
+            timeout(IO_TIMEOUT, self.task)
+                .await
+                .expect("server did not stop after explicit shutdown")
+                .expect("server task joins")
+        }
+    }
+
+    fn modern_meta() -> Value {
+        json!({
+            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientCapabilities": {},
+            "io.modelcontextprotocol/clientInfo": {
+                "name": "raw-wire-client",
+                "version": "1.0.0"
+            }
+        })
+    }
+
+    fn request(id: u64, method: &str, mut params: Value) -> Value {
+        params
+            .as_object_mut()
+            .expect("request params fixture is an object")
+            .insert("_meta".to_owned(), modern_meta());
+        json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": method,
+            "params": params
+        })
+    }
+
+    fn request_with_metadata(
+        id: u64,
+        method: &str,
+        params: Value,
+        additions: impl IntoIterator<Item = (&'static str, Value)>,
+    ) -> Value {
+        let mut metadata = modern_meta()
+            .as_object()
+            .expect("modern metadata fixture is an object")
+            .clone();
+        metadata.extend(
+            additions
+                .into_iter()
+                .map(|(key, value)| (key.to_owned(), value)),
+        );
+        let mut request = request(id, method, params);
+        request["params"]["_meta"] = Value::Object(metadata);
+        request
+    }
+
+    fn assert_error(response: &Value, id: u64, code: i64) {
+        assert_eq!(response["jsonrpc"], "2.0");
+        assert_eq!(response["id"], id);
+        assert_eq!(response["error"]["code"], code);
+        assert!(response.get("result").is_none());
+    }
+
+    async fn wait_for_count(counter: &AtomicUsize, expected: usize) {
+        timeout(IO_TIMEOUT, async {
+            while counter.load(Ordering::SeqCst) < expected {
+                sleep(Duration::from_millis(1)).await;
+            }
+        })
+        .await
+        .expect("host counter did not reach expected value");
+    }
+
+    #[tokio::test]
+    async fn discovery_listing_and_direct_typed_calls_are_self_contained() {
+        let mut harness = Harness::start(16 * 1024, 4);
+
+        // Listing and calling work before any discovery exchange.
+        harness.send(request(2, "tools/list", json!({}))).await;
+        let listing = harness.receive().await;
+        let tools = listing["result"]["tools"]
+            .as_array()
+            .expect("tools/list returns an array");
+        let names = tools
+            .iter()
+            .map(|tool| tool["name"].as_str().expect("tool name"))
+            .collect::<Vec<_>>();
+        assert_eq!(names, ["a.observe", "m.block", "z.echo"]);
+        assert_eq!(listing["result"]["ttlMs"], 86_400_000_u64);
+        assert_eq!(listing["result"]["cacheScope"], "public");
+        let observe = &tools[0];
+        assert_eq!(observe["inputSchema"]["type"], "object");
+        assert!(observe["inputSchema"].get("$defs").is_some());
+        assert!(observe["outputSchema"].get("anyOf").is_some());
+        assert!(observe["outputSchema"].get("$defs").is_some());
+
+        harness.send(request(5, "tools/list", json!({}))).await;
+        let repeated_listing = harness.receive().await;
+        let repeated_names = repeated_listing["result"]["tools"]
+            .as_array()
+            .expect("repeated tools/list returns an array")
+            .iter()
+            .map(|tool| tool["name"].as_str().expect("tool name"))
+            .collect::<Vec<_>>();
+        assert_eq!(repeated_names, names);
+
+        harness
+            .send(request_with_metadata(
+                3,
+                "tools/call",
+                json!({
+                    "name": "a.observe",
+                    "arguments": {"payload": {"value": "typed"}, "fail": false}
+                }),
+                [
+                    ("example.test/trace", json!({"token": "opaque"})),
+                    ("unprefixed", json!("ignored")),
+                ],
+            ))
+            .await;
+        let success = harness.receive().await;
+        assert_eq!(success["id"], 3);
+        assert_eq!(success["result"]["resultType"], "complete");
+        assert_eq!(success["result"]["structuredContent"]["echoed"], "typed");
+        assert_eq!(success["result"]["structuredContent"]["request_id"], "3");
+        assert_eq!(
+            success["result"]["structuredContent"]["client_name"],
+            "raw-wire-client"
+        );
+        assert_eq!(
+            success["result"]["structuredContent"]["metadata"]["example.test/trace"],
+            json!({"token": "opaque"})
+        );
+        assert!(
+            success["result"]["structuredContent"]["metadata"]
+                .get("unprefixed")
+                .is_none()
+        );
+        assert_eq!(success["result"]["isError"], false);
+        assert_eq!(success["result"]["content"], json!([]));
+
+        harness
+            .send(request(
+                4,
+                "tools/call",
+                json!({
+                    "name": "a.observe",
+                    "arguments": {"payload": {"value": "rejected"}, "fail": true}
+                }),
+            ))
+            .await;
+        let failure = harness.receive().await;
+        assert_eq!(failure["result"]["resultType"], "complete");
+        assert_eq!(failure["result"]["isError"], true);
+        assert_eq!(
+            failure["result"]["structuredContent"],
+            json!({"kind": "semantic_rejection"})
+        );
+        assert_eq!(failure["result"]["content"], json!([]));
+
+        harness.send(request(1, "server/discover", json!({}))).await;
+        let discovery = harness.receive().await;
+        assert_eq!(discovery["id"], 1);
+        assert_eq!(discovery["result"]["resultType"], "complete");
+        assert_eq!(
+            discovery["result"]["supportedVersions"],
+            json!(["2026-07-28"])
+        );
+        assert_eq!(
+            discovery["result"]["_meta"]["io.modelcontextprotocol/serverInfo"]["name"],
+            "wire-test"
+        );
+        assert_eq!(
+            discovery["result"]["capabilities"]["tools"]["listChanged"],
+            false
+        );
+        assert_eq!(discovery["result"]["ttlMs"], 86_400_000_u64);
+        assert_eq!(discovery["result"]["cacheScope"], "public");
+
+        assert_eq!(
+            harness.finish_with_eof().await.expect("normal EOF"),
+            ServeExit::InputClosed
+        );
+    }
+
+    #[tokio::test]
+    async fn protocol_and_structural_errors_recover_without_host_invocation() {
+        let mut harness = Harness::start(16 * 1024, 4);
+
+        harness
+            .send(json!({
+                "jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}
+            }))
+            .await;
+        assert_error(&harness.receive().await, 1, -32_602);
+
+        harness
+            .send(json!({
+                "jsonrpc": "2.0", "id": 11, "method": "vendor/custom", "params": {}
+            }))
+            .await;
+        assert_error(&harness.receive().await, 11, -32_601);
+
+        harness
+            .send(json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/list",
+                "params": {"_meta": {
+                    "io.modelcontextprotocol/protocolVersion": 20260728,
+                    "io.modelcontextprotocol/clientCapabilities": "invalid"
+                }}
+            }))
+            .await;
+        assert_error(&harness.receive().await, 2, -32_602);
+
+        harness
+            .send(json!({
+                "jsonrpc": "2.0",
+                "id": 12,
+                "method": "tools/list",
+                "params": {"_meta": {
+                    "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                    "io.modelcontextprotocol/clientCapabilities": {},
+                    "io.modelcontextprotocol/clientInfo": {
+                        "name": 42,
+                        "version": "invalid"
+                    }
+                }}
+            }))
+            .await;
+        assert_error(&harness.receive().await, 12, -32_602);
+
+        harness
+            .send(json!({
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/list",
+                "params": {"_meta": {
+                    "io.modelcontextprotocol/protocolVersion": "2025-11-25",
+                    "io.modelcontextprotocol/clientCapabilities": {}
+                }}
+            }))
+            .await;
+        assert_error(&harness.receive().await, 3, -32_022);
+
+        harness
+            .send(json!({
+                "jsonrpc": "2.0",
+                "id": 4,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": "2026-07-28",
+                    "capabilities": {},
+                    "clientInfo": {"name": "legacy", "version": "1"}
+                }
+            }))
+            .await;
+        assert_error(&harness.receive().await, 4, -32_601);
+
+        harness.send(request(5, "resources/list", json!({}))).await;
+        assert_error(&harness.receive().await, 5, -32_601);
+
+        harness
+            .send_raw(b"{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":")
+            .await;
+        harness.input.write_all(b"\n").await.expect("delimiter");
+        // RMCP owns JSON parsing and deliberately discards an undecodable
+        // newline-delimited frame. The next valid frame must still recover.
+        harness.expect_no_response().await;
+
+        harness
+            .send(request(
+                7,
+                "tools/call",
+                json!({"name": "z.echo", "arguments": {"value": "wrong"}}),
+            ))
+            .await;
+        assert_error(&harness.receive().await, 7, -32_602);
+
+        harness
+            .send(request(
+                8,
+                "tools/call",
+                json!({"name": "missing", "arguments": {}}),
+            ))
+            .await;
+        assert_error(&harness.receive().await, 8, -32_602);
+
+        harness
+            .send(request(9, "tools/list", json!({"cursor": "unexpected"})))
+            .await;
+        assert_error(&harness.receive().await, 9, -32_602);
+
+        harness
+            .send(request(
+                10,
+                "tools/call",
+                json!({"name": "z.echo", "arguments": {"value": 10}}),
+            ))
+            .await;
+        let recovered = harness.receive().await;
+        assert_eq!(recovered["id"], 10);
+        assert_eq!(recovered["result"]["structuredContent"]["value"], 10);
+        assert_eq!(harness.host.state.invocations.load(Ordering::SeqCst), 1);
+
+        assert_eq!(
+            harness.finish_with_eof().await.expect("normal EOF"),
+            ServeExit::InputClosed
+        );
+    }
+
+    #[tokio::test]
+    async fn overload_is_fail_fast_and_releases_capacity_after_completion() {
+        let mut harness = Harness::start(16 * 1024, 1);
+        harness
+            .send(request(
+                1,
+                "tools/call",
+                json!({"name": "m.block", "arguments": {}}),
+            ))
+            .await;
+        wait_for_count(&harness.host.state.blocking_started, 1).await;
+
+        harness
+            .send(request(
+                2,
+                "tools/call",
+                json!({"name": "z.echo", "arguments": {"value": 2}}),
+            ))
+            .await;
+        let busy = harness.receive().await;
+        assert_error(&busy, 2, -32_000);
+        assert_eq!(
+            busy["error"]["data"],
+            json!({"kind": "server_busy", "retryable": true, "limit": 1})
+        );
+        assert_eq!(harness.host.state.invocations.load(Ordering::SeqCst), 1);
+
+        harness.host.state.release.notify_one();
+        let completed = harness.receive().await;
+        assert_eq!(completed["id"], 1);
+        assert_eq!(completed["result"]["isError"], false);
+
+        harness
+            .send(request(
+                3,
+                "tools/call",
+                json!({"name": "z.echo", "arguments": {"value": 3}}),
+            ))
+            .await;
+        let after_release = harness.receive().await;
+        assert_eq!(after_release["id"], 3);
+        assert_eq!(after_release["result"]["structuredContent"]["value"], 3);
+        assert_eq!(harness.host.state.invocations.load(Ordering::SeqCst), 2);
+
+        assert_eq!(
+            harness.finish_with_eof().await.expect("normal EOF"),
+            ServeExit::InputClosed
+        );
+    }
+
+    #[tokio::test]
+    async fn cancellation_drops_the_invocation_and_emits_no_late_response() {
+        let mut harness = Harness::start(16 * 1024, 1);
+        harness
+            .send(request(
+                1,
+                "tools/call",
+                json!({"name": "m.block", "arguments": {}}),
+            ))
+            .await;
+        wait_for_count(&harness.host.state.blocking_started, 1).await;
+
+        harness
+            .send(json!({
+                "jsonrpc": "2.0",
+                "method": "notifications/cancelled",
+                "params": {"requestId": 1}
+            }))
+            .await;
+        wait_for_count(&harness.host.state.blocking_dropped, 1).await;
+        harness.expect_no_response().await;
+
+        harness
+            .send(request(
+                2,
+                "tools/call",
+                json!({"name": "z.echo", "arguments": {"value": 2}}),
+            ))
+            .await;
+        let alive = harness.receive().await;
+        assert_eq!(alive["id"], 2);
+        assert_eq!(alive["result"]["structuredContent"]["value"], 2);
+
+        assert_eq!(
+            harness
+                .finish_with_shutdown()
+                .await
+                .expect("explicit shutdown"),
+            ServeExit::ShutdownRequested
+        );
+    }
+
+    #[tokio::test]
+    async fn oversized_frames_terminate_before_invocation() {
+        let mut harness = Harness::start(64, 1);
+        harness.send_raw(&[b'x'; 65]).await;
+
+        let result = timeout(IO_TIMEOUT, harness.task)
+            .await
+            .expect("oversized input should stop the server")
+            .expect("server task joins");
+        assert!(matches!(
+            result,
+            Err(ServeError::InputFrameTooLarge { limit: 64 })
+        ));
+        assert_eq!(harness.host.state.invocations.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn eof_and_explicit_shutdown_have_distinct_typed_exits() {
+        let mut eof = Harness::start(16 * 1024, 1);
+        eof.send(request(
+            1,
+            "tools/call",
+            json!({"name": "m.block", "arguments": {}}),
+        ))
+        .await;
+        wait_for_count(&eof.host.state.blocking_started, 1).await;
+        let eof_state = Arc::clone(&eof.host.state);
+        assert_eq!(
+            eof.finish_with_eof().await.expect("EOF exit"),
+            ServeExit::InputClosed
+        );
+        assert_eq!(eof_state.blocking_dropped.load(Ordering::SeqCst), 1);
+
+        let mut shutdown = Harness::start(16 * 1024, 1);
+        shutdown
+            .send(request(
+                2,
+                "tools/call",
+                json!({"name": "m.block", "arguments": {}}),
+            ))
+            .await;
+        wait_for_count(&shutdown.host.state.blocking_started, 1).await;
+        let shutdown_state = Arc::clone(&shutdown.host.state);
+        assert_eq!(
+            shutdown
+                .finish_with_shutdown()
+                .await
+                .expect("shutdown exit"),
+            ServeExit::ShutdownRequested
+        );
+        assert_eq!(shutdown_state.blocking_dropped.load(Ordering::SeqCst), 1);
+    }
+}
