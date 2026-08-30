@@ -16,10 +16,11 @@ still apply.
 ## Repository Identity And Ownership
 
 `pisct` owns the Rust library and `pisct-mcp` binary that implement the local
-PISCT coordination runtime, its MCP contract, persistence, Git evidence,
-verification boundary, loopback dashboard, Codex plugin, bundled skills, and
-role profiles. Repository placement in a parent workspace, project, task,
-branch, or worktree does not transfer ownership.
+PISCT coordination runtime, plus the standalone `pisct-state-machine` library
+and its private procedural-macro crate. It also owns the MCP contract,
+persistence, Git evidence, verification boundary, loopback dashboard, Codex
+plugin, bundled skills, and role profiles. Repository placement in a parent
+workspace, project, task, branch, or worktree does not transfer ownership.
 
 ## Discover The Current Structure
 
@@ -29,9 +30,10 @@ generators, deployment, or hosting.
 
 | Fact | Authoritative source |
 | --- | --- |
-| Package identity, version, Rust edition, MSRV, license declaration, dependencies, lints, and targets | `Cargo.toml` |
+| Workspace/package identity, versions, Rust edition, MSRV, license declarations, dependencies, lints, and targets | Root and member `Cargo.toml` files |
 | Locked Rust dependency graph | `Cargo.lock` |
-| Public Rust API | `src/lib.rs` and its reexports |
+| Public Rust APIs | `src/lib.rs`, `crates/pisct-state-machine/src/lib.rs`, and their reexports |
+| Compile-time state-machine DSL | `crates/pisct-state-machine-macros/` (private implementation) |
 | Development CLI and MCP process entry point | `src/main.rs` |
 | Coordination behavior and transport contract | `src/coordination/` |
 | Declarative lifecycle and verification profiles | `src/coordination/workflow.rs` |
@@ -49,7 +51,9 @@ rewrite another authority, or widen the task to reconcile them.
 `pisct` owns local P/I/S/C/T coordination state and transitions, guarded role
 contracts, MCP transport, local persistence, Git-attribution evidence,
 registered verification, deterministic plan generation, issue tracking, and
-read-only dashboard presentation. It does not own a target repository's product
+read-only dashboard presentation. `pisct-state-machine` is a standalone,
+domain-neutral compiled-rule engine and is not integrated into those PISCT
+behaviors. The repository does not own a target repository's product
 implementation, architecture, semantic planning decisions, authentication,
 remote telemetry, cloud synchronization, CI, repository hosting, or Codex
 installation policy.
