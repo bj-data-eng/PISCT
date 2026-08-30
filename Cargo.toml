@@ -44,11 +44,13 @@ disallowed_methods = "deny"
 [workspace]
 members = [
     ".",
+    "crates/pisct-db",
     "crates/pisct-state-machine",
     "crates/pisct-state-machine-macros",
 ]
 default-members = [
     ".",
+    "crates/pisct-db",
     "crates/pisct-state-machine",
     "crates/pisct-state-machine-macros",
 ]
