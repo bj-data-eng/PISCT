@@ -45,12 +45,14 @@ disallowed_methods = "deny"
 members = [
     ".",
     "crates/pisct-db",
+    "crates/pisct-mcp",
     "crates/pisct-state-machine",
     "crates/pisct-state-machine-macros",
 ]
 default-members = [
     ".",
     "crates/pisct-db",
+    "crates/pisct-mcp",
     "crates/pisct-state-machine",
     "crates/pisct-state-machine-macros",
 ]

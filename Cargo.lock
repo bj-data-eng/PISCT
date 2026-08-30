@@ -2334,6 +2334,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "pisct-mcp"
+version = "0.1.0"
+dependencies = [
+ "rmcp",
+ "schemars",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-util",
+]
+
+[[package]]
 name = "pisct-state-machine"
 version = "0.1.0"
 dependencies = [
