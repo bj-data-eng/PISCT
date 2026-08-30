@@ -1,10 +1,19 @@
-use std::{fmt, path::Path, sync::Arc};
+use std::{
+    fmt,
+    path::Path,
+    sync::{
+        Arc,
+        atomic::{AtomicI64, Ordering},
+    },
+};
 
 use tokio::sync::Mutex;
 use turso::{Builder, Connection, Database as TursoDatabase};
 
 use crate::{
-    Error, Result,
+    DocumentBody, DocumentCreate, DocumentId, DocumentRecord, EntityAddress, EntityId,
+    EntityRecord, Error, InputFact, Result, Revision, WriteBatch, WriteResult, document, entity,
+    fact,
     schema::{enable_foreign_keys, initialize, probe},
     transaction::{Deferred, Immediate},
 };
@@ -21,6 +30,7 @@ struct Inner {
     // reconnect boundary available without reopening the file.
     _backend: TursoDatabase,
     connection: Mutex<Connection>,
+    next_document_id: AtomicI64,
 }
 
 impl Database {
@@ -45,6 +55,105 @@ impl Database {
         Self::open_backend(path).await
     }
 
+    /// Allocates a compact identity and prepares a document creation command.
+    ///
+    /// The returned command is bound to this database owner's lifetime. Its
+    /// identity makes the borrowed command independently reconcilable if an
+    /// apply future is cancelled or its commit acknowledgement is lost.
+    pub fn prepare_document(&self, body: DocumentBody) -> Result<DocumentCreate> {
+        let document_id = self
+            .inner
+            .next_document_id
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
+                if current <= 0 {
+                    None
+                } else {
+                    Some(current.checked_add(1).unwrap_or(0))
+                }
+            })
+            .map_err(|_| Error::document_identity_exhausted())?;
+        let document_id = DocumentId::new(document_id)
+            .expect("the allocator stores only positive document identities");
+        Ok(DocumentCreate::new(document_id, body))
+    }
+
+    /// Applies one normalized cross-store change atomically.
+    ///
+    /// The borrowed batch remains available to the caller if commit outcome is
+    /// unknown and domain-specific reconciliation is required.
+    pub async fn apply(&self, batch: &WriteBatch) -> Result<WriteResult> {
+        if batch.is_empty() {
+            return Ok(WriteResult::new(0, 0, Vec::new(), Vec::new(), Vec::new()));
+        }
+
+        self.write(async |transaction| {
+            let inserted_fact_count =
+                fact::apply_assertions(transaction, batch.asserted_facts()).await?;
+            let retracted_fact_count =
+                fact::apply_retractions(transaction, batch.retracted_fact_keys()).await?;
+
+            let mut created_documents = Vec::with_capacity(batch.document_creates().len());
+            for create in batch.document_creates() {
+                created_documents.push(document::create(transaction, create).await?);
+            }
+
+            let mut revised_documents = Vec::with_capacity(batch.document_revisions().len());
+            for revision in batch.document_revisions() {
+                revised_documents.push(document::revise(transaction, revision).await?);
+            }
+
+            let mut created_entities = Vec::with_capacity(batch.entity_creates().len());
+            for create in batch.entity_creates() {
+                created_entities.push(entity::create(transaction, create).await?);
+            }
+
+            Ok(WriteResult::new(
+                inserted_fact_count,
+                retracted_fact_count,
+                created_documents,
+                revised_documents,
+                created_entities,
+            ))
+        })
+        .await
+    }
+
+    /// Loads the complete authoritative input-fact set.
+    pub async fn input_facts(&self) -> Result<Vec<InputFact>> {
+        self.read(async |transaction| fact::load_all(transaction).await)
+            .await
+    }
+
+    /// Loads a document at its current immutable revision.
+    pub async fn document(&self, document_id: DocumentId) -> Result<Option<DocumentRecord>> {
+        self.read(async |transaction| document::load_current(transaction, document_id).await)
+            .await
+    }
+
+    /// Loads one exact immutable document revision.
+    pub async fn document_revision(
+        &self,
+        document_id: DocumentId,
+        revision: Revision,
+    ) -> Result<Option<DocumentRecord>> {
+        self.read(async |transaction| {
+            document::load_revision(transaction, document_id, revision).await
+        })
+        .await
+    }
+
+    /// Loads an entity by its database-local identity.
+    pub async fn entity(&self, entity_id: EntityId) -> Result<Option<EntityRecord>> {
+        self.read(async |transaction| entity::load_by_id(transaction, entity_id).await)
+            .await
+    }
+
+    /// Loads an entity by its exact adapter-owned structural address.
+    pub async fn entity_by_address(&self, address: &EntityAddress) -> Result<Option<EntityRecord>> {
+        self.read(async |transaction| entity::load_by_address(transaction, address).await)
+            .await
+    }
+
     async fn open_backend(path: &str) -> Result<Self> {
         let backend = Builder::new_local(path)
             .build()
@@ -58,6 +167,7 @@ impl Database {
             inner: Arc::new(Inner {
                 _backend: backend,
                 connection: Mutex::new(connection),
+                next_document_id: AtomicI64::new(0),
             }),
         };
         database
@@ -66,6 +176,14 @@ impl Database {
         database
             .read(async |transaction| probe(transaction).await)
             .await?;
+        let next_document_id = database
+            .read(async |transaction| document::next_identity(transaction).await)
+            .await?
+            .map_or(0, DocumentId::get);
+        database
+            .inner
+            .next_document_id
+            .store(next_document_id, Ordering::Relaxed);
         Ok(database)
     }
 
@@ -117,6 +235,7 @@ impl fmt::Debug for Database {
 #[cfg(test)]
 mod tests {
     use std::{
+        collections::BTreeSet,
         future::pending,
         path::{Path, PathBuf},
         sync::{
@@ -129,7 +248,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        ErrorKind,
+        EntityCreate, ErrorKind,
         schema::{APPLICATION_ID, SCHEMA_VERSION},
     };
 
@@ -205,6 +324,184 @@ mod tests {
             .expect("read should succeed");
 
         assert_eq!(version, i64::from(SCHEMA_VERSION));
+    }
+
+    #[tokio::test]
+    async fn deferred_capability_rejects_mutation_and_the_next_write_recovers() {
+        let database = Database::in_memory().await.expect("database should open");
+        let error = database
+            .read(async |transaction| {
+                transaction
+                    .query_map(
+                        "INSERT INTO pisct_db_entities (address) VALUES (?1) RETURNING id",
+                        (b"forbidden".as_slice(),),
+                        |row| {
+                            row.get::<i64>(0)
+                                .map_err(|error| Error::backend("decode forbidden insert", error))
+                        },
+                    )
+                    .await
+                    .map(|_| ())
+            })
+            .await
+            .expect_err("query-only enforcement must reject mutation through the query API");
+        assert_eq!(error.kind(), ErrorKind::Backend);
+
+        let mut batch = WriteBatch::new();
+        batch
+            .create_entity(EntityCreate::new(EntityAddress::new(b"allowed".as_slice())))
+            .expect("entity should enter batch");
+        let result = database
+            .apply(&batch)
+            .await
+            .expect("the next immediate transaction should restore write capability");
+        assert_eq!(result.created_entities().len(), 1);
+
+        let second_error = database
+            .read(async |transaction| {
+                transaction
+                    .query_map("DELETE FROM pisct_db_entities RETURNING id", (), |row| {
+                        row.get::<i64>(0)
+                            .map_err(|error| Error::backend("decode forbidden delete", error))
+                    })
+                    .await
+                    .map(|_| ())
+            })
+            .await
+            .expect_err("a read after a write must restore query-only enforcement");
+        assert_eq!(second_error.kind(), ErrorKind::Backend);
+        assert_eq!(
+            database
+                .entity_by_address(&EntityAddress::new(b"allowed".as_slice()))
+                .await
+                .expect("entity lookup should succeed"),
+            Some(result.created_entities()[0].clone())
+        );
+    }
+
+    #[tokio::test]
+    async fn clones_allocate_unique_monotonic_document_identities() {
+        let database = Database::in_memory().await.expect("database should open");
+        let mut tasks = Vec::new();
+        for _ in 0..4 {
+            let clone = database.clone();
+            tasks.push(tokio::spawn(async move {
+                (0..64)
+                    .map(|_| {
+                        clone
+                            .prepare_document(DocumentBody::new([]))
+                            .expect("identity should be available")
+                            .document_id()
+                            .get()
+                    })
+                    .collect::<Vec<_>>()
+            }));
+        }
+
+        let mut identities = BTreeSet::new();
+        for task in tasks {
+            identities.extend(task.await.expect("allocator task should complete"));
+        }
+        assert_eq!(identities.len(), 256);
+        assert_eq!(identities.first().copied(), Some(1));
+        assert_eq!(identities.last().copied(), Some(256));
+    }
+
+    #[tokio::test]
+    async fn reopen_advances_past_committed_ids_and_reuses_only_abandoned_ids() {
+        let file = TestDatabaseFile::new("document-allocator-reopen");
+        let database = Database::open(file.path())
+            .await
+            .expect("database should open");
+        let committed = database
+            .prepare_document(DocumentBody::new(b"committed".as_slice()))
+            .expect("first identity should be available");
+        let mut batch = WriteBatch::new();
+        batch
+            .create_document(committed.clone())
+            .expect("document should enter batch");
+        database
+            .apply(&batch)
+            .await
+            .expect("document should commit");
+        let abandoned = database
+            .prepare_document(DocumentBody::new(b"abandoned".as_slice()))
+            .expect("second identity should be available");
+        assert_eq!(abandoned.document_id().get(), 2);
+        drop(database);
+
+        let reopened = Database::open(file.path())
+            .await
+            .expect("database should reopen");
+        let next = reopened
+            .prepare_document(DocumentBody::new(b"next".as_slice()))
+            .expect("abandoned identity may be reused by the new owner session");
+        assert_eq!(committed.document_id().get(), 1);
+        assert_eq!(next.document_id(), abandoned.document_id());
+    }
+
+    #[tokio::test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the fixture intentionally seeds the maximum document identity"
+    )]
+    async fn maximum_stored_document_identity_exhausts_without_wrapping() {
+        let file = TestDatabaseFile::new("document-allocator-exhausted");
+        drop(
+            Database::open(file.path())
+                .await
+                .expect("fixture database should open"),
+        );
+        with_raw_database(file.path(), async |connection| {
+            connection
+                .execute_batch(
+                    "INSERT INTO pisct_db_documents (id, current_revision)
+                     VALUES (9223372036854775807, 1);
+                     INSERT INTO pisct_db_document_revisions (document_id, revision, body)
+                     VALUES (9223372036854775807, 1, x'00');",
+                )
+                .await
+                .expect("maximum identity fixture should be created");
+        })
+        .await;
+
+        let database = Database::open(file.path())
+            .await
+            .expect("maximum identity is structurally valid");
+        let error = database
+            .prepare_document(DocumentBody::new(b"impossible".as_slice()))
+            .expect_err("allocator must not wrap past the maximum identity");
+        assert_eq!(error.kind(), ErrorKind::Exhausted);
+    }
+
+    #[tokio::test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the fixture intentionally seeds a nonpositive stored identity"
+    )]
+    async fn nonpositive_stored_document_identity_blocks_allocator_initialization() {
+        let file = TestDatabaseFile::new("document-allocator-invalid");
+        drop(
+            Database::open(file.path())
+                .await
+                .expect("fixture database should open"),
+        );
+        with_raw_database(file.path(), async |connection| {
+            connection
+                .execute_batch(
+                    "INSERT INTO pisct_db_documents (id, current_revision) VALUES (-1, 1);
+                     INSERT INTO pisct_db_document_revisions (document_id, revision, body)
+                     VALUES (-1, 1, x'00');",
+                )
+                .await
+                .expect("invalid identity fixture should be created");
+        })
+        .await;
+
+        let error = Database::open(file.path())
+            .await
+            .expect_err("allocator initialization must reject the invalid identity");
+        assert_eq!(error.kind(), ErrorKind::InvalidSchema);
     }
 
     #[tokio::test]

@@ -13,6 +13,7 @@ impl<'connection> Deferred<'connection> {
         reason = "this is the sole classified deferred-transaction constructor"
     )]
     pub(crate) async fn begin(connection: &'connection mut Connection) -> Result<Self> {
+        set_query_only(connection, true).await?;
         connection
             .transaction_with_behavior(TransactionBehavior::Deferred)
             .await
@@ -58,6 +59,7 @@ impl<'connection> Immediate<'connection> {
         reason = "this is the sole classified immediate-transaction constructor"
     )]
     pub(crate) async fn begin(connection: &'connection mut Connection) -> Result<Self> {
+        set_query_only(connection, false).await?;
         connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .await
@@ -118,13 +120,51 @@ impl<'connection> Immediate<'connection> {
             .map_err(|error| Error::backend("execute write batch", error))
     }
 
-    #[allow(
-        dead_code,
-        reason = "the typed store insertion boundary lands in the next logical commit"
-    )]
     pub(crate) fn last_insert_rowid(&self) -> i64 {
         self.0.last_insert_rowid()
     }
+}
+
+#[expect(
+    clippy::disallowed_methods,
+    reason = "this is the sole backend-enforced read/write capability switch"
+)]
+async fn set_query_only(connection: &Connection, enabled: bool) -> Result<()> {
+    let value = i64::from(enabled);
+    connection
+        .execute(format!("PRAGMA query_only = {value}"), ())
+        .await
+        .map_err(|error| Error::backend("configure query-only enforcement", error))?;
+    let mut rows = connection
+        .query("PRAGMA query_only", ())
+        .await
+        .map_err(|error| Error::backend("read query-only enforcement", error))?;
+    let row = rows
+        .next()
+        .await
+        .map_err(|error| Error::backend("read query-only enforcement row", error))?
+        .ok_or_else(|| Error::invalid_schema("query_only", "pragma returned no row"))?;
+    let observed = row
+        .get::<i64>(0)
+        .map_err(|error| Error::backend("decode query-only enforcement", error))?;
+    if rows
+        .next()
+        .await
+        .map_err(|error| Error::backend("read trailing query-only row", error))?
+        .is_some()
+    {
+        return Err(Error::invalid_schema(
+            "query_only",
+            "pragma returned more than one row",
+        ));
+    }
+    if observed != value {
+        return Err(Error::invalid_schema(
+            "query_only",
+            format!("expected {value}, observed {observed}"),
+        ));
+    }
+    Ok(())
 }
 
 #[expect(

@@ -1,5 +1,7 @@
 use std::{error::Error as StdError, fmt, path::PathBuf};
 
+use crate::{DocumentId, EntityAddress, EntityId, FactKey, Revision};
+
 pub type Result<T> = std::result::Result<T, Error>;
 
 /// Stable classification for failures at the persistence boundary.
@@ -11,6 +13,10 @@ pub enum ErrorKind {
     ForeignDatabase,
     UnsupportedVersion,
     InvalidSchema,
+    NotFound,
+    Stale,
+    Conflict,
+    Exhausted,
     Backend,
     Cleanup,
     CommitOutcomeUnknown,
@@ -71,6 +77,28 @@ pub enum Error {
         object: String,
         reason: String,
     },
+    DocumentNotFound {
+        document_id: DocumentId,
+    },
+    StaleDocumentRevision {
+        document_id: DocumentId,
+        expected: Revision,
+        actual: Revision,
+    },
+    StoredFactProvenanceConflict {
+        key: FactKey,
+    },
+    DocumentIdentityExists {
+        document_id: DocumentId,
+    },
+    EntityAddressExists {
+        address: EntityAddress,
+        entity_id: EntityId,
+    },
+    DocumentIdentityExhausted,
+    RevisionExhausted {
+        document_id: DocumentId,
+    },
     Backend(BackendError),
     Cleanup {
         operation: Box<Error>,
@@ -87,6 +115,14 @@ impl Error {
             Self::ForeignDatabase { .. } => ErrorKind::ForeignDatabase,
             Self::UnsupportedVersion { .. } => ErrorKind::UnsupportedVersion,
             Self::InvalidSchema { .. } => ErrorKind::InvalidSchema,
+            Self::DocumentNotFound { .. } => ErrorKind::NotFound,
+            Self::StaleDocumentRevision { .. } => ErrorKind::Stale,
+            Self::StoredFactProvenanceConflict { .. }
+            | Self::DocumentIdentityExists { .. }
+            | Self::EntityAddressExists { .. } => ErrorKind::Conflict,
+            Self::DocumentIdentityExhausted | Self::RevisionExhausted { .. } => {
+                ErrorKind::Exhausted
+            }
             Self::Backend(_) => ErrorKind::Backend,
             Self::Cleanup { .. } => ErrorKind::Cleanup,
             Self::CommitOutcomeUnknown(_) => ErrorKind::CommitOutcomeUnknown,
@@ -102,6 +138,46 @@ impl Error {
             object: object.into(),
             reason: reason.into(),
         }
+    }
+
+    pub(crate) fn invalid_stored_identity(object: &'static str, value: i64) -> Self {
+        Self::invalid_schema(object, format!("stored identity {value} is not positive"))
+    }
+
+    pub(crate) const fn document_not_found(document_id: DocumentId) -> Self {
+        Self::DocumentNotFound { document_id }
+    }
+
+    pub(crate) const fn stale_document_revision(
+        document_id: DocumentId,
+        expected: Revision,
+        actual: Revision,
+    ) -> Self {
+        Self::StaleDocumentRevision {
+            document_id,
+            expected,
+            actual,
+        }
+    }
+
+    pub(crate) const fn stored_fact_provenance_conflict(key: FactKey) -> Self {
+        Self::StoredFactProvenanceConflict { key }
+    }
+
+    pub(crate) const fn document_identity_exists(document_id: DocumentId) -> Self {
+        Self::DocumentIdentityExists { document_id }
+    }
+
+    pub(crate) const fn entity_address_exists(address: EntityAddress, entity_id: EntityId) -> Self {
+        Self::EntityAddressExists { address, entity_id }
+    }
+
+    pub(crate) const fn revision_exhausted(document_id: DocumentId) -> Self {
+        Self::RevisionExhausted { document_id }
+    }
+
+    pub(crate) const fn document_identity_exhausted() -> Self {
+        Self::DocumentIdentityExhausted
     }
 
     pub(crate) fn cleanup(operation: Self, rollback: turso::Error) -> Self {
@@ -143,6 +219,41 @@ impl fmt::Display for Error {
                     "database schema object '{object}' is invalid: {reason}"
                 )
             }
+            Self::DocumentNotFound { document_id } => {
+                write!(formatter, "document {document_id} does not exist")
+            }
+            Self::StaleDocumentRevision {
+                document_id,
+                expected,
+                actual,
+            } => write!(
+                formatter,
+                "document {document_id} is at revision {actual}, not expected revision {expected}"
+            ),
+            Self::StoredFactProvenanceConflict { key } => write!(
+                formatter,
+                "fact in relation `{}` with a {}-byte tuple already has different provenance",
+                key.relation(),
+                key.tuple().as_bytes().len()
+            ),
+            Self::DocumentIdentityExists { document_id } => write!(
+                formatter,
+                "document {document_id} already has a different initial body"
+            ),
+            Self::EntityAddressExists { address, entity_id } => write!(
+                formatter,
+                "a {}-byte entity address already belongs to entity {entity_id}",
+                address.as_bytes().len()
+            ),
+            Self::RevisionExhausted { document_id } => {
+                write!(
+                    formatter,
+                    "document {document_id} exhausted its revision range"
+                )
+            }
+            Self::DocumentIdentityExhausted => {
+                formatter.write_str("database exhausted its document identity range")
+            }
             Self::Backend(error) => error.fmt(formatter),
             Self::Cleanup {
                 operation,
@@ -167,7 +278,14 @@ impl StdError for Error {
             Self::InvalidPath(_)
             | Self::ForeignDatabase { .. }
             | Self::UnsupportedVersion { .. }
-            | Self::InvalidSchema { .. } => None,
+            | Self::InvalidSchema { .. }
+            | Self::DocumentNotFound { .. }
+            | Self::StaleDocumentRevision { .. }
+            | Self::StoredFactProvenanceConflict { .. }
+            | Self::DocumentIdentityExists { .. }
+            | Self::EntityAddressExists { .. }
+            | Self::DocumentIdentityExhausted
+            | Self::RevisionExhausted { .. } => None,
         }
     }
 }
