@@ -891,7 +891,9 @@ mod tests {
     use super::super::issue_tests::{bulk_create, bulk_update};
     use super::super::{
         bootstrap::NormalizedBootstrapImport,
-        bootstrap_tests::{canonical_projects, child_entry, project_entry, strict_packet},
+        bootstrap_tests::{
+            canonical_project_intent, canonical_projects, child_entry, project_entry, strict_packet,
+        },
         command_boundary::{CoordinationCommandBoundary, PublishDocumentRevision},
         direct_reopen_tests::accepted_sequence_fixture_from_structured_observed,
         document::{
@@ -2428,11 +2430,21 @@ END;
     }
 
     #[tokio::test]
-    async fn materialized_predecessor_and_dependent_reopen_as_exact_v12() {
+    async fn sequence_allocations_before_later_core_allocation_reopen_as_exact_v12() {
         let root = TestRoot::new("p09-c05-t07-materialization-reopen");
         let database = root.database();
         let (store, workspace, dependent, actor) =
             create_materialized_dependency_ledger(&database).await;
+        let later = store
+            .create(canonical_project_intent(
+                "/workspace/materialization-reopen",
+                "Later project",
+                5,
+            ))
+            .await
+            .expect("later core allocation follows sequence allocations");
+        assert_eq!(later.path, "P02");
+        assert_eq!(later.workspace_cursor, 6);
         drop(store);
 
         let reopened = CoordinationStore::open_isolated(&database)
@@ -2448,7 +2460,7 @@ END;
             .unwrap();
         assert_eq!(
             rows.next().await.unwrap().unwrap().get::<i64>(0).unwrap(),
-            5
+            6
         );
         drop(rows);
         drop(connection);

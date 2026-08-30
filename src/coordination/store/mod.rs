@@ -2025,7 +2025,14 @@ impl CoordinationStore {
                  DELETE FROM coordination_workspace_projection;",
             )
             .await?;
-        apply_replay_events(&transaction, &transaction, true, &events).await?;
+        apply_replay_events(
+            &transaction,
+            &transaction,
+            true,
+            ReplayPurpose::ProjectionRebuild,
+            &events,
+        )
+        .await?;
         super::sequence_storage::clear_graph_projection_for_replay(&transaction).await?;
         super::closure_storage::rebuild_all(&transaction)
             .await
@@ -3150,6 +3157,13 @@ struct ReplayEvent {
     command: NormalizedCommand,
 }
 
+#[derive(Clone, Copy)]
+enum ReplayPurpose {
+    CoreValidation,
+    #[cfg(test)]
+    ProjectionRebuild,
+}
+
 #[cfg(test)]
 async fn read_all_events(database: &Database) -> Result<Vec<ReplayEvent>, CoordinationStoreError> {
     let connection = database.connect()?;
@@ -3171,7 +3185,14 @@ pub(super) async fn validate_core_ledger_read_only(
     let scratch = Builder::new_local(":memory:").build().await?;
     let scratch_connection = scratch.connect()?;
     install_current_schema(&scratch_connection).await?;
-    apply_replay_events(&scratch_connection, source, false, &events).await
+    apply_replay_events(
+        &scratch_connection,
+        source,
+        false,
+        ReplayPurpose::CoreValidation,
+        &events,
+    )
+    .await
 }
 
 async fn validate_raw_event_relations(
@@ -3390,18 +3411,16 @@ async fn decode_all_events(
         }
         if let Some(cursor) = allocation_cursor {
             let key = (envelope.workspace_id.clone(), envelope.incarnation.clone());
-            let expected = allocation_cursors
+            let previous = allocation_cursors
                 .get(&key)
                 .copied()
-                .unwrap_or(WorkspaceAllocationCursor::ZERO)
-                .checked_next()
-                .map_err(|error| corrupt_ledger(sequence, error))?;
-            if cursor != expected {
+                .unwrap_or(WorkspaceAllocationCursor::ZERO);
+            if cursor <= previous {
                 return Err(corrupt_ledger(
                     sequence,
                     format!(
-                        "allocation cursor is not contiguous: expected {}, observed {}",
-                        expected.get(),
+                        "core allocation cursor is not strictly increasing after {}: observed {}",
+                        previous.get(),
                         cursor.get()
                     ),
                 ));
@@ -3537,6 +3556,7 @@ async fn apply_replay_events(
     projection: &Connection,
     authority: &Connection,
     causal_authority_prevalidated: bool,
+    purpose: ReplayPurpose,
     events: &[ReplayEvent],
 ) -> Result<(), CoordinationStoreError> {
     for event in events {
@@ -3566,10 +3586,18 @@ async fn apply_replay_events(
         {
             return Err(corrupt_ledger(sequence, error));
         }
-        let previous_allocation_cursor = event
-            .envelope
-            .allocation_cursor
-            .map(|cursor| {
+        let previous_allocation_cursor = match (purpose, event.envelope.allocation_cursor) {
+            (ReplayPurpose::CoreValidation, Some(_)) => Some(
+                allocation_cursor_before_event(
+                    projection,
+                    &event.envelope.workspace_id,
+                    &event.envelope.incarnation,
+                    &event.payload,
+                )
+                .await?,
+            ),
+            #[cfg(test)]
+            (ReplayPurpose::ProjectionRebuild, Some(cursor)) => Some(
                 cursor
                     .get()
                     .checked_sub(1)
@@ -3577,9 +3605,10 @@ async fn apply_replay_events(
                     .and_then(|value| {
                         WorkspaceAllocationCursor::new(value)
                             .map_err(|error| corrupt_ledger(sequence, error))
-                    })
-            })
-            .transpose()?;
+                    })?,
+            ),
+            (_, None) => None,
+        };
         let application = EventApplication {
             event_id: &event.envelope.event_id,
             incarnation: &event.envelope.incarnation,
