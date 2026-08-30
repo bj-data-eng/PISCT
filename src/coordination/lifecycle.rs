@@ -6534,9 +6534,7 @@ impl CoordinationStore {
         let Some(row) = rows.next().await? else {
             let current = match current_action(&connection, workspace_id, path).await {
                 Ok(current) => current,
-                Err(
-                    LifecycleError::UnknownScope(_) | LifecycleError::NoCurrentAssignment(_),
-                ) => {
+                Err(LifecycleError::UnknownScope(_) | LifecycleError::NoCurrentAssignment(_)) => {
                     return Err(LifecycleError::StaleContext);
                 }
                 Err(error) => return Err(error),

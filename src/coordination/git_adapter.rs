@@ -298,7 +298,7 @@ pub(super) fn inspect_worktree_blocking(
             .bail_if_untrusted(true),
     )
     .map_err(|error| GitAdapterError::Open(error.to_string()))?;
-    if repository.kind().is_bare() {
+    if repository.is_bare() {
         return Err(GitAdapterError::BareRepository);
     }
     let worktree = canonicalize(
