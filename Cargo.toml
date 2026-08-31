@@ -47,6 +47,7 @@ members = [
     "crates/pisct-db",
     "crates/pisct-git",
     "crates/pisct-mcp",
+    "crates/pisct-runtime",
     "crates/pisct-state-machine",
     "crates/pisct-state-machine-macros",
 ]
@@ -55,6 +56,7 @@ default-members = [
     "crates/pisct-db",
     "crates/pisct-git",
     "crates/pisct-mcp",
+    "crates/pisct-runtime",
     "crates/pisct-state-machine",
     "crates/pisct-state-machine-macros",
 ]
