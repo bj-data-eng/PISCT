@@ -9,7 +9,13 @@
 mod authority;
 mod config;
 mod error;
+mod host;
 mod protocol;
+mod serving;
+mod session;
 
 pub use config::{AuthorityPath, RuntimeConfig, RuntimeLimits};
 pub use error::{BuildError, ErrorKind, Phase, ServeError};
+pub use host::{Host, HostFactory, LeaderContext, Role, ServeExit, ShutdownReason};
+pub use serving::{Runtime, Shutdown};
+pub use session::{Cancellation, Session, SessionReader, SessionWriter};

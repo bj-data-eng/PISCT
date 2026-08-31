@@ -3,6 +3,7 @@ use std::{
     fmt,
     fs::{self, TryLockError},
     io::{self, Read, Seek, Write},
+    mem,
     net::{Ipv4Addr, SocketAddr},
     path::{Path, PathBuf},
 };
@@ -179,10 +180,12 @@ impl RuntimePaths {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn lease(&self) -> &Path {
         &self.lease
     }
 
+    #[cfg(test)]
     pub(crate) fn record(&self) -> &Path {
         &self.record
     }
@@ -208,10 +211,12 @@ impl Authority {
         }
     }
 
+    #[cfg(test)]
     pub(crate) const fn paths(&self) -> &RuntimePaths {
         &self.paths
     }
 
+    #[cfg(test)]
     fn identity(&self) -> &AuthorityIdentity {
         &self.identity
     }
@@ -227,15 +232,36 @@ impl Authority {
     where
         F: FnOnce(&Path),
     {
-        let Some(active_generation) = read_lease_path(&self.paths.lease)? else {
-            return Ok(DiscoveryState::Absent);
+        let active_generation = match read_lease_path(&self.paths.lease) {
+            Ok(Some(generation)) => generation,
+            Ok(None) => return Ok(DiscoveryState::Absent),
+            // A process owns the lease before it writes its generation.  Do
+            // not classify that bounded initializer window as corruption.
+            // Acquisition below is the authority oracle: a locked path is
+            // retried, while an unlocked malformed path still fails closed.
+            Err(_) => return Ok(DiscoveryState::LeaseUncertain),
         };
-        let Some(record) = read_record_with_checkpoint(&self.paths.record, checkpoint)? else {
-            return Ok(DiscoveryState::Absent);
+        let record = match read_record_with_checkpoint(&self.paths.record, checkpoint) {
+            Ok(Some(record)) => record,
+            Ok(None) => return Ok(DiscoveryState::Absent),
+            Err(AuthorityError::Io(error))
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                ) =>
+            {
+                return Ok(DiscoveryState::Absent);
+            }
+            Err(error) => return Err(error),
         };
-        let discovery = record.validate(&self.identity, active_generation)?;
-        if read_lease_path(&self.paths.lease)? != Some(active_generation) {
+        let discovery = record.validate(&self.identity)?;
+        if discovery.generation != active_generation {
             return Ok(DiscoveryState::Absent);
+        }
+        match read_lease_path(&self.paths.lease) {
+            Ok(Some(generation)) if generation == active_generation => {}
+            Ok(None) => return Ok(DiscoveryState::Absent),
+            Ok(Some(_)) | Err(_) => return Ok(DiscoveryState::LeaseUncertain),
         }
         Ok(DiscoveryState::Published(discovery))
     }
@@ -263,6 +289,7 @@ impl Authority {
 #[derive(Debug)]
 pub(crate) enum DiscoveryState {
     Absent,
+    LeaseUncertain,
     Published(Discovery),
 }
 
@@ -391,11 +418,26 @@ impl CheckedLeaseOwner {
         }
         let generation = Generation(bytes);
         self.validate_path(None)?;
-        self.file.set_len(0)?;
-        self.file.rewind()?;
-        self.file.write_all(generation.to_text().as_bytes())?;
-        self.file.sync_all()?;
-        self.validate_path(None)?;
+        let claim = (|| {
+            self.file.set_len(0)?;
+            self.file.rewind()?;
+            self.file.write_all(generation.to_text().as_bytes())?;
+            self.file.sync_all()?;
+            self.validate_path(None)
+        })();
+        if let Err(error) = claim {
+            if remove_path_if_descriptor_matches(
+                &self.file,
+                &self.paths.lease,
+                FilePurpose::Lease,
+                1,
+            )
+            .is_err()
+            {
+                mem::forget(self.file);
+            }
+            return Err(error);
+        }
         Ok(RuntimeLease {
             paths: self.paths,
             identity,
@@ -459,7 +501,8 @@ impl RuntimeLease {
         let Some((record, file)) = read_record_descriptor(&self.paths.record, |_| {})? else {
             return Ok(());
         };
-        if Generation::parse(&record.generation)? != self.generation {
+        let discovery = record.validate(&self.identity)?;
+        if discovery.generation != self.generation {
             return Ok(());
         }
         remove_path_if_descriptor_matches_with_checkpoint(
@@ -484,10 +527,6 @@ impl RuntimeLease {
         }
     }
 
-    pub(crate) fn retain(mut self) {
-        self.retain_file();
-    }
-
     fn retain_file(&mut self) {
         if let Some(file) = self.file.take() {
             std::mem::forget(file);
@@ -497,12 +536,10 @@ impl RuntimeLease {
 
 impl Drop for RuntimeLease {
     fn drop(&mut self) {
-        if self.file.is_none() {
-            return;
-        }
-        if self.cleanup_record().is_err() {
-            self.retain_file();
-        }
+        // Releasing authority is an explicit proven transition. Any implicit
+        // drop—including unwinding or task cancellation—retains the lock for
+        // process lifetime.
+        self.retain_file();
     }
 }
 
@@ -542,7 +579,6 @@ impl RuntimeRecord {
     fn validate(
         &self,
         expected_authority: &AuthorityIdentity,
-        active_generation: Generation,
     ) -> Result<Discovery, AuthorityError> {
         if self.schema != RECORD_SCHEMA {
             return Err(AuthorityError::Invalid(
@@ -555,11 +591,6 @@ impl RuntimeRecord {
             ));
         }
         let generation = Generation::parse(&self.generation)?;
-        if generation != active_generation {
-            return Err(AuthorityError::Invalid(
-                "runtime discovery generation is stale",
-            ));
-        }
         let parsed = self
             .endpoint
             .parse::<SocketAddr>()
@@ -1042,7 +1073,8 @@ mod tests {
     };
 
     use super::{
-        Authority, DiscoveryState, LeaseAcquisition, PublicationCheckpoint, RuntimeRecord, sidecar,
+        Authority, DiscoveryState, LeaseAcquisition, PublicationCheckpoint, RuntimeRecord,
+        create_new_lease, sidecar,
     };
     use crate::AuthorityPath;
 
@@ -1170,6 +1202,35 @@ mod tests {
             LeaseAcquisition::Held
         ));
         lease.release().expect("lease release");
+    }
+
+    #[test]
+    fn locked_initializer_lease_is_retried_but_unlocked_corruption_is_rejected() {
+        let root = tempfile::tempdir().expect("temporary authority root");
+        let authority = test_authority(root.path(), "service");
+        let initializer = create_new_lease(authority.paths().lease())
+            .expect("create initializer lease without a generation");
+        initializer.try_lock().expect("lock initializer lease");
+
+        assert!(matches!(
+            authority
+                .read_discovery()
+                .expect("initializer discovery is transient"),
+            DiscoveryState::LeaseUncertain
+        ));
+        assert!(matches!(
+            authority.acquire().expect("locked initializer acquisition"),
+            LeaseAcquisition::Held
+        ));
+
+        drop(initializer);
+        assert!(authority.acquire().is_err());
+        assert_eq!(
+            fs::metadata(authority.paths().lease())
+                .expect("malformed lease remains")
+                .len(),
+            0
+        );
     }
 
     #[test]

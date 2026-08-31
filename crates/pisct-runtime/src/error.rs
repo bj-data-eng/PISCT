@@ -32,6 +32,9 @@ pub enum ErrorKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Phase {
+    /// Supervising the complete owned serving task when no narrower phase can
+    /// be proven after an unexpected task failure.
+    Supervisor,
     /// Reading or validating published leader discovery state.
     Discovery,
     /// Acquiring or claiming the local authority lease.
@@ -42,6 +45,8 @@ pub enum Phase {
     Authentication,
     /// Lazily constructing the leader host.
     HostOpen,
+    /// Publishing the elected leader's authenticated loopback endpoint.
+    Publication,
     /// Serving a direct or follower session.
     Session,
     /// Closing admission and draining owned sessions.
@@ -106,6 +111,7 @@ pub struct ServeError {
     phase: Phase,
     message: &'static str,
     source: Option<BoxError>,
+    secondary_source: Option<BoxError>,
 }
 
 impl ServeError {
@@ -115,6 +121,7 @@ impl ServeError {
             phase,
             message,
             source: None,
+            secondary_source: None,
         }
     }
 
@@ -129,6 +136,26 @@ impl ServeError {
             phase,
             message,
             source: Some(Box::new(source)),
+            secondary_source: None,
+        }
+    }
+
+    pub(crate) fn with_secondary_source(
+        primary: Option<Self>,
+        kind: ErrorKind,
+        phase: Phase,
+        message: &'static str,
+        secondary: impl Error + Send + Sync + 'static,
+    ) -> Self {
+        match primary {
+            Some(primary) => Self {
+                kind,
+                phase,
+                message,
+                source: Some(Box::new(primary)),
+                secondary_source: Some(Box::new(secondary)),
+            },
+            None => Self::with_source(kind, phase, message, secondary),
         }
     }
 
@@ -143,6 +170,19 @@ impl ServeError {
     pub const fn phase(&self) -> Phase {
         self.phase
     }
+
+    /// Returns the secondary failure retained when cleanup or shutdown failed
+    /// after an earlier operation failure.
+    ///
+    /// [`Error::source`] remains the primary failure chain. This accessor makes
+    /// the independently originating cleanup failure available for inspection
+    /// and downcasting without replacing the primary evidence.
+    #[must_use]
+    pub fn secondary_source(&self) -> Option<&(dyn Error + 'static)> {
+        self.secondary_source
+            .as_deref()
+            .map(|source| source as &(dyn Error + 'static))
+    }
 }
 
 impl fmt::Display for ServeError {
@@ -156,5 +196,67 @@ impl Error for ServeError {
         self.source
             .as_deref()
             .map(|source| source as &(dyn Error + 'static))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{error::Error, fmt};
+
+    use super::{ErrorKind, Phase, ServeError};
+
+    #[derive(Debug)]
+    struct Primary;
+
+    impl fmt::Display for Primary {
+        fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            formatter.write_str("primary")
+        }
+    }
+
+    impl Error for Primary {}
+
+    #[derive(Debug)]
+    struct Secondary;
+
+    impl fmt::Display for Secondary {
+        fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            formatter.write_str("secondary")
+        }
+    }
+
+    impl Error for Secondary {}
+
+    #[test]
+    fn compound_failure_exposes_primary_and_secondary_sources() {
+        let primary = ServeError::with_source(
+            ErrorKind::Host,
+            Phase::Session,
+            "primary operation failed",
+            Primary,
+        );
+        let compound = ServeError::with_secondary_source(
+            Some(primary),
+            ErrorKind::Shutdown,
+            Phase::Shutdown,
+            "cleanup also failed",
+            Secondary,
+        );
+
+        let primary = compound
+            .source()
+            .and_then(|source| source.downcast_ref::<ServeError>())
+            .expect("primary ServeError source");
+        assert_eq!(primary.phase(), Phase::Session);
+        assert!(
+            primary
+                .source()
+                .is_some_and(|source| source.is::<Primary>())
+        );
+        assert!(
+            compound
+                .secondary_source()
+                .is_some_and(|source| source.is::<Secondary>())
+        );
     }
 }

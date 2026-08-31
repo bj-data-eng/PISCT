@@ -1,7 +1,7 @@
 use std::{
     fmt, fs,
     path::{Path, PathBuf},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use crate::BuildError;
@@ -190,6 +190,15 @@ impl RuntimeLimits {
         if durations.contains(&Duration::ZERO) {
             return Err(BuildError::invalid("runtime limits must be positive"));
         }
+        let now = Instant::now();
+        if durations
+            .iter()
+            .any(|duration| now.checked_add(*duration).is_none())
+        {
+            return Err(BuildError::invalid(
+                "runtime limit exceeds the platform monotonic clock range",
+            ));
+        }
         if self.retry_interval >= self.election_timeout {
             return Err(BuildError::invalid(
                 "election timeout must exceed the retry interval",
@@ -202,9 +211,9 @@ impl RuntimeLimits {
                 "connection deadlines must not exceed the election timeout",
             ));
         }
-        if self.cooperative_shutdown_timeout > self.absolute_shutdown_timeout {
+        if self.cooperative_shutdown_timeout >= self.absolute_shutdown_timeout {
             return Err(BuildError::invalid(
-                "cooperative shutdown must not exceed the absolute shutdown deadline",
+                "cooperative shutdown must precede the absolute shutdown deadline",
             ));
         }
         if !(1..=MAX_FOLLOWERS).contains(&self.max_followers) {
@@ -380,9 +389,31 @@ mod tests {
             defaults.max_followers(),
         )
         .expect_err("cooperative shutdown beyond absolute deadline must be rejected");
+        let equal = RuntimeLimits::new(
+            defaults.election_timeout(),
+            defaults.retry_interval(),
+            defaults.connect_timeout(),
+            defaults.authentication_timeout(),
+            Duration::from_secs(5),
+            Duration::from_secs(5),
+            defaults.max_followers(),
+        )
+        .expect_err("equal shutdown deadlines leave no abort-and-join interval");
+        let excessive = RuntimeLimits::new(
+            Duration::MAX,
+            defaults.retry_interval(),
+            defaults.connect_timeout(),
+            defaults.authentication_timeout(),
+            defaults.cooperative_shutdown_timeout(),
+            defaults.absolute_shutdown_timeout(),
+            defaults.max_followers(),
+        )
+        .expect_err("unrepresentable monotonic deadline must be rejected");
 
         assert_eq!(zero.kind(), ErrorKind::InvalidConfiguration);
         assert_eq!(inverted.kind(), ErrorKind::InvalidConfiguration);
+        assert_eq!(equal.kind(), ErrorKind::InvalidConfiguration);
+        assert_eq!(excessive.kind(), ErrorKind::InvalidConfiguration);
     }
 
     #[test]
