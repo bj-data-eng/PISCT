@@ -2404,6 +2404,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "pisct-core"
+version = "0.1.0"
+dependencies = [
+ "pisct-db",
+ "pisct-git",
+ "pisct-state-machine",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+]
+
+[[package]]
 name = "pisct-db"
 version = "0.1.0"
 dependencies = [
