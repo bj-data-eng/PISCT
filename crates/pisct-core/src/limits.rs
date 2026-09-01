@@ -187,6 +187,48 @@ impl CoreLimits {
     }
 }
 
+#[cfg(test)]
+#[derive(Clone, Copy)]
+enum TestLimit {
+    SelectedEntities,
+    TransitionMutations,
+    DocumentSections,
+    DocumentDepth,
+    DocumentBytes,
+    ReviewPackageBytes,
+    DependenciesPerEntity,
+    SequenceEdges,
+    FindingsPerReview,
+    RemediationTargets,
+}
+
+#[cfg(test)]
+impl CoreLimits {
+    fn with_test_limit(
+        mut self,
+        limit: TestLimit,
+        value: usize,
+    ) -> std::result::Result<Self, BuildError> {
+        match limit {
+            TestLimit::SelectedEntities => self.max_selected_entities_per_project = value,
+            TestLimit::TransitionMutations => self.max_mutations_per_transition = value,
+            TestLimit::DocumentSections => self.max_sections_per_document = value,
+            TestLimit::DocumentDepth => self.max_document_depth = value,
+            TestLimit::DocumentBytes => self.max_document_bytes = value,
+            TestLimit::ReviewPackageBytes => self.max_review_package_bytes = value,
+            TestLimit::DependenciesPerEntity => self.max_dependencies_per_entity = value,
+            TestLimit::SequenceEdges => {
+                self.max_sequence_edges = value;
+                self.max_dependencies_per_entity = self.max_dependencies_per_entity.min(value);
+            }
+            TestLimit::FindingsPerReview => self.max_findings_per_review = value,
+            TestLimit::RemediationTargets => self.max_remediation_targets = value,
+        }
+        self.validate()?;
+        Ok(self)
+    }
+}
+
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct LimitsWire {
@@ -292,3 +334,7 @@ mod tests {
         assert!(serde_json::from_value::<CoreLimits>(value).is_err());
     }
 }
+
+#[cfg(test)]
+#[path = "limits_boundary_tests.rs"]
+mod boundary_tests;

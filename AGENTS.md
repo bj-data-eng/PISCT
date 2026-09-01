@@ -15,12 +15,15 @@ still apply.
 
 ## Repository Identity And Ownership
 
-`pisct` owns the Rust library and `pisct-mcp` binary that implement the local
-PISCT coordination runtime, plus the standalone `pisct-state-machine` library
-and its private procedural-macro crate. It also owns the MCP contract,
-persistence, Git evidence, verification boundary, loopback dashboard, Codex
-plugin, bundled skills, and role profiles. Repository placement in a parent
-workspace, project, task, branch, or worktree does not transfer ownership.
+`pisct` owns the Rust library and `pisct-mcp` binary that implement the current
+local PISCT coordination runtime. The workspace also owns the standalone
+`pisct-core`, `pisct-db`, `pisct-git`, `pisct-mcp`, `pisct-runtime`, and
+`pisct-state-machine` library crates plus the state machine's private
+procedural-macro crate. Together the repository owns the MCP contracts,
+persistence kernels, Git evidence, verification boundary, local runtime,
+loopback dashboard, Codex plugin, bundled skills, and role profiles. Repository
+placement in a parent workspace, project, task, branch, or worktree does not
+transfer ownership.
 
 ## Discover The Current Structure
 
@@ -32,8 +35,9 @@ generators, deployment, or hosting.
 | --- | --- |
 | Workspace/package identity, versions, Rust edition, MSRV, license declarations, dependencies, lints, and targets | Root and member `Cargo.toml` files |
 | Locked Rust dependency graph | `Cargo.lock` |
-| Public Rust APIs | `src/lib.rs`, `crates/pisct-state-machine/src/lib.rs`, and their reexports |
+| Public Rust APIs | `src/lib.rs`; `crates/pisct-core/src/lib.rs`; `crates/pisct-db/src/lib.rs`; `crates/pisct-git/src/lib.rs`; `crates/pisct-mcp/src/lib.rs`; `crates/pisct-runtime/src/lib.rs`; `crates/pisct-state-machine/src/lib.rs`; and their reexports |
 | Compile-time state-machine DSL | `crates/pisct-state-machine-macros/` (private implementation) |
+| Standalone crate responsibilities and exclusions | `crates/pisct-core/README.md`, `crates/pisct-db/README.md`, `crates/pisct-git/README.md`, `crates/pisct-mcp/README.md`, `crates/pisct-runtime/README.md`, and `crates/pisct-state-machine/README.md` |
 | Development CLI and MCP process entry point | `src/main.rs` |
 | Coordination behavior and transport contract | `src/coordination/` |
 | Declarative lifecycle and verification profiles | `src/coordination/workflow.rs` |
@@ -48,15 +52,17 @@ rewrite another authority, or widen the task to reconcile them.
 
 ## Product Boundary
 
-`pisct` owns local P/I/S/C/T coordination state and transitions, guarded role
-contracts, MCP transport, local persistence, Git-attribution evidence,
-registered verification, deterministic plan generation, issue tracking, and
-read-only dashboard presentation. `pisct-state-machine` is a standalone,
-domain-neutral compiled-rule engine and is not integrated into those PISCT
-behaviors. The repository does not own a target repository's product
-implementation, architecture, semantic planning decisions, authentication,
-remote telemetry, cloud synchronization, CI, repository hosting, or Codex
-installation policy.
+The root `pisct` package owns the current local P/I/S/C/T coordination state and
+transitions, guarded role contracts, MCP transport, persistence, Git-attribution
+evidence, registered verification, deterministic plan generation, issue
+tracking, and read-only dashboard presentation. The standalone `pisct-core`
+crate composes `pisct-state-machine`, `pisct-db`, and `pisct-git` as a separate
+declarative domain authority; it is not a cutover of the root coordination
+implementation. `pisct-mcp` and `pisct-runtime` remain independent protocol and
+local leader/follower kernels. The repository does not own a target
+repository's product implementation, architecture, semantic planning
+decisions, authentication, remote telemetry, cloud synchronization, CI,
+repository hosting, or Codex installation policy.
 
 For work involving another repository, resolve each repository's ownership from
 its current committed policy and source. Inspecting another repository never

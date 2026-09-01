@@ -4208,6 +4208,192 @@ mod tests {
         .expect("scoped draft plan")
     }
 
+    fn single_task_scoped_draft_plan(
+        project: &ProjectKey,
+        scope: crate::GitScope,
+    ) -> (DraftPlan, crate::PlanningPath) {
+        let paths = [
+            project.project().into(),
+            "P01/I01".parse().expect("initiative path"),
+            "P01/I01/S01".parse().expect("sequence path"),
+            "P01/I01/S01/C01".parse().expect("cycle path"),
+            "P01/I01/S01/C01/T01".parse().expect("task path"),
+        ];
+        let document = |path: crate::PlanningPath| {
+            PlanningDocument::new(
+                Heading::new(format!("{path} plan")).expect("title"),
+                vec![DocumentSection::new(
+                    Heading::new("Intent").expect("heading"),
+                    MarkdownBody::new(format!("Exercise `{path}`.")).expect("body"),
+                    Vec::new(),
+                )],
+                &crate::CoreLimits::default(),
+            )
+            .expect("planning document")
+        };
+        let mut entities = paths
+            .iter()
+            .copied()
+            .map(|path| DraftEntity::new(path, document(path)))
+            .collect::<Vec<_>>();
+        let task = *paths.last().expect("task path");
+        *entities.last_mut().expect("task entity") =
+            DraftEntity::scoped(task, document(task), vec![scope]).expect("task scope");
+        (
+            DraftPlan::new(
+                project.project(),
+                entities,
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                &crate::CoreLimits::default(),
+            )
+            .expect("single-task plan"),
+            task,
+        )
+    }
+
+    async fn accept_draft_through_handle(
+        handle: &CoreHandle,
+        project: &ProjectKey,
+        epoch: ProjectEpoch,
+        draft: crate::DraftRevision,
+    ) -> crate::CandidateConfirmed {
+        let CommandResult::CandidatePublished(published) = handle
+            .command(Command::PublishDraft(
+                PublishDraft::new(project.clone(), epoch, draft, None, None)
+                    .expect("publication request"),
+            ))
+            .await
+            .expect("publish candidate")
+        else {
+            panic!("unexpected publication result");
+        };
+        let CommandResult::RoleCheckedOut(checked_out) = handle
+            .command(Command::CheckoutRole(
+                crate::CheckoutRole::new(
+                    project.clone(),
+                    published.epoch(),
+                    crate::workflow::candidate_package_action(),
+                    crate::ActionTarget::Candidate(published.candidate()),
+                    AttemptNumber::INITIAL,
+                )
+                .expect("planning-review checkout"),
+            ))
+            .await
+            .expect("checkout planning review")
+        else {
+            panic!("unexpected checkout result");
+        };
+        let decision = crate::ReviewDecision::new(
+            checked_out.assignment().attempt(),
+            crate::ReviewVerdict::Accepted,
+            Vec::new(),
+            &crate::CoreLimits::default(),
+        )
+        .expect("accepted planning review");
+        let CommandResult::RoleSubmitted(submitted) = handle
+            .command(Command::SubmitRole(
+                crate::SubmitRole::new(
+                    project.clone(),
+                    checked_out.epoch(),
+                    crate::RoleSubmission::Review(decision),
+                )
+                .expect("planning-review return"),
+            ))
+            .await
+            .expect("submit planning review")
+        else {
+            panic!("unexpected review result");
+        };
+        let CommandResult::CandidateConfirmed(confirmed) = handle
+            .command(Command::ConfirmCandidate(
+                ConfirmCandidate::new(project.clone(), submitted.epoch(), published.candidate())
+                    .expect("candidate confirmation"),
+            ))
+            .await
+            .expect("confirm candidate")
+        else {
+            panic!("unexpected confirmation result");
+        };
+        confirmed
+    }
+
+    async fn seed_foreign_current_attachment(
+        database_path: &std::path::Path,
+        repository: &RepositoryKey,
+        limits: crate::CoreLimits,
+    ) -> RepositoryRevision {
+        let database = Database::open(database_path)
+            .await
+            .expect("database reopens");
+        let (persistence, state) = Persistence::open(database, limits)
+            .await
+            .expect("persistence reopens");
+        let repositories = crate::repository_projection::rebuild_repositories(&state)
+            .expect("repository projection rebuilds");
+        let current = repositories
+            .get(repository)
+            .expect("attached repository")
+            .current_basis();
+        let next_revision = current
+            .revision()
+            .checked_next()
+            .expect("next repository revision");
+        let next_epoch = WorkspaceEpoch::new(
+            state
+                .workspace_epoch(repository.workspace())
+                .expect("workspace epoch")
+                .epoch()
+                .checked_add(1)
+                .expect("next workspace epoch"),
+        )
+        .expect("valid workspace epoch");
+
+        let mut wire = serde_json::to_value(current).expect("serialize current Git basis");
+        wire["revision"] = serde_json::json!(next_revision.get());
+        wire["predecessor"] = serde_json::json!(current.revision().get());
+        wire["established_workspace_epoch"] = serde_json::json!(next_epoch.get());
+        wire["kind"] = serde_json::json!("reattach");
+        wire["impact"] = serde_json::json!("none");
+        let (platform, root) = if cfg!(windows) {
+            ("unix", "/foreign/pisct-source")
+        } else {
+            ("windows", "C:/foreign/pisct-source")
+        };
+        for (field, suffix) in [
+            ("repository_directory", "/.git"),
+            ("worktree_root", ""),
+            ("git_directory", "/.git"),
+        ] {
+            wire["whole_repository_basis"]["observation"]["identity"][field] = serde_json::json!({
+                "platform": platform,
+                "path": format!("{root}{suffix}"),
+            });
+        }
+        let foreign = serde_json::from_value::<RepositoryBasis>(wire)
+            .expect("foreign current attachment is portable");
+        let (mutation, _) =
+            crate::repository_projection::prepare_repository_update(&persistence, &state, &foreign)
+                .expect("prepare foreign attachment seed")
+                .into_parts();
+        let committed = persistence
+            .commit(&state, mutation)
+            .await
+            .expect("commit foreign attachment seed");
+        assert_eq!(committed.disposition(), CommitDisposition::Applied);
+        assert_eq!(
+            crate::repository_projection::rebuild_repositories(committed.state())
+                .expect("foreign projection rebuilds")
+                .get(repository)
+                .expect("foreign attachment")
+                .current_basis()
+                .revision(),
+            next_revision
+        );
+        next_revision
+    }
+
     async fn review_and_confirm_current_draft(
         owner: &mut CoreOwner,
         project: &ProjectKey,
@@ -6067,6 +6253,329 @@ mod tests {
         owner.git.shutdown().await.expect("Git shutdown");
     }
 
+    #[tokio::test]
+    async fn foreign_current_attachment_reattaches_through_public_core_flow() {
+        let database_directory = tempfile::tempdir().expect("temporary database directory");
+        let database_path = database_directory.path().join("core.db");
+        let native_repository = repository();
+        let native_path = repository_path(&native_repository);
+        let repository_key = repository_key();
+        let project = ProjectKey::new(
+            repository_key.workspace().clone(),
+            "P01".parse().expect("project path"),
+        );
+        let scope = crate::GitScope::new(
+            repository_key.repository().clone(),
+            crate::GitSelector::Exact(RepoPath::parse("tracked.txt").expect("tracked path")),
+        );
+        let (plan, task_path) = single_task_scoped_draft_plan(&project, scope.clone());
+        let limits = crate::CoreLimits::default();
+        let config = CoreConfig::new(limits.clone()).expect("configuration");
+
+        let database = Database::open(&database_path).await.expect("database");
+        let git = GitRuntime::new(GitLimits::default()).expect("git runtime");
+        let owner = CoreOwner::open(database, git, config.clone())
+            .await
+            .expect("core owner");
+        let handle = owner.handle();
+        let serving = tokio::spawn(owner.run());
+
+        let QueryResult::RepositoryPreview(attach) = handle
+            .query(Query::RepositoryPreview(
+                RepositoryPreviewQuery::new(repository_key.clone(), native_path.clone())
+                    .expect("attachment preview request"),
+            ))
+            .await
+            .expect("attachment preview")
+        else {
+            panic!("unexpected attachment preview result");
+        };
+        assert_eq!(attach.kind(), RepositoryChangeKind::Attach);
+        let CommandResult::RepositoryConfirmed(attached) = handle
+            .command(Command::ConfirmRepository(
+                ConfirmRepository::new(attach, native_path.clone())
+                    .expect("attachment confirmation"),
+            ))
+            .await
+            .expect("attach repository")
+        else {
+            panic!("unexpected attachment result");
+        };
+        assert_eq!(
+            attached.attachment().current_revision(),
+            RepositoryRevision::INITIAL
+        );
+
+        let CommandResult::DraftCurrent(created) = handle
+            .command(Command::CreateProjectDraft(
+                CreateProjectDraft::new(project.clone(), plan).expect("project draft"),
+            ))
+            .await
+            .expect("create project")
+        else {
+            panic!("unexpected project creation result");
+        };
+        let confirmed =
+            accept_draft_through_handle(&handle, &project, created.epoch(), created.draft()).await;
+        let basis = LifecycleBasisAuthority::new(
+            crate::CheckPolicyBasis::new("checks-v1").expect("check policy"),
+            crate::ToolchainBasis::new("toolchain-v1").expect("toolchain"),
+            crate::ConfigurationBasis::new("configuration-v1").expect("configuration basis"),
+            SourceBasis::new(vec![SourceRevision::new(
+                scope,
+                RepositoryRevision::INITIAL,
+            )])
+            .expect("source basis"),
+            None,
+        );
+        let CommandResult::LifecycleBasisEstablished(established) = handle
+            .command(Command::EstablishLifecycleBasis(
+                crate::EstablishLifecycleBasis::new(project.clone(), confirmed.epoch(), basis)
+                    .expect("lifecycle basis request"),
+            ))
+            .await
+            .expect("establish lifecycle basis")
+        else {
+            panic!("unexpected lifecycle-basis result");
+        };
+
+        let QueryResult::AcceptedPlanning(initial_planning) = handle
+            .query(Query::AcceptedPlanning(crate::AcceptedPlanningQuery::new(
+                project.clone(),
+                established.epoch(),
+            )))
+            .await
+            .expect("accepted planning")
+        else {
+            panic!("unexpected accepted-planning result");
+        };
+        let task_revision = initial_planning
+            .selection()
+            .iter()
+            .find_map(|(path, revision)| (*path == task_path).then_some(*revision))
+            .expect("selected task revision");
+        let QueryResult::Lifecycle(initial_lifecycle) = handle
+            .query(Query::Lifecycle(crate::LifecycleQuery::new(
+                project.clone(),
+            )))
+            .await
+            .expect("initial lifecycle")
+        else {
+            panic!("unexpected lifecycle result");
+        };
+        let QueryResult::ActionAuthority(initial_authority) = handle
+            .query(Query::ActionAuthority(
+                crate::ActionAuthorityQuery::new(
+                    project.clone(),
+                    crate::ActionKind::TaskImplementation,
+                    crate::ActionTarget::Revision(task_revision),
+                )
+                .expect("task authority request"),
+            ))
+            .await
+            .expect("initial task authority")
+        else {
+            panic!("unexpected action-authority result");
+        };
+        assert!(initial_authority.is_ready());
+
+        handle.shutdown().cancel();
+        serving.await.expect("owner task").expect("clean shutdown");
+
+        let foreign_revision =
+            seed_foreign_current_attachment(&database_path, &repository_key, limits.clone()).await;
+
+        let database = Database::open(&database_path)
+            .await
+            .expect("database reopens");
+        let git = GitRuntime::new(GitLimits::default()).expect("git runtime");
+        let owner = CoreOwner::open(database, git, config.clone())
+            .await
+            .expect("core opens with foreign current attachment");
+        let handle = owner.handle();
+        let serving = tokio::spawn(owner.run());
+
+        let QueryResult::AcceptedPlanning(foreign_planning) = handle
+            .query(Query::AcceptedPlanning(crate::AcceptedPlanningQuery::new(
+                project.clone(),
+                established.epoch(),
+            )))
+            .await
+            .expect("planning survives foreign reload")
+        else {
+            panic!("unexpected accepted-planning result");
+        };
+        assert_eq!(foreign_planning, initial_planning);
+        assert_eq!(
+            handle
+                .query(Query::Lifecycle(crate::LifecycleQuery::new(
+                    project.clone(),
+                )))
+                .await
+                .expect_err("foreign physical authority requires explicit reattachment")
+                .kind(),
+            ErrorKind::Unavailable
+        );
+
+        let QueryResult::RepositoryPreview(equivalent) = handle
+            .query(Query::RepositoryPreview(
+                RepositoryPreviewQuery::new(repository_key.clone(), native_path.clone())
+                    .expect("equivalent reattachment request"),
+            ))
+            .await
+            .expect("equivalent reattachment preview")
+        else {
+            panic!("unexpected repository-preview result");
+        };
+        assert_eq!(equivalent.kind(), RepositoryChangeKind::Reattach);
+        assert_eq!(equivalent.impact(), &RepositoryImpact::None);
+        assert!(equivalent.affected_projects().is_empty());
+        let CommandResult::RepositoryConfirmed(equivalent_confirmation) = handle
+            .command(Command::ConfirmRepository(
+                ConfirmRepository::new(equivalent, native_path.clone())
+                    .expect("equivalent confirmation request"),
+            ))
+            .await
+            .expect("confirm equivalent native reattachment")
+        else {
+            panic!("unexpected repository confirmation result");
+        };
+        assert_eq!(
+            equivalent_confirmation.attachment().current_revision(),
+            foreign_revision
+                .checked_next()
+                .expect("equivalent repository revision")
+        );
+
+        let QueryResult::AcceptedPlanning(equivalent_planning) = handle
+            .query(Query::AcceptedPlanning(crate::AcceptedPlanningQuery::new(
+                project.clone(),
+                established.epoch(),
+            )))
+            .await
+            .expect("planning survives equivalent reattachment")
+        else {
+            panic!("unexpected accepted-planning result");
+        };
+        let QueryResult::Lifecycle(equivalent_lifecycle) = handle
+            .query(Query::Lifecycle(crate::LifecycleQuery::new(
+                project.clone(),
+            )))
+            .await
+            .expect("evidence survives equivalent reattachment")
+        else {
+            panic!("unexpected lifecycle result");
+        };
+        assert_eq!(equivalent_planning, initial_planning);
+        assert_eq!(equivalent_lifecycle, initial_lifecycle);
+
+        handle.shutdown().cancel();
+        serving.await.expect("owner task").expect("clean shutdown");
+
+        let database = Database::open(&database_path)
+            .await
+            .expect("database reopens");
+        let git = GitRuntime::new(GitLimits::default()).expect("git runtime");
+        let owner = CoreOwner::open(database, git, config)
+            .await
+            .expect("core reloads after equivalent native reattachment");
+        let handle = owner.handle();
+        let serving = tokio::spawn(owner.run());
+        let QueryResult::AcceptedPlanning(reloaded_planning) = handle
+            .query(Query::AcceptedPlanning(crate::AcceptedPlanningQuery::new(
+                project.clone(),
+                established.epoch(),
+            )))
+            .await
+            .expect("reload preserves planning")
+        else {
+            panic!("unexpected accepted-planning result");
+        };
+        let QueryResult::Lifecycle(reloaded_lifecycle) = handle
+            .query(Query::Lifecycle(crate::LifecycleQuery::new(
+                project.clone(),
+            )))
+            .await
+            .expect("reload preserves evidence")
+        else {
+            panic!("unexpected lifecycle result");
+        };
+        assert_eq!(reloaded_planning, initial_planning);
+        assert_eq!(reloaded_lifecycle, initial_lifecycle);
+
+        let divergent_repository = repository();
+        std::fs::write(
+            divergent_repository.path().join("tracked.txt"),
+            b"divergent native target\n",
+        )
+        .expect("write divergent target");
+        commit_all(divergent_repository.path(), "divergent native target");
+        let divergent_path = repository_path(&divergent_repository);
+        let QueryResult::RepositoryPreview(divergent) = handle
+            .query(Query::RepositoryPreview(
+                RepositoryPreviewQuery::new(repository_key.clone(), divergent_path.clone())
+                    .expect("divergent reattachment request"),
+            ))
+            .await
+            .expect("divergent reattachment preview")
+        else {
+            panic!("unexpected repository-preview result");
+        };
+        assert_eq!(divergent.kind(), RepositoryChangeKind::Reattach);
+        assert_eq!(divergent.impact(), &RepositoryImpact::EntireRepository);
+        assert_eq!(
+            divergent.affected_projects(),
+            std::slice::from_ref(&project)
+        );
+        let CommandResult::RepositoryConfirmed(_) = handle
+            .command(Command::ConfirmRepository(
+                ConfirmRepository::new(divergent, divergent_path)
+                    .expect("divergent confirmation request"),
+            ))
+            .await
+            .expect("confirm divergent native reattachment")
+        else {
+            panic!("unexpected repository confirmation result");
+        };
+
+        let QueryResult::ActionAuthority(stale_authority) = handle
+            .query(Query::ActionAuthority(
+                crate::ActionAuthorityQuery::new(
+                    project.clone(),
+                    crate::ActionKind::TaskImplementation,
+                    crate::ActionTarget::Revision(task_revision),
+                )
+                .expect("task authority request"),
+            ))
+            .await
+            .expect("stale task authority")
+        else {
+            panic!("unexpected action-authority result");
+        };
+        assert!(
+            stale_authority
+                .blockers()
+                .contains(&crate::LifecycleBlocker::StaleEvidence),
+            "whole-repository divergence must stale the affected lifecycle authority: {:?}",
+            stale_authority.blockers()
+        );
+        let QueryResult::Lifecycle(stale_lifecycle) = handle
+            .query(Query::Lifecycle(crate::LifecycleQuery::new(project)))
+            .await
+            .expect("stale lifecycle remains readable")
+        else {
+            panic!("unexpected lifecycle result");
+        };
+        assert_eq!(
+            stale_lifecycle.projection().basis(),
+            initial_lifecycle.projection().basis(),
+            "adoption records new repository authority without fabricating lifecycle evidence"
+        );
+
+        handle.shutdown().cancel();
+        serving.await.expect("owner task").expect("clean shutdown");
+    }
+
     #[test]
     fn candidate_impact_expands_over_exact_ancestor_and_descendant_selected_paths() {
         let project = "P01".parse::<crate::PlanningPath>().expect("project");
@@ -6309,6 +6818,108 @@ mod tests {
                 .kind(),
             ErrorKind::NotFound
         );
+    }
+
+    #[tokio::test]
+    async fn caller_cancellation_before_mailbox_admission_has_no_authoritative_effect() {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let database_path = directory.path().join("core.db");
+        let database = Database::open(&database_path).await.expect("database");
+        let git = GitRuntime::new(GitLimits::default()).expect("git runtime");
+        let limits = crate::CoreLimits::new(
+            4_096,
+            128,
+            512,
+            8,
+            1024 * 1024,
+            1024 * 1024,
+            128,
+            1_024,
+            64,
+            64,
+            1,
+        )
+        .expect("one-slot limits");
+        let config = CoreConfig::new(limits).expect("configuration");
+        let owner = CoreOwner::open(database, git, config.clone())
+            .await
+            .expect("core owner");
+        let handle = owner.handle();
+
+        let (first_response, first_waiter) = oneshot::channel();
+        handle
+            .admit(Request::Query {
+                query: missing_query(),
+                response: first_response,
+            })
+            .await
+            .expect("first admission fills the mailbox");
+
+        let (cancelled_project, cancelled_command) =
+            project_draft_command("workspace", "P01", "must never be admitted");
+        let mut waiting = Box::pin(handle.command(cancelled_command));
+        std::future::poll_fn(|context| {
+            assert!(
+                waiting.as_mut().poll(context).is_pending(),
+                "a command cannot be admitted while the sole slot is occupied"
+            );
+            std::task::Poll::Ready(())
+        })
+        .await;
+        drop(waiting);
+
+        let serving = tokio::spawn(owner.run());
+        assert_eq!(
+            first_waiter
+                .await
+                .expect("first response")
+                .expect_err("missing project")
+                .kind(),
+            ErrorKind::NotFound
+        );
+
+        let (recovery_project, recovery_command) =
+            project_draft_command("workspace", "P02", "capacity recovered");
+        assert!(matches!(
+            handle
+                .command(recovery_command)
+                .await
+                .expect("next command is admitted in FIFO order"),
+            CommandResult::DraftCurrent(_)
+        ));
+        assert_eq!(
+            handle
+                .query(Query::Project(crate::ProjectQuery::new(
+                    cancelled_project.clone(),
+                )))
+                .await
+                .expect_err("cancelled command did not create its project")
+                .kind(),
+            ErrorKind::NotFound
+        );
+        assert!(matches!(
+            handle
+                .query(Query::Project(crate::ProjectQuery::new(
+                    recovery_project.clone(),
+                )))
+                .await
+                .expect("recovery project persisted"),
+            QueryResult::Project(_)
+        ));
+
+        handle.shutdown().cancel();
+        serving.await.expect("owner task").expect("clean shutdown");
+
+        let database = Database::open(database_path)
+            .await
+            .expect("database reopens");
+        let git = GitRuntime::new(GitLimits::default()).expect("git runtime");
+        let reloaded = CoreOwner::open(database, git, config)
+            .await
+            .expect("core reload");
+        assert!(reloaded.project(&cancelled_project).is_err());
+        assert!(reloaded.project(&recovery_project).is_ok());
+        reloaded.git.shutdown().await.expect("Git shutdown");
     }
 
     #[tokio::test]
@@ -7015,3 +7626,7 @@ mod tests {
         serving.await.expect("owner task").expect("shutdown");
     }
 }
+
+#[cfg(test)]
+#[path = "actor_commit5_tests/mod.rs"]
+mod commit5_tests;

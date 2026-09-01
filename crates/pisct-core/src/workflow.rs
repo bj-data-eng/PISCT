@@ -1339,3 +1339,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "workflow_declaration_rederivation_tests.rs"]
+mod declaration_rederivation_tests;
