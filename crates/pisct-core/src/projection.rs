@@ -19,17 +19,18 @@ use crate::{
     EffectAttemptNumber, EffectCheckout, EffectRecord, EffectResult, EffectSubmission, ErrorKind,
     FindingNumber, FindingResolution, LifecycleProjection, Lineage, LineageKind, NamedReference,
     NamedReferenceSet, Phase, PlanningReviewEvidence, ProjectDraft, ProjectEpoch, ProjectKey,
-    ProjectPath, ProjectPlanning, ProjectRevision, ReferenceName, Result, RevisionLocator,
-    RevisionPath, RoleAssignment, RoleAttemptPath, RoleAttemptRecord, RoleSubmission,
-    VersionDecision, WorkspaceName,
+    ProjectPath, ProjectPlanning, ProjectRevision, ReferenceName, RepositoryKey, Result,
+    RevisionLocator, RevisionPath, RoleAssignment, RoleAttemptPath, RoleAttemptRecord,
+    RoleSubmission, VersionDecision, WorkspaceName,
     codec::Relation,
-    lifecycle::{BasisObservation, LifecycleBasisState, LifecycleState},
+    lifecycle::{BasisObservation, LifecycleBasisAuthority, LifecycleBasisState, LifecycleState},
     persistence::{Persistence, PreparedDocument, StateMutation},
     planning::{
         DraftDisposition, DraftHistory, PlanningProjection, PlanningProjectionParts,
         decode_document, decode_draft_plan, decode_frozen_candidate, encode_document,
         encode_draft_plan, encode_frozen_candidate,
     },
+    repository::{RepositoryLedger, RepositorySpanBasis, RepositorySpanEvidence},
     state::{AuthoritativeFact, DocumentReference, DomainState, referenced_documents_in_facts},
 };
 
@@ -44,10 +45,41 @@ const EFFECT_SUBMISSION_DOCUMENT: &str = "pisct.core.v1.effect_submission";
 const FINDING_RESOLUTION_DOCUMENT: &str = "pisct.core.v1.finding_resolution";
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum LifecycleBasisProducer {
+    Initial,
+    Role(RoleAttemptPath),
+    Effect(EffectCheckout),
+    Planning(CandidateReference),
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+struct PersistedLifecycleBasisRevision {
+    state: LifecycleBasisState,
+    producer: LifecycleBasisProducer,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+struct PersistedRoleAssignment {
+    assignment: RoleAssignment,
+    repository_spans: Box<[RepositorySpanBasis]>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 struct PersistedRoleOutcome {
     submission: RoleSubmission,
     basis_after: Option<BasisObservation>,
+    repository_spans: Box<[RepositorySpanEvidence]>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+struct PersistedEffectAssignment {
+    assignment: EffectAssignment,
+    repository_spans: Box<[RepositorySpanBasis]>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -55,6 +87,21 @@ struct PersistedRoleOutcome {
 struct PersistedEffectOutcome {
     submission: EffectSubmission,
     basis_after: BasisObservation,
+    repository_spans: Box<[RepositorySpanEvidence]>,
+}
+
+pub(crate) fn encode_role_outcome_document(
+    submission: &RoleSubmission,
+    basis_after: Option<&BasisObservation>,
+) -> Result<Value> {
+    crate::codec::canonical_json(
+        ROLE_SUBMISSION_DOCUMENT,
+        &PersistedRoleOutcome {
+            submission: submission.clone(),
+            basis_after: basis_after.cloned(),
+            repository_spans: submission.repository_spans().into(),
+        },
+    )
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -139,6 +186,14 @@ type EffectOutcomeRow = (
     AuthoritativeFact,
 );
 
+type LifecycleBasisHistoryRow = (
+    LifecycleBasisState,
+    LifecycleBasisProducer,
+    ProjectEpoch,
+    DocumentReference,
+    AuthoritativeFact,
+);
+
 type LifecycleCrosslinkFacts = (
     BTreeSet<AuthoritativeFact>,
     BTreeSet<AuthoritativeFact>,
@@ -149,15 +204,7 @@ type LifecycleCrosslinkFacts = (
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(crate) struct DecodedLifecycleRows {
     basis_current: BTreeMap<ProjectKey, (u64, ProjectEpoch, AuthoritativeFact)>,
-    basis_history: BTreeMap<
-        (ProjectKey, u64),
-        (
-            LifecycleBasisState,
-            ProjectEpoch,
-            DocumentReference,
-            AuthoritativeFact,
-        ),
-    >,
+    basis_history: BTreeMap<(ProjectKey, u64), LifecycleBasisHistoryRow>,
     attempts: BTreeMap<
         (ProjectKey, RoleAttemptPath),
         (
@@ -191,6 +238,11 @@ pub(crate) struct DecodedLifecycleRows {
     findings: BTreeSet<AuthoritativeFact>,
     adjudications: BTreeSet<AuthoritativeFact>,
     version_decisions: BTreeSet<AuthoritativeFact>,
+    /// Source-plane transitions produced by confirmed planning rather than a
+    /// terminal lifecycle owner. Rebuild binds these to immutable confirmed
+    /// candidate source selections.
+    planning_reconciliations:
+        BTreeMap<(ProjectKey, u64), (CandidateReference, LifecycleBasisAuthority)>,
 }
 
 /// Exact normalized lifecycle authority reconstructed beside planning.
@@ -199,6 +251,7 @@ pub(crate) fn rebuild_lifecycle(
     projects: &BTreeMap<ProjectKey, ProjectPlanning>,
 ) -> Result<BTreeMap<ProjectKey, LifecycleState>> {
     let rows = decode_lifecycle_rows(domain)?;
+    validate_planning_reconciliations(&rows, projects)?;
     let mut rebuilt = BTreeMap::new();
     for key in projects.keys() {
         let projection = lifecycle_projection_for(domain, &rows, key)?;
@@ -215,6 +268,88 @@ pub(crate) fn rebuild_lifecycle(
         }
     }
     Ok(rebuilt)
+}
+
+fn validate_planning_reconciliations(
+    rows: &DecodedLifecycleRows,
+    projects: &BTreeMap<ProjectKey, ProjectPlanning>,
+) -> Result<()> {
+    for key in rows
+        .planning_reconciliations
+        .keys()
+        .map(|(key, _)| key)
+        .collect::<BTreeSet<_>>()
+    {
+        let planning = projects.get(key).ok_or_else(|| {
+            corrupt("planning-produced lifecycle source authority has no project")
+        })?;
+        let confirmed = planning
+            .confirmed_source_bases()
+            .map(|(candidate, source)| (candidate, source.clone()))
+            .collect::<BTreeMap<_, _>>();
+        validate_project_planning_reconciliations(
+            rows.planning_reconciliations
+                .iter()
+                .filter(|((project, _), _)| project == key)
+                .map(|((_, revision), (candidate, authority))| (*revision, *candidate, authority)),
+            &confirmed,
+        )?;
+    }
+    Ok(())
+}
+
+fn validate_project_planning_reconciliations<'a>(
+    reconciliations: impl IntoIterator<Item = (u64, CandidateReference, &'a LifecycleBasisAuthority)>,
+    confirmed: &BTreeMap<CandidateReference, crate::SourceBasis>,
+) -> Result<()> {
+    let mut prior_generation = None;
+    for (_, candidate, authority) in reconciliations {
+        if confirmed.get(&candidate) != Some(authority.implementation_source()) {
+            return Err(corrupt(
+                "planning-produced lifecycle source authority does not match its exact confirmed candidate",
+            ));
+        }
+        if prior_generation.is_some_and(|prior| prior >= candidate.revision()) {
+            return Err(corrupt(
+                "planning-produced lifecycle source authority is not generation-ordered",
+            ));
+        }
+        prior_generation = Some(candidate.revision());
+    }
+    Ok(())
+}
+
+/// Cross-validates immutable lifecycle-basis history which is not otherwise
+/// retained in the current `LifecycleState` projection. Historical authority
+/// may be stale, but every source revision must have been effective in the
+/// exact attached repository ledger.
+pub(crate) fn validate_lifecycle_basis_history_sources(
+    domain: &DomainState,
+    repositories: &BTreeMap<RepositoryKey, RepositoryLedger>,
+) -> Result<()> {
+    let rows = decode_lifecycle_rows(domain)?;
+    for ((project, _), (state, _, _, _, _)) in &rows.basis_history {
+        let LifecycleBasisState::Current(authority) = state else {
+            continue;
+        };
+        for basis in std::iter::once(authority.implementation_source())
+            .chain(authority.finalization_source())
+        {
+            for source in basis.revisions() {
+                let key = RepositoryKey::new(
+                    project.workspace().clone(),
+                    source.scope().repository().clone(),
+                );
+                repositories
+                    .get(&key)
+                    .ok_or_else(|| {
+                        corrupt("lifecycle basis history references an unattached repository")
+                    })?
+                    .validate_historical_source_revision(source)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 fn decode_lifecycle_rows(domain: &DomainState) -> Result<DecodedLifecycleRows> {
@@ -244,13 +379,13 @@ fn decode_lifecycle_rows(domain: &DomainState) -> Result<DecodedLifecycleRows> {
                 }
                 let established_epoch = project_epoch(&fields[3], "lifecycle basis epoch")?;
                 let document = document_reference(&fields[4], "lifecycle basis")?;
-                let value = lifecycle_document::<LifecycleBasisState>(
+                let persisted = lifecycle_document::<PersistedLifecycleBasisRevision>(
                     domain,
                     document,
                     LIFECYCLE_BASIS_DOCUMENT,
                     "lifecycle basis",
                 )?;
-                if value == LifecycleBasisState::Unestablished {
+                if persisted.state == LifecycleBasisState::Unestablished {
                     return Err(corrupt(
                         "an immutable lifecycle basis revision cannot be unestablished",
                     ));
@@ -258,7 +393,13 @@ fn decode_lifecycle_rows(domain: &DomainState) -> Result<DecodedLifecycleRows> {
                 insert_unique(
                     &mut rows.basis_history,
                     (key, revision),
-                    (value, established_epoch, document, fact.clone()),
+                    (
+                        persisted.state,
+                        persisted.producer,
+                        established_epoch,
+                        document,
+                        fact.clone(),
+                    ),
                     "lifecycle basis revision",
                 )?;
             }
@@ -267,12 +408,15 @@ fn decode_lifecycle_rows(domain: &DomainState) -> Result<DecodedLifecycleRows> {
                 let attempt = role_attempt(&fields[2], "role attempt")?;
                 let result_epoch = project_epoch(&fields[3], "role checkout result epoch")?;
                 let document = document_reference(&fields[4], "role assignment")?;
-                let assignment = lifecycle_document::<RoleAssignment>(
+                let persisted = lifecycle_document::<PersistedRoleAssignment>(
                     domain,
                     document,
                     ROLE_ASSIGNMENT_DOCUMENT,
                     "role assignment",
                 )?;
+                let assignment = persisted
+                    .assignment
+                    .with_repository_spans(persisted.repository_spans.into_vec())?;
                 if assignment.attempt() != attempt || assignment.target().project() != key.project()
                 {
                     return Err(corrupt("role-attempt row and assignment disagree"));
@@ -295,14 +439,17 @@ fn decode_lifecycle_rows(domain: &DomainState) -> Result<DecodedLifecycleRows> {
                     ROLE_SUBMISSION_DOCUMENT,
                     "role outcome",
                 )?;
-                if outcome.submission.attempt() != attempt {
+                let submission = outcome
+                    .submission
+                    .with_repository_spans(outcome.repository_spans.into_vec())?;
+                if submission.attempt() != attempt {
                     return Err(corrupt("role-outcome row and submission disagree"));
                 }
                 insert_unique(
                     &mut rows.attempt_outcomes,
                     (key, attempt),
                     (
-                        outcome.submission,
+                        submission,
                         outcome.basis_after,
                         result_epoch,
                         document,
@@ -315,12 +462,15 @@ fn decode_lifecycle_rows(domain: &DomainState) -> Result<DecodedLifecycleRows> {
                 let (key, checkout) = effect_identity(fields, "effect checkout")?;
                 let result_epoch = project_epoch(&fields[5], "effect checkout result epoch")?;
                 let document = document_reference(&fields[6], "effect assignment")?;
-                let assignment = lifecycle_document::<EffectAssignment>(
+                let persisted = lifecycle_document::<PersistedEffectAssignment>(
                     domain,
                     document,
                     EFFECT_ASSIGNMENT_DOCUMENT,
                     "effect assignment",
                 )?;
+                let assignment = persisted
+                    .assignment
+                    .with_repository_spans(persisted.repository_spans.into_vec())?;
                 if assignment.checkout() != checkout {
                     return Err(corrupt("effect row and assignment disagree"));
                 }
@@ -341,14 +491,17 @@ fn decode_lifecycle_rows(domain: &DomainState) -> Result<DecodedLifecycleRows> {
                     EFFECT_SUBMISSION_DOCUMENT,
                     "effect outcome",
                 )?;
-                if outcome.submission.outcome().checkout() != checkout {
+                let submission = outcome
+                    .submission
+                    .restore_repository_spans(outcome.repository_spans.into_vec())?;
+                if submission.outcome().checkout() != checkout {
                     return Err(corrupt("effect-outcome row and submission disagree"));
                 }
                 insert_unique(
                     &mut rows.effect_outcomes,
                     (key, checkout),
                     (
-                        outcome.submission,
+                        submission,
                         outcome.basis_after,
                         result_epoch,
                         document,
@@ -432,7 +585,7 @@ fn decode_lifecycle_rows(domain: &DomainState) -> Result<DecodedLifecycleRows> {
                 "current lifecycle basis is not the latest immutable revision",
             ));
         }
-        let (_, revision_epoch, _, _) = rows
+        let (_, _, revision_epoch, _, _) = rows
             .basis_history
             .get(&(key.clone(), *current))
             .expect("current basis existence checked above");
@@ -492,7 +645,7 @@ fn decode_lifecycle_rows(domain: &DomainState) -> Result<DecodedLifecycleRows> {
             Some(observation.clone()),
         )?;
     }
-    validate_basis_history(&rows)?;
+    rows.planning_reconciliations = validate_basis_history(&rows)?;
     let (reviews, findings, adjudications, versions) = lifecycle_crosslink_facts(&rows)?;
     if rows.reviews != reviews
         || rows.findings != findings
@@ -525,21 +678,28 @@ fn decode_lifecycle_rows(domain: &DomainState) -> Result<DecodedLifecycleRows> {
     Ok(rows)
 }
 
-fn validate_basis_history(rows: &DecodedLifecycleRows) -> Result<()> {
+fn validate_basis_history(
+    rows: &DecodedLifecycleRows,
+) -> Result<BTreeMap<(ProjectKey, u64), (CandidateReference, LifecycleBasisAuthority)>> {
     #[derive(Clone)]
     struct TerminalObservation {
-        state: LifecycleBasisState,
+        producer: LifecycleBasisProducer,
+        state: Option<LifecycleBasisState>,
         must_preserve_basis: bool,
     }
 
     let mut observations = BTreeMap::<(ProjectKey, ProjectEpoch), TerminalObservation>::new();
-    for ((key, _), (submission, observation, epoch, _, _)) in &rows.attempt_outcomes {
+    let mut planning_reconciliations = BTreeMap::new();
+    for ((key, attempt), (submission, observation, epoch, _, _)) in &rows.attempt_outcomes {
         let Some(observation) = observation else {
             continue;
         };
         let observation = TerminalObservation {
+            producer: LifecycleBasisProducer::Role(*attempt),
             state: basis_state_after(observation),
-            must_preserve_basis: matches!(submission, RoleSubmission::Returned(_)),
+            must_preserve_basis: !crate::lifecycle::role_submission_semantically_accepted(Some(
+                submission,
+            )),
         };
         if observations
             .insert((key.clone(), *epoch), observation)
@@ -550,10 +710,13 @@ fn validate_basis_history(rows: &DecodedLifecycleRows) -> Result<()> {
             ));
         }
     }
-    for ((key, _), (submission, observation, epoch, _, _)) in &rows.effect_outcomes {
+    for ((key, checkout), (submission, observation, epoch, _, _)) in &rows.effect_outcomes {
         let observation = TerminalObservation {
+            producer: LifecycleBasisProducer::Effect(*checkout),
             state: basis_state_after(observation),
-            must_preserve_basis: submission.outcome().status() == crate::EffectStatus::Interrupted,
+            must_preserve_basis: !crate::lifecycle::effect_submission_semantically_accepted(Some(
+                submission,
+            )),
         };
         if observations
             .insert((key.clone(), *epoch), observation)
@@ -569,16 +732,30 @@ fn validate_basis_history(rows: &DecodedLifecycleRows) -> Result<()> {
             .basis_history
             .iter()
             .filter(|((candidate, _), _)| candidate == key)
-            .map(|((_, revision), (state, epoch, _, _))| (*revision, state.clone(), *epoch))
+            .map(|((_, revision), (state, producer, epoch, _, _))| {
+                (*revision, state.clone(), producer.clone(), *epoch)
+            })
             .collect::<Vec<_>>();
-        let Some((1, LifecycleBasisState::Current(_), first_epoch)) = history.first() else {
+        let Some((
+            1,
+            LifecycleBasisState::Current(initial),
+            LifecycleBasisProducer::Initial,
+            first_epoch,
+        )) = history.first()
+        else {
             return Err(corrupt(
-                "lifecycle basis history must begin with one established current basis",
+                "lifecycle basis history must begin with one initial current basis",
             ));
         };
+        if initial.finalization_source().is_some() {
+            return Err(corrupt(
+                "initial lifecycle basis cannot contain finalization source authority",
+            ));
+        }
         let mut prior_epoch = *first_epoch;
         let mut prior_revision = 1;
-        for (revision, state, epoch) in history.iter().skip(1) {
+        let mut prior_state = LifecycleBasisState::Current(initial.clone());
+        for (revision, state, producer, epoch) in history.iter().skip(1) {
             if *revision != prior_revision + 1 {
                 return Err(corrupt("lifecycle basis revisions are not contiguous"));
             }
@@ -587,23 +764,58 @@ fn validate_basis_history(rows: &DecodedLifecycleRows) -> Result<()> {
                     "lifecycle basis revision epochs are not strictly increasing",
                 ));
             }
+            if let LifecycleBasisProducer::Planning(candidate) = producer {
+                let (LifecycleBasisState::Current(before), LifecycleBasisState::Current(after)) =
+                    (&prior_state, state)
+                else {
+                    return Err(corrupt(
+                        "planning confirmation cannot produce unknown lifecycle authority",
+                    ));
+                };
+                if candidate.project() != key.project()
+                    || before.check_policy() != after.check_policy()
+                    || before.toolchain() != after.toolchain()
+                    || before.configuration() != after.configuration()
+                    || before.implementation_source() == after.implementation_source()
+                    || after.finalization_source().is_some()
+                    || observations.contains_key(&(key.clone(), *epoch))
+                {
+                    return Err(corrupt(format!(
+                        "lifecycle basis revision {revision} has invalid planning-confirmation provenance"
+                    )));
+                }
+                if planning_reconciliations
+                    .insert((key.clone(), *revision), (*candidate, after.clone()))
+                    .is_some()
+                {
+                    return Err(corrupt(
+                        "duplicate planning lifecycle reconciliation revision",
+                    ));
+                }
+            } else if let Some(observed) = observations.remove(&(key.clone(), *epoch)) {
+                if &observed.producer != producer {
+                    return Err(corrupt(
+                        "lifecycle basis revision names the wrong terminal owner",
+                    ));
+                }
+                if observed.must_preserve_basis || observed.state.is_none() {
+                    return Err(corrupt(
+                        "an unaccepted or unknown observation cannot produce a lifecycle basis revision",
+                    ));
+                }
+                if observed.state.as_ref() != Some(state) {
+                    return Err(corrupt(
+                        "lifecycle basis revision contradicts its producing observation",
+                    ));
+                }
+            } else {
+                return Err(corrupt(format!(
+                    "lifecycle basis revision {revision} has no matching producer"
+                )));
+            }
             prior_revision = *revision;
             prior_epoch = *epoch;
-            let observed = observations.remove(&(key.clone(), *epoch)).ok_or_else(|| {
-                corrupt(format!(
-                    "lifecycle basis revision {revision} has no producing terminal owner"
-                ))
-            })?;
-            if observed.must_preserve_basis {
-                return Err(corrupt(
-                    "a returned or interrupted owner cannot produce a lifecycle basis revision",
-                ));
-            }
-            if observed.state != *state {
-                return Err(corrupt(
-                    "lifecycle basis revision contradicts its producing observation",
-                ));
-            }
+            prior_state = state.clone();
         }
         let project_observations = observations
             .iter()
@@ -614,18 +826,22 @@ fn validate_basis_history(rows: &DecodedLifecycleRows) -> Result<()> {
             let current = history
                 .iter()
                 .rev()
-                .find(|(_, _, basis_epoch)| {
+                .find(|(_, _, _, basis_epoch)| {
                     if observed.must_preserve_basis {
                         *basis_epoch < epoch
                     } else {
                         *basis_epoch <= epoch
                     }
                 })
-                .map(|(_, state, _)| state)
+                .map(|(_, state, _, _)| state)
                 .ok_or_else(|| {
                     corrupt("terminal lifecycle observation precedes basis establishment")
                 })?;
-            if &observed.state != current {
+            if observed
+                .state
+                .as_ref()
+                .is_some_and(|observed| observed != current)
+            {
                 return Err(corrupt(
                     "terminal lifecycle observation changed authority without a basis revision",
                 ));
@@ -638,13 +854,13 @@ fn validate_basis_history(rows: &DecodedLifecycleRows) -> Result<()> {
             "terminal lifecycle observation has no project basis history",
         ));
     }
-    Ok(())
+    Ok(planning_reconciliations)
 }
 
-fn basis_state_after(observation: &BasisObservation) -> LifecycleBasisState {
+fn basis_state_after(observation: &BasisObservation) -> Option<LifecycleBasisState> {
     match observation {
-        BasisObservation::Known(basis) => LifecycleBasisState::Current(basis.clone()),
-        BasisObservation::Unknown => LifecycleBasisState::Unknown,
+        BasisObservation::Known(basis) => Some(LifecycleBasisState::Current(basis.clone())),
+        BasisObservation::Unknown => None,
     }
 }
 
@@ -704,7 +920,7 @@ fn lifecycle_projection_for(
             .map(|(revision, _, _)| {
                 rows.basis_history
                     .get(&(key.clone(), *revision))
-                    .map(|(basis, _, _, _)| basis.clone())
+                    .map(|(basis, _, _, _, _)| basis.clone())
                     .ok_or_else(|| corrupt("current lifecycle basis revision is missing"))
             })
             .transpose()?
@@ -736,7 +952,7 @@ pub(crate) fn initial_lifecycle_basis(
     Ok(rows
         .basis_history
         .get(&(key.clone(), 1))
-        .map(|(basis, epoch, _, _)| (*epoch, basis.clone())))
+        .map(|(basis, _, epoch, _, _)| (*epoch, basis.clone())))
 }
 
 pub(crate) fn role_checkout_epoch(
@@ -861,8 +1077,14 @@ pub(crate) fn prepare_authority_project(
         None => (BTreeSet::new(), Vec::new()),
     };
     if let Some(lifecycle) = lifecycle {
-        let (lifecycle_facts, lifecycle_documents) =
-            desired_lifecycle(persistence, domain, &lifecycle_rows, key, lifecycle)?;
+        let (lifecycle_facts, lifecycle_documents) = desired_lifecycle(
+            persistence,
+            domain,
+            &lifecycle_rows,
+            key,
+            planning.expect("planning and lifecycle presence checked above"),
+            lifecycle,
+        )?;
         desired_facts.extend(lifecycle_facts);
         documents.extend(lifecycle_documents);
     }
@@ -956,12 +1178,7 @@ fn decode_rows_with_epoch_policy(
             | Relation::Adjudication
             | Relation::FindingResolution
             | Relation::VersionDecision => {}
-            Relation::RepositoryAttachment | Relation::GitBasis => {
-                return Err(corrupt(format!(
-                    "reserved relation `{}` reached the planning projection",
-                    fact.relation().name()
-                )));
-            }
+            Relation::RepositoryAttachment | Relation::GitBasis => {}
         }
     }
 
@@ -1382,6 +1599,7 @@ fn desired_lifecycle(
     domain: &DomainState,
     rows: &DecodedLifecycleRows,
     key: &ProjectKey,
+    planning: &ProjectPlanning,
     lifecycle: &LifecycleState,
 ) -> Result<(BTreeSet<AuthoritativeFact>, Vec<PreparedDocument>)> {
     if lifecycle.project() != key.project() {
@@ -1391,7 +1609,7 @@ fn desired_lifecycle(
     let mut facts = BTreeSet::new();
     let mut prepared = Vec::new();
 
-    for ((basis_key, _), (_, _, _, fact)) in &rows.basis_history {
+    for ((basis_key, _), (_, _, _, _, fact)) in &rows.basis_history {
         if basis_key == key {
             facts.insert(fact.clone());
         }
@@ -1401,7 +1619,7 @@ fn desired_lifecycle(
             LifecycleBasisState::Current(_) | LifecycleBasisState::Unknown,
             Some((current, _, current_fact)),
         ) => {
-            let (stored, _, _, _) = rows
+            let (stored, _, _, _, _) = rows
                 .basis_history
                 .get(&(key.clone(), *current))
                 .ok_or_else(|| corrupt("current lifecycle basis revision is missing"))?;
@@ -1415,9 +1633,14 @@ fn desired_lifecycle(
                         "lifecycle basis revision is exhausted",
                     )
                 })?;
+                let producer =
+                    lifecycle_basis_producer(planning, &projection, rows, key, projection.basis())?;
                 let document = persistence.prepare_document(crate::codec::canonical_json(
                     LIFECYCLE_BASIS_DOCUMENT,
-                    projection.basis(),
+                    &PersistedLifecycleBasisRevision {
+                        state: projection.basis().clone(),
+                        producer,
+                    },
                 )?)?;
                 let reference = document.reference();
                 prepared.push(document);
@@ -1444,7 +1667,10 @@ fn desired_lifecycle(
             let revision = 1;
             let document = persistence.prepare_document(crate::codec::canonical_json(
                 LIFECYCLE_BASIS_DOCUMENT,
-                projection.basis(),
+                &PersistedLifecycleBasisRevision {
+                    state: projection.basis().clone(),
+                    producer: LifecycleBasisProducer::Initial,
+                },
             )?)?;
             let reference = document.reference();
             prepared.push(document);
@@ -1481,7 +1707,13 @@ fn desired_lifecycle(
             persistence,
             domain,
             existing,
-            crate::codec::canonical_json(ROLE_ASSIGNMENT_DOCUMENT, assignment)?,
+            crate::codec::canonical_json(
+                ROLE_ASSIGNMENT_DOCUMENT,
+                &PersistedRoleAssignment {
+                    assignment: assignment.clone(),
+                    repository_spans: assignment.repository_spans().into(),
+                },
+            )?,
             "role assignment",
             &mut prepared,
         )?;
@@ -1501,15 +1733,11 @@ fn desired_lifecycle(
                 || next_project_epoch(domain, key),
                 |(_, _, epoch, _, _)| Ok(*epoch),
             )?;
-            let persisted = PersistedRoleOutcome {
-                submission: submission.clone(),
-                basis_after: record.basis_after().cloned(),
-            };
             let outcome_document = resolve_document(
                 persistence,
                 domain,
                 existing,
-                crate::codec::canonical_json(ROLE_SUBMISSION_DOCUMENT, &persisted)?,
+                encode_role_outcome_document(submission, record.basis_after())?,
                 "role outcome",
                 &mut prepared,
             )?;
@@ -1577,7 +1805,13 @@ fn desired_lifecycle(
             persistence,
             domain,
             existing,
-            crate::codec::canonical_json(EFFECT_ASSIGNMENT_DOCUMENT, assignment)?,
+            crate::codec::canonical_json(
+                EFFECT_ASSIGNMENT_DOCUMENT,
+                &PersistedEffectAssignment {
+                    assignment: assignment.clone(),
+                    repository_spans: assignment.repository_spans().into(),
+                },
+            )?,
             "effect assignment",
             &mut prepared,
         )?;
@@ -1603,6 +1837,7 @@ fn desired_lifecycle(
                     .basis_after()
                     .cloned()
                     .ok_or_else(|| corrupt("terminal effect omits its basis observation"))?,
+                repository_spans: submission.repository_spans().into(),
             };
             let outcome_document = resolve_document(
                 persistence,
@@ -1656,6 +1891,61 @@ fn desired_lifecycle(
         )?);
     }
     Ok((facts, prepared))
+}
+
+fn lifecycle_basis_producer(
+    planning: &ProjectPlanning,
+    projection: &LifecycleProjection,
+    rows: &DecodedLifecycleRows,
+    key: &ProjectKey,
+    state: &LifecycleBasisState,
+) -> Result<LifecycleBasisProducer> {
+    let mut producers = Vec::new();
+    for record in projection.role_attempts() {
+        let attempt = record.assignment().attempt();
+        if rows.attempt_outcomes.contains_key(&(key.clone(), attempt)) {
+            continue;
+        }
+        if record.basis_after().and_then(basis_state_after).as_ref() == Some(state) {
+            producers.push(LifecycleBasisProducer::Role(attempt));
+        }
+    }
+    for record in projection.effects() {
+        let checkout = record.assignment().checkout();
+        if rows.effect_outcomes.contains_key(&(key.clone(), checkout)) {
+            continue;
+        }
+        if record.basis_after().and_then(basis_state_after).as_ref() == Some(state) {
+            producers.push(LifecycleBasisProducer::Effect(checkout));
+        }
+    }
+    match producers.as_slice() {
+        [producer] => return Ok(producer.clone()),
+        [] => {}
+        _ => {
+            return Err(conflict(
+                "multiple terminal owners claim one lifecycle basis transition",
+            ));
+        }
+    }
+
+    let LifecycleBasisState::Current(authority) = state else {
+        return Err(conflict("lifecycle basis transition has no terminal owner"));
+    };
+    let revision = planning.accepted_revision().ok_or_else(|| {
+        conflict("planning reconciliation requires an accepted candidate generation")
+    })?;
+    if planning.accepted_source_basis() != Some(authority.implementation_source())
+        || authority.finalization_source().is_some()
+    {
+        return Err(conflict(
+            "planning reconciliation does not match accepted source authority",
+        ));
+    }
+    Ok(LifecycleBasisProducer::Planning(CandidateReference::new(
+        key.project(),
+        revision,
+    )))
 }
 
 fn role_fact(
@@ -2673,8 +2963,9 @@ mod tests {
 
     use super::*;
     use crate::{
-        CheckPolicyBasis, ConfigurationBasis, EffectOutcome, EffectStatus, LifecycleBasisAuthority,
-        ReturnReason, SourceBasis, ToolchainBasis, state::storage_contract_fact,
+        CheckPolicyBasis, ConfigurationBasis, EffectOutcome, EffectStatus, GitScope, GitSelector,
+        LifecycleBasisAuthority, RepositoryName, RepositoryRevision, ReturnReason, SourceBasis,
+        SourceRevision, ToolchainBasis, state::storage_contract_fact,
     };
 
     fn key() -> ProjectKey {
@@ -2704,9 +2995,23 @@ mod tests {
             CheckPolicyBasis::new("checks-v1").expect("check policy"),
             ToolchainBasis::new("toolchain-v1").expect("toolchain"),
             ConfigurationBasis::new("configuration-v1").expect("configuration"),
-            SourceBasis::new(source).expect("source"),
+            source_basis(source),
             None,
         )
+    }
+
+    fn source_basis(source: &str) -> SourceBasis {
+        let scope = GitScope::new(
+            RepositoryName::new("source").expect("repository"),
+            GitSelector::Exact(
+                pisct_git::RepoPath::parse(format!("{source}.txt")).expect("repository path"),
+            ),
+        );
+        SourceBasis::new(vec![SourceRevision::new(
+            scope,
+            RepositoryRevision::INITIAL,
+        )])
+        .expect("source")
     }
 
     fn rows_with_basis(initial: &LifecycleBasisAuthority) -> DecodedLifecycleRows {
@@ -2718,6 +3023,7 @@ mod tests {
             (key, 1),
             (
                 LifecycleBasisState::Current(initial.clone()),
+                LifecycleBasisProducer::Initial,
                 epoch(1),
                 document(2),
                 fact(2),
@@ -2732,17 +3038,87 @@ mod tests {
         producing_epoch: ProjectEpoch,
     ) {
         let key = key();
+        let producer = rows
+            .attempt_outcomes
+            .iter()
+            .find_map(|((candidate, attempt), (_, _, epoch, _, _))| {
+                (candidate == &key && *epoch == producing_epoch)
+                    .then_some(LifecycleBasisProducer::Role(*attempt))
+            })
+            .or_else(|| {
+                rows.effect_outcomes.iter().find_map(
+                    |((candidate, checkout), (_, _, epoch, _, _))| {
+                        (candidate == &key && *epoch == producing_epoch)
+                            .then_some(LifecycleBasisProducer::Effect(*checkout))
+                    },
+                )
+            })
+            .expect("transition test installs one producing outcome");
         rows.basis_current
             .insert(key.clone(), (2, producing_epoch, fact(3)));
         rows.basis_history.insert(
             (key, 2),
             (
                 LifecycleBasisState::Current(next.clone()),
+                producer,
                 producing_epoch,
                 document(3),
                 fact(4),
             ),
         );
+    }
+
+    #[test]
+    fn normalized_reload_rejects_initial_finalization_authority() {
+        let initial = LifecycleBasisAuthority::new(
+            CheckPolicyBasis::new("checks-v1").expect("check policy"),
+            ToolchainBasis::new("toolchain-v1").expect("toolchain"),
+            ConfigurationBasis::new("configuration-v1").expect("configuration"),
+            source_basis("implementation"),
+            Some(source_basis("finalization")),
+        );
+
+        assert_eq!(
+            validate_basis_history(&rows_with_basis(&initial))
+                .expect_err("persisted initial authority cannot contain a finalization plane")
+                .kind(),
+            ErrorKind::CorruptState
+        );
+    }
+
+    #[test]
+    fn planning_reconciliation_binds_exact_generation_and_order() {
+        let project = key().project();
+        let first = CandidateReference::new(project, ProjectRevision::INITIAL);
+        let second =
+            CandidateReference::new(project, ProjectRevision::new(2).expect("second candidate"));
+        let first_authority = authority("source-a");
+        let second_authority = authority("source-b");
+        let confirmed = BTreeMap::from([
+            (first, first_authority.implementation_source().clone()),
+            (second, second_authority.implementation_source().clone()),
+        ]);
+
+        assert_eq!(
+            validate_project_planning_reconciliations([(2, second, &first_authority)], &confirmed,)
+                .expect_err("a candidate cannot claim another generation's source authority")
+                .kind(),
+            ErrorKind::CorruptState
+        );
+        assert_eq!(
+            validate_project_planning_reconciliations(
+                [(2, first, &first_authority), (3, first, &first_authority)],
+                &confirmed,
+            )
+            .expect_err("a later basis revision cannot replay an older candidate")
+            .kind(),
+            ErrorKind::CorruptState
+        );
+        validate_project_planning_reconciliations(
+            [(2, first, &first_authority), (3, second, &second_authority)],
+            &confirmed,
+        )
+        .expect("exact increasing candidate provenance");
     }
 
     #[test]
@@ -2758,13 +3134,13 @@ mod tests {
             (key(), attempt),
             (
                 RoleSubmission::returned(attempt, ReturnReason::Returned),
-                Some(BasisObservation::Known(initial.clone())),
+                Some(BasisObservation::Unknown),
                 outcome_epoch,
                 document(4),
                 fact(5),
             ),
         );
-        validate_basis_history(&rows).expect("an exact recovery observation is valid");
+        validate_basis_history(&rows).expect("an unknown recovery observation is valid");
 
         rows.attempt_outcomes
             .get_mut(&(key(), attempt))
@@ -2803,13 +3179,13 @@ mod tests {
             (key(), checkout),
             (
                 submission,
-                BasisObservation::Known(initial.clone()),
+                BasisObservation::Unknown,
                 outcome_epoch,
                 document(5),
                 fact(6),
             ),
         );
-        validate_basis_history(&rows).expect("an exact recovery observation is valid");
+        validate_basis_history(&rows).expect("an unknown recovery observation is valid");
 
         rows.effect_outcomes
             .get_mut(&(key(), checkout))

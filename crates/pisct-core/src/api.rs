@@ -1,15 +1,22 @@
 //! Closed command and query surface for the owned core actor.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt,
+    path::{Path, PathBuf},
+};
 
+use pisct_git::{BlobRequirement, RepoPath, SymlinkPolicy};
 use serde::{Deserialize, Serialize};
 
 use crate::{
     ActionKind, ActionTarget, AttemptNumber, BasisObservation, CandidateReference,
     ConfirmationPreview, CoreError, DraftPlan, DraftRevision, EffectAttemptNumber, EffectCheckout,
     EffectSubmission, EntityKind, ErrorKind, FindingResolution, LifecycleBasisAuthority, Phase,
-    PlanningReviewPackage, ProjectEpoch, ProjectKey, ProjectRevision, RoleAttemptPath,
-    RoleSubmission,
+    PlanningReviewPackage, ProjectEpoch, ProjectKey, ProjectRevision, RepositoryAttachment,
+    RepositoryBlobEvidence, RepositoryChangeKind, RepositoryFileReference, RepositoryImpact,
+    RepositoryKey, RepositoryRevision, RoleAttemptPath, RoleSubmission, WorkspaceEpoch,
+    model::{lineage_is_contextually_valid, revision_graph_is_acyclic},
 };
 
 fn invalid(message: impl Into<String>) -> CoreError {
@@ -55,34 +62,6 @@ fn validate_action_target(action: ActionKind, target: ActionTarget) -> crate::Re
             "action and target kinds contradict the compiled workflow",
         ))
     }
-}
-
-fn acyclic(edges: impl IntoIterator<Item = (crate::RevisionPath, crate::RevisionPath)>) -> bool {
-    let mut incoming = BTreeMap::<crate::RevisionPath, usize>::new();
-    let mut outgoing = BTreeMap::<crate::RevisionPath, Vec<crate::RevisionPath>>::new();
-    for (source, target) in edges {
-        incoming.entry(source).or_default();
-        *incoming.entry(target).or_default() += 1;
-        outgoing.entry(source).or_default().push(target);
-    }
-    let mut ready = incoming
-        .iter()
-        .filter_map(|(node, degree)| (*degree == 0).then_some(*node))
-        .collect::<BTreeSet<_>>();
-    let mut visited = 0usize;
-    while let Some(node) = ready.pop_first() {
-        visited += 1;
-        for target in outgoing.get(&node).into_iter().flatten() {
-            let degree = incoming
-                .get_mut(target)
-                .expect("every target is initialized above");
-            *degree -= 1;
-            if *degree == 0 {
-                ready.insert(*target);
-            }
-        }
-    }
-    visited == incoming.len()
 }
 
 /// Exact existence and epoch precondition for a project mutation.
@@ -770,8 +749,7 @@ impl SetProjectArchived {
 }
 
 /// Establishes the one initial lifecycle evidence basis after planning is accepted.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct EstablishLifecycleBasis {
     project: ProjectKey,
     epoch: ProjectEpoch,
@@ -779,17 +757,21 @@ pub struct EstablishLifecycleBasis {
 }
 
 impl EstablishLifecycleBasis {
-    #[must_use]
-    pub const fn new(
+    pub fn new(
         project: ProjectKey,
         epoch: ProjectEpoch,
         basis: LifecycleBasisAuthority,
-    ) -> Self {
-        Self {
+    ) -> crate::Result<Self> {
+        if basis.finalization_source().is_some() {
+            return Err(invalid(
+                "initial lifecycle basis cannot contain finalization source authority",
+            ));
+        }
+        Ok(Self {
             project,
             epoch,
             basis,
-        }
+        })
     }
 
     #[must_use]
@@ -805,6 +787,24 @@ impl EstablishLifecycleBasis {
     #[must_use]
     pub const fn basis(&self) -> &LifecycleBasisAuthority {
         &self.basis
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EstablishLifecycleBasisWire {
+    project: ProjectKey,
+    epoch: ProjectEpoch,
+    basis: LifecycleBasisAuthority,
+}
+
+impl<'de> Deserialize<'de> for EstablishLifecycleBasis {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let wire = EstablishLifecycleBasisWire::deserialize(deserializer)?;
+        Self::new(wire.project, wire.epoch, wire.basis).map_err(serde::de::Error::custom)
     }
 }
 
@@ -900,13 +900,13 @@ impl<'de> Deserialize<'de> for CheckoutRole {
     }
 }
 
-/// Returns one exact role outcome with its observed post-operation basis.
+/// Returns one exact role outcome. The core observes and derives any
+/// post-operation lifecycle basis; callers cannot author source authority.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct SubmitRole {
     project: ProjectKey,
     epoch: ProjectEpoch,
     submission: RoleSubmission,
-    basis_after: Option<BasisObservation>,
 }
 
 impl SubmitRole {
@@ -914,7 +914,6 @@ impl SubmitRole {
         project: ProjectKey,
         epoch: ProjectEpoch,
         submission: RoleSubmission,
-        basis_after: Option<BasisObservation>,
     ) -> crate::Result<Self> {
         if submission.attempt().revision().path().project() != project.project() {
             return Err(invalid("role submission belongs to a different project"));
@@ -923,7 +922,6 @@ impl SubmitRole {
             project,
             epoch,
             submission,
-            basis_after,
         })
     }
 
@@ -941,11 +939,6 @@ impl SubmitRole {
     pub const fn submission(&self) -> &RoleSubmission {
         &self.submission
     }
-
-    #[must_use]
-    pub const fn basis_after(&self) -> Option<&BasisObservation> {
-        self.basis_after.as_ref()
-    }
 }
 
 #[derive(Deserialize)]
@@ -954,7 +947,6 @@ struct SubmitRoleWire {
     project: ProjectKey,
     epoch: ProjectEpoch,
     submission: RoleSubmission,
-    basis_after: Option<BasisObservation>,
 }
 
 impl<'de> Deserialize<'de> for SubmitRole {
@@ -963,8 +955,7 @@ impl<'de> Deserialize<'de> for SubmitRole {
         D: serde::Deserializer<'de>,
     {
         let wire = SubmitRoleWire::deserialize(deserializer)?;
-        Self::new(wire.project, wire.epoch, wire.submission, wire.basis_after)
-            .map_err(serde::de::Error::custom)
+        Self::new(wire.project, wire.epoch, wire.submission).map_err(serde::de::Error::custom)
     }
 }
 
@@ -1059,13 +1050,13 @@ impl<'de> Deserialize<'de> for CheckoutEffect {
     }
 }
 
-/// Returns one exact external-effect outcome and observed post-operation basis.
+/// Returns one exact external-effect outcome. The core observes and derives
+/// its post-operation lifecycle basis.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct SubmitEffect {
     project: ProjectKey,
     epoch: ProjectEpoch,
     submission: EffectSubmission,
-    basis_after: BasisObservation,
 }
 
 impl SubmitEffect {
@@ -1073,7 +1064,6 @@ impl SubmitEffect {
         project: ProjectKey,
         epoch: ProjectEpoch,
         submission: EffectSubmission,
-        basis_after: BasisObservation,
     ) -> crate::Result<Self> {
         if submission.outcome().checkout().target().path().project() != project.project() {
             return Err(invalid("effect submission belongs to a different project"));
@@ -1082,7 +1072,6 @@ impl SubmitEffect {
             project,
             epoch,
             submission,
-            basis_after,
         })
     }
 
@@ -1100,11 +1089,6 @@ impl SubmitEffect {
     pub const fn submission(&self) -> &EffectSubmission {
         &self.submission
     }
-
-    #[must_use]
-    pub const fn basis_after(&self) -> &BasisObservation {
-        &self.basis_after
-    }
 }
 
 #[derive(Deserialize)]
@@ -1113,7 +1097,6 @@ struct SubmitEffectWire {
     project: ProjectKey,
     epoch: ProjectEpoch,
     submission: EffectSubmission,
-    basis_after: BasisObservation,
 }
 
 impl<'de> Deserialize<'de> for SubmitEffect {
@@ -1122,8 +1105,7 @@ impl<'de> Deserialize<'de> for SubmitEffect {
         D: serde::Deserializer<'de>,
     {
         let wire = SubmitEffectWire::deserialize(deserializer)?;
-        Self::new(wire.project, wire.epoch, wire.submission, wire.basis_after)
-            .map_err(serde::de::Error::custom)
+        Self::new(wire.project, wire.epoch, wire.submission).map_err(serde::de::Error::custom)
     }
 }
 
@@ -1190,6 +1172,469 @@ impl<'de> Deserialize<'de> for ResolveFinding {
     }
 }
 
+/// Exact workspace-epoch precondition frozen into a repository preview.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "snake_case")]
+pub enum WorkspaceGuard {
+    /// The workspace has no persisted mutation epoch yet.
+    Absent,
+    /// The workspace must still have this exact epoch.
+    Exact(WorkspaceEpoch),
+}
+
+impl WorkspaceGuard {
+    /// Returns the epoch produced by one successful guarded mutation.
+    pub(crate) fn result_epoch(self) -> crate::Result<WorkspaceEpoch> {
+        match self {
+            Self::Absent => Ok(WorkspaceEpoch::INITIAL),
+            Self::Exact(epoch) => epoch
+                .checked_next()
+                .ok_or_else(|| resource_limit("workspace mutation epoch is exhausted")),
+        }
+    }
+}
+
+/// Reads one current workspace-local repository attachment.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct RepositoryQuery {
+    repository: RepositoryKey,
+}
+
+impl RepositoryQuery {
+    #[must_use]
+    pub const fn new(repository: RepositoryKey) -> Self {
+        Self { repository }
+    }
+
+    #[must_use]
+    pub const fn repository(&self) -> &RepositoryKey {
+        &self.repository
+    }
+}
+
+/// Observes a proposed first attachment, adoption, or reattachment without
+/// mutating repository authority.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct RepositoryPreviewQuery {
+    repository: RepositoryKey,
+    worktree: PathBuf,
+}
+
+impl RepositoryPreviewQuery {
+    pub fn new(repository: RepositoryKey, worktree: PathBuf) -> crate::Result<Self> {
+        validate_worktree_argument(&worktree)?;
+        Ok(Self {
+            repository,
+            worktree,
+        })
+    }
+
+    #[must_use]
+    pub const fn repository(&self) -> &RepositoryKey {
+        &self.repository
+    }
+
+    #[must_use]
+    pub fn worktree(&self) -> &Path {
+        &self.worktree
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RepositoryPreviewQueryWire {
+    repository: RepositoryKey,
+    worktree: PathBuf,
+}
+
+impl<'de> Deserialize<'de> for RepositoryPreviewQuery {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let wire = RepositoryPreviewQueryWire::deserialize(deserializer)?;
+        Self::new(wire.repository, wire.worktree).map_err(serde::de::Error::custom)
+    }
+}
+
+/// One live lifecycle owner which intersects a proposed repository change.
+#[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct RepositoryBlockingOwner {
+    project: ProjectKey,
+    owner: crate::LiveLifecycleOwner,
+}
+
+impl RepositoryBlockingOwner {
+    #[must_use]
+    pub const fn new(project: ProjectKey, owner: crate::LiveLifecycleOwner) -> Self {
+        Self { project, owner }
+    }
+
+    #[must_use]
+    pub const fn project(&self) -> &ProjectKey {
+        &self.project
+    }
+
+    #[must_use]
+    pub const fn owner(&self) -> crate::LiveLifecycleOwner {
+        self.owner
+    }
+}
+
+/// Compact logical preview of a repository change.
+///
+/// Exact Git observations remain owner-private transient evidence. A preview
+/// therefore must be confirmed through the same live owner, which reobserves
+/// the requested worktree before committing any authority change.
+#[derive(Clone, Eq, PartialEq, Serialize)]
+pub struct RepositoryChangePreview {
+    repository: RepositoryKey,
+    guard: WorkspaceGuard,
+    previous_revision: Option<RepositoryRevision>,
+    next_revision: RepositoryRevision,
+    kind: RepositoryChangeKind,
+    head: crate::RepositoryHeadIdentity,
+    impact: RepositoryImpact,
+    affected_projects: Box<[ProjectKey]>,
+    blockers: Box<[RepositoryBlockingOwner]>,
+}
+
+impl fmt::Debug for RepositoryChangePreview {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("RepositoryChangePreview")
+            .field("repository", &self.repository)
+            .field("guard", &self.guard)
+            .field("previous_revision", &self.previous_revision)
+            .field("next_revision", &self.next_revision)
+            .field("kind", &self.kind)
+            .field("impact", &self.impact)
+            .field("affected_project_count", &self.affected_projects.len())
+            .field("blocker_count", &self.blockers.len())
+            .finish_non_exhaustive()
+    }
+}
+
+/// Grouped normalized inputs for a repository preview.
+pub(crate) struct RepositoryChangePreviewParts {
+    pub repository: RepositoryKey,
+    pub guard: WorkspaceGuard,
+    pub previous_revision: Option<RepositoryRevision>,
+    pub next_revision: RepositoryRevision,
+    pub kind: RepositoryChangeKind,
+    pub head: crate::RepositoryHeadIdentity,
+    pub impact: RepositoryImpact,
+    pub affected_projects: Vec<ProjectKey>,
+    pub blockers: Vec<RepositoryBlockingOwner>,
+}
+
+impl RepositoryChangePreview {
+    pub(crate) fn new(parts: RepositoryChangePreviewParts) -> crate::Result<Self> {
+        let RepositoryChangePreviewParts {
+            repository,
+            guard,
+            previous_revision,
+            next_revision,
+            kind,
+            head,
+            impact,
+            affected_projects,
+            blockers,
+        } = parts;
+        let expected_next = previous_revision
+            .map_or(
+                Some(RepositoryRevision::INITIAL),
+                RepositoryRevision::checked_next,
+            )
+            .ok_or_else(|| resource_limit("repository revision is exhausted"))?;
+        if next_revision != expected_next {
+            return Err(invalid(
+                "repository preview does not consume the exact next revision",
+            ));
+        }
+        let valid_shape = matches!(
+            (previous_revision, kind, &impact),
+            (
+                None,
+                RepositoryChangeKind::Attach,
+                RepositoryImpact::EntireRepository
+            ) | (
+                Some(_),
+                RepositoryChangeKind::Adopt,
+                RepositoryImpact::Paths(_) | RepositoryImpact::EntireRepository
+            ) | (
+                Some(_),
+                RepositoryChangeKind::Reattach,
+                RepositoryImpact::None | RepositoryImpact::EntireRepository
+            )
+        );
+        if !valid_shape {
+            return Err(invalid(
+                "repository preview kind, predecessor, and impact contradict one another",
+            ));
+        }
+        if affected_projects.windows(2).any(|pair| pair[0] >= pair[1])
+            || affected_projects
+                .iter()
+                .any(|project| project.workspace() != repository.workspace())
+            || blockers.windows(2).any(|pair| pair[0] >= pair[1])
+            || blockers.iter().any(|blocker| {
+                let owner_project = match blocker.owner() {
+                    crate::LiveLifecycleOwner::Role(attempt) => attempt.revision().path().project(),
+                    crate::LiveLifecycleOwner::Effect(checkout) => {
+                        checkout.target().path().project()
+                    }
+                };
+                blocker.project().workspace() != repository.workspace()
+                    || blocker.project().project() != owner_project
+                    || (!matches!(impact, RepositoryImpact::None)
+                        && affected_projects.binary_search(blocker.project()).is_err())
+            })
+        {
+            return Err(invalid(
+                "repository preview projects and blockers must be canonical and workspace-local",
+            ));
+        }
+        Ok(Self {
+            repository,
+            guard,
+            previous_revision,
+            next_revision,
+            kind,
+            head,
+            impact,
+            affected_projects: affected_projects.into_boxed_slice(),
+            blockers: blockers.into_boxed_slice(),
+        })
+    }
+
+    #[must_use]
+    pub const fn repository(&self) -> &RepositoryKey {
+        &self.repository
+    }
+
+    #[must_use]
+    pub const fn guard(&self) -> WorkspaceGuard {
+        self.guard
+    }
+
+    #[must_use]
+    pub const fn previous_revision(&self) -> Option<RepositoryRevision> {
+        self.previous_revision
+    }
+
+    #[must_use]
+    pub const fn next_revision(&self) -> RepositoryRevision {
+        self.next_revision
+    }
+
+    #[must_use]
+    pub const fn kind(&self) -> RepositoryChangeKind {
+        self.kind
+    }
+
+    #[must_use]
+    pub const fn head(&self) -> &crate::RepositoryHeadIdentity {
+        &self.head
+    }
+
+    #[must_use]
+    pub const fn impact(&self) -> &RepositoryImpact {
+        &self.impact
+    }
+
+    #[must_use]
+    pub fn affected_projects(&self) -> &[ProjectKey] {
+        &self.affected_projects
+    }
+
+    #[must_use]
+    pub fn blockers(&self) -> &[RepositoryBlockingOwner] {
+        &self.blockers
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RepositoryChangePreviewWire {
+    repository: RepositoryKey,
+    guard: WorkspaceGuard,
+    previous_revision: Option<RepositoryRevision>,
+    next_revision: RepositoryRevision,
+    kind: RepositoryChangeKind,
+    head: crate::RepositoryHeadIdentity,
+    impact: RepositoryImpact,
+    affected_projects: Vec<ProjectKey>,
+    blockers: Vec<RepositoryBlockingOwner>,
+}
+
+impl<'de> Deserialize<'de> for RepositoryChangePreview {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let wire = RepositoryChangePreviewWire::deserialize(deserializer)?;
+        Self::new(RepositoryChangePreviewParts {
+            repository: wire.repository,
+            guard: wire.guard,
+            previous_revision: wire.previous_revision,
+            next_revision: wire.next_revision,
+            kind: wire.kind,
+            head: wire.head,
+            impact: wire.impact,
+            affected_projects: wire.affected_projects,
+            blockers: wire.blockers,
+        })
+        .map_err(serde::de::Error::custom)
+    }
+}
+
+/// Confirms exactly one previously observed repository change.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct ConfirmRepository {
+    preview: RepositoryChangePreview,
+    worktree: PathBuf,
+}
+
+impl ConfirmRepository {
+    pub fn new(preview: RepositoryChangePreview, worktree: PathBuf) -> crate::Result<Self> {
+        validate_worktree_argument(&worktree)?;
+        Ok(Self { preview, worktree })
+    }
+
+    #[must_use]
+    pub const fn preview(&self) -> &RepositoryChangePreview {
+        &self.preview
+    }
+
+    #[must_use]
+    pub fn worktree(&self) -> &Path {
+        &self.worktree
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ConfirmRepositoryWire {
+    preview: RepositoryChangePreview,
+    worktree: PathBuf,
+}
+
+impl<'de> Deserialize<'de> for ConfirmRepository {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let wire = ConfirmRepositoryWire::deserialize(deserializer)?;
+        Self::new(wire.preview, wire.worktree).map_err(serde::de::Error::custom)
+    }
+}
+
+/// Reads one repository-explicit live file reference at an exact logical basis.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct RepositoryFileReferenceQuery {
+    repository: RepositoryKey,
+    revision: RepositoryRevision,
+    path: RepoPath,
+    symlink_policy: SymlinkPolicy,
+}
+
+impl RepositoryFileReferenceQuery {
+    #[must_use]
+    pub const fn new(
+        repository: RepositoryKey,
+        revision: RepositoryRevision,
+        path: RepoPath,
+        symlink_policy: SymlinkPolicy,
+    ) -> Self {
+        Self {
+            repository,
+            revision,
+            path,
+            symlink_policy,
+        }
+    }
+
+    #[must_use]
+    pub const fn repository(&self) -> &RepositoryKey {
+        &self.repository
+    }
+
+    #[must_use]
+    pub const fn revision(&self) -> RepositoryRevision {
+        self.revision
+    }
+
+    #[must_use]
+    pub const fn path(&self) -> &RepoPath {
+        &self.path
+    }
+
+    #[must_use]
+    pub const fn symlink_policy(&self) -> SymlinkPolicy {
+        self.symlink_policy
+    }
+}
+
+/// Reads one immutable blob from the current exact logical repository basis.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct RepositoryBlobQuery {
+    repository: RepositoryKey,
+    revision: RepositoryRevision,
+    path: RepoPath,
+    requirement: BlobRequirement,
+}
+
+impl RepositoryBlobQuery {
+    #[must_use]
+    pub const fn new(
+        repository: RepositoryKey,
+        revision: RepositoryRevision,
+        path: RepoPath,
+        requirement: BlobRequirement,
+    ) -> Self {
+        Self {
+            repository,
+            revision,
+            path,
+            requirement,
+        }
+    }
+
+    #[must_use]
+    pub const fn repository(&self) -> &RepositoryKey {
+        &self.repository
+    }
+
+    #[must_use]
+    pub const fn revision(&self) -> RepositoryRevision {
+        self.revision
+    }
+
+    #[must_use]
+    pub const fn path(&self) -> &RepoPath {
+        &self.path
+    }
+
+    #[must_use]
+    pub const fn requirement(&self) -> BlobRequirement {
+        self.requirement
+    }
+}
+
+fn validate_worktree_argument(path: &Path) -> crate::Result<()> {
+    if !path.is_absolute() || path.to_str().is_none() {
+        return Err(invalid(
+            "repository worktree argument must be an absolute UTF-8 path",
+        ));
+    }
+    Ok(())
+}
+
 /// Closed mutation interface serialized by the core owner.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(
@@ -1199,6 +1644,7 @@ impl<'de> Deserialize<'de> for ResolveFinding {
     rename_all = "snake_case"
 )]
 pub enum Command {
+    ConfirmRepository(ConfirmRepository),
     CreateProjectDraft(CreateProjectDraft),
     StartDraft(StartDraft),
     ReplaceDraft(ReplaceDraft),
@@ -1210,7 +1656,7 @@ pub enum Command {
     CheckoutRole(CheckoutRole),
     SubmitRole(SubmitRole),
     CheckoutEffect(CheckoutEffect),
-    SubmitEffect(SubmitEffect),
+    SubmitEffect(Box<SubmitEffect>),
     ResolveFinding(ResolveFinding),
     ConfirmCandidate(ConfirmCandidate),
     AbandonCandidate(AbandonCandidate),
@@ -1635,6 +2081,10 @@ impl<'de> Deserialize<'de> for FindingResolutionQuery {
     rename_all = "snake_case"
 )]
 pub enum Query {
+    Repository(RepositoryQuery),
+    RepositoryPreview(RepositoryPreviewQuery),
+    RepositoryFileReference(RepositoryFileReferenceQuery),
+    RepositoryBlob(RepositoryBlobQuery),
     Project(ProjectQuery),
     Draft(ProjectQuery),
     PlanningReviewPackage(PlanningReviewPackageQuery),
@@ -1955,7 +2405,7 @@ impl AcceptedPlanning {
                 !selected.contains(&dependency.predecessor())
                     || !selected.contains(&dependency.dependent())
             })
-            || !acyclic(
+            || !revision_graph_is_acyclic(
                 dependencies
                     .iter()
                     .map(|edge| (edge.predecessor(), edge.dependent())),
@@ -1978,15 +2428,9 @@ impl AcceptedPlanning {
                 "accepted named references require included project-local documents",
             ));
         }
-        if lineage.windows(2).any(|pair| pair[0] >= pair[1])
-            || lineage.iter().any(|edge| {
-                edge.source().path().project() != project.project()
-                    || edge.target().path().project() != project.project()
-            })
-            || !acyclic(lineage.iter().map(|edge| (edge.source(), edge.target())))
-        {
+        if !lineage_is_contextually_valid(&lineage, project.project(), Some(accepted.get())) {
             return Err(invalid(
-                "accepted lineage must be canonical and project-local",
+                "accepted lineage must be canonical, current, project-local, and acyclic",
             ));
         }
         Ok(Self {
@@ -2424,6 +2868,57 @@ impl FindingResolved {
     }
 }
 
+/// Successful confirmation of one exact repository preview.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct RepositoryConfirmed {
+    workspace_epoch: WorkspaceEpoch,
+    attachment: RepositoryAttachment,
+}
+
+impl RepositoryConfirmed {
+    pub(crate) fn new(
+        workspace_epoch: WorkspaceEpoch,
+        attachment: RepositoryAttachment,
+    ) -> crate::Result<Self> {
+        if attachment.result_workspace_epoch() != workspace_epoch {
+            return Err(invalid(
+                "repository confirmation epoch disagrees with its attachment",
+            ));
+        }
+        Ok(Self {
+            workspace_epoch,
+            attachment,
+        })
+    }
+
+    #[must_use]
+    pub const fn workspace_epoch(&self) -> WorkspaceEpoch {
+        self.workspace_epoch
+    }
+
+    #[must_use]
+    pub const fn attachment(&self) -> &RepositoryAttachment {
+        &self.attachment
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RepositoryConfirmedWire {
+    workspace_epoch: WorkspaceEpoch,
+    attachment: RepositoryAttachment,
+}
+
+impl<'de> Deserialize<'de> for RepositoryConfirmed {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let wire = RepositoryConfirmedWire::deserialize(deserializer)?;
+        Self::new(wire.workspace_epoch, wire.attachment).map_err(serde::de::Error::custom)
+    }
+}
+
 /// Successful result of one authoritative command.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(
@@ -2433,6 +2928,7 @@ impl FindingResolved {
     rename_all = "snake_case"
 )]
 pub enum CommandResult {
+    RepositoryConfirmed(RepositoryConfirmed),
     DraftCurrent(DraftCurrent),
     DraftAbandoned(DraftAbandoned),
     CandidatePublished(CandidatePublished),
@@ -2442,7 +2938,7 @@ pub enum CommandResult {
     RoleCheckedOut(RoleCheckedOut),
     RoleSubmitted(RoleSubmitted),
     EffectCheckedOut(EffectCheckedOut),
-    EffectSubmitted(EffectSubmitted),
+    EffectSubmitted(Box<EffectSubmitted>),
     FindingResolved(FindingResolved),
     DraftProjectDeleted,
     ArchiveChanged(ArchiveChanged),
@@ -2560,6 +3056,10 @@ impl<'de> Deserialize<'de> for LifecycleSnapshot {
     rename_all = "snake_case"
 )]
 pub enum QueryResult {
+    Repository(RepositoryAttachment),
+    RepositoryPreview(RepositoryChangePreview),
+    RepositoryFileReference(RepositoryFileReference),
+    RepositoryBlob(RepositoryBlobEvidence),
     Project(ProjectSnapshot),
     Draft(crate::ProjectDraft),
     PlanningReviewPackage(Box<PlanningReviewPackage>),
@@ -2568,8 +3068,8 @@ pub enum QueryResult {
     AcceptedPlanning(AcceptedPlanning),
     Lifecycle(LifecycleSnapshot),
     ActionAuthority(crate::ActionAuthority),
-    RoleAttempt(crate::RoleAttemptRecord),
-    Effect(crate::EffectRecord),
+    RoleAttempt(Box<crate::RoleAttemptRecord>),
+    Effect(Box<crate::EffectRecord>),
     FindingResolution(crate::FindingResolution),
 }
 
@@ -2577,8 +3077,9 @@ pub enum QueryResult {
 mod tests {
     use super::*;
     use crate::{
-        DocumentSection, DraftEntity, Heading, MarkdownBody, PathCode, PlanningDocument,
-        ProjectPath, WorkspaceName,
+        CyclePath, DocumentSection, DraftEntity, Heading, InitiativePath, MarkdownBody, PathCode,
+        PathVersion, PlanningDocument, PlanningPath, ProjectPath, RevisionPath, SequencePath,
+        TaskPath, WorkspaceName,
     };
 
     fn project() -> ProjectKey {
@@ -2616,18 +3117,35 @@ mod tests {
             ProjectGuard::Absent,
             ProjectGuard::Exact(ProjectEpoch::INITIAL)
         );
+        assert_ne!(
+            WorkspaceGuard::Absent,
+            WorkspaceGuard::Exact(WorkspaceEpoch::INITIAL)
+        );
+    }
+
+    #[test]
+    fn repository_preview_requires_an_absolute_utf8_worktree() {
+        let repository = RepositoryKey::new(
+            WorkspaceName::new("workspace").expect("workspace"),
+            crate::RepositoryName::new("source").expect("repository"),
+        );
+        assert!(
+            RepositoryPreviewQuery::new(repository.clone(), PathBuf::from("relative")).is_err()
+        );
+        let absolute = std::env::current_dir().expect("current directory");
+        assert!(RepositoryPreviewQuery::new(repository, absolute).is_ok());
     }
 
     #[test]
     fn confirmation_request_keeps_exact_project_scope() {
-        let project = project();
+        let project_key = project();
         let request = ConfirmCandidate::new(
-            project.clone(),
+            project_key.clone(),
             ProjectEpoch::INITIAL,
-            CandidateReference::new(project.project(), ProjectRevision::INITIAL),
+            CandidateReference::new(project_key.project(), ProjectRevision::INITIAL),
         )
         .expect("valid confirmation request");
-        assert_eq!(request.project(), &project);
+        assert_eq!(request.project(), &project_key);
     }
 
     #[test]
@@ -2648,6 +3166,50 @@ mod tests {
         let mut request = serde_json::to_value(command).expect("command wire");
         request["request"]["unexpected"] = serde_json::json!(true);
         assert!(serde_json::from_value::<Command>(request).is_err());
+    }
+
+    #[test]
+    fn lifecycle_inputs_cannot_author_initial_finalization_or_post_basis() {
+        let project_key = project();
+        let initial = crate::LifecycleBasisAuthority::new(
+            crate::CheckPolicyBasis::new("checks-v1").expect("check policy"),
+            crate::ToolchainBasis::new("toolchain-v1").expect("toolchain"),
+            crate::ConfigurationBasis::new("configuration-v1").expect("configuration"),
+            crate::SourceBasis::empty(),
+            Some(crate::SourceBasis::empty()),
+        );
+        assert!(
+            EstablishLifecycleBasis::new(
+                project_key.clone(),
+                ProjectEpoch::INITIAL,
+                initial.clone(),
+            )
+            .is_err()
+        );
+        assert!(
+            serde_json::from_value::<EstablishLifecycleBasis>(serde_json::json!({
+                "project": project_key,
+                "epoch": ProjectEpoch::INITIAL,
+                "basis": initial,
+            }))
+            .is_err()
+        );
+
+        let attempt = "P01/I01/S01/C01/T01/V01/W01"
+            .parse::<crate::RoleAttemptPath>()
+            .expect("attempt");
+        let request = SubmitRole::new(
+            project(),
+            ProjectEpoch::INITIAL,
+            crate::RoleSubmission::returned(attempt, crate::ReturnReason::Returned),
+        )
+        .expect("submission request");
+        let mut wire = serde_json::to_value(request).expect("submission wire");
+        wire.as_object_mut().expect("request object").insert(
+            "basis_after".to_owned(),
+            serde_json::json!({"unknown": null}),
+        );
+        assert!(serde_json::from_value::<SubmitRole>(wire).is_err());
     }
 
     #[test]
@@ -2725,5 +3287,119 @@ mod tests {
         let mut wire = serde_json::to_value(valid).expect("checkout wire");
         wire["action"] = serde_json::json!("task_implementation");
         assert!(serde_json::from_value::<CheckoutRole>(wire).is_err());
+    }
+
+    #[test]
+    fn accepted_planning_rejects_cyclic_or_future_relations_on_construction_and_wire() {
+        let key = project();
+        let project = key.project();
+        let initiative = InitiativePath::new(project, PathCode::new(1).expect("initiative"));
+        let sequence = SequencePath::new(initiative, PathCode::new(1).expect("sequence"));
+        let cycle = CyclePath::new(sequence, PathCode::new(1).expect("cycle"));
+        let first = RevisionPath::new(
+            TaskPath::new(cycle, PathCode::new(1).expect("task")).into(),
+            PathVersion::INITIAL,
+        );
+        let second = RevisionPath::new(
+            TaskPath::new(cycle, PathCode::new(2).expect("task")).into(),
+            PathVersion::INITIAL,
+        );
+        let mut revisions = [
+            RevisionPath::new(PlanningPath::Project(project), PathVersion::INITIAL),
+            RevisionPath::new(initiative.into(), PathVersion::INITIAL),
+            RevisionPath::new(sequence.into(), PathVersion::INITIAL),
+            RevisionPath::new(cycle.into(), PathVersion::INITIAL),
+            first,
+            second,
+        ];
+        revisions.sort_by_key(|revision| revision.path());
+        let document = PlanningDocument::new(
+            Heading::new("Entity").expect("heading"),
+            vec![DocumentSection::new(
+                Heading::new("Scope").expect("heading"),
+                MarkdownBody::new("Immutable planning evidence.").expect("body"),
+                Vec::new(),
+            )],
+            &crate::CoreLimits::default(),
+        )
+        .expect("document");
+        let content = |dependencies: Vec<crate::Dependency>, lineage: Vec<crate::Lineage>| {
+            AcceptedPlanningContent {
+                selection: revisions
+                    .iter()
+                    .map(|revision| (revision.path(), *revision))
+                    .collect(),
+                documents: revisions
+                    .iter()
+                    .map(|revision| (*revision, document.clone()))
+                    .collect(),
+                dependencies,
+                references: crate::NamedReferenceSet::new(Vec::new()).expect("references"),
+                lineage,
+            }
+        };
+
+        let mut cyclic_dependencies = vec![
+            crate::Dependency::new(first, second).expect("forward dependency"),
+            crate::Dependency::new(second, first).expect("reverse dependency"),
+        ];
+        cyclic_dependencies.sort();
+        assert!(
+            AcceptedPlanning::new(
+                key.clone(),
+                ProjectEpoch::INITIAL,
+                ProjectRevision::INITIAL,
+                content(cyclic_dependencies, Vec::new()),
+                &crate::CoreLimits::default(),
+            )
+            .is_err()
+        );
+
+        let mut cyclic_lineage = vec![
+            crate::Lineage::new(
+                crate::LineageKind::Remediates,
+                first,
+                second,
+                ProjectRevision::INITIAL,
+            )
+            .expect("forward lineage"),
+            crate::Lineage::new(
+                crate::LineageKind::Remediates,
+                second,
+                first,
+                ProjectRevision::INITIAL,
+            )
+            .expect("reverse lineage"),
+        ];
+        cyclic_lineage.sort();
+        assert!(
+            AcceptedPlanning::new(
+                key.clone(),
+                ProjectEpoch::INITIAL,
+                ProjectRevision::INITIAL,
+                content(Vec::new(), cyclic_lineage),
+                &crate::CoreLimits::default(),
+            )
+            .is_err()
+        );
+
+        let current_lineage = crate::Lineage::new(
+            crate::LineageKind::Remediates,
+            first,
+            second,
+            ProjectRevision::INITIAL,
+        )
+        .expect("current lineage");
+        let accepted = AcceptedPlanning::new(
+            key,
+            ProjectEpoch::INITIAL,
+            ProjectRevision::INITIAL,
+            content(Vec::new(), vec![current_lineage]),
+            &crate::CoreLimits::default(),
+        )
+        .expect("valid accepted planning");
+        let mut wire = serde_json::to_value(accepted).expect("accepted planning wire");
+        wire["lineage"][0]["established_in"] = serde_json::json!(2);
+        assert!(serde_json::from_value::<AcceptedPlanning>(wire).is_err());
     }
 }

@@ -16,6 +16,8 @@ mod persistence;
 mod planning;
 mod program;
 mod projection;
+mod repository;
+mod repository_projection;
 mod state;
 mod workflow;
 
@@ -23,14 +25,16 @@ pub use actor::{CoreHandle, CoreOwner, CoreShutdown, ServeExit};
 pub use api::{
     AbandonCandidate, AbandonDraft, AcceptedPlanning, AcceptedPlanningQuery, ActionAuthorityQuery,
     ArchiveChanged, CandidateAbandoned, CandidateConfirmed, CandidatePublished, CheckoutEffect,
-    CheckoutRole, Command, CommandResult, ConfirmCandidate, ConfirmationPreviewQuery,
-    CreateProjectDraft, DeleteDraftProject, DraftAbandoned, DraftCurrent, EffectCheckedOut,
-    EffectQuery, EffectSubmitted, EstablishLifecycleBasis, FindingResolutionQuery, FindingResolved,
-    LifecycleBasisEstablished, LifecycleQuery, LifecycleSnapshot, MoveDraftSubtree,
-    PlanningReviewPackageQuery, ProjectGuard, ProjectQuery, ProjectSnapshot, PublishDraft,
-    PublishedClause, PublishedClauseQuery, Query, QueryResult, RebaseDraft, ReplaceDraft,
-    ResolveFinding, RoleAttemptQuery, RoleCheckedOut, RoleSubmitted, SetProjectArchived,
-    StartDraft, SubmitEffect, SubmitRole,
+    CheckoutRole, Command, CommandResult, ConfirmCandidate, ConfirmRepository,
+    ConfirmationPreviewQuery, CreateProjectDraft, DeleteDraftProject, DraftAbandoned, DraftCurrent,
+    EffectCheckedOut, EffectQuery, EffectSubmitted, EstablishLifecycleBasis,
+    FindingResolutionQuery, FindingResolved, LifecycleBasisEstablished, LifecycleQuery,
+    LifecycleSnapshot, MoveDraftSubtree, PlanningReviewPackageQuery, ProjectGuard, ProjectQuery,
+    ProjectSnapshot, PublishDraft, PublishedClause, PublishedClauseQuery, Query, QueryResult,
+    RebaseDraft, ReplaceDraft, RepositoryBlobQuery, RepositoryBlockingOwner,
+    RepositoryChangePreview, RepositoryConfirmed, RepositoryFileReferenceQuery,
+    RepositoryPreviewQuery, RepositoryQuery, ResolveFinding, RoleAttemptQuery, RoleCheckedOut,
+    RoleSubmitted, SetProjectArchived, StartDraft, SubmitEffect, SubmitRole, WorkspaceGuard,
 };
 pub use config::CoreConfig;
 pub use document::{
@@ -44,14 +48,15 @@ pub use lifecycle::{
     CandidateAssignmentEvidence, CandidateLifecycleContext, CheckPolicyBasis, CleanupEvidence,
     ConfigurationBasis, EffectAssignment, EffectOutcomeKind, EffectPrerequisite, EffectRecord,
     EffectResult, EffectSubmission, EvidenceBasis, EvidenceIdentity, EvidencePackage,
-    FinalizationEvidence, GenerationEvidence, ImplementationOutcome, ImplementationStatus,
+    FinalizationEvidence, FinalizationProposal, GenerationEvidence, GenerationProposal,
+    ImplementationOutcome, ImplementationSpanEvidence, ImplementationStatus,
     LifecycleBasisAuthority, LifecycleBasisState, LifecycleBlocker, LifecycleContext,
     LifecyclePlanningContext, LifecycleProjection, LiveLifecycleOwner, ManifestBasis,
     PrerequisiteEvidence, ProcessCleanupIdentity, PublicationEvidence, ReadbackIdentity,
     ReturnContract, ReturnReason, ReturnedRole, RoleAssignment, RoleAttemptRecord,
-    RolePrerequisite, RoleSubmission, SemanticVersion, SourceBasis, SourceReviewAssignmentEvidence,
-    SourceReviewOutcome, ToolchainBasis, VerificationEvidence, VersionDecision, VersionNoChange,
-    VersionTransition, WorkspaceCleanupIdentity,
+    RolePrerequisite, RoleSubmission, SemanticVersion, SourceEffectProposal,
+    SourceReviewAssignmentEvidence, SourceReviewOutcome, ToolchainBasis, VerificationEvidence,
+    VersionDecision, VersionNoChange, VersionTransition, WorkspaceCleanupIdentity,
 };
 pub use limits::CoreLimits;
 pub use model::{
@@ -73,4 +78,9 @@ pub use planning::{
     DraftReference, DraftReplacement, ExpandedReference, LiveOwnerKind, LivePlanningOwner,
     PlanningCandidate, PlanningReviewEvidence, PlanningReviewPackage, ProjectDeletion,
     ProjectDraft, ProjectPlanning,
+};
+pub use repository::{
+    GitScope, GitSelector, RepositoryAttachment, RepositoryBlobEvidence, RepositoryChangeKind,
+    RepositoryFileReference, RepositoryHeadIdentity, RepositoryImpact, RepositoryPaths,
+    RepositoryRevision, SourceBasis, SourceRevision, WorkspaceEpoch,
 };

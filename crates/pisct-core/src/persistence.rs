@@ -111,6 +111,24 @@ impl StateMutation {
         self.project_scopes.insert(project);
     }
 
+    /// Merges another independently normalized authority delta into this
+    /// transaction while preserving the same contradiction checks used by
+    /// ordinary construction.
+    pub(crate) fn merge(&mut self, other: Self) -> Result<()> {
+        for fact in other.retractions {
+            self.retract_fact(fact)?;
+        }
+        for fact in other.assertions {
+            self.assert_fact(fact)?;
+        }
+        for document in other.documents.into_values() {
+            self.create_document(document)?;
+        }
+        self.workspace_scopes.extend(other.workspace_scopes);
+        self.project_scopes.extend(other.project_scopes);
+        Ok(())
+    }
+
     fn operation_count(&self) -> Option<usize> {
         self.assertions
             .len()
@@ -544,65 +562,82 @@ impl Persistence {
         batch: &WriteBatch,
         error: DatabaseError,
     ) -> Result<CommitResult> {
-        let should_reconcile = matches!(
-            error.kind(),
+        let kind = error.kind();
+        if !matches!(
+            kind,
             DatabaseErrorKind::CommitOutcomeUnknown
                 | DatabaseErrorKind::Stale
                 | DatabaseErrorKind::Conflict
-        );
-        if should_reconcile {
-            let stored = self.reload_after_commit_error().await?;
-            if stored == proposed {
-                return Ok(CommitResult {
-                    state: stored,
-                    disposition: CommitDisposition::Reconciled,
-                });
-            }
+        ) {
+            return Err(map_database_error(error));
+        }
+        self.reconcile_commit_after_kind(current, proposed, batch, kind)
+            .await
+    }
 
-            // An unknown acknowledgement with the exact pre-state still
-            // current proves that the first attempt did not commit. Retry the
-            // same immutable batch once. This completes an admitted command
-            // without manufacturing a receipt or detaching uncertain work.
-            if error.kind() == DatabaseErrorKind::CommitOutcomeUnknown && stored == *current {
-                match self.database.apply(batch).await {
-                    Ok(_) => {
+    async fn reconcile_commit_after_kind(
+        &self,
+        current: &DomainState,
+        proposed: DomainState,
+        batch: &WriteBatch,
+        kind: DatabaseErrorKind,
+    ) -> Result<CommitResult> {
+        debug_assert!(matches!(
+            kind,
+            DatabaseErrorKind::CommitOutcomeUnknown
+                | DatabaseErrorKind::Stale
+                | DatabaseErrorKind::Conflict
+        ));
+        let stored = self.reload_after_commit_error().await?;
+        if stored == proposed {
+            return Ok(CommitResult {
+                state: stored,
+                disposition: CommitDisposition::Reconciled,
+            });
+        }
+
+        // An unknown acknowledgement with the exact pre-state still current
+        // proves that the first attempt did not commit. Retry the same
+        // immutable batch once. This completes an admitted command without
+        // manufacturing a receipt or detaching uncertain work.
+        if kind == DatabaseErrorKind::CommitOutcomeUnknown && stored == *current {
+            match self.database.apply(batch).await {
+                Ok(_) => {
+                    return Ok(CommitResult {
+                        state: proposed,
+                        disposition: CommitDisposition::Reconciled,
+                    });
+                }
+                Err(retry_error)
+                    if matches!(
+                        retry_error.kind(),
+                        DatabaseErrorKind::CommitOutcomeUnknown
+                            | DatabaseErrorKind::Stale
+                            | DatabaseErrorKind::Conflict
+                    ) =>
+                {
+                    let retried = self.reload_after_commit_error().await?;
+                    if retried == proposed {
                         return Ok(CommitResult {
-                            state: proposed,
+                            state: retried,
                             disposition: CommitDisposition::Reconciled,
                         });
                     }
-                    Err(retry_error)
-                        if matches!(
+                    return Ok(CommitResult {
+                        state: retried,
+                        disposition: CommitDisposition::Diverged(known_divergence_kind(
                             retry_error.kind(),
-                            DatabaseErrorKind::CommitOutcomeUnknown
-                                | DatabaseErrorKind::Stale
-                                | DatabaseErrorKind::Conflict
-                        ) =>
-                    {
-                        let retried = self.reload_after_commit_error().await?;
-                        if retried == proposed {
-                            return Ok(CommitResult {
-                                state: retried,
-                                disposition: CommitDisposition::Reconciled,
-                            });
-                        }
-                        return Ok(CommitResult {
-                            state: retried,
-                            disposition: CommitDisposition::Diverged(known_divergence_kind(
-                                retry_error.kind(),
-                            )),
-                        });
-                    }
-                    Err(retry_error) => return Err(map_database_error(retry_error)),
+                        )),
+                    });
                 }
+                Err(retry_error) => return Err(map_database_error(retry_error)),
             }
-
-            return Ok(CommitResult {
-                state: stored,
-                disposition: CommitDisposition::Diverged(known_divergence_kind(error.kind())),
-            });
         }
-        Err(map_database_error(error))
+
+        Ok(CommitResult {
+            state: stored,
+            disposition: CommitDisposition::Diverged(known_divergence_kind(kind)),
+        })
     }
 
     async fn reload_after_commit_error(&self) -> Result<DomainState> {
@@ -833,6 +868,36 @@ mod tests {
                 .await
                 .expect("reconcile")
         );
+    }
+
+    #[tokio::test]
+    async fn lost_commit_acknowledgement_reloads_the_exact_natural_post_state() {
+        let (_directory, persistence, initial) = persistence().await;
+        let workspace = WorkspaceName::new("workspace").expect("workspace");
+        let mut mutation = StateMutation::new();
+        mutation.touch_workspace(workspace);
+        let committed = persistence
+            .commit(&initial, mutation)
+            .await
+            .expect("authoritative commit");
+        let proposed = committed.state().clone();
+
+        // The database has committed `proposed`, but the caller observes the
+        // same classification produced by a lost commit acknowledgement. The
+        // natural post-state reload must recover success without a receipt or
+        // a second write.
+        let reconciled = persistence
+            .reconcile_commit_after_kind(
+                &initial,
+                proposed.clone(),
+                &WriteBatch::new(),
+                DatabaseErrorKind::CommitOutcomeUnknown,
+            )
+            .await
+            .expect("lost acknowledgement reconciles");
+        assert_eq!(reconciled.disposition(), CommitDisposition::Reconciled);
+        assert_eq!(reconciled.state(), &proposed);
+        assert_eq!(persistence.load().await.expect("reload"), proposed);
     }
 
     #[tokio::test]

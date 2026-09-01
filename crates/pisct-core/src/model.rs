@@ -1,4 +1,10 @@
-use std::{fmt, num::NonZeroU32, num::NonZeroU64, str::FromStr};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt,
+    num::NonZeroU32,
+    num::NonZeroU64,
+    str::FromStr,
+};
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 
@@ -649,6 +655,56 @@ impl<'de> Deserialize<'de> for Lineage {
         Self::new(value.kind, value.source, value.target, value.established_in)
             .map_err(de::Error::custom)
     }
+}
+
+/// Checks one immutable-revision graph without recursion.
+pub(crate) fn revision_graph_is_acyclic(
+    edges: impl IntoIterator<Item = (RevisionPath, RevisionPath)>,
+) -> bool {
+    let mut incoming = BTreeMap::<RevisionPath, usize>::new();
+    let mut outgoing = BTreeMap::<RevisionPath, Vec<RevisionPath>>::new();
+    for (source, target) in edges {
+        incoming.entry(source).or_default();
+        *incoming.entry(target).or_default() += 1;
+        outgoing.entry(source).or_default().push(target);
+    }
+    let mut ready = incoming
+        .iter()
+        .filter_map(|(node, degree)| (*degree == 0).then_some(*node))
+        .collect::<BTreeSet<_>>();
+    let mut visited = 0usize;
+    while let Some(node) = ready.pop_first() {
+        visited += 1;
+        for target in outgoing.get(&node).into_iter().flatten() {
+            let degree = incoming
+                .get_mut(target)
+                .expect("every graph target is initialized above");
+            *degree -= 1;
+            if *degree == 0 {
+                ready.insert(*target);
+            }
+        }
+    }
+    visited == incoming.len()
+}
+
+/// Checks canonical project-local lineage against its exact accepted project
+/// generation. An absent generation admits only an empty lineage set.
+pub(crate) fn lineage_is_contextually_valid(
+    lineage: &[Lineage],
+    project: ProjectPath,
+    accepted_generation: Option<u32>,
+) -> bool {
+    let Some(accepted_generation) = accepted_generation else {
+        return lineage.is_empty();
+    };
+    !lineage.windows(2).any(|pair| pair[0] >= pair[1])
+        && lineage.iter().all(|edge| {
+            edge.source().path().project() == project
+                && edge.target().path().project() == project
+                && edge.established_in().get() <= accepted_generation
+        })
+        && revision_graph_is_acyclic(lineage.iter().map(|edge| (edge.source(), edge.target())))
 }
 
 /// One immutable typed finding returned by a reviewer.

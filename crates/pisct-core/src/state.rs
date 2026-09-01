@@ -406,16 +406,8 @@ fn validate_relation_shape(relation: Relation, fields: &[Value]) -> Result<()> {
         Relation::Adjudication => 6,
         Relation::FindingResolution => 6,
         Relation::VersionDecision => 5,
-        Relation::RepositoryAttachment | Relation::GitBasis => {
-            return Err(CoreError::message(
-                ErrorKind::Unsupported,
-                Phase::Decode,
-                format!(
-                    "core relation `{}` is reserved for a later storage contract",
-                    relation.name()
-                ),
-            ));
-        }
+        Relation::RepositoryAttachment => 4,
+        Relation::GitBasis => 5,
     };
     if fields.len() != expected {
         return Err(corrupt(format!(

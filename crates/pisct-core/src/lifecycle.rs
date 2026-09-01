@@ -17,11 +17,19 @@ use crate::{
     ProfileName, ProjectPath, ProjectRevision, ResolutionKind, Result, ReviewDecision,
     ReviewVerdict, RoleAttemptPath, RoleKind, RoleProfile, SprawlDecision, SprawlVerdict,
     VerificationProfile,
-    model::{ActionKind, AdjudicationDecision, AdjudicationVerdict, AttemptNumber},
+    model::{
+        ActionKind, AdjudicationDecision, AdjudicationVerdict, AttemptNumber,
+        lineage_is_contextually_valid, revision_graph_is_acyclic,
+    },
     path::{PathVersion, RevisionPath},
+    repository::{
+        GitScope, GitSelector, RepositorySpanBasis, RepositorySpanEvidence, SourceBasis,
+        normalize_scopes,
+    },
     workflow::{
         AssignmentBasisMode, BasisTransitionPolicy, OutcomePolicy, PrerequisiteScope, TargetKind,
-        action_spec, candidate_package_action, declaration, known_action_spec,
+        action_precedence_in, action_spec, candidate_package_action, declaration,
+        declaration_specs, known_action_spec,
     },
 };
 
@@ -130,11 +138,6 @@ evidence_identity!(
     ConfigurationBasis,
     "configuration basis",
     "Exact identity of relevant non-policy configuration."
-);
-evidence_identity!(
-    SourceBasis,
-    "source basis",
-    "Exact observed source-tree basis; its derivation remains adapter-private."
 );
 evidence_identity!(
     EvidenceIdentity,
@@ -300,6 +303,50 @@ pub struct EvidencePackage {
     prerequisites: Box<[PrerequisiteEvidence]>,
     provenance: Box<[PrerequisiteEvidence]>,
     rework_findings: Box<[FindingReference]>,
+    #[serde(skip_serializing)]
+    repository_spans: Box<[RepositorySpanBasis]>,
+    reviewed_spans: Box<[ImplementationSpanEvidence]>,
+}
+
+/// Compact immutable reference to one accepted implementation attempt in the
+/// assignment's transitive prerequisite closure. Full Git span evidence stays
+/// in that originating worker outcome and is never copied into successors.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+pub struct ImplementationSpanEvidence {
+    attempt: RoleAttemptPath,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ImplementationSpanEvidenceWire {
+    attempt: RoleAttemptPath,
+}
+
+impl<'de> Deserialize<'de> for ImplementationSpanEvidence {
+    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let wire = ImplementationSpanEvidenceWire::deserialize(deserializer)?;
+        Self::new(wire.attempt).map_err(de::Error::custom)
+    }
+}
+
+impl ImplementationSpanEvidence {
+    pub fn new(attempt: RoleAttemptPath) -> Result<Self> {
+        if attempt.role() != RoleKind::Worker {
+            return Err(invalid(
+                Phase::Normalize,
+                "reviewed repository spans require a worker attempt",
+            ));
+        }
+        Ok(Self { attempt })
+    }
+
+    #[must_use]
+    pub const fn attempt(&self) -> RoleAttemptPath {
+        self.attempt
+    }
 }
 
 /// Frozen assignment evidence. Candidate planning review is bootstrapped from
@@ -601,7 +648,14 @@ impl EvidencePackage {
         basis: EvidenceBasis,
         prerequisites: impl Into<Box<[PrerequisiteEvidence]>>,
     ) -> Result<Self> {
-        Self::with_metadata(basis, prerequisites, Vec::new(), Vec::new())
+        Self::with_metadata(
+            basis,
+            prerequisites,
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        )
     }
 
     fn with_metadata(
@@ -609,6 +663,8 @@ impl EvidencePackage {
         prerequisites: impl Into<Box<[PrerequisiteEvidence]>>,
         provenance: impl Into<Box<[PrerequisiteEvidence]>>,
         rework_findings: impl Into<Box<[FindingReference]>>,
+        repository_spans: impl Into<Box<[RepositorySpanBasis]>>,
+        reviewed_spans: impl Into<Box<[ImplementationSpanEvidence]>>,
     ) -> Result<Self> {
         let prerequisites = prerequisites.into();
         if prerequisites.windows(2).any(|pair| pair[0] >= pair[1]) {
@@ -631,16 +687,42 @@ impl EvidencePackage {
                 "rework findings must be strictly sorted and unique",
             ));
         }
+        let repository_spans = repository_spans.into();
+        if repository_spans
+            .windows(2)
+            .any(|pair| pair[0].repository() >= pair[1].repository())
+        {
+            return Err(invalid(
+                Phase::Normalize,
+                "repository span bases must be strictly repository-sorted and unique",
+            ));
+        }
+        let reviewed_spans = reviewed_spans.into();
+        if reviewed_spans
+            .windows(2)
+            .any(|pair| pair[0].attempt() >= pair[1].attempt())
+        {
+            return Err(invalid(
+                Phase::Normalize,
+                "reviewed implementation spans must be strictly attempt-sorted and unique",
+            ));
+        }
         Ok(Self {
             basis,
             prerequisites,
             provenance,
             rework_findings,
+            repository_spans,
+            reviewed_spans,
         })
     }
 
     fn validate_limits(&self, limits: &CoreLimits) -> Result<()> {
-        if self.prerequisites.len() + self.provenance.len() > limits.max_mutations_per_transition()
+        if self.prerequisites.len()
+            + self.provenance.len()
+            + self.repository_spans.len()
+            + self.reviewed_spans.len()
+            > limits.max_mutations_per_transition()
             || self.rework_findings.len() > limits.max_findings_per_review()
         {
             return Err(CoreError::message(
@@ -688,6 +770,39 @@ impl EvidencePackage {
     pub fn rework_findings(&self) -> &[FindingReference] {
         &self.rework_findings
     }
+
+    #[must_use]
+    pub(crate) fn repository_spans(&self) -> &[RepositorySpanBasis] {
+        &self.repository_spans
+    }
+
+    #[must_use]
+    pub fn reviewed_spans(&self) -> &[ImplementationSpanEvidence] {
+        &self.reviewed_spans
+    }
+
+    pub(crate) fn with_repository_spans(
+        mut self,
+        repository_spans: Vec<RepositorySpanBasis>,
+    ) -> Result<Self> {
+        if repository_spans
+            .windows(2)
+            .any(|pair| pair[0].repository() >= pair[1].repository())
+        {
+            return Err(invalid(
+                Phase::Normalize,
+                "repository span bases must be strictly repository-sorted and unique",
+            ));
+        }
+        let _ = SourceBasis::new(
+            repository_spans
+                .iter()
+                .flat_map(|span| span.source_basis().revisions().iter().cloned())
+                .collect(),
+        )?;
+        self.repository_spans = repository_spans.into_boxed_slice();
+        Ok(self)
+    }
 }
 
 #[derive(Deserialize)]
@@ -697,6 +812,7 @@ struct EvidencePackageWire {
     prerequisites: Box<[PrerequisiteEvidence]>,
     provenance: Box<[PrerequisiteEvidence]>,
     rework_findings: Box<[FindingReference]>,
+    reviewed_spans: Box<[ImplementationSpanEvidence]>,
 }
 
 impl<'de> Deserialize<'de> for EvidencePackage {
@@ -710,6 +826,8 @@ impl<'de> Deserialize<'de> for EvidencePackage {
             wire.prerequisites,
             wire.provenance,
             wire.rework_findings,
+            Vec::new(),
+            wire.reviewed_spans,
         )
         .map_err(de::Error::custom)
     }
@@ -938,6 +1056,65 @@ pub struct RoleAssignment {
     return_contract: ReturnContract,
 }
 
+/// Transient machine-authorized assignment meaning before operational worker
+/// spans are captured. It cannot be serialized or persisted; final checkout
+/// reconstructs the strict public [`RoleAssignment`] with exact span bases.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct PreparedRoleAssignment {
+    attempt: RoleAttemptPath,
+    action: ActionKind,
+    target: ActionTarget,
+    evidence: AssignmentEvidence,
+}
+
+impl PreparedRoleAssignment {
+    #[must_use]
+    pub(crate) const fn attempt(&self) -> RoleAttemptPath {
+        self.attempt
+    }
+
+    #[must_use]
+    pub(crate) const fn action(&self) -> ActionKind {
+        self.action
+    }
+
+    #[must_use]
+    pub(crate) const fn target(&self) -> ActionTarget {
+        self.target
+    }
+
+    #[must_use]
+    pub(crate) const fn evidence(&self) -> &AssignmentEvidence {
+        &self.evidence
+    }
+}
+
+/// Transient machine-authorized external effect before physical source spans
+/// are captured. It cannot be serialized or persisted.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct PreparedEffectAssignment {
+    checkout: EffectCheckout,
+    action: ActionKind,
+    evidence: EvidencePackage,
+}
+
+impl PreparedEffectAssignment {
+    #[must_use]
+    pub(crate) const fn action(&self) -> ActionKind {
+        self.action
+    }
+
+    #[must_use]
+    pub(crate) const fn target(&self) -> RevisionPath {
+        self.checkout.target()
+    }
+
+    #[must_use]
+    pub(crate) const fn evidence(&self) -> &EvidencePackage {
+        &self.evidence
+    }
+}
+
 impl RoleAssignment {
     pub fn for_action(
         attempt: RoleAttemptPath,
@@ -1053,6 +1230,9 @@ impl RoleAssignment {
                 ));
             }
         }
+        if let AssignmentEvidence::Lifecycle(package) = &evidence {
+            validate_repository_span_contract(package, spec.executor(), spec.basis_transition())?;
+        }
         Ok(Self {
             attempt,
             action,
@@ -1092,6 +1272,179 @@ impl RoleAssignment {
     pub const fn return_contract(&self) -> ReturnContract {
         self.return_contract
     }
+
+    /// Operational Git bases are stored in a private persistence sidecar and
+    /// deliberately omitted from the public assignment wire.
+    #[must_use]
+    pub(crate) fn repository_spans(&self) -> &[RepositorySpanBasis] {
+        match &self.evidence {
+            AssignmentEvidence::Lifecycle(package) => package.repository_spans(),
+            AssignmentEvidence::Candidate(_) | AssignmentEvidence::SourceReview(_) => &[],
+        }
+    }
+
+    pub(crate) fn with_repository_spans(
+        self,
+        repository_spans: Vec<RepositorySpanBasis>,
+    ) -> Result<Self> {
+        let evidence = match self.evidence {
+            AssignmentEvidence::Lifecycle(package) => {
+                AssignmentEvidence::Lifecycle(package.with_repository_spans(repository_spans)?)
+            }
+            evidence @ (AssignmentEvidence::Candidate(_) | AssignmentEvidence::SourceReview(_))
+                if repository_spans.is_empty() =>
+            {
+                evidence
+            }
+            AssignmentEvidence::Candidate(_) | AssignmentEvidence::SourceReview(_) => {
+                return Err(invalid(
+                    Phase::Normalize,
+                    "only lifecycle assignments may carry operational repository spans",
+                ));
+            }
+        };
+        Self::from_frozen(
+            self.attempt,
+            self.action,
+            self.target,
+            self.profile,
+            evidence,
+            false,
+        )
+    }
+}
+
+fn validate_repository_span_contract(
+    package: &EvidencePackage,
+    executor: crate::ExecutorKind,
+    transition: BasisTransitionPolicy,
+) -> Result<()> {
+    let owns_source = matches!(
+        (executor, transition),
+        (
+            crate::ExecutorKind::Worker,
+            BasisTransitionPolicy::ImplementationSource
+        ) | (
+            crate::ExecutorKind::ExternalEffect,
+            BasisTransitionPolicy::FinalizationSource
+        )
+    );
+    if !owns_source {
+        if !package.repository_spans().is_empty() {
+            return Err(invalid(
+                Phase::Normalize,
+                "only a declared source-mutating assignment may carry physical span bases",
+            ));
+        }
+        return Ok(());
+    }
+    let required = match transition {
+        BasisTransitionPolicy::ImplementationSource => package.basis().implementation_source(),
+        BasisTransitionPolicy::FinalizationSource => package
+            .basis()
+            .finalization_source()
+            .unwrap_or_else(|| package.basis().implementation_source()),
+        BasisTransitionPolicy::ReadOnly => unreachable!("read-only was rejected above"),
+    };
+    if package.repository_spans().is_empty() {
+        return Ok(());
+    }
+    let workspace = package.repository_spans()[0].repository().workspace();
+    if package
+        .repository_spans()
+        .iter()
+        .any(|span| span.repository().workspace() != workspace)
+    {
+        return Err(invalid(
+            Phase::Normalize,
+            "source-mutation span bases cannot cross workspace boundaries",
+        ));
+    }
+    let combined = SourceBasis::new(
+        package
+            .repository_spans()
+            .iter()
+            .flat_map(|span| span.source_basis().revisions().iter().cloned())
+            .collect(),
+    )?;
+    if !required.contains_scopes(&combined)
+        || combined.revisions().iter().any(|revision| {
+            required.revision_for(revision.scope()) != Some(revision.repository_revision())
+        })
+    {
+        return Err(invalid(
+            Phase::Normalize,
+            "source-mutation span bases are not an exact subset of frozen logical authority",
+        ));
+    }
+    Ok(())
+}
+
+fn validate_exact_assignment_spans(
+    context: &LifecycleContext,
+    target: RevisionPath,
+    action: ActionKind,
+    package: Option<&EvidencePackage>,
+    spans: &[RepositorySpanBasis],
+) -> Result<()> {
+    let spec = known_action_spec(action)
+        .ok_or_else(|| invalid_transition(Phase::Derive, "assignment action is not declared"))?;
+    let owns_source = matches!(
+        (spec.executor(), spec.basis_transition()),
+        (
+            crate::ExecutorKind::Worker,
+            BasisTransitionPolicy::ImplementationSource
+        ) | (
+            crate::ExecutorKind::ExternalEffect,
+            BasisTransitionPolicy::FinalizationSource
+        )
+    );
+    if !owns_source {
+        return if spans.is_empty() {
+            Ok(())
+        } else {
+            Err(invalid(
+                Phase::Normalize,
+                "read-only assignment cannot carry repository span bases",
+            ))
+        };
+    }
+    let package = package.ok_or_else(|| {
+        invalid(
+            Phase::Normalize,
+            "source-mutating assignment requires lifecycle evidence",
+        )
+    })?;
+    let target_scopes = context.git_scopes_for(target.path()).ok_or_else(|| {
+        invalid_transition(Phase::Derive, "target authored Git scopes are unavailable")
+    })?;
+    let source = match spec.basis_transition() {
+        BasisTransitionPolicy::ImplementationSource => package.basis().implementation_source(),
+        BasisTransitionPolicy::FinalizationSource => package
+            .basis()
+            .finalization_source()
+            .unwrap_or_else(|| package.basis().implementation_source()),
+        BasisTransitionPolicy::ReadOnly => unreachable!("read-only was rejected above"),
+    };
+    let expected = source.subset(target_scopes).map_err(|_| {
+        invalid_transition(
+            Phase::Derive,
+            "target source authority is incomplete for its authored Git scopes",
+        )
+    })?;
+    let actual = SourceBasis::new(
+        spans
+            .iter()
+            .flat_map(|span| span.source_basis().revisions().iter().cloned())
+            .collect(),
+    )?;
+    if actual != expected {
+        return Err(invalid(
+            Phase::Normalize,
+            "physical span bases must exactly cover only the target's authored Git scopes",
+        ));
+    }
+    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -1214,6 +1567,8 @@ pub struct ImplementationOutcome {
     attempt: RoleAttemptPath,
     status: ImplementationStatus,
     verification: Option<VerificationEvidence>,
+    #[serde(skip_serializing)]
+    repository_spans: Box<[RepositorySpanEvidence]>,
 }
 
 #[derive(Deserialize)]
@@ -1230,7 +1585,8 @@ impl<'de> Deserialize<'de> for ImplementationOutcome {
         D: Deserializer<'de>,
     {
         let wire = ImplementationOutcomeWire::deserialize(deserializer)?;
-        Self::new(wire.attempt, wire.status, wire.verification).map_err(de::Error::custom)
+        Self::with_repository_spans(wire.attempt, wire.status, wire.verification, Vec::new())
+            .map_err(de::Error::custom)
     }
 }
 
@@ -1239,6 +1595,15 @@ impl ImplementationOutcome {
         attempt: RoleAttemptPath,
         status: ImplementationStatus,
         verification: Option<VerificationEvidence>,
+    ) -> Result<Self> {
+        Self::with_repository_spans(attempt, status, verification, Vec::new())
+    }
+
+    pub(crate) fn with_repository_spans(
+        attempt: RoleAttemptPath,
+        status: ImplementationStatus,
+        verification: Option<VerificationEvidence>,
+        repository_spans: Vec<RepositorySpanEvidence>,
     ) -> Result<Self> {
         if attempt.role() != RoleKind::Worker {
             return Err(invalid(
@@ -1263,10 +1628,20 @@ impl ImplementationOutcome {
                 ));
             }
         }
+        if repository_spans
+            .windows(2)
+            .any(|pair| pair[0].repository() >= pair[1].repository())
+        {
+            return Err(invalid(
+                Phase::Normalize,
+                "repository span evidence must be strictly repository-sorted and unique",
+            ));
+        }
         Ok(Self {
             attempt,
             status,
             verification,
+            repository_spans: repository_spans.into_boxed_slice(),
         })
     }
 
@@ -1283,6 +1658,11 @@ impl ImplementationOutcome {
     #[must_use]
     pub const fn verification(&self) -> Option<&VerificationEvidence> {
         self.verification.as_ref()
+    }
+
+    #[must_use]
+    pub(crate) fn repository_spans(&self) -> &[RepositorySpanEvidence] {
+        &self.repository_spans
     }
 }
 
@@ -1319,6 +1699,37 @@ impl RoleSubmission {
             Self::Sprawl(decision) => decision.attempt(),
             Self::Adjudication(decision) => decision.attempt(),
             Self::Returned(value) => value.attempt,
+        }
+    }
+
+    #[must_use]
+    pub(crate) fn repository_spans(&self) -> &[RepositorySpanEvidence] {
+        match self {
+            Self::Implementation(outcome) => outcome.repository_spans(),
+            Self::Review(_) | Self::Sprawl(_) | Self::Adjudication(_) | Self::Returned(_) => &[],
+        }
+    }
+
+    pub(crate) fn with_repository_spans(
+        self,
+        repository_spans: Vec<RepositorySpanEvidence>,
+    ) -> Result<Self> {
+        match self {
+            Self::Implementation(outcome) => Ok(Self::Implementation(
+                ImplementationOutcome::with_repository_spans(
+                    outcome.attempt(),
+                    outcome.status(),
+                    outcome.verification().cloned(),
+                    repository_spans,
+                )?,
+            )),
+            submission if repository_spans.is_empty() => Ok(submission),
+            Self::Review(_) | Self::Sprawl(_) | Self::Adjudication(_) | Self::Returned(_) => {
+                Err(invalid(
+                    Phase::Normalize,
+                    "only implementation outcomes may carry operational repository spans",
+                ))
+            }
         }
     }
 }
@@ -1610,6 +2021,82 @@ pub struct FinalizationEvidence {
     manifests: ManifestBasis,
 }
 
+/// Caller-authored semantic proposal for project finalization.
+///
+/// Its verification basis is the exact frozen pre-effect basis. The proposal
+/// deliberately has no post-finalization source field; the core derives that
+/// authority from passive Git evidence before persisting a
+/// [`FinalizationEvidence`].
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct FinalizationProposal {
+    verification: VerificationEvidence,
+    version: VersionDecision,
+    manifests: ManifestBasis,
+}
+
+impl FinalizationProposal {
+    pub fn new(
+        verification: VerificationEvidence,
+        version: VersionDecision,
+        manifests: ManifestBasis,
+    ) -> Result<Self> {
+        if verification.profile() != VerificationProfile::Project {
+            return Err(invalid(
+                Phase::Normalize,
+                "project finalization proposal requires project verification evidence",
+            ));
+        }
+        let effective_source = verification
+            .basis()
+            .finalization_source()
+            .unwrap_or_else(|| verification.basis().implementation_source());
+        if version.source_basis() != effective_source {
+            return Err(invalid(
+                Phase::Normalize,
+                "SemVer proposal must use the exact frozen effective source basis",
+            ));
+        }
+        Ok(Self {
+            verification,
+            version,
+            manifests,
+        })
+    }
+
+    #[must_use]
+    pub const fn verification(&self) -> &VerificationEvidence {
+        &self.verification
+    }
+
+    #[must_use]
+    pub const fn version(&self) -> &VersionDecision {
+        &self.version
+    }
+
+    #[must_use]
+    pub const fn manifests(&self) -> &ManifestBasis {
+        &self.manifests
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FinalizationProposalWire {
+    verification: VerificationEvidence,
+    version: VersionDecision,
+    manifests: ManifestBasis,
+}
+
+impl<'de> Deserialize<'de> for FinalizationProposal {
+    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let wire = FinalizationProposalWire::deserialize(deserializer)?;
+        Self::new(wire.verification, wire.version, wire.manifests).map_err(de::Error::custom)
+    }
+}
+
 impl FinalizationEvidence {
     pub fn new(
         verification: VerificationEvidence,
@@ -1622,36 +2109,34 @@ impl FinalizationEvidence {
                 "project finalization requires project verification evidence",
             ));
         }
-        if version.source_basis() != verification.basis().implementation_source() {
-            return Err(invalid(
-                Phase::Normalize,
-                "the SemVer decision must use the finalization evidence's source basis",
-            ));
-        }
-        match (
-            version.is_none(),
-            verification.basis().finalization_source(),
-        ) {
-            (true, None) => {}
-            (false, Some(source)) if source != verification.basis().implementation_source() => {}
-            (true, Some(_)) => {
+        let after = verification
+            .basis()
+            .finalization_source()
+            .unwrap_or_else(|| verification.basis().implementation_source());
+        match version.is_none() {
+            true if version.source_basis() == after => {}
+            true => {
                 return Err(invalid(
                     Phase::Normalize,
-                    "SemVer none cannot claim a finalization source transition",
+                    "SemVer none must preserve the exact frozen effective source",
                 ));
             }
-            (false, None) => {
+            false if verification.basis().finalization_source().is_none() => {
                 return Err(invalid(
                     Phase::Normalize,
                     "a SemVer transition requires a post-finalization source basis",
                 ));
             }
-            (false, Some(_)) => {
+            false
+                if version.source_basis() == after
+                    || !after.contains_scopes(version.source_basis()) =>
+            {
                 return Err(invalid(
                     Phase::Normalize,
-                    "a SemVer transition must advance the source basis",
+                    "a SemVer transition must advance the exact prior source scopes",
                 ));
             }
+            false => {}
         }
         Ok(Self {
             verification,
@@ -1702,6 +2187,49 @@ pub struct GenerationEvidence {
     snapshot: ArtifactIdentity,
 }
 
+/// Caller-authored deterministic-generation proposal at the exact frozen
+/// pre-effect source basis.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct GenerationProposal {
+    basis: EvidenceBasis,
+    snapshot: ArtifactIdentity,
+}
+
+impl GenerationProposal {
+    #[must_use]
+    pub const fn new(basis: EvidenceBasis, snapshot: ArtifactIdentity) -> Self {
+        Self { basis, snapshot }
+    }
+
+    #[must_use]
+    pub const fn basis(&self) -> &EvidenceBasis {
+        &self.basis
+    }
+
+    #[must_use]
+    pub const fn snapshot(&self) -> &ArtifactIdentity {
+        &self.snapshot
+    }
+}
+
+/// Provisional return for a declaration-owned source-mutating effect.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SourceEffectProposal {
+    Finalization(FinalizationProposal),
+    Generation(GenerationProposal),
+}
+
+impl SourceEffectProposal {
+    pub(crate) const fn basis(&self) -> &EvidenceBasis {
+        match self {
+            Self::Finalization(value) => value.verification().basis(),
+            Self::Generation(value) => value.basis(),
+        }
+    }
+}
+
 impl GenerationEvidence {
     #[must_use]
     pub const fn new(basis: EvidenceBasis, snapshot: ArtifactIdentity) -> Self {
@@ -1731,7 +2259,7 @@ pub enum EffectResult {
 }
 
 impl EffectResult {
-    fn basis(&self) -> &EvidenceBasis {
+    pub(crate) fn basis(&self) -> &EvidenceBasis {
         match self {
             Self::Verification(value) => value.basis(),
             Self::Publication(value) => value.basis(),
@@ -1747,29 +2275,95 @@ impl EffectResult {
 pub struct EffectSubmission {
     outcome: EffectOutcome,
     result: Option<EffectResult>,
+    proposal: Option<SourceEffectProposal>,
+    #[serde(skip_serializing)]
+    repository_spans: Box<[RepositorySpanEvidence]>,
 }
 
 impl EffectSubmission {
     pub fn new(outcome: EffectOutcome, result: Option<EffectResult>) -> Result<Self> {
-        match (outcome.status(), result.as_ref()) {
-            (EffectStatus::Succeeded, Some(result)) => {
+        Self::from_parts(outcome, result, None, Vec::new())
+    }
+
+    pub fn propose(outcome: EffectOutcome, proposal: SourceEffectProposal) -> Result<Self> {
+        Self::from_parts(outcome, None, Some(proposal), Vec::new())
+    }
+
+    pub(crate) fn with_repository_spans(
+        outcome: EffectOutcome,
+        result: Option<EffectResult>,
+        repository_spans: Vec<RepositorySpanEvidence>,
+    ) -> Result<Self> {
+        Self::from_parts(outcome, result, None, repository_spans)
+    }
+
+    fn from_parts(
+        outcome: EffectOutcome,
+        result: Option<EffectResult>,
+        proposal: Option<SourceEffectProposal>,
+        repository_spans: Vec<RepositorySpanEvidence>,
+    ) -> Result<Self> {
+        match (outcome.status(), result.as_ref(), proposal.as_ref()) {
+            (EffectStatus::Succeeded, Some(result), None) => {
                 validate_effect_result(outcome.checkout().action(), result)?;
             }
-            (EffectStatus::Succeeded, None) => {
+            (EffectStatus::Succeeded, None, Some(proposal)) => {
+                validate_source_effect_proposal(outcome.checkout().action(), proposal)?;
+            }
+            (EffectStatus::Succeeded, None, None) => {
                 return Err(invalid(
                     Phase::Normalize,
-                    "a successful external effect requires typed evidence",
+                    "a successful external effect requires typed evidence or a source proposal",
                 ));
             }
-            (EffectStatus::Failed | EffectStatus::Blocked | EffectStatus::Interrupted, Some(_)) => {
+            (EffectStatus::Succeeded, Some(_), Some(_)) => {
                 return Err(invalid(
                     Phase::Normalize,
-                    "an unsuccessful external effect cannot claim successful evidence",
+                    "an external effect cannot contain both derived evidence and a proposal",
                 ));
             }
-            (EffectStatus::Failed | EffectStatus::Blocked | EffectStatus::Interrupted, None) => {}
+            (
+                EffectStatus::Failed | EffectStatus::Blocked | EffectStatus::Interrupted,
+                Some(_) | None,
+                Some(_),
+            )
+            | (
+                EffectStatus::Failed | EffectStatus::Blocked | EffectStatus::Interrupted,
+                Some(_),
+                None,
+            ) => {
+                return Err(invalid(
+                    Phase::Normalize,
+                    "an unsuccessful external effect cannot claim evidence or a proposal",
+                ));
+            }
+            (
+                EffectStatus::Failed | EffectStatus::Blocked | EffectStatus::Interrupted,
+                None,
+                None,
+            ) => {}
         }
-        Ok(Self { outcome, result })
+        if repository_spans
+            .windows(2)
+            .any(|pair| pair[0].repository() >= pair[1].repository())
+        {
+            return Err(invalid(
+                Phase::Normalize,
+                "effect repository span evidence must be strictly repository-sorted and unique",
+            ));
+        }
+        if outcome.status() != EffectStatus::Succeeded && !repository_spans.is_empty() {
+            return Err(invalid(
+                Phase::Normalize,
+                "an unsuccessful effect cannot claim repository span evidence",
+            ));
+        }
+        Ok(Self {
+            outcome,
+            result,
+            proposal,
+            repository_spans: repository_spans.into_boxed_slice(),
+        })
     }
 
     #[must_use]
@@ -1781,6 +2375,23 @@ impl EffectSubmission {
     pub const fn result(&self) -> Option<&EffectResult> {
         self.result.as_ref()
     }
+
+    #[must_use]
+    pub const fn proposal(&self) -> Option<&SourceEffectProposal> {
+        self.proposal.as_ref()
+    }
+
+    #[must_use]
+    pub(crate) fn repository_spans(&self) -> &[RepositorySpanEvidence] {
+        &self.repository_spans
+    }
+
+    pub(crate) fn restore_repository_spans(
+        self,
+        repository_spans: Vec<RepositorySpanEvidence>,
+    ) -> Result<Self> {
+        Self::from_parts(self.outcome, self.result, self.proposal, repository_spans)
+    }
 }
 
 #[derive(Deserialize)]
@@ -1788,6 +2399,7 @@ impl EffectSubmission {
 struct EffectSubmissionWire {
     outcome: EffectOutcome,
     result: Option<EffectResult>,
+    proposal: Option<SourceEffectProposal>,
 }
 
 impl<'de> Deserialize<'de> for EffectSubmission {
@@ -1796,7 +2408,8 @@ impl<'de> Deserialize<'de> for EffectSubmission {
         D: Deserializer<'de>,
     {
         let wire = EffectSubmissionWire::deserialize(deserializer)?;
-        Self::new(wire.outcome, wire.result).map_err(de::Error::custom)
+        Self::from_parts(wire.outcome, wire.result, wire.proposal, Vec::new())
+            .map_err(de::Error::custom)
     }
 }
 
@@ -1857,6 +2470,7 @@ impl EffectAssignment {
                 "external effects cannot claim role-review provenance",
             ));
         }
+        validate_repository_span_contract(&evidence, spec.executor(), spec.basis_transition())?;
         Ok(Self {
             checkout,
             action,
@@ -1888,6 +2502,25 @@ impl EffectAssignment {
     #[must_use]
     pub const fn outcome(&self) -> EffectOutcomeKind {
         self.outcome
+    }
+
+    /// Operational Git bases are stored in a private persistence sidecar and
+    /// deliberately omitted from the public assignment wire.
+    #[must_use]
+    pub(crate) fn repository_spans(&self) -> &[RepositorySpanBasis] {
+        self.evidence.repository_spans()
+    }
+
+    pub(crate) fn with_repository_spans(
+        self,
+        repository_spans: Vec<RepositorySpanBasis>,
+    ) -> Result<Self> {
+        Self::from_frozen(
+            self.checkout,
+            self.action,
+            self.evidence.with_repository_spans(repository_spans)?,
+            false,
+        )
     }
 }
 
@@ -1980,6 +2613,45 @@ fn validate_effect_result(action: ActionKind, result: &EffectResult) -> Result<(
     Ok(())
 }
 
+fn validate_source_effect_proposal(
+    action: ActionKind,
+    proposal: &SourceEffectProposal,
+) -> Result<()> {
+    let spec = crate::workflow::known_action_spec(action)
+        .ok_or_else(|| invalid(Phase::Normalize, "effect action is not declared"))?;
+    if spec.basis_transition() != BasisTransitionPolicy::FinalizationSource {
+        return Err(invalid(
+            Phase::Normalize,
+            "read-only external effect cannot carry a source proposal",
+        ));
+    }
+    let expected = EffectOutcomeKind::from_policy(spec.outcome()).ok_or_else(|| {
+        invalid(
+            Phase::Normalize,
+            "source-mutating action lacks an effect outcome contract",
+        )
+    })?;
+    let actual = match proposal {
+        SourceEffectProposal::Finalization(value) => {
+            if value.verification().profile() != spec.verification() {
+                return Err(invalid(
+                    Phase::Normalize,
+                    "finalization proposal uses the wrong declared gate profile",
+                ));
+            }
+            EffectOutcomeKind::Finalization
+        }
+        SourceEffectProposal::Generation(_) => EffectOutcomeKind::Generation,
+    };
+    if actual != expected {
+        return Err(invalid(
+            Phase::Normalize,
+            "source proposal does not match the declared outcome contract",
+        ));
+    }
+    Ok(())
+}
+
 /// Exact immutable planning candidate and its frozen selected revisions.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CandidateLifecycleContext {
@@ -2064,6 +2736,8 @@ pub struct LifecyclePlanningContext {
     project: ProjectPath,
     selected: Box<[RevisionPath]>,
     impact_generations: Box<[(PlanningPath, ProjectRevision)]>,
+    git_scopes: Box<[(PlanningPath, Box<[GitScope]>)]>,
+    current_source_basis: SourceBasis,
     dependencies: Box<[crate::Dependency]>,
     lineage: Box<[crate::Lineage]>,
     planning_reviews: Box<[(ProjectRevision, RoleAttemptPath)]>,
@@ -2081,15 +2755,35 @@ impl LifecyclePlanningContext {
         planning_reviews: impl Into<Box<[(ProjectRevision, RoleAttemptPath)]>>,
         candidate: Option<CandidateLifecycleContext>,
     ) -> Self {
+        let selected = selected.into();
+        let git_scopes = selected
+            .iter()
+            .map(|revision| (revision.path(), Box::new([]) as Box<[GitScope]>))
+            .collect::<Vec<_>>();
         Self {
             project,
-            selected: selected.into(),
+            selected,
             impact_generations: impact_generations.into(),
+            git_scopes: git_scopes.into_boxed_slice(),
+            current_source_basis: SourceBasis::empty(),
             dependencies: dependencies.into(),
             lineage: lineage.into(),
             planning_reviews: planning_reviews.into(),
             candidate,
         }
+    }
+
+    /// Replaces the compatibility empty source context with the exact current
+    /// authored-scope allocation derived from repository ledgers.
+    #[must_use]
+    pub fn with_source(
+        mut self,
+        git_scopes: impl Into<Box<[(PlanningPath, Box<[GitScope]>)]>>,
+        current_source_basis: SourceBasis,
+    ) -> Self {
+        self.git_scopes = git_scopes.into();
+        self.current_source_basis = current_source_basis;
+        self
     }
 }
 
@@ -2098,6 +2792,8 @@ pub struct LifecycleContext {
     project: ProjectPath,
     selected: Box<[RevisionPath]>,
     impact_generations: Box<[(PlanningPath, ProjectRevision)]>,
+    git_scopes: Box<[(PlanningPath, Box<[GitScope]>)]>,
+    current_source_basis: SourceBasis,
     dependencies: Box<[crate::Dependency]>,
     lineage: Box<[crate::Lineage]>,
     planning_reviews: Box<[(ProjectRevision, RoleAttemptPath)]>,
@@ -2115,6 +2811,8 @@ impl LifecycleContext {
             project,
             selected,
             impact_generations,
+            git_scopes,
+            current_source_basis,
             dependencies,
             lineage,
             planning_reviews,
@@ -2164,6 +2862,48 @@ impl LifecycleContext {
             return Err(invalid(
                 Phase::Derive,
                 "planning-impact generations must exactly cover selected paths in canonical order",
+            ));
+        }
+        if git_scopes.len() != selected.len()
+            || git_scopes.windows(2).any(|pair| pair[0].0 >= pair[1].0)
+            || selected
+                .iter()
+                .zip(git_scopes.iter())
+                .any(|(revision, (path, _))| revision.path() != *path)
+        {
+            return Err(invalid(
+                Phase::Derive,
+                "lifecycle Git-scope allocations must exactly cover selected paths in canonical order",
+            ));
+        }
+        let mut all_scopes = Vec::new();
+        for (_, scopes) in &*git_scopes {
+            let normalized = normalize_scopes(scopes.to_vec())?;
+            if normalized.as_ref() != scopes.as_ref() {
+                return Err(invalid(
+                    Phase::Derive,
+                    "lifecycle Git scopes must be canonically sorted",
+                ));
+            }
+            all_scopes.extend(scopes.iter().cloned());
+        }
+        for (index, scope) in all_scopes.iter().enumerate() {
+            if all_scopes
+                .iter()
+                .skip(index + 1)
+                .any(|other| scope.intersects(other))
+            {
+                return Err(invalid(
+                    Phase::Derive,
+                    "accepted lifecycle Git scopes must form a project-wide non-overlapping partition",
+                ));
+            }
+        }
+        all_scopes.sort();
+        if !current_source_basis.scopes().eq(all_scopes.iter()) {
+            return Err(invalid(
+                Phase::Derive,
+                "current source basis must exactly cover accepted lifecycle Git scopes",
             ));
         }
         for revision in &*selected {
@@ -2220,23 +2960,26 @@ impl LifecycleContext {
         if dependencies.iter().any(|dependency| {
             !selected.contains(&dependency.predecessor())
                 || !selected.contains(&dependency.dependent())
-        }) {
+        }) || !revision_graph_is_acyclic(
+            dependencies
+                .iter()
+                .map(|edge| (edge.predecessor(), edge.dependent())),
+        ) {
             return Err(invalid(
                 Phase::Derive,
-                "lifecycle dependencies must reference exact selected revisions",
+                "lifecycle dependencies must reference exact selected revisions and form a DAG",
             ));
         }
 
         let lineage: Box<[crate::Lineage]> = lineage;
-        if lineage.windows(2).any(|pair| pair[0] >= pair[1])
-            || lineage.iter().any(|edge| {
-                edge.source().path().project() != project
-                    || edge.target().path().project() != project
-            })
-        {
+        if !lineage_is_contextually_valid(
+            &lineage,
+            project,
+            project_revision.map(|revision| revision.version().get()),
+        ) {
             return Err(invalid(
                 Phase::Derive,
-                "accepted lineage must be project-local, sorted, and unique",
+                "accepted lineage must be canonical, current, project-local, and acyclic",
             ));
         }
 
@@ -2256,6 +2999,8 @@ impl LifecycleContext {
             project,
             selected,
             impact_generations,
+            git_scopes,
+            current_source_basis,
             dependencies,
             lineage,
             planning_reviews,
@@ -2288,6 +3033,8 @@ impl LifecycleContext {
             project,
             selected: Box::new([]),
             impact_generations: Box::new([]),
+            git_scopes: Box::new([]),
+            current_source_basis: SourceBasis::empty(),
             dependencies: Box::new([]),
             lineage: Box::new([]),
             planning_reviews: Box::new([]),
@@ -2309,6 +3056,23 @@ impl LifecycleContext {
     #[must_use]
     pub fn impact_generations(&self) -> &[(PlanningPath, ProjectRevision)] {
         &self.impact_generations
+    }
+
+    #[must_use]
+    pub fn git_scopes(&self) -> &[(PlanningPath, Box<[GitScope]>)] {
+        &self.git_scopes
+    }
+
+    #[must_use]
+    pub const fn current_source_basis(&self) -> &SourceBasis {
+        &self.current_source_basis
+    }
+
+    pub(crate) fn git_scopes_for(&self, path: PlanningPath) -> Option<&[GitScope]> {
+        self.git_scopes
+            .binary_search_by_key(&path, |(candidate, _)| *candidate)
+            .ok()
+            .map(|index| self.git_scopes[index].1.as_ref())
     }
 
     #[must_use]
@@ -2439,8 +3203,36 @@ fn authority_matches_evidence(
     authority.check_policy() == evidence.check_policy()
         && authority.toolchain() == evidence.toolchain()
         && authority.configuration() == evidence.configuration()
-        && authority.implementation_source() == evidence.implementation_source()
-        && authority.finalization_source() == evidence.finalization_source()
+        && authority
+            .implementation_source()
+            .covers(evidence.implementation_source())
+        && evidence.finalization_source().is_none_or(|required| {
+            authority
+                .finalization_source()
+                .is_some_and(|current| current.covers(required))
+        })
+}
+
+fn effective_source_planes<'a>(
+    authority: &'a LifecycleBasisAuthority,
+    current: &'a SourceBasis,
+) -> (&'a SourceBasis, Option<&'a SourceBasis>) {
+    match authority.finalization_source() {
+        Some(finalization) if finalization == current => {
+            (authority.implementation_source(), Some(current))
+        }
+        Some(_) | None => (current, None),
+    }
+}
+
+fn assignment_source_planes<'a>(
+    authority: &'a LifecycleBasisAuthority,
+    current: &'a SourceBasis,
+) -> (&'a SourceBasis, Option<&'a SourceBasis>) {
+    match authority.finalization_source() {
+        None => (authority.implementation_source(), None),
+        Some(_) => effective_source_planes(authority, current),
+    }
 }
 
 fn planning_scope_matches(left: &EvidenceBasis, right: &EvidenceBasis) -> bool {
@@ -2456,13 +3248,23 @@ fn assignment_scope_matches_context(
 ) -> bool {
     match evidence {
         AssignmentEvidence::Lifecycle(package) => {
-            package.basis().revisions() == required_revisions
+            revision_scope_matches(package.basis().revisions(), required_revisions)
                 && context.selected_revision(target.revision().path()) == Some(target.revision())
                 && context.impact_generation(target.revision().path())
                     == Some(package.basis().target_impact_generation())
         }
         AssignmentEvidence::Candidate(_) | AssignmentEvidence::SourceReview(_) => true,
     }
+}
+
+fn revision_scope_matches(frozen: &[RevisionPath], current: &[RevisionPath]) -> bool {
+    frozen.len() == current.len()
+        && frozen.iter().zip(current).all(|(frozen, current)| {
+            frozen == current
+                || (frozen.path() == current.path()
+                    && matches!(frozen.path(), PlanningPath::Project(_))
+                    && frozen.version() <= current.version())
+        })
 }
 
 fn validate_authorized_basis_transition(
@@ -2484,10 +3286,23 @@ fn validate_authorized_basis_transition(
     let valid = match spec.basis_transition() {
         BasisTransitionPolicy::ReadOnly => authority_matches_evidence(after, before),
         BasisTransitionPolicy::ImplementationSource => {
-            after.finalization_source() == before.finalization_source()
+            after
+                .implementation_source()
+                .contains_scopes(before.implementation_source())
+                && before.finalization_source().is_none_or(|required| {
+                    after
+                        .finalization_source()
+                        .is_some_and(|current| current.covers(required))
+                })
         }
         BasisTransitionPolicy::FinalizationSource => {
-            after.implementation_source() == before.implementation_source()
+            authority_matches_evidence(after, before)
+                || (after
+                    .implementation_source()
+                    .covers(before.implementation_source())
+                    && after.finalization_source().is_some_and(|current| {
+                        current.contains_scopes(before.implementation_source())
+                    }))
         }
     };
     if !valid {
@@ -2530,16 +3345,46 @@ fn validate_terminal_observation(
         (
             Some(RoleSubmission::Returned(_)),
             AssignmentEvidence::Lifecycle(_),
-            Some(BasisObservation::Known(_) | BasisObservation::Unknown),
+            Some(BasisObservation::Unknown),
         ) => Ok(()),
+        (
+            Some(RoleSubmission::Returned(_)),
+            AssignmentEvidence::Lifecycle(_),
+            Some(BasisObservation::Known(_)),
+        ) => Err(invalid(
+            Phase::Normalize,
+            "a returned role must record unknown post-basis observation",
+        )),
         (Some(submission), AssignmentEvidence::Lifecycle(package), Some(observation)) => {
             match observation {
                 BasisObservation::Known(after) => {
+                    if !role_submission_semantically_accepted(Some(submission)) {
+                        return Err(invalid(
+                            Phase::Normalize,
+                            "an unaccepted role outcome must record unknown post-basis observation",
+                        ));
+                    }
                     validate_authorized_basis_transition(
                         assignment.action(),
                         package.basis(),
                         after,
                     )?;
+                    if let RoleSubmission::Implementation(outcome) = submission
+                        && validate_implementation_spans(assignment, outcome)?
+                            != after.implementation_source().subset(
+                                &package
+                                    .basis()
+                                    .implementation_source()
+                                    .scopes()
+                                    .cloned()
+                                    .collect::<Vec<_>>(),
+                            )?
+                    {
+                        return Err(invalid(
+                            Phase::Normalize,
+                            "observed implementation source differs from exact repository span evidence",
+                        ));
+                    }
                     if let RoleSubmission::Implementation(outcome) = submission
                         && outcome.status() == ImplementationStatus::Completed
                         && !outcome.verification().is_some_and(|verification| {
@@ -2580,16 +3425,27 @@ fn validate_effect_observation(
     submission: Option<&EffectSubmission>,
     observation: Option<&BasisObservation>,
 ) -> Result<()> {
+    if let Some(submission) = submission {
+        validate_effect_repository_spans(assignment, submission)?;
+    }
     match (submission, observation) {
         (None, None) => Ok(()),
         (None, Some(_)) => Err(invalid(
             Phase::Normalize,
             "a live effect cannot have a post-basis observation",
         )),
-        (Some(submission), Some(_))
-            if submission.outcome().status() == EffectStatus::Interrupted =>
+        (Some(submission), Some(BasisObservation::Unknown))
+            if submission.outcome().status() != EffectStatus::Succeeded =>
         {
             Ok(())
+        }
+        (Some(submission), Some(BasisObservation::Known(_)))
+            if submission.outcome().status() != EffectStatus::Succeeded =>
+        {
+            Err(invalid(
+                Phase::Normalize,
+                "an unsuccessful effect must record unknown post-basis observation",
+            ))
         }
         (Some(submission), Some(BasisObservation::Known(after))) => {
             validate_authorized_basis_transition(
@@ -2624,6 +3480,74 @@ fn validate_effect_observation(
             "a terminal effect requires a known or unknown post-basis observation",
         )),
     }
+}
+
+fn validate_effect_repository_spans(
+    assignment: &EffectAssignment,
+    submission: &EffectSubmission,
+) -> Result<()> {
+    let transition = known_action_spec(assignment.action())
+        .map(|spec| spec.basis_transition())
+        .ok_or_else(|| invalid(Phase::Normalize, "effect action is not declared"))?;
+    if transition != BasisTransitionPolicy::FinalizationSource {
+        return if submission.repository_spans().is_empty() {
+            Ok(())
+        } else {
+            Err(invalid(
+                Phase::Normalize,
+                "read-only effect cannot claim repository spans",
+            ))
+        };
+    }
+    if submission.outcome().status() != EffectStatus::Succeeded {
+        return Ok(());
+    }
+    let mut after = SourceBasis::new(
+        assignment
+            .evidence()
+            .repository_spans()
+            .iter()
+            .flat_map(|span| span.source_basis().revisions().iter().cloned())
+            .collect(),
+    )?;
+    for evidence in submission.repository_spans() {
+        let basis = assignment
+            .evidence()
+            .repository_spans()
+            .iter()
+            .find(|basis| basis.repository() == evidence.repository())
+            .ok_or_else(|| {
+                invalid(
+                    Phase::Normalize,
+                    "effect span evidence references an unassigned repository",
+                )
+            })?;
+        if basis.source_basis() != evidence.before_basis() {
+            return Err(invalid(
+                Phase::Normalize,
+                "effect span evidence does not start at its frozen assignment basis",
+            ));
+        }
+        after = after.replacing(evidence.after_basis())?;
+    }
+    let result = submission.result().ok_or_else(|| {
+        invalid(
+            Phase::Normalize,
+            "successful source-mutating effect lacks result evidence",
+        )
+    })?;
+    let actual = result
+        .basis()
+        .finalization_source()
+        .unwrap_or_else(|| result.basis().implementation_source())
+        .subset(&after.scopes().cloned().collect::<Vec<_>>())?;
+    if actual != after {
+        return Err(invalid(
+            Phase::Normalize,
+            "effect result source differs from exact derived repository spans",
+        ));
+    }
+    Ok(())
 }
 
 /// One persisted role assignment and its optional immutable terminal return.
@@ -2877,7 +3801,7 @@ impl ActionAuthority {
 
     pub(crate) fn canonical_sort_key(&self) -> (u16, ActionTarget) {
         (
-            known_action_spec(self.action).map_or(u16::MAX, |spec| spec.precedence()),
+            action_precedence_in(declaration_specs(), self.action),
             self.target,
         )
     }
@@ -3059,6 +3983,16 @@ impl LifecycleState {
         }
     }
 
+    #[must_use]
+    pub(crate) fn role_attempts(&self) -> impl ExactSizeIterator<Item = &RoleAttemptRecord> {
+        self.role_attempts.values()
+    }
+
+    #[must_use]
+    pub(crate) fn effects(&self) -> impl ExactSizeIterator<Item = &EffectRecord> {
+        self.effects.values()
+    }
+
     pub(crate) fn from_projection(
         projection: &LifecycleProjection,
         limits: &CoreLimits,
@@ -3128,10 +4062,54 @@ impl LifecycleState {
         &self.basis
     }
 
+    /// All source-revision-bearing fields retained by lifecycle authority.
+    /// Used only for cross-projection reload validation against repository
+    /// history; derived currentness remains outside persistence.
+    pub(crate) fn persisted_source_bases(&self) -> Vec<&SourceBasis> {
+        let mut bases = Vec::new();
+        if let LifecycleBasisState::Current(authority) = &self.basis {
+            collect_authority_source_bases(authority, &mut bases);
+        }
+        for record in self.role_attempts.values() {
+            collect_assignment_source_bases(record.assignment().evidence(), &mut bases);
+            if let Some(submission) = record.submission() {
+                collect_role_submission_source_bases(submission, &mut bases);
+            }
+            if let Some(BasisObservation::Known(authority)) = record.basis_after() {
+                collect_authority_source_bases(authority, &mut bases);
+            }
+        }
+        for record in self.effects.values() {
+            collect_evidence_basis_source_bases(record.assignment().evidence().basis(), &mut bases);
+            for span in record.assignment().repository_spans() {
+                bases.push(span.source_basis());
+            }
+            if let Some(submission) = record.submission() {
+                if let Some(result) = submission.result() {
+                    collect_effect_result_source_bases(result, &mut bases);
+                }
+                for span in submission.repository_spans() {
+                    bases.push(span.before_basis());
+                    bases.push(span.after_basis());
+                }
+            }
+            if let Some(BasisObservation::Known(authority)) = record.basis_after() {
+                collect_authority_source_bases(authority, &mut bases);
+            }
+        }
+        bases
+    }
+
     pub(crate) fn establish_basis(
         &mut self,
         basis: LifecycleBasisAuthority,
     ) -> Result<LifecycleBasisAuthority> {
+        if basis.finalization_source().is_some() {
+            return Err(invalid(
+                Phase::Normalize,
+                "initial lifecycle basis cannot contain finalization source authority",
+            ));
+        }
         if !self.live_owners().is_empty() {
             return Err(invalid_transition(
                 Phase::Derive,
@@ -3159,15 +4137,37 @@ impl LifecycleState {
         Ok(basis)
     }
 
+    /// Reconciles source authority after an accepted planning candidate
+    /// replaces the project's exact authored Git-scope selection.
+    ///
+    /// Planning confirmation is not lifecycle work and therefore supplies no
+    /// terminal owner observation. Unestablished/unknown lifecycle state is
+    /// retained. For current authority, identical source selection is a
+    /// no-op; a changed selection installs the candidate's already-observed
+    /// source authority and invalidates the finalization source plane. Exact
+    /// unaffected scope revisions remain reusable through `covers` checks.
+    pub(crate) fn reconcile_confirmed_source(&mut self, source: SourceBasis) {
+        let LifecycleBasisState::Current(current) = &self.basis else {
+            return;
+        };
+        if current.implementation_source() == &source {
+            return;
+        }
+        self.basis = LifecycleBasisState::Current(LifecycleBasisAuthority::new(
+            current.check_policy().clone(),
+            current.toolchain().clone(),
+            current.configuration().clone(),
+            source,
+            None,
+        ));
+    }
+
     fn apply_terminal_observation(&mut self, observation: Option<BasisObservation>) {
         match observation {
             Some(BasisObservation::Known(basis)) => {
                 self.basis = LifecycleBasisState::Current(basis);
             }
-            Some(BasisObservation::Unknown) => {
-                self.basis = LifecycleBasisState::Unknown;
-            }
-            None => {}
+            Some(BasisObservation::Unknown) | None => {}
         }
     }
 
@@ -3177,6 +4177,7 @@ impl LifecycleState {
                 current == observed
             }
             (LifecycleBasisState::Unknown, Some(BasisObservation::Unknown)) => true,
+            (LifecycleBasisState::Current(_), Some(BasisObservation::Unknown)) => true,
             (
                 LifecycleBasisState::Unestablished
                 | LifecycleBasisState::Current(_)
@@ -3189,7 +4190,7 @@ impl LifecycleState {
         } else {
             Err(stale(
                 Phase::Derive,
-                "return-only recovery must preserve the current known or unknown basis",
+                "return-only recovery must preserve known authority or explicitly mark it unknown",
             ))
         }
     }
@@ -3511,6 +4512,14 @@ impl LifecycleState {
                 }
                 AssignmentEvidence::Lifecycle(package) => {
                     package.validate_limits(limits)?;
+                    validate_exact_assignment_spans(
+                        context,
+                        record.assignment().target().revision(),
+                        record.assignment().action(),
+                        Some(package),
+                        package.repository_spans(),
+                    )?;
+                    self.validate_reviewed_spans(package, limits)?;
                     for revision in package.basis().revisions() {
                         require_revision(*revision)?;
                     }
@@ -3535,6 +4544,7 @@ impl LifecycleState {
                     }
                     AssignmentEvidence::Lifecycle(package) => {
                         package.validate_limits(limits)?;
+                        self.validate_reviewed_spans(package, limits)?;
                         for revision in package.basis().revisions() {
                             require_revision(*revision)?;
                         }
@@ -3555,6 +4565,14 @@ impl LifecycleState {
         for record in self.effects.values() {
             require_revision(record.assignment().checkout().target())?;
             record.assignment().evidence().validate_limits(limits)?;
+            validate_exact_assignment_spans(
+                context,
+                record.assignment().checkout().target(),
+                record.assignment().action(),
+                Some(record.assignment().evidence()),
+                record.assignment().evidence().repository_spans(),
+            )?;
+            self.validate_reviewed_spans(record.assignment().evidence(), limits)?;
             for revision in record.assignment().evidence().basis().revisions() {
                 require_revision(*revision)?;
             }
@@ -3583,6 +4601,112 @@ impl LifecycleState {
         Ok(())
     }
 
+    fn validate_reviewed_spans(
+        &self,
+        package: &EvidencePackage,
+        limits: &CoreLimits,
+    ) -> Result<()> {
+        let expected = self.implementation_attempt_closure(package.prerequisites(), limits)?;
+        if expected.as_slice() != package.reviewed_spans() {
+            return Err(corrupt(
+                "assignment package does not freeze the exact implementation-attempt closure",
+            ));
+        }
+        Ok(())
+    }
+
+    fn implementation_attempt_closure(
+        &self,
+        roots: &[PrerequisiteEvidence],
+        limits: &CoreLimits,
+    ) -> Result<Vec<ImplementationSpanEvidence>> {
+        let mut pending = roots.iter().copied().collect::<BTreeSet<_>>();
+        let limit = limits.max_mutations_per_transition();
+        if pending.len() > limit {
+            return Err(CoreError::message(
+                ErrorKind::ResourceLimit,
+                Phase::Normalize,
+                "transitive prerequisite owner closure exceeds its configured limit",
+            ));
+        }
+        let mut visited = BTreeSet::new();
+        let mut implementations = BTreeSet::new();
+        while let Some(owner) = pending.pop_first() {
+            if !visited.insert(owner) {
+                continue;
+            }
+            if visited.len() > limit {
+                return Err(CoreError::message(
+                    ErrorKind::ResourceLimit,
+                    Phase::Normalize,
+                    "transitive prerequisite owner closure exceeds its configured limit",
+                ));
+            }
+            if let Some(attempt) = owner.role_attempt() {
+                let record = self.role_attempts.get(&attempt).ok_or_else(|| {
+                    corrupt("implementation closure references a missing role attempt")
+                })?;
+                if !role_submission_semantically_accepted(record.submission()) {
+                    return Err(corrupt(
+                        "implementation closure crosses a nonaccepted role outcome",
+                    ));
+                }
+                if matches!(
+                    record.submission(),
+                    Some(RoleSubmission::Implementation(outcome))
+                        if outcome.status() == ImplementationStatus::Completed
+                ) {
+                    implementations.insert(ImplementationSpanEvidence::new(attempt)?);
+                }
+                for prerequisite in record.assignment().evidence().prerequisites() {
+                    if !visited.contains(prerequisite)
+                        && pending.insert(*prerequisite)
+                        && visited.len() + pending.len() > limit
+                    {
+                        return Err(CoreError::message(
+                            ErrorKind::ResourceLimit,
+                            Phase::Normalize,
+                            "transitive prerequisite owner closure exceeds its configured limit",
+                        ));
+                    }
+                }
+            } else if let Some(checkout) = owner.effect_checkout() {
+                let record = self.effects.get(&checkout).ok_or_else(|| {
+                    corrupt("implementation closure references a missing external effect")
+                })?;
+                if !effect_submission_semantically_accepted(record.submission()) {
+                    return Err(corrupt(
+                        "implementation closure crosses a nonaccepted external effect",
+                    ));
+                }
+                for prerequisite in record.assignment().evidence().prerequisites() {
+                    if !visited.contains(prerequisite)
+                        && pending.insert(*prerequisite)
+                        && visited.len() + pending.len() > limit
+                    {
+                        return Err(CoreError::message(
+                            ErrorKind::ResourceLimit,
+                            Phase::Normalize,
+                            "transitive prerequisite owner closure exceeds its configured limit",
+                        ));
+                    }
+                }
+            } else {
+                return Err(corrupt(
+                    "implementation closure contains an ownerless prerequisite receipt",
+                ));
+            }
+        }
+        if implementations.len() > limit {
+            return Err(CoreError::message(
+                ErrorKind::ResourceLimit,
+                Phase::Normalize,
+                "implementation-attempt closure exceeds its configured limit",
+            ));
+        }
+        Ok(implementations.into_iter().collect())
+    }
+
     fn findings(&self) -> BTreeMap<FindingReference, Finding> {
         let mut findings = BTreeMap::new();
         for record in self.role_attempts.values() {
@@ -3606,14 +4730,100 @@ impl LifecycleState {
     }
 }
 
+fn collect_authority_source_bases<'a>(
+    authority: &'a LifecycleBasisAuthority,
+    bases: &mut Vec<&'a SourceBasis>,
+) {
+    bases.push(authority.implementation_source());
+    if let Some(source) = authority.finalization_source() {
+        bases.push(source);
+    }
+}
+
+fn collect_evidence_basis_source_bases<'a>(
+    basis: &'a EvidenceBasis,
+    bases: &mut Vec<&'a SourceBasis>,
+) {
+    bases.push(basis.implementation_source());
+    if let Some(source) = basis.finalization_source() {
+        bases.push(source);
+    }
+}
+
+fn collect_assignment_source_bases<'a>(
+    evidence: &'a AssignmentEvidence,
+    bases: &mut Vec<&'a SourceBasis>,
+) {
+    match evidence {
+        AssignmentEvidence::Candidate(candidate) => {
+            bases.push(candidate.package().before_source_basis());
+            bases.push(candidate.package().source_basis());
+        }
+        AssignmentEvidence::Lifecycle(package) => {
+            collect_evidence_basis_source_bases(package.basis(), bases);
+            for span in package.repository_spans() {
+                bases.push(span.source_basis());
+            }
+        }
+        AssignmentEvidence::SourceReview(source) => {
+            collect_assignment_source_bases(source.frozen(), bases);
+        }
+    }
+}
+
+fn collect_role_submission_source_bases<'a>(
+    submission: &'a RoleSubmission,
+    bases: &mut Vec<&'a SourceBasis>,
+) {
+    if let RoleSubmission::Implementation(outcome) = submission {
+        if let Some(verification) = outcome.verification() {
+            collect_evidence_basis_source_bases(verification.basis(), bases);
+        }
+        for span in outcome.repository_spans() {
+            bases.push(span.before_basis());
+            bases.push(span.after_basis());
+        }
+    }
+}
+
+fn collect_effect_result_source_bases<'a>(
+    result: &'a EffectResult,
+    bases: &mut Vec<&'a SourceBasis>,
+) {
+    collect_evidence_basis_source_bases(result.basis(), bases);
+    if let EffectResult::Finalization(finalization) = result {
+        bases.push(finalization.version().source_basis());
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::{
         CyclePath, DocumentSection, DraftEntity, DraftPlan, FindingKind, FindingNumber,
         FindingSeverity, FindingText, Heading, InitiativePath, MarkdownBody, PathCode,
-        PlanningDocument, ProjectPlanning, SequencePath, TaskPath, WorkspaceName,
+        PlanningDocument, ProjectPlanning, RepositoryName, RepositoryRevision, SequencePath,
+        SourceRevision, TaskPath, WorkspaceName,
     };
+    use pisct_git::RepoPath;
+
+    fn source_basis(label: &str) -> SourceBasis {
+        let suffix = label
+            .bytes()
+            .rev()
+            .find(|byte| byte.is_ascii_alphabetic())
+            .expect("source label suffix")
+            .to_ascii_lowercase();
+        let revision = u64::from(suffix - b'a' + 1);
+        SourceBasis::new(vec![SourceRevision::new(
+            GitScope::new(
+                RepositoryName::new("core").expect("repository"),
+                GitSelector::Subtree(RepoPath::parse("src").expect("scope")),
+            ),
+            RepositoryRevision::new(revision).expect("repository revision"),
+        )])
+        .expect("source basis")
+    }
 
     fn paths() -> (ProjectPath, RevisionPath, RevisionPath) {
         let project = ProjectPath::new(PathCode::new(1).expect("project"));
@@ -3634,8 +4844,24 @@ mod tests {
             CheckPolicyBasis::new("checks-v1").expect("check policy"),
             ToolchainBasis::new("toolchain-v1").expect("toolchain"),
             ConfigurationBasis::new("configuration-v1").expect("configuration"),
-            SourceBasis::new(source).expect("source"),
+            source_basis(source),
             None,
+        )
+    }
+
+    fn authority_for_evidence(
+        basis: &EvidenceBasis,
+        establish_finalization: bool,
+    ) -> LifecycleBasisAuthority {
+        LifecycleBasisAuthority::new(
+            basis.check_policy().clone(),
+            basis.toolchain().clone(),
+            basis.configuration().clone(),
+            basis.implementation_source().clone(),
+            basis
+                .finalization_source()
+                .cloned()
+                .or_else(|| establish_finalization.then(|| basis.implementation_source().clone())),
         )
     }
 
@@ -3646,10 +4872,23 @@ mod tests {
             CheckPolicyBasis::new("checks-v1").expect("check policy"),
             ToolchainBasis::new("toolchain-v1").expect("toolchain"),
             ConfigurationBasis::new("configuration-v1").expect("configuration"),
-            SourceBasis::new(source).expect("source"),
+            source_basis(source),
             None,
         )
         .expect("basis")
+    }
+
+    fn scope_free_basis(revision: RevisionPath) -> EvidenceBasis {
+        EvidenceBasis::new(
+            vec![revision],
+            ProjectRevision::INITIAL,
+            CheckPolicyBasis::new("checks-v1").expect("check policy"),
+            ToolchainBasis::new("toolchain-v1").expect("toolchain"),
+            ConfigurationBasis::new("configuration-v1").expect("configuration"),
+            SourceBasis::empty(),
+            None,
+        )
+        .expect("scope-free basis")
     }
 
     fn assignment(
@@ -3657,11 +4896,18 @@ mod tests {
         attempt: RoleAttemptPath,
         rework: &[FindingReference],
     ) -> RoleAssignment {
+        let evidence = if action == ActionKind::TaskImplementation {
+            scope_free_basis(attempt.revision())
+        } else {
+            basis(attempt.revision(), "source-a")
+        };
         let package = EvidencePackage::with_metadata(
-            basis(attempt.revision(), "source-a"),
+            evidence,
             Vec::new(),
             Vec::new(),
             rework.to_vec(),
+            Vec::new(),
+            Vec::new(),
         )
         .expect("package");
         RoleAssignment::for_action(
@@ -3819,10 +5065,10 @@ mod tests {
                 ImplementationOutcome::new(blocked, ImplementationStatus::Blocked, None)
                     .expect("blocked"),
             )),
-            Some(BasisObservation::Known(authority.clone())),
+            Some(BasisObservation::Unknown),
         )
         .expect("blocked record");
-        let completed_basis = basis(task, "source-a");
+        let completed_basis = scope_free_basis(task);
         let completed_record = RoleAttemptRecord::new(
             assignment(ActionKind::TaskImplementation, completed, &[reference]),
             Some(RoleSubmission::Implementation(
@@ -3846,7 +5092,7 @@ mod tests {
         let review_record = RoleAttemptRecord::new(
             assignment(ActionKind::TaskReview, review, &[]),
             Some(RoleSubmission::Review(decision)),
-            Some(BasisObservation::Known(authority.clone())),
+            Some(BasisObservation::Unknown),
         )
         .expect("review record");
         let resolution = FindingResolution::new(
@@ -3909,7 +5155,7 @@ mod tests {
         let reused_record = RoleAttemptRecord::new(
             assignment(ActionKind::TaskImplementation, reused, &[finding]),
             Some(RoleSubmission::returned(reused, ReturnReason::Returned)),
-            Some(BasisObservation::Known(authority("source-a"))),
+            Some(BasisObservation::Unknown),
         )
         .expect("returned record");
         state.role_attempts.insert(reused, reused_record);
@@ -3988,7 +5234,307 @@ mod tests {
     }
 
     #[test]
-    fn frozen_revision_closure_rejects_omission_and_unrelated_addition() {
+    fn implementation_attempt_closure_is_transitive_compact_and_targeted() {
+        let (project, task, sibling) = paths();
+        let worker = RoleAttemptPath::new(task, RoleKind::Worker, AttemptNumber::INITIAL);
+        let worker_assignment = assignment(ActionKind::TaskImplementation, worker, &[]);
+        let worker_submission = RoleSubmission::Implementation(
+            ImplementationOutcome::new(
+                worker,
+                ImplementationStatus::Completed,
+                Some(
+                    VerificationEvidence::new(
+                        VerificationProfile::Task,
+                        scope_free_basis(task),
+                        EvidenceIdentity::new("worker-green").expect("identity"),
+                    )
+                    .expect("verification"),
+                ),
+            )
+            .expect("outcome"),
+        );
+        let worker_record = RoleAttemptRecord::new(
+            worker_assignment,
+            Some(worker_submission),
+            Some(BasisObservation::Known(authority("source-a"))),
+        )
+        .expect("worker record");
+
+        let review = RoleAttemptPath::new(task, RoleKind::Reviewer, AttemptNumber::INITIAL);
+        let worker_owner = PrerequisiteEvidence::role(
+            ActionKind::TaskImplementation,
+            ActionTarget::Revision(task),
+            worker,
+        )
+        .expect("worker owner");
+        let review_package = EvidencePackage::with_metadata(
+            basis(task, "source-a"),
+            vec![worker_owner],
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            vec![ImplementationSpanEvidence::new(worker).expect("compact reference")],
+        )
+        .expect("review package");
+        let review_assignment = RoleAssignment::for_action(
+            review,
+            ActionKind::TaskReview,
+            ActionTarget::Revision(task),
+            AssignmentEvidence::Lifecycle(review_package.clone()),
+        )
+        .expect("review assignment");
+        let review_record = RoleAttemptRecord::new(
+            review_assignment,
+            Some(RoleSubmission::Review(
+                ReviewDecision::new(
+                    review,
+                    ReviewVerdict::Accepted,
+                    Vec::new(),
+                    &CoreLimits::default(),
+                )
+                .expect("review decision"),
+            )),
+            Some(BasisObservation::Known(authority("source-a"))),
+        )
+        .expect("review record");
+
+        let unrelated = RoleAttemptPath::new(sibling, RoleKind::Worker, AttemptNumber::INITIAL);
+        let unrelated_record = RoleAttemptRecord::new(
+            assignment(ActionKind::TaskImplementation, unrelated, &[]),
+            Some(RoleSubmission::Implementation(
+                ImplementationOutcome::new(
+                    unrelated,
+                    ImplementationStatus::Completed,
+                    Some(
+                        VerificationEvidence::new(
+                            VerificationProfile::Task,
+                            scope_free_basis(sibling),
+                            EvidenceIdentity::new("unrelated-green").expect("identity"),
+                        )
+                        .expect("verification"),
+                    ),
+                )
+                .expect("outcome"),
+            )),
+            Some(BasisObservation::Known(authority("source-a"))),
+        )
+        .expect("unrelated record");
+
+        let mut state = LifecycleState::new(project);
+        state.role_attempts.insert(worker, worker_record);
+        state.role_attempts.insert(review, review_record);
+        state.role_attempts.insert(unrelated, unrelated_record);
+        let review_owner = PrerequisiteEvidence::role(
+            ActionKind::TaskReview,
+            ActionTarget::Revision(task),
+            review,
+        )
+        .expect("review owner");
+        let closure = state
+            .implementation_attempt_closure(&[review_owner], &CoreLimits::default())
+            .expect("transitive closure");
+        assert_eq!(
+            closure,
+            vec![ImplementationSpanEvidence::new(worker).expect("worker reference")]
+        );
+        state
+            .validate_reviewed_spans(&review_package, &CoreLimits::default())
+            .expect("compact direct package remains representable");
+        assert!(
+            !serde_json::to_string(&review_package)
+                .expect("public package")
+                .contains("repository_spans")
+        );
+    }
+
+    #[test]
+    fn public_lifecycle_wires_reject_operational_repository_fields() {
+        let (_, task, _) = paths();
+        let package =
+            EvidencePackage::new(scope_free_basis(task), Vec::new()).expect("public package");
+        let mut package_wire = serde_json::to_value(package).expect("package wire");
+        package_wire
+            .as_object_mut()
+            .expect("package object")
+            .insert("repository_spans".to_owned(), serde_json::json!([]));
+        assert!(serde_json::from_value::<EvidencePackage>(package_wire).is_err());
+
+        let attempt = RoleAttemptPath::new(task, RoleKind::Worker, AttemptNumber::INITIAL);
+        let outcome = ImplementationOutcome::new(attempt, ImplementationStatus::Blocked, None)
+            .expect("public outcome");
+        let mut outcome_wire = serde_json::to_value(outcome).expect("outcome wire");
+        outcome_wire
+            .as_object_mut()
+            .expect("outcome object")
+            .insert("repository_spans".to_owned(), serde_json::json!([]));
+        assert!(serde_json::from_value::<ImplementationOutcome>(outcome_wire).is_err());
+    }
+
+    #[test]
+    fn lifecycle_state_rejects_initial_finalization_authority() {
+        let (project, _, _) = paths();
+        let source = source_basis("source-a");
+        let initial = LifecycleBasisAuthority::new(
+            CheckPolicyBasis::new("checks-v1").expect("check policy"),
+            ToolchainBasis::new("toolchain-v1").expect("toolchain"),
+            ConfigurationBasis::new("configuration-v1").expect("configuration"),
+            source.clone(),
+            Some(source),
+        );
+        assert_eq!(
+            LifecycleState::new(project)
+                .establish_basis(initial)
+                .expect_err("initial finalization authority is impossible")
+                .kind(),
+            ErrorKind::InvalidInput
+        );
+    }
+
+    #[test]
+    fn missing_finalization_plane_keeps_assignment_authority_before_external_drift() {
+        let authority = authority("source-a");
+        let drifted = source_basis("source-b");
+        let (selected, selected_finalization) = effective_source_planes(&authority, &drifted);
+        let (assigned, assignment_finalization) = assignment_source_planes(&authority, &drifted);
+
+        assert_eq!(selected, &drifted);
+        assert!(selected_finalization.is_none());
+        assert_eq!(assigned, authority.implementation_source());
+        assert!(assignment_finalization.is_none());
+    }
+
+    #[test]
+    fn scoped_source_currentness_stales_only_intersecting_action_basis() {
+        use crate::program::coordination as c;
+
+        let (project, task, _) = paths();
+        let key =
+            crate::ProjectKey::new(WorkspaceName::new("workspace").expect("workspace"), project);
+        let repository = RepositoryName::new("core").expect("repository");
+        let tracked = GitScope::new(
+            repository.clone(),
+            GitSelector::Exact(RepoPath::parse("src/tracked.rs").expect("path")),
+        );
+        let disjoint = GitScope::new(
+            repository,
+            GitSelector::Exact(RepoPath::parse("src/disjoint.rs").expect("path")),
+        );
+        let evidence = |scopes: Vec<GitScope>| {
+            EvidenceBasis::new(
+                vec![task],
+                ProjectRevision::INITIAL,
+                CheckPolicyBasis::new("checks-v1").expect("check policy"),
+                ToolchainBasis::new("toolchain-v1").expect("toolchain"),
+                ConfigurationBasis::new("configuration-v1").expect("configuration"),
+                SourceBasis::new(
+                    scopes
+                        .into_iter()
+                        .map(|scope| SourceRevision::new(scope, RepositoryRevision::INITIAL))
+                        .collect(),
+                )
+                .expect("source basis"),
+                None,
+            )
+            .expect("evidence basis")
+        };
+        let stale = c::InstanceKey("stale".to_owned());
+        let preserved = c::InstanceKey("preserved".to_owned());
+        let mut facts = LifecycleMachineFacts::empty();
+        insert_action_basis(
+            &mut facts,
+            &key,
+            &stale,
+            ActionTarget::Revision(task),
+            &evidence(vec![tracked.clone(), disjoint.clone()]),
+            true,
+        );
+        insert_action_basis(
+            &mut facts,
+            &key,
+            &preserved,
+            ActionTarget::Revision(task),
+            &evidence(vec![disjoint.clone()]),
+            true,
+        );
+        let tracked_key = machine_source_scope_key(&key, "implementation", &tracked);
+        for row in facts.action_basis.clone() {
+            facts.selected_revision.insert(c::selected_revision::Row {
+                revision: if row.path == tracked_key {
+                    2
+                } else {
+                    row.revision
+                },
+                path: row.path,
+            });
+        }
+        let machine = facts.machine().expect("machine");
+        let stale_rows = machine
+            .query::<c::action_stale::Relation>(&c::action_stale::Pattern::default())
+            .expect("stale query");
+        assert!(stale_rows.iter().any(|row| row.instance == stale));
+        assert!(!stale_rows.iter().any(|row| row.instance == preserved));
+    }
+
+    #[test]
+    fn authorized_consumers_preserve_history_but_external_drift_reopens_it() {
+        use crate::program::coordination as c;
+
+        let accepted = authority("source-a");
+        let current = source_basis("source-a");
+        let drifted = source_basis("source-b");
+        let consumed = c::InstanceKey("consumed".to_owned());
+        let frontier = c::InstanceKey("frontier".to_owned());
+        let consumed_instances = BTreeSet::from([consumed.clone()]);
+        let (_, task, _) = paths();
+        let pair = (ActionKind::TaskReview, ActionTarget::Revision(task));
+        let replacement = c::InstanceKey("replacement".to_owned());
+        let current_instances = BTreeMap::from([(pair, replacement.clone())]);
+
+        assert!(lifecycle_source_matches_current(&accepted, &current));
+        assert!(!source_currentness_required(
+            true,
+            &consumed_instances,
+            &consumed,
+        ));
+        assert!(source_currentness_required(
+            true,
+            &consumed_instances,
+            &frontier,
+        ));
+        assert!(source_currentness_required(
+            false,
+            &consumed_instances,
+            &consumed,
+        ));
+        assert!(!lifecycle_source_matches_current(&accepted, &drifted));
+        assert!(!action_instance_is_current(
+            &current_instances,
+            &pair,
+            &consumed,
+        ));
+        assert!(action_instance_is_current(
+            &current_instances,
+            &pair,
+            &replacement,
+        ));
+        assert!(
+            source_currentness_required(true, &BTreeSet::new(), &consumed),
+            "a replaced accepted consumer cannot suppress its old prerequisite's source check",
+        );
+        assert!(evidence_source_matches_current(
+            &accepted,
+            &current,
+            &basis(task, "source-a"),
+        ));
+        assert!(!evidence_source_matches_current(
+            &accepted,
+            &drifted,
+            &basis(task, "source-a"),
+        ));
+    }
+
+    #[test]
+    fn frozen_revision_scope_allows_only_the_administrative_project_version_to_advance() {
         let (project, task, unrelated) = paths();
         let context = accepted_context(project);
         let attempt = RoleAttemptPath::new(task, RoleKind::Worker, AttemptNumber::INITIAL);
@@ -4005,7 +5551,7 @@ mod tests {
                 CheckPolicyBasis::new("checks-v1").expect("check policy"),
                 ToolchainBasis::new("toolchain-v1").expect("toolchain"),
                 ConfigurationBasis::new("configuration-v1").expect("configuration"),
-                SourceBasis::new("source-a").expect("source"),
+                SourceBasis::empty(),
                 None,
             )
             .expect("evidence basis");
@@ -4024,6 +5570,55 @@ mod tests {
         assert!(assignment_scope_matches_context(
             exact.evidence(),
             exact.target(),
+            &required,
+            &context,
+        ));
+
+        let mut administratively_advanced = required.clone();
+        let project_revision = administratively_advanced
+            .iter_mut()
+            .find(|revision| revision.path() == PlanningPath::Project(project))
+            .expect("project revision");
+        *project_revision = RevisionPath::new(
+            PlanningPath::Project(project),
+            PathVersion::new(2).expect("version"),
+        );
+        assert!(assignment_scope_matches_context(
+            exact.evidence(),
+            exact.target(),
+            &administratively_advanced,
+            &context,
+        ));
+
+        let future = frozen(administratively_advanced);
+        assert!(!assignment_scope_matches_context(
+            future.evidence(),
+            future.target(),
+            &required,
+            &context,
+        ));
+
+        let mut swapped_historical_ancestor = required.clone();
+        let ancestor = swapped_historical_ancestor
+            .iter_mut()
+            .find(|revision| {
+                revision.path() != PlanningPath::Project(project) && **revision != task
+            })
+            .expect("non-project ancestor revision");
+        *ancestor = RevisionPath::new(
+            ancestor.path(),
+            PathVersion::new(2).expect("historical version"),
+        );
+        assert!(!assignment_scope_matches_context(
+            exact.evidence(),
+            exact.target(),
+            &swapped_historical_ancestor,
+            &context,
+        ));
+        let tampered = frozen(swapped_historical_ancestor);
+        assert!(!assignment_scope_matches_context(
+            tampered.evidence(),
+            tampered.target(),
             &required,
             &context,
         ));
@@ -4050,6 +5645,101 @@ mod tests {
     }
 
     #[test]
+    fn lifecycle_context_rejects_cyclic_dependencies_and_future_or_cyclic_lineage() {
+        let (project, first, second) = paths();
+        let mut selected = vec![
+            RevisionPath::new(PlanningPath::Project(project), PathVersion::INITIAL),
+            RevisionPath::new(
+                first
+                    .path()
+                    .parent()
+                    .expect("task cycle")
+                    .parent()
+                    .expect("sequence"),
+                PathVersion::INITIAL,
+            ),
+            RevisionPath::new(
+                first.path().parent().expect("task cycle"),
+                PathVersion::INITIAL,
+            ),
+            first,
+            second,
+        ];
+        let initiative = first
+            .path()
+            .parent()
+            .expect("cycle")
+            .parent()
+            .expect("sequence")
+            .parent()
+            .expect("initiative");
+        selected.push(RevisionPath::new(initiative, PathVersion::INITIAL));
+        selected.sort_by_key(|revision| revision.path());
+        let impacts = selected
+            .iter()
+            .map(|revision| (revision.path(), ProjectRevision::INITIAL))
+            .collect::<Vec<_>>();
+        let review = RoleAttemptPath::new(
+            RevisionPath::new(PlanningPath::Project(project), PathVersion::INITIAL),
+            RoleKind::Reviewer,
+            AttemptNumber::INITIAL,
+        );
+        let context = |mut dependencies: Vec<crate::Dependency>,
+                       mut lineage: Vec<crate::Lineage>| {
+            dependencies.sort();
+            lineage.sort();
+            LifecycleContext::new(
+                LifecyclePlanningContext::new(
+                    project,
+                    selected.clone(),
+                    impacts.clone(),
+                    dependencies,
+                    lineage,
+                    vec![(ProjectRevision::INITIAL, review)],
+                    None,
+                ),
+                Vec::new(),
+                &CoreLimits::default(),
+            )
+        };
+
+        let cyclic_dependencies = vec![
+            crate::Dependency::new(first, second).expect("forward dependency"),
+            crate::Dependency::new(second, first).expect("reverse dependency"),
+        ];
+        assert!(context(cyclic_dependencies, Vec::new()).is_err());
+
+        let cyclic_lineage = vec![
+            crate::Lineage::new(
+                crate::LineageKind::Remediates,
+                first,
+                second,
+                ProjectRevision::INITIAL,
+            )
+            .expect("forward lineage"),
+            crate::Lineage::new(
+                crate::LineageKind::Remediates,
+                second,
+                first,
+                ProjectRevision::INITIAL,
+            )
+            .expect("reverse lineage"),
+        ];
+        assert!(context(Vec::new(), cyclic_lineage).is_err());
+
+        let future_lineage = vec![
+            crate::Lineage::new(
+                crate::LineageKind::Remediates,
+                first,
+                second,
+                ProjectRevision::new(2).expect("future generation"),
+            )
+            .expect("future lineage"),
+        ];
+        assert!(context(Vec::new(), future_lineage).is_err());
+    }
+
+    #[test]
     fn lifecycle_reload_rejects_missing_planning_documents() {
         let (state, _, _, _) = retry_history();
         let (project, _, _) = paths();
@@ -4073,13 +5763,21 @@ mod tests {
     }
 
     #[test]
-    fn return_only_recovery_preserves_current_basis() {
+    fn return_only_recovery_records_unknown_without_erasing_current_authority() {
         let (project, _, _) = paths();
         let mut state = LifecycleState::new(project);
         state.basis = LifecycleBasisState::Current(authority("source-b"));
         state
             .validate_recovery_observation(Some(&BasisObservation::Known(authority("source-b"))))
             .expect("exact current basis");
+        state
+            .validate_recovery_observation(Some(&BasisObservation::Unknown))
+            .expect("unaccepted return can release ownership after source drift");
+        state.apply_terminal_observation(Some(BasisObservation::Unknown));
+        assert_eq!(
+            state.basis_state(),
+            &LifecycleBasisState::Current(authority("source-b"))
+        );
         assert_eq!(
             state
                 .validate_recovery_observation(Some(&BasisObservation::Known(authority(
@@ -4093,6 +5791,52 @@ mod tests {
         state
             .validate_recovery_observation(Some(&BasisObservation::Unknown))
             .expect("unknown remains unknown");
+    }
+
+    #[test]
+    fn semantically_unaccepted_returns_release_role_and_effect_ownership_as_unknown() {
+        let (_, task, _) = paths();
+        let worker = RoleAttemptPath::new(task, RoleKind::Worker, AttemptNumber::INITIAL);
+        let role = RoleAttemptRecord::new(
+            assignment(ActionKind::TaskImplementation, worker, &[]),
+            Some(RoleSubmission::Implementation(
+                ImplementationOutcome::new(worker, ImplementationStatus::Blocked, None)
+                    .expect("blocked outcome"),
+            )),
+            Some(BasisObservation::Unknown),
+        )
+        .expect("blocked role may return after repository drift");
+        assert!(!role.is_live());
+        assert_eq!(role.basis_after(), Some(&BasisObservation::Unknown));
+
+        let cycle = RevisionPath::new(
+            task.path().parent().expect("task has cycle"),
+            PathVersion::INITIAL,
+        );
+        let checkout = EffectCheckout::new(
+            cycle,
+            ActionKind::CycleVerification,
+            crate::EffectAttemptNumber::INITIAL,
+        )
+        .expect("effect checkout");
+        let effect = EffectRecord::new(
+            EffectAssignment::new(
+                checkout,
+                EvidencePackage::new(scope_free_basis(cycle), Vec::new()).expect("effect evidence"),
+            )
+            .expect("effect assignment"),
+            Some(
+                EffectSubmission::new(
+                    EffectOutcome::new(checkout, EffectStatus::Interrupted),
+                    None,
+                )
+                .expect("interrupted effect"),
+            ),
+            Some(BasisObservation::Unknown),
+        )
+        .expect("interrupted effect may return after repository drift");
+        assert!(!effect.is_live());
+        assert_eq!(effect.basis_after(), Some(&BasisObservation::Unknown));
     }
 
     #[test]
@@ -4446,7 +6190,7 @@ mod tests {
             RoleAttemptRecord::new(
                 assignment(ActionKind::TaskReview, review, &[]),
                 Some(RoleSubmission::Review(decision)),
-                Some(BasisObservation::Known(authority("source-a"))),
+                Some(BasisObservation::Unknown),
             )
             .expect("record"),
         );
@@ -4745,7 +6489,7 @@ mod tests {
                     )
                     .expect("decision"),
                 ),
-                Some(BasisObservation::Known(authority("source-a"))),
+                Some(BasisObservation::Unknown),
                 &CoreLimits::default(),
             )
             .expect("review return");
@@ -4875,6 +6619,13 @@ mod tests {
                 &CoreLimits::default(),
             )
             .expect("review checkout");
+        let observation = authority_for_evidence(
+            assignment
+                .evidence()
+                .basis()
+                .expect("review lifecycle basis"),
+            false,
+        );
         state
             .submit_role(
                 key,
@@ -4888,7 +6639,7 @@ mod tests {
                     )
                     .expect("review"),
                 ),
-                Some(BasisObservation::Known(authority("source-a"))),
+                Some(BasisObservation::Known(observation)),
                 &CoreLimits::default(),
             )
             .expect("review return");
@@ -5018,8 +6769,8 @@ mod tests {
                 CheckPolicyBasis::new("checks-v1").expect("check policy"),
                 ToolchainBasis::new("toolchain-v1").expect("toolchain"),
                 ConfigurationBasis::new("configuration-v1").expect("configuration"),
-                SourceBasis::new(implementation_source).expect("implementation source"),
-                Some(SourceBasis::new(finalization_source).expect("finalization source")),
+                source_basis(implementation_source),
+                Some(source_basis(finalization_source)),
             )
             .expect("basis");
             let checkout = EffectCheckout::new(target, ActionKind::ProjectFinalization, attempt)
@@ -5036,12 +6787,8 @@ mod tests {
                     EvidenceIdentity::new("project-finalization").expect("evidence"),
                 )
                 .expect("verification"),
-                VersionDecision::transition(
-                    Some(from),
-                    to,
-                    SourceBasis::new(implementation_source).expect("version source"),
-                )
-                .expect("version transition"),
+                VersionDecision::transition(Some(from), to, source_basis(implementation_source))
+                    .expect("version transition"),
                 ManifestBasis::new("manifests-v1").expect("manifests"),
             )
             .expect("finalization evidence");
@@ -5054,8 +6801,8 @@ mod tests {
                 CheckPolicyBasis::new("checks-v1").expect("check policy"),
                 ToolchainBasis::new("toolchain-v1").expect("toolchain"),
                 ConfigurationBasis::new("configuration-v1").expect("configuration"),
-                SourceBasis::new(implementation_source).expect("implementation source"),
-                Some(SourceBasis::new(finalization_source).expect("finalization source")),
+                source_basis(implementation_source),
+                Some(source_basis(finalization_source)),
             );
             EffectRecord::new(
                 assignment,
@@ -5389,6 +7136,7 @@ mod tests {
             )
             .expect("finalization checkout");
         let finalization_basis = finalization.evidence().basis().clone();
+        let finalization_observation = authority_for_evidence(&finalization_basis, false);
         let version =
             VersionDecision::none(None, finalization_basis.implementation_source().clone());
         let finalization_result = FinalizationEvidence::new(
@@ -5411,7 +7159,7 @@ mod tests {
                     Some(EffectResult::Finalization(finalization_result)),
                 )
                 .expect("finalization submission"),
-                BasisObservation::Known(authority("source-a")),
+                BasisObservation::Known(finalization_observation),
                 &CoreLimits::default(),
             )
             .expect("finalization return");
@@ -5434,6 +7182,7 @@ mod tests {
             )
             .expect("generation checkout");
         let snapshot = ArtifactIdentity::new("plan-snapshot").expect("snapshot");
+        let generation_observation = authority_for_evidence(generation.evidence().basis(), true);
         state
             .submit_effect(
                 &key,
@@ -5446,7 +7195,7 @@ mod tests {
                     ))),
                 )
                 .expect("generation submission"),
-                BasisObservation::Known(authority("source-a")),
+                BasisObservation::Known(generation_observation),
                 &CoreLimits::default(),
             )
             .expect("generation return");
@@ -5460,6 +7209,7 @@ mod tests {
                 &CoreLimits::default(),
             )
             .expect("project publication checkout");
+        let publication_observation = authority_for_evidence(publication.evidence().basis(), false);
         state
             .submit_effect(
                 &key,
@@ -5473,7 +7223,7 @@ mod tests {
                     ))),
                 )
                 .expect("project publication submission"),
-                BasisObservation::Known(authority("source-a")),
+                BasisObservation::Known(publication_observation),
                 &CoreLimits::default(),
             )
             .expect("project publication return");
@@ -5633,6 +7383,23 @@ fn machine_basis_key(
     crate::program::coordination::PathKey(format!("{}/basis/{kind}/{value}", project.workspace()))
 }
 
+pub(crate) fn machine_source_scope_key(
+    project: &crate::ProjectKey,
+    plane: &str,
+    scope: &GitScope,
+) -> crate::program::coordination::PathKey {
+    let selector = match scope.selector() {
+        GitSelector::EntireRepository => "entire".to_owned(),
+        GitSelector::Exact(path) => format!("exact/{path}"),
+        GitSelector::Subtree(path) => format!("subtree/{path}"),
+    };
+    crate::program::coordination::PathKey(format!(
+        "{}/source/{plane}/{}/{selector}",
+        project.workspace(),
+        scope.repository()
+    ))
+}
+
 fn machine_impact_key(
     project: &crate::ProjectKey,
     path: PlanningPath,
@@ -5644,27 +7411,34 @@ fn insert_selected_authority_basis(
     facts: &mut LifecycleMachineFacts,
     project: &crate::ProjectKey,
     basis: &LifecycleBasisAuthority,
+    current_source: &SourceBasis,
 ) {
     use crate::program::coordination as c;
     for (kind, value) in [
         ("check", basis.check_policy().as_str()),
         ("toolchain", basis.toolchain().as_str()),
         ("configuration", basis.configuration().as_str()),
-        (
-            "implementation-source",
-            basis.implementation_source().as_str(),
-        ),
     ] {
         facts.selected_revision.insert(c::selected_revision::Row {
             path: machine_basis_key(project, kind, value),
             revision: 1,
         });
     }
-    if let Some(source) = basis.finalization_source() {
+    let (implementation_source, finalization_source) =
+        effective_source_planes(basis, current_source);
+    for source in implementation_source.revisions() {
         facts.selected_revision.insert(c::selected_revision::Row {
-            path: machine_basis_key(project, "finalization-source", source.as_str()),
-            revision: 1,
+            path: machine_source_scope_key(project, "implementation", source.scope()),
+            revision: source.repository_revision().get(),
         });
+    }
+    if let Some(finalization_source) = finalization_source {
+        for source in finalization_source.revisions() {
+            facts.selected_revision.insert(c::selected_revision::Row {
+                path: machine_source_scope_key(project, "finalization", source.scope()),
+                revision: source.repository_revision().get(),
+            });
+        }
     }
 }
 
@@ -5704,19 +7478,25 @@ fn evidence_basis_rows(
         ),
     ]);
     if include_source {
-        rows.push((
-            machine_basis_key(
-                project,
-                "implementation-source",
-                basis.implementation_source().as_str(),
-            ),
-            1,
-        ));
+        rows.extend(
+            basis
+                .implementation_source()
+                .revisions()
+                .iter()
+                .map(|source| {
+                    (
+                        machine_source_scope_key(project, "implementation", source.scope()),
+                        source.repository_revision().get(),
+                    )
+                }),
+        );
         if let Some(source) = basis.finalization_source() {
-            rows.push((
-                machine_basis_key(project, "finalization-source", source.as_str()),
-                1,
-            ));
+            rows.extend(source.revisions().iter().map(|source| {
+                (
+                    machine_source_scope_key(project, "finalization", source.scope()),
+                    source.repository_revision().get(),
+                )
+            }));
         }
     }
     rows.sort();
@@ -5807,7 +7587,66 @@ fn effect_record_basis(record: &EffectRecord) -> &EvidenceBasis {
         .map_or(record.assignment().evidence().basis(), EffectResult::basis)
 }
 
-fn role_submission_semantically_accepted(submission: Option<&RoleSubmission>) -> bool {
+fn role_record_basis(record: &RoleAttemptRecord) -> Option<&EvidenceBasis> {
+    match record.submission() {
+        Some(RoleSubmission::Implementation(outcome))
+            if outcome.status() == ImplementationStatus::Completed =>
+        {
+            outcome.verification().map(VerificationEvidence::basis)
+        }
+        Some(
+            RoleSubmission::Implementation(_)
+            | RoleSubmission::Review(_)
+            | RoleSubmission::Sprawl(_)
+            | RoleSubmission::Adjudication(_)
+            | RoleSubmission::Returned(_),
+        )
+        | None => record.assignment().evidence().basis(),
+    }
+}
+
+fn lifecycle_source_matches_current(
+    authority: &LifecycleBasisAuthority,
+    current: &SourceBasis,
+) -> bool {
+    authority.finalization_source().map_or_else(
+        || authority.implementation_source() == current,
+        |finalization| finalization == current,
+    )
+}
+
+fn evidence_source_matches_current(
+    authority: &LifecycleBasisAuthority,
+    current: &SourceBasis,
+    evidence: &EvidenceBasis,
+) -> bool {
+    let (implementation, finalization) = effective_source_planes(authority, current);
+    implementation.covers(evidence.implementation_source())
+        && evidence
+            .finalization_source()
+            .is_none_or(|required| finalization.is_some_and(|selected| selected.covers(required)))
+}
+
+fn source_currentness_required(
+    lifecycle_source_is_current: bool,
+    consumed_instances: &BTreeSet<crate::program::coordination::InstanceKey>,
+    instance: &crate::program::coordination::InstanceKey,
+) -> bool {
+    !lifecycle_source_is_current || !consumed_instances.contains(instance)
+}
+
+fn action_instance_is_current(
+    current_instances: &BTreeMap<
+        (ActionKind, ActionTarget),
+        crate::program::coordination::InstanceKey,
+    >,
+    pair: &(ActionKind, ActionTarget),
+    instance: &crate::program::coordination::InstanceKey,
+) -> bool {
+    current_instances.get(pair) == Some(instance)
+}
+
+pub(crate) fn role_submission_semantically_accepted(submission: Option<&RoleSubmission>) -> bool {
     match submission {
         Some(RoleSubmission::Implementation(outcome)) => {
             outcome.status() == ImplementationStatus::Completed
@@ -5822,7 +7661,9 @@ fn role_submission_semantically_accepted(submission: Option<&RoleSubmission>) ->
     }
 }
 
-fn effect_submission_semantically_accepted(submission: Option<&EffectSubmission>) -> bool {
+pub(crate) fn effect_submission_semantically_accepted(
+    submission: Option<&EffectSubmission>,
+) -> bool {
     submission.is_some_and(|submission| submission.outcome().status() == EffectStatus::Succeeded)
 }
 
@@ -6357,6 +8198,42 @@ impl LifecycleState {
                     .collect::<Result<Vec<_>>>()?;
                 prerequisites.sort_unstable();
                 prerequisites.dedup();
+                let reviewed_spans = self.implementation_attempt_closure(&prerequisites, limits)?;
+                let mut target_scopes = Vec::new();
+                for revision in revisions {
+                    target_scopes.extend(
+                        context
+                            .git_scopes_for(revision.path())
+                            .ok_or_else(|| {
+                                invalid_transition(
+                                    Phase::Attempt,
+                                    "required authored Git scopes are unavailable",
+                                )
+                            })?
+                            .iter()
+                            .cloned(),
+                    );
+                }
+                target_scopes.sort();
+                let (implementation_authority, finalization_authority) =
+                    assignment_source_planes(authority, context.current_source_basis());
+                let implementation_source = implementation_authority
+                    .subset(&target_scopes)
+                    .map_err(|_| {
+                        invalid_transition(
+                            Phase::Attempt,
+                            "current repository authority is incomplete for the target Git scopes",
+                        )
+                    })?;
+                let finalization_source = finalization_authority
+                    .map(|source| source.subset(&target_scopes))
+                    .transpose()
+                    .map_err(|_| {
+                        invalid_transition(
+                            Phase::Attempt,
+                            "current finalization authority is incomplete for the target Git scopes",
+                        )
+                    })?;
                 let basis = EvidenceBasis::new(
                     revisions.to_vec(),
                     context
@@ -6370,8 +8247,8 @@ impl LifecycleState {
                     authority.check_policy().clone(),
                     authority.toolchain().clone(),
                     authority.configuration().clone(),
-                    authority.implementation_source().clone(),
-                    authority.finalization_source().cloned(),
+                    implementation_source,
+                    finalization_source,
                 )?;
                 let rework_findings = facts
                     .rework_findings
@@ -6382,6 +8259,8 @@ impl LifecycleState {
                     prerequisites,
                     Vec::new(),
                     rework_findings,
+                    Vec::new(),
+                    reviewed_spans,
                 )?;
                 package.validate_limits(limits)?;
                 Ok(AssignmentEvidence::Lifecycle(package))
@@ -6435,7 +8314,7 @@ impl LifecycleState {
         target: ActionTarget,
         expected_attempt: AttemptNumber,
         limits: &CoreLimits,
-    ) -> Result<RoleAssignment> {
+    ) -> Result<PreparedRoleAssignment> {
         self.validate_context(context)?;
         let facts = self.machine_facts(project, context)?;
         let machine = facts.machine()?;
@@ -6452,9 +8331,15 @@ impl LifecycleState {
         let attempt = RoleAttemptPath::new(target.revision(), role, expected_attempt);
         self.validate_next_role_attempt(context, attempt)?;
         let evidence = self.derive_assignment_evidence(&facts, context, action, target, limits)?;
-        RoleAssignment::for_action(attempt, action, target, evidence)
+        Ok(PreparedRoleAssignment {
+            attempt,
+            action,
+            target,
+            evidence,
+        })
     }
 
+    #[cfg(test)]
     pub(crate) fn checkout_role(
         &mut self,
         project: &crate::ProjectKey,
@@ -6464,13 +8349,70 @@ impl LifecycleState {
         expected_attempt: AttemptNumber,
         limits: &CoreLimits,
     ) -> Result<RoleAssignment> {
-        let assignment = self.prepare_role_assignment(
+        let prepared = self.prepare_role_assignment(
             project,
             context,
             action,
             target,
             expected_attempt,
             limits,
+        )?;
+        self.checkout_role_with_spans(project, context, prepared, Vec::new(), limits)
+    }
+
+    pub(crate) fn checkout_role_with_spans(
+        &mut self,
+        project: &crate::ProjectKey,
+        context: &LifecycleContext,
+        prepared: PreparedRoleAssignment,
+        repository_spans: Vec<RepositorySpanBasis>,
+        limits: &CoreLimits,
+    ) -> Result<RoleAssignment> {
+        let expected = self.prepare_role_assignment(
+            project,
+            context,
+            prepared.action,
+            prepared.target,
+            prepared.attempt.attempt(),
+            limits,
+        )?;
+        if expected != prepared {
+            return Err(invalid_transition(
+                Phase::Attempt,
+                "prepared role assignment is no longer the machine-authorized next attempt",
+            ));
+        }
+        validate_exact_assignment_spans(
+            context,
+            prepared.target.revision(),
+            prepared.action,
+            match &prepared.evidence {
+                AssignmentEvidence::Lifecycle(package) => Some(package),
+                AssignmentEvidence::Candidate(_) | AssignmentEvidence::SourceReview(_) => None,
+            },
+            &repository_spans,
+        )?;
+        let evidence = match prepared.evidence {
+            AssignmentEvidence::Lifecycle(package) => {
+                AssignmentEvidence::Lifecycle(package.with_repository_spans(repository_spans)?)
+            }
+            evidence @ (AssignmentEvidence::Candidate(_) | AssignmentEvidence::SourceReview(_))
+                if repository_spans.is_empty() =>
+            {
+                evidence
+            }
+            AssignmentEvidence::Candidate(_) | AssignmentEvidence::SourceReview(_) => {
+                return Err(invalid(
+                    Phase::Attempt,
+                    "candidate and source-review assignments cannot carry physical span bases",
+                ));
+            }
+        };
+        let assignment = RoleAssignment::for_action(
+            prepared.attempt,
+            prepared.action,
+            prepared.target,
+            evidence,
         )?;
         let mut proposed = self.clone();
         proposed.role_attempts.insert(
@@ -6490,7 +8432,7 @@ impl LifecycleState {
         target: RevisionPath,
         expected_attempt: crate::EffectAttemptNumber,
         limits: &CoreLimits,
-    ) -> Result<EffectAssignment> {
+    ) -> Result<PreparedEffectAssignment> {
         self.validate_context(context)?;
         let action_target = ActionTarget::Revision(target);
         let facts = self.machine_facts(project, context)?;
@@ -6512,9 +8454,14 @@ impl LifecycleState {
                 "external effect declaration cannot use candidate-package evidence",
             ));
         };
-        EffectAssignment::new(checkout, evidence)
+        Ok(PreparedEffectAssignment {
+            checkout,
+            action,
+            evidence,
+        })
     }
 
+    #[cfg(test)]
     pub(crate) fn checkout_effect(
         &mut self,
         project: &crate::ProjectKey,
@@ -6524,13 +8471,49 @@ impl LifecycleState {
         expected_attempt: crate::EffectAttemptNumber,
         limits: &CoreLimits,
     ) -> Result<EffectAssignment> {
-        let assignment = self.prepare_effect_assignment(
+        let prepared = self.prepare_effect_assignment(
             project,
             context,
             action,
             target,
             expected_attempt,
             limits,
+        )?;
+        self.checkout_effect_with_spans(project, context, prepared, Vec::new(), limits)
+    }
+
+    pub(crate) fn checkout_effect_with_spans(
+        &mut self,
+        project: &crate::ProjectKey,
+        context: &LifecycleContext,
+        prepared: PreparedEffectAssignment,
+        repository_spans: Vec<RepositorySpanBasis>,
+        limits: &CoreLimits,
+    ) -> Result<EffectAssignment> {
+        let expected = self.prepare_effect_assignment(
+            project,
+            context,
+            prepared.action,
+            prepared.checkout.target(),
+            prepared.checkout.attempt(),
+            limits,
+        )?;
+        if expected != prepared {
+            return Err(invalid_transition(
+                Phase::Effect,
+                "prepared effect is no longer the machine-authorized next checkout",
+            ));
+        }
+        validate_exact_assignment_spans(
+            context,
+            prepared.checkout.target(),
+            prepared.action,
+            Some(&prepared.evidence),
+            &repository_spans,
+        )?;
+        let assignment = EffectAssignment::new(
+            prepared.checkout,
+            prepared.evidence.with_repository_spans(repository_spans)?,
         )?;
         let mut proposed = self.clone();
         proposed.effects.insert(
@@ -6595,14 +8578,14 @@ impl LifecycleState {
             ));
         }
         if action_spec(record.assignment().action()).is_none()
-            && !matches!(submission, RoleSubmission::Returned(_))
+            && role_submission_semantically_accepted(Some(&submission))
         {
             return Err(invalid_transition(
                 Phase::Attempt,
                 "an action removed from the declaration is return-only",
             ));
         }
-        let return_only = matches!(submission, RoleSubmission::Returned(_));
+        let return_only = !role_submission_semantically_accepted(Some(&submission));
         if return_only {
             if matches!(
                 record.assignment().evidence(),
@@ -6721,14 +8704,14 @@ impl LifecycleState {
             ));
         }
         if action_spec(record.assignment().action()).is_none()
-            && submission.outcome().status() != EffectStatus::Interrupted
+            && effect_submission_semantically_accepted(Some(&submission))
         {
             return Err(invalid_transition(
                 Phase::Effect,
                 "an action removed from the declaration is return-only",
             ));
         }
-        let return_only = submission.outcome().status() == EffectStatus::Interrupted;
+        let return_only = !effect_submission_semantically_accepted(Some(&submission));
         if return_only {
             self.validate_recovery_observation(Some(&basis_after))?;
         } else if action_spec(record.assignment().action()).is_some() {
@@ -7102,7 +9085,60 @@ fn validate_role_submission(
             "adjudication submission addresses a different finding",
         ));
     }
+    if let RoleSubmission::Implementation(outcome) = submission {
+        let _ = validate_implementation_spans(assignment, outcome)?;
+    }
     Ok(())
+}
+
+fn validate_implementation_spans(
+    assignment: &RoleAssignment,
+    outcome: &ImplementationOutcome,
+) -> Result<SourceBasis> {
+    let AssignmentEvidence::Lifecycle(package) = assignment.evidence() else {
+        return Err(invalid(
+            Phase::Normalize,
+            "implementation submission lacks lifecycle assignment evidence",
+        ));
+    };
+    let assignment_spans = package.repository_spans();
+    if outcome.status() == ImplementationStatus::Completed
+        && !assignment_spans.is_empty()
+        && outcome.repository_spans().is_empty()
+    {
+        return Err(invalid(
+            Phase::Normalize,
+            "completed implementation must retain derived evidence for changed source",
+        ));
+    }
+    let mut after = package.basis().implementation_source().clone();
+    for evidence in outcome.repository_spans() {
+        let basis = assignment_spans
+            .iter()
+            .find(|basis| basis.repository() == evidence.repository())
+            .ok_or_else(|| {
+                invalid(
+                    Phase::Normalize,
+                    "implementation span evidence references an unassigned repository",
+                )
+            })?;
+        if basis.source_basis() != evidence.before_basis() {
+            return Err(invalid(
+                Phase::Normalize,
+                "implementation span evidence does not start at its frozen assignment basis",
+            ));
+        }
+        after = after.replacing(evidence.after_basis())?;
+    }
+    if let Some(verification) = outcome.verification()
+        && &after != verification.basis().implementation_source()
+    {
+        return Err(invalid(
+            Phase::Normalize,
+            "implementation verification source differs from its exact derived repository spans",
+        ));
+    }
+    Ok(after)
 }
 
 fn validate_submission_findings(
@@ -8109,6 +10145,46 @@ fn insert_pending_action_basis(
             revision: 1,
         });
     }
+    let required_revisions = facts
+        .required_revisions
+        .get(instance)
+        .ok_or_else(|| corrupt("pending action lacks required revision evidence"))?
+        .clone();
+    let mut target_scopes = Vec::new();
+    for revision in &required_revisions {
+        target_scopes.extend(
+            context
+                .git_scopes_for(revision.path())
+                .ok_or_else(|| {
+                    invalid_transition(
+                        Phase::Derive,
+                        "pending action lacks required authored Git scopes",
+                    )
+                })?
+                .iter()
+                .cloned(),
+        );
+    }
+    target_scopes.sort();
+    target_scopes.dedup();
+    let (implementation, finalization) =
+        assignment_source_planes(authority, context.current_source_basis());
+    for source in implementation.subset(&target_scopes)?.revisions() {
+        facts.action_basis.insert(c::action_basis::Row {
+            instance: instance.clone(),
+            path: machine_source_scope_key(project, "implementation", source.scope()),
+            revision: source.repository_revision().get(),
+        });
+    }
+    if let Some(finalization) = finalization {
+        for source in finalization.subset(&target_scopes)?.revisions() {
+            facts.action_basis.insert(c::action_basis::Row {
+                instance: instance.clone(),
+                path: machine_source_scope_key(project, "finalization", source.scope()),
+                revision: source.repository_revision().get(),
+            });
+        }
+    }
     facts
         .action_basis_complete
         .insert(c::action_basis_complete::Row {
@@ -8216,7 +10292,10 @@ fn project_historical_prerequisites(
                 .as_ref()
                 .is_ok_and(|(expected_instances, expected_revisions)| {
                     &frozen == expected_instances
-                        && record.assignment().evidence().basis().revisions() == expected_revisions
+                        && revision_scope_matches(
+                            record.assignment().evidence().basis().revisions(),
+                            expected_revisions,
+                        )
                         && context.selected_revision(target.revision().path())
                             == Some(target.revision())
                         && context.impact_generation(target.revision().path())
@@ -8458,7 +10537,12 @@ impl LifecycleState {
             }
         }
         if let Some(basis) = self.basis() {
-            insert_selected_authority_basis(&mut facts, project, basis);
+            insert_selected_authority_basis(
+                &mut facts,
+                project,
+                basis,
+                context.current_source_basis(),
+            );
         }
 
         let findings = self.findings();
@@ -8661,6 +10745,7 @@ impl LifecycleState {
         // point so a lower-path rework propagates through every downstream
         // action without a stage-specific branch.
         let mut provisional_role_instances = BTreeMap::new();
+        let mut provisional_effect_instances = BTreeMap::new();
         let mut provisional_owner_instances = BTreeMap::new();
         for ((action, target), records) in &role_groups {
             for (offset, record) in records.iter().enumerate() {
@@ -8695,14 +10780,17 @@ impl LifecycleState {
         }
         for ((action, target), records) in &effect_groups {
             for (offset, record) in records.iter().enumerate() {
+                let generation = u32::try_from(offset + 1).map_err(|_| {
+                    CoreError::message(
+                        ErrorKind::ResourceLimit,
+                        Phase::Derive,
+                        "effect action-instance generation is exhausted",
+                    )
+                })?;
+                let instance = machine_instance_key(project, *action, *target, generation);
+                provisional_effect_instances
+                    .insert(record.assignment().checkout(), instance.clone());
                 if effect_submission_semantically_accepted(record.submission()) {
-                    let generation = u32::try_from(offset + 1).map_err(|_| {
-                        CoreError::message(
-                            ErrorKind::ResourceLimit,
-                            Phase::Derive,
-                            "effect action-instance generation is exhausted",
-                        )
-                    })?;
                     let ActionTarget::Revision(revision) = target else {
                         return Err(corrupt("effect record has a non-revision target"));
                     };
@@ -8711,14 +10799,64 @@ impl LifecycleState {
                         *revision,
                         record.assignment().checkout(),
                     )?;
-                    provisional_owner_instances.insert(
-                        owner,
-                        machine_instance_key(project, *action, *target, generation),
-                    );
+                    provisional_owner_instances.insert(owner, instance);
                 }
             }
         }
+        let mut consumed_instances = BTreeSet::new();
+        let lifecycle_source_is_current = self.basis().is_none_or(|authority| {
+            lifecycle_source_matches_current(authority, context.current_source_basis())
+        });
         loop {
+            consumed_instances.clear();
+            for (pair, records) in &role_groups {
+                for record in records.iter().copied().filter(|record| {
+                    action_spec(record.assignment().action()).is_some()
+                        && (record.is_live()
+                            || role_submission_semantically_accepted(record.submission()))
+                        && provisional_role_instances
+                            .get(&record.assignment().attempt())
+                            .is_some_and(|instance| {
+                                action_instance_is_current(&current_instances, pair, instance)
+                            })
+                }) {
+                    for prerequisite in record.assignment().evidence().prerequisites() {
+                        consumed_instances.insert(
+                            provisional_owner_instances
+                                .get(prerequisite)
+                                .cloned()
+                                .ok_or_else(|| {
+                                    corrupt("current role has an unknown frozen prerequisite owner")
+                                })?,
+                        );
+                    }
+                }
+            }
+            for (pair, records) in &effect_groups {
+                for record in records.iter().copied().filter(|record| {
+                    action_spec(record.assignment().action()).is_some()
+                        && (record.is_live()
+                            || effect_submission_semantically_accepted(record.submission()))
+                        && provisional_effect_instances
+                            .get(&record.assignment().checkout())
+                            .is_some_and(|instance| {
+                                action_instance_is_current(&current_instances, pair, instance)
+                            })
+                }) {
+                    for prerequisite in record.assignment().evidence().prerequisites() {
+                        consumed_instances.insert(
+                            provisional_owner_instances
+                                .get(prerequisite)
+                                .cloned()
+                                .ok_or_else(|| {
+                                    corrupt(
+                                        "current effect has an unknown frozen prerequisite owner",
+                                    )
+                                })?,
+                        );
+                    }
+                }
+            }
             let mut newly_pending = Vec::new();
             for pair in &active_pairs {
                 if pending_pairs.contains(pair) {
@@ -8748,13 +10886,31 @@ impl LifecycleState {
                                 record.assignment().evidence(),
                                 &provisional_owner_instances,
                             )?;
+                            let instance = current_instances.get(pair).ok_or_else(|| {
+                                corrupt("accepted role has no current action instance")
+                            })?;
+                            let source_is_current =
+                                !source_currentness_required(
+                                    lifecycle_source_is_current,
+                                    &consumed_instances,
+                                    instance,
+                                ) || role_record_basis(record).is_none_or(|basis| {
+                                    self.basis().is_some_and(|authority| {
+                                        evidence_source_matches_current(
+                                            authority,
+                                            context.current_source_basis(),
+                                            basis,
+                                        )
+                                    })
+                                });
                             Ok(frozen == expected
                                 && assignment_scope_matches_context(
                                     record.assignment().evidence(),
                                     pair.1,
                                     &required_revisions,
                                     context,
-                                ))
+                                )
+                                && source_is_current)
                         })
                         .unwrap_or(false)
                     }
@@ -8777,9 +10933,25 @@ impl LifecycleState {
                                 ),
                                 &provisional_owner_instances,
                             )?;
+                            let instance = current_instances.get(pair).ok_or_else(|| {
+                                corrupt("accepted effect has no current action instance")
+                            })?;
+                            let source_is_current = !source_currentness_required(
+                                lifecycle_source_is_current,
+                                &consumed_instances,
+                                instance,
+                            ) || self.basis().is_some_and(|authority| {
+                                evidence_source_matches_current(
+                                    authority,
+                                    context.current_source_basis(),
+                                    effect_record_basis(record),
+                                )
+                            });
                             Ok(frozen == expected
-                                && record.assignment().evidence().basis().revisions()
-                                    == required_revisions
+                                && revision_scope_matches(
+                                    record.assignment().evidence().basis().revisions(),
+                                    &required_revisions,
+                                )
                                 && context.selected_revision(pair.1.revision().path())
                                     == Some(pair.1.revision())
                                 && context.impact_generation(pair.1.revision().path())
@@ -8789,7 +10961,8 @@ impl LifecycleState {
                                             .evidence()
                                             .basis()
                                             .target_impact_generation(),
-                                    ))
+                                    )
+                                && source_is_current)
                         })
                         .unwrap_or(false)
                     }
@@ -8864,14 +11037,21 @@ impl LifecycleState {
                             &mut facts, project, context, &instance, *target,
                         )?;
                     }
-                    AssignmentEvidence::Lifecycle(package) => insert_action_basis(
-                        &mut facts,
-                        project,
-                        &instance,
-                        *target,
-                        package.basis(),
-                        record.is_live(),
-                    ),
+                    AssignmentEvidence::Lifecycle(package) => {
+                        let include_source = source_currentness_required(
+                            lifecycle_source_is_current,
+                            &consumed_instances,
+                            &instance,
+                        );
+                        insert_action_basis(
+                            &mut facts,
+                            project,
+                            &instance,
+                            *target,
+                            role_record_basis(record).unwrap_or_else(|| package.basis()),
+                            include_source,
+                        );
+                    }
                 }
                 if record.is_live() {
                     facts.action_checked_out.insert(c::action_checked_out::Row {
@@ -8964,7 +11144,11 @@ impl LifecycleState {
                     &instance,
                     *target,
                     effect_record_basis(record),
-                    record.is_live(),
+                    source_currentness_required(
+                        lifecycle_source_is_current,
+                        &consumed_instances,
+                        &instance,
+                    ),
                 );
                 if record.is_live() {
                     facts.action_checked_out.insert(c::action_checked_out::Row {

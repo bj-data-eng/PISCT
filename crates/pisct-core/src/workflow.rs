@@ -605,6 +605,16 @@ pub(crate) fn declaration() -> impl Clone + Iterator<Item = &'static ActionSpec>
     ACTIONS.iter().filter(|spec| spec.active)
 }
 
+/// Returns the complete compiled declaration, including inactive history.
+pub(crate) const fn declaration_specs() -> &'static [ActionSpec] {
+    ACTIONS
+}
+
+/// Resolves the declaration-owned order for a known action.
+pub(crate) fn action_precedence_in(actions: &[ActionSpec], action: ActionKind) -> u16 {
+    known_action_spec_in(actions, action).map_or(u16::MAX, |spec| spec.precedence())
+}
+
 /// The uniquely declared candidate-package review action.
 pub(crate) fn candidate_package_action() -> ActionKind {
     declaration()

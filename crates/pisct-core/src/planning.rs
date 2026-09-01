@@ -18,12 +18,14 @@ use crate::{
     limits::CoreLimits,
     model::{
         CandidateReference, DraftRevision, EffectCheckout, Lineage, LineageKind, ProjectRevision,
-        ReviewDecision, ReviewVerdict, RoleKind,
+        ReviewDecision, ReviewVerdict, RoleKind, lineage_is_contextually_valid,
+        revision_graph_is_acyclic,
     },
     path::{
         ClauseNumber, EntityKind, PathVersion, PlanningPath, ProjectPath, RevisionLocator,
         RevisionPath, RoleAttemptPath,
     },
+    repository::{GitScope, SourceBasis, normalize_scopes},
 };
 
 /// One complete authored document at a manually selected P/I/S/C/T path.
@@ -31,13 +33,31 @@ use crate::{
 pub struct DraftEntity {
     path: PlanningPath,
     document: PlanningDocument,
+    git_scopes: Box<[GitScope]>,
 }
 
 impl DraftEntity {
     /// Binds an authored document to its manually chosen path.
     #[must_use]
-    pub const fn new(path: PlanningPath, document: PlanningDocument) -> Self {
-        Self { path, document }
+    pub fn new(path: PlanningPath, document: PlanningDocument) -> Self {
+        Self {
+            path,
+            document,
+            git_scopes: Box::new([]),
+        }
+    }
+
+    /// Binds a document to canonical, non-overlapping authored Git scopes.
+    pub fn scoped(
+        path: PlanningPath,
+        document: PlanningDocument,
+        git_scopes: Vec<GitScope>,
+    ) -> Result<Self> {
+        Ok(Self {
+            path,
+            document,
+            git_scopes: normalize_scopes(git_scopes)?,
+        })
     }
 
     #[must_use]
@@ -48,6 +68,11 @@ impl DraftEntity {
     #[must_use]
     pub const fn document(&self) -> &PlanningDocument {
         &self.document
+    }
+
+    #[must_use]
+    pub fn git_scopes(&self) -> &[GitScope] {
+        &self.git_scopes
     }
 }
 
@@ -188,6 +213,7 @@ impl DraftLineage {
 pub struct DraftPlan {
     project: ProjectPath,
     entities: BTreeMap<PlanningPath, PlanningDocument>,
+    git_scopes: BTreeMap<PlanningPath, Box<[GitScope]>>,
     dependencies: BTreeSet<DraftDependency>,
     references: Box<[DraftReference]>,
     lineage: BTreeSet<DraftLineage>,
@@ -230,12 +256,16 @@ impl DraftPlan {
             return Err(invalid("draft lineage must be strictly sorted and unique"));
         }
 
+        let mut documents = BTreeMap::new();
+        let mut git_scopes = BTreeMap::new();
+        for entity in entities {
+            documents.insert(entity.path, entity.document);
+            git_scopes.insert(entity.path, entity.git_scopes);
+        }
         let plan = Self {
             project,
-            entities: entities
-                .into_iter()
-                .map(|entity| (entity.path, entity.document))
-                .collect(),
+            entities: documents,
+            git_scopes,
             dependencies: dependencies.into_iter().collect(),
             references: references.into_boxed_slice(),
             lineage: lineage.into_iter().collect(),
@@ -254,6 +284,17 @@ impl DraftPlan {
         self.entities
             .iter()
             .map(|(path, document)| (*path, document))
+    }
+
+    /// Returns the authored scopes for one exact draft path.
+    #[must_use]
+    pub fn git_scopes_for(&self, path: PlanningPath) -> Option<&[GitScope]> {
+        self.git_scopes.get(&path).map(AsRef::as_ref)
+    }
+
+    /// Returns every project-wide authored scope in canonical path/scope order.
+    pub fn git_scopes(&self) -> impl Iterator<Item = &GitScope> {
+        self.git_scopes.values().flat_map(|scopes| scopes.iter())
     }
 
     #[must_use]
@@ -291,6 +332,14 @@ impl DraftPlan {
                 return Err(invalid("every selected path must have its selected parent"));
             }
         }
+        if self.git_scopes.keys().copied().collect::<BTreeSet<_>>()
+            != self.entities.keys().copied().collect()
+        {
+            return Err(invalid(
+                "draft Git-scope entries must exactly cover authored planning paths",
+            ));
+        }
+        validate_project_scope_partition(self.git_scopes())?;
         let mut per_dependent = BTreeMap::<PlanningPath, usize>::new();
         let mut per_local_graph = BTreeMap::<PlanningPath, usize>::new();
         for dependency in &self.dependencies {
@@ -545,12 +594,16 @@ pub struct PlanningReviewPackage {
     delta: CandidateDelta,
     before_documents: Box<[(RevisionPath, PlanningDocument)]>,
     documents: Box<[(RevisionPath, PlanningDocument)]>,
+    before_git_scopes: Box<[(RevisionPath, Box<[GitScope]>)]>,
+    git_scopes: Box<[(RevisionPath, Box<[GitScope]>)]>,
     before_dependencies: Box<[crate::model::Dependency]>,
     dependencies: Box<[crate::model::Dependency]>,
     before_lineage: Box<[Lineage]>,
     lineage: Box<[Lineage]>,
     before_references: Box<[ExpandedReference]>,
     references: Box<[ExpandedReference]>,
+    before_source_basis: SourceBasis,
+    source_basis: SourceBasis,
     active_conflicts: Box<[LivePlanningOwner]>,
 }
 
@@ -582,6 +635,16 @@ impl PlanningReviewPackage {
     }
 
     #[must_use]
+    pub fn before_git_scopes(&self) -> &[(RevisionPath, Box<[GitScope]>)] {
+        &self.before_git_scopes
+    }
+
+    #[must_use]
+    pub fn git_scopes(&self) -> &[(RevisionPath, Box<[GitScope]>)] {
+        &self.git_scopes
+    }
+
+    #[must_use]
     pub fn dependencies(&self) -> &[crate::model::Dependency] {
         &self.dependencies
     }
@@ -609,6 +672,18 @@ impl PlanningReviewPackage {
     #[must_use]
     pub fn before_references(&self) -> &[ExpandedReference] {
         &self.before_references
+    }
+
+    /// Current repository authority for scopes retained from accepted planning.
+    #[must_use]
+    pub const fn before_source_basis(&self) -> &SourceBasis {
+        &self.before_source_basis
+    }
+
+    /// Current repository authority for the candidate's authored scopes.
+    #[must_use]
+    pub const fn source_basis(&self) -> &SourceBasis {
+        &self.source_basis
     }
 
     /// Exact affected live owners observed when this candidate was frozen.
@@ -667,6 +742,9 @@ pub struct PlanningCandidate {
     basis: Option<ProjectRevision>,
     source_draft_revision: DraftRevision,
     selection: BTreeMap<PlanningPath, RevisionPath>,
+    git_scopes: BTreeMap<PlanningPath, Box<[GitScope]>>,
+    before_source_basis: SourceBasis,
+    source_basis: SourceBasis,
     dependencies: BTreeSet<crate::model::Dependency>,
     references: NamedReferenceSet,
     lineage: BTreeSet<Lineage>,
@@ -696,6 +774,24 @@ impl PlanningCandidate {
         self.selection
             .iter()
             .map(|(path, revision)| (*path, *revision))
+    }
+
+    #[must_use]
+    pub fn git_scopes_for(&self, path: PlanningPath) -> Option<&[GitScope]> {
+        self.git_scopes.get(&path).map(AsRef::as_ref)
+    }
+
+    pub fn git_scopes(&self) -> impl Iterator<Item = &GitScope> {
+        self.git_scopes.values().flat_map(|scopes| scopes.iter())
+    }
+
+    #[must_use]
+    pub const fn source_basis(&self) -> &SourceBasis {
+        &self.source_basis
+    }
+
+    pub(crate) const fn before_source_basis(&self) -> &SourceBasis {
+        &self.before_source_basis
     }
 
     #[must_use]
@@ -1123,6 +1219,83 @@ impl ProjectPlanning {
         self.accepted
             .iter()
             .map(|(path, revision)| (*path, *revision))
+    }
+
+    /// Every authored scope that can affect current accepted or candidate
+    /// planning. Duplicate scopes across the before/candidate snapshots are
+    /// harmless here; each snapshot is independently canonical.
+    pub(crate) fn git_scopes(&self) -> impl Iterator<Item = &GitScope> {
+        self.accepted_candidate()
+            .into_iter()
+            .flat_map(PlanningCandidate::git_scopes)
+            .chain(
+                self.candidate
+                    .iter()
+                    .flat_map(PlanningCandidate::git_scopes),
+            )
+    }
+
+    pub(crate) fn draft_git_scopes(&self) -> impl Iterator<Item = &GitScope> {
+        self.draft.iter().flat_map(|draft| draft.plan.git_scopes())
+    }
+
+    pub(crate) fn accepted_git_scopes_for(&self, path: PlanningPath) -> Option<&[GitScope]> {
+        self.accepted_candidate()?.git_scopes_for(path)
+    }
+
+    pub(crate) fn accepted_git_scope_allocations(
+        &self,
+    ) -> impl Iterator<Item = (PlanningPath, &[GitScope])> {
+        self.accepted_candidate().into_iter().flat_map(|candidate| {
+            candidate
+                .git_scopes
+                .iter()
+                .map(|(path, scopes)| (*path, scopes.as_ref()))
+        })
+    }
+
+    pub(crate) fn accepted_source_basis(&self) -> Option<&SourceBasis> {
+        self.accepted_candidate()
+            .map(PlanningCandidate::source_basis)
+    }
+
+    /// Immutable source selections which were promoted by an accepted
+    /// planning confirmation. Lifecycle basis-history replay uses these as
+    /// the only non-owner provenance for a source-plane transition.
+    pub(crate) fn confirmed_source_bases(
+        &self,
+    ) -> impl Iterator<Item = (CandidateReference, &SourceBasis)> {
+        self.history
+            .iter()
+            .filter(|entry| entry.disposition() == CandidateDisposition::Confirmed)
+            .map(|entry| (entry.reference(), entry.candidate().source_basis()))
+    }
+
+    /// Every immutable planning source basis retained in current candidate or
+    /// candidate history. Duplicates are intentional: cross-projection reload
+    /// validates each stored authority-bearing field, not only the currently
+    /// selected snapshot.
+    pub(crate) fn persisted_source_bases(&self) -> Vec<&SourceBasis> {
+        self.candidate
+            .iter()
+            .chain(self.history.iter().map(CandidateHistory::candidate))
+            .flat_map(|candidate| {
+                [
+                    candidate.before_source_basis(),
+                    candidate.source_basis(),
+                    candidate.review_package().before_source_basis(),
+                    candidate.review_package().source_basis(),
+                ]
+            })
+            .collect()
+    }
+
+    fn accepted_candidate(&self) -> Option<&PlanningCandidate> {
+        self.history
+            .iter()
+            .rev()
+            .find(|entry| entry.disposition() == CandidateDisposition::Confirmed)
+            .map(CandidateHistory::candidate)
     }
 
     /// Returns every immutable planning-document revision retained by this
@@ -1579,6 +1752,25 @@ impl ProjectPlanning {
         expected_accepted: Option<ProjectRevision>,
         live_owners: &[LivePlanningOwner],
     ) -> Result<CandidateReference> {
+        self.publish_with_source(
+            expected_draft,
+            expected_accepted,
+            live_owners,
+            SourceBasis::empty(),
+            SourceBasis::empty(),
+        )
+    }
+
+    /// Publishes while freezing the current logical repository basis for the
+    /// union of accepted and candidate authored scopes.
+    pub(crate) fn publish_with_source(
+        &mut self,
+        expected_draft: DraftRevision,
+        expected_accepted: Option<ProjectRevision>,
+        live_owners: &[LivePlanningOwner],
+        before_source_basis: SourceBasis,
+        source_basis: SourceBasis,
+    ) -> Result<CandidateReference> {
         self.require_active()?;
         validate_live_owners(live_owners, self.project)?;
         if self.candidate.is_some() {
@@ -1586,7 +1778,13 @@ impl ProjectPlanning {
                 "a candidate already exists; abandon or explicitly supersede it",
             ));
         }
-        let candidate = self.prepare_candidate(expected_draft, expected_accepted, live_owners)?;
+        let candidate = self.prepare_candidate(
+            expected_draft,
+            expected_accepted,
+            live_owners,
+            before_source_basis,
+            source_basis,
+        )?;
         let reference = candidate.reference;
         self.install_candidate(candidate);
         Ok(reference)
@@ -1601,6 +1799,25 @@ impl ProjectPlanning {
         expected_accepted: Option<ProjectRevision>,
         live_owners: &[LivePlanningOwner],
     ) -> Result<CandidateReference> {
+        self.publish_superseding_with_source(
+            superseded,
+            expected_draft,
+            expected_accepted,
+            live_owners,
+            SourceBasis::empty(),
+            SourceBasis::empty(),
+        )
+    }
+
+    pub(crate) fn publish_superseding_with_source(
+        &mut self,
+        superseded: CandidateReference,
+        expected_draft: DraftRevision,
+        expected_accepted: Option<ProjectRevision>,
+        live_owners: &[LivePlanningOwner],
+        before_source_basis: SourceBasis,
+        source_basis: SourceBasis,
+    ) -> Result<CandidateReference> {
         validate_live_owners(live_owners, self.project)?;
         self.require_candidate(superseded)?;
         let mut proposal = self.clone();
@@ -1608,8 +1825,13 @@ impl ProjectPlanning {
             .candidate
             .take()
             .expect("candidate checked before cloning");
-        let replacement =
-            proposal.prepare_candidate(expected_draft, expected_accepted, live_owners)?;
+        let replacement = proposal.prepare_candidate(
+            expected_draft,
+            expected_accepted,
+            live_owners,
+            before_source_basis,
+            source_basis,
+        )?;
         let replacement_reference = replacement.reference;
         proposal.history.push(CandidateHistory {
             candidate: superseded_candidate,
@@ -1842,6 +2064,8 @@ impl ProjectPlanning {
         expected_draft: DraftRevision,
         expected_accepted: Option<ProjectRevision>,
         live_owners: &[LivePlanningOwner],
+        before_source_basis: SourceBasis,
+        source_basis: SourceBasis,
     ) -> Result<PlanningCandidate> {
         let draft = self
             .draft
@@ -1854,6 +2078,23 @@ impl ProjectPlanning {
             return Err(stale("draft accepted basis changed"));
         }
         draft.plan.validate(&self.limits)?;
+
+        let mut before_scopes = self
+            .accepted_candidate()
+            .into_iter()
+            .flat_map(PlanningCandidate::git_scopes)
+            .cloned()
+            .collect::<Vec<_>>();
+        let mut current_scopes = draft.plan.git_scopes().cloned().collect::<Vec<_>>();
+        before_scopes.sort();
+        current_scopes.sort();
+        if !before_source_basis.scopes().eq(before_scopes.iter())
+            || !source_basis.scopes().eq(current_scopes.iter())
+        {
+            return Err(stale(
+                "publication source bases do not exactly cover accepted and candidate Git scopes",
+            ));
+        }
 
         let project_revision = next_project_revision(self.last_project_revision)?;
         let reference = CandidateReference::new(self.project, project_revision);
@@ -1935,28 +2176,39 @@ impl ProjectPlanning {
             removed: removed.into_boxed_slice(),
             affected: affected.into_boxed_slice(),
         };
-        let package = build_review_package(
-            reference,
-            expected_accepted,
-            &delta,
-            &self.accepted,
-            &self.documents,
-            &selection,
-            &draft.plan.entities,
-            &self.accepted_dependencies,
-            &dependencies,
-            &self.lineage,
-            &lineage,
-            &self.accepted_references,
-            &references,
+        let empty_before_scopes = BTreeMap::new();
+        let before_git_scopes = self
+            .accepted_candidate()
+            .map_or(&empty_before_scopes, |candidate| &candidate.git_scopes);
+        let package = build_review_package(ReviewPackageInput {
+            candidate: reference,
+            basis: expected_accepted,
+            delta: &delta,
+            before_selection: &self.accepted,
+            immutable_documents: &self.documents,
+            selection: &selection,
+            authored_documents: &draft.plan.entities,
+            before_git_scopes,
+            git_scopes: &draft.plan.git_scopes,
+            before_dependencies: &self.accepted_dependencies,
+            dependencies: &dependencies,
+            before_lineage: &self.lineage,
+            lineage: &lineage,
+            before_references: &self.accepted_references,
+            references: &references,
             live_owners,
-            &self.limits,
-        )?;
+            before_source_basis: before_source_basis.clone(),
+            source_basis: source_basis.clone(),
+            limits: &self.limits,
+        })?;
         Ok(PlanningCandidate {
             reference,
             basis: expected_accepted,
             source_draft_revision: expected_draft,
             selection,
+            git_scopes: draft.plan.git_scopes.clone(),
+            before_source_basis,
+            source_basis,
             dependencies,
             references,
             lineage,
@@ -1988,15 +2240,22 @@ impl ProjectPlanning {
     }
 
     fn accepted_as_draft(&self) -> Result<DraftPlan> {
+        let accepted_candidate = self
+            .accepted_candidate()
+            .ok_or_else(|| corrupt("accepted planning lacks its confirmed candidate"))?;
         let entities = self
             .accepted
             .iter()
             .map(|(path, revision)| {
-                self.documents
+                let document = self
+                    .documents
                     .get(revision)
                     .cloned()
-                    .map(|document| DraftEntity::new(*path, document))
-                    .ok_or_else(|| corrupt("accepted planning document is missing"))
+                    .ok_or_else(|| corrupt("accepted planning document is missing"))?;
+                let scopes = accepted_candidate
+                    .git_scopes_for(*path)
+                    .ok_or_else(|| corrupt("accepted planning Git scopes are missing"))?;
+                DraftEntity::scoped(*path, document, scopes.to_vec()).map_err(as_corrupt)
             })
             .collect::<Result<Vec<_>>>()?;
         let dependencies = self
@@ -2031,11 +2290,15 @@ impl ProjectPlanning {
             .selection
             .iter()
             .map(|(path, revision)| {
-                self.documents
+                let document = self
+                    .documents
                     .get(revision)
                     .cloned()
-                    .map(|document| DraftEntity::new(*path, document))
-                    .ok_or_else(|| corrupt("candidate planning document is missing"))
+                    .ok_or_else(|| corrupt("candidate planning document is missing"))?;
+                let scopes = candidate
+                    .git_scopes_for(*path)
+                    .ok_or_else(|| corrupt("candidate planning Git scopes are missing"))?;
+                DraftEntity::scoped(*path, document, scopes.to_vec()).map_err(as_corrupt)
             })
             .collect::<Result<Vec<_>>>()?;
         let dependencies = candidate
@@ -2455,6 +2718,8 @@ impl ProjectPlanning {
                     actual.source_draft_revision,
                     actual.basis,
                     actual.package.active_conflicts(),
+                    actual.before_source_basis().clone(),
+                    actual.source_basis().clone(),
                 )
                 .map_err(as_corrupt)?;
             if !same_frozen_candidate(&expected, actual) {
@@ -2494,6 +2759,8 @@ impl ProjectPlanning {
                     actual.source_draft_revision,
                     actual.basis,
                     actual.package.active_conflicts(),
+                    actual.before_source_basis().clone(),
+                    actual.source_basis().clone(),
                 )
                 .map_err(as_corrupt)?;
             if !same_frozen_candidate(&expected, actual) {
@@ -2551,6 +2818,9 @@ fn same_frozen_candidate(left: &PlanningCandidate, right: &PlanningCandidate) ->
         && left.basis == right.basis
         && left.source_draft_revision == right.source_draft_revision
         && left.selection == right.selection
+        && left.git_scopes == right.git_scopes
+        && left.before_source_basis == right.before_source_basis
+        && left.source_basis == right.source_basis
         && left.dependencies == right.dependencies
         && left.references == right.references
         && left.lineage == right.lineage
@@ -2578,6 +2848,7 @@ const DRAFT_LINEAGE_TYPE: &str = "pisct.core.v1.draft_lineage";
 struct DraftEntityWire {
     path: PlanningPath,
     document: PlanningDocument,
+    git_scopes: Vec<GitScope>,
 }
 
 impl Serialize for DraftEntity {
@@ -2588,6 +2859,7 @@ impl Serialize for DraftEntity {
         DraftEntityWire {
             path: self.path,
             document: self.document.clone(),
+            git_scopes: self.git_scopes.to_vec(),
         }
         .serialize(serializer)
     }
@@ -2602,7 +2874,15 @@ impl<'de> Deserialize<'de> for DraftEntity {
         wire.document
             .validate(&CoreLimits::intrinsic_decode())
             .map_err(de::Error::custom)?;
-        Ok(Self::new(wire.path, wire.document))
+        let original = wire.git_scopes.clone();
+        let value =
+            Self::scoped(wire.path, wire.document, wire.git_scopes).map_err(de::Error::custom)?;
+        if value.git_scopes.as_ref() != original {
+            return Err(de::Error::custom(
+                "draft Git scopes must be canonically sorted",
+            ));
+        }
+        Ok(value)
     }
 }
 
@@ -2720,7 +3000,15 @@ impl Serialize for DraftPlan {
             entities: self
                 .entities
                 .iter()
-                .map(|(path, document)| DraftEntity::new(*path, document.clone()))
+                .map(|(path, document)| DraftEntity {
+                    path: *path,
+                    document: document.clone(),
+                    git_scopes: self
+                        .git_scopes
+                        .get(path)
+                        .expect("draft scopes exactly cover entities")
+                        .clone(),
+                })
                 .collect(),
             dependencies: self.dependencies.iter().copied().collect(),
             references: self.references.to_vec(),
@@ -2884,7 +3172,7 @@ impl<'de> Deserialize<'de> for PlanningReviewPackage {
     {
         let bytes = Vec::<u8>::deserialize(deserializer)?;
         let value = Value::decode(&bytes).map_err(de::Error::custom)?;
-        let fields = expect_record(&value, REVIEW_PACKAGE_TYPE, 12).map_err(de::Error::custom)?;
+        let fields = expect_record(&value, REVIEW_PACKAGE_TYPE, 16).map_err(de::Error::custom)?;
         let candidate = decode_candidate_reference(&fields[0]).map_err(de::Error::custom)?;
         decode_review_package(&value, candidate.project(), &CoreLimits::intrinsic_decode())
             .map_err(de::Error::custom)
@@ -3093,7 +3381,15 @@ pub(crate) fn encode_draft_plan(plan: &DraftPlan) -> Value {
                 plan.entities
                     .iter()
                     .map(|(path, document)| {
-                        Value::Tuple(vec![text(path.to_string()), encode_document(document)])
+                        Value::Tuple(vec![
+                            text(path.to_string()),
+                            encode_document(document),
+                            encode_git_scopes(
+                                plan.git_scopes
+                                    .get(path)
+                                    .expect("draft scopes exactly cover entities"),
+                            ),
+                        ])
                     })
                     .collect(),
             ),
@@ -3145,12 +3441,19 @@ pub(crate) fn decode_draft_plan(
     let mut prior_path = None;
     for value in expect_tuple(&fields[1], "draft entities")? {
         let pair = expect_tuple(value, "draft entity")?;
-        if pair.len() != 2 {
+        if pair.len() != 3 {
             return Err(corrupt("draft entity has an unknown field shape"));
         }
         let path = parse_planning_path(&pair[0], "draft entity path")?;
         require_strict_order(&mut prior_path, path, "draft entities")?;
-        entities.push(DraftEntity::new(path, decode_document(&pair[1], limits)?));
+        entities.push(
+            DraftEntity::scoped(
+                path,
+                decode_document(&pair[1], limits)?,
+                decode_git_scopes(&pair[2])?,
+            )
+            .map_err(as_corrupt)?,
+        );
     }
     let mut dependencies = Vec::new();
     let mut prior_dependency = None;
@@ -3519,12 +3822,16 @@ fn encode_review_package(package: &PlanningReviewPackage) -> Value {
             encode_candidate_delta(&package.delta),
             encode_package_documents(&package.before_documents),
             encode_package_documents(&package.documents),
+            encode_package_git_scopes(&package.before_git_scopes),
+            encode_package_git_scopes(&package.git_scopes),
             encode_dependencies(&package.before_dependencies.iter().copied().collect()),
             encode_dependencies(&package.dependencies.iter().copied().collect()),
             encode_lineage(&package.before_lineage.iter().copied().collect()),
             encode_lineage(&package.lineage.iter().copied().collect()),
             encode_expanded_references(&package.before_references),
             encode_expanded_references(&package.references),
+            encode_source_basis(&package.before_source_basis),
+            encode_source_basis(&package.source_basis),
             encode_live_owners(&package.active_conflicts),
         ],
     )
@@ -3541,6 +3848,121 @@ fn encode_live_owners(owners: &[LivePlanningOwner]) -> Value {
             })
             .collect(),
     )
+}
+
+fn encode_git_scopes(scopes: &[GitScope]) -> Value {
+    Value::Bytes(
+        serde_json::to_vec(scopes).expect("validated Git-scope serialization is infallible"),
+    )
+}
+
+fn decode_git_scopes(value: &Value) -> Result<Vec<GitScope>> {
+    let Value::Bytes(bytes) = value else {
+        return Err(corrupt("Git scopes are not canonical bytes"));
+    };
+    let scopes = serde_json::from_slice::<Vec<GitScope>>(bytes).map_err(|error| {
+        CoreError::with_source(
+            ErrorKind::CorruptState,
+            Phase::Decode,
+            "Git scopes are malformed",
+            error,
+        )
+    })?;
+    let normalized = normalize_scopes(scopes.clone()).map_err(as_corrupt)?;
+    if normalized.as_ref() != scopes {
+        return Err(corrupt("Git scopes are not canonically sorted"));
+    }
+    Ok(scopes)
+}
+
+fn encode_source_basis(basis: &SourceBasis) -> Value {
+    Value::Bytes(
+        serde_json::to_vec(basis).expect("validated source-basis serialization is infallible"),
+    )
+}
+
+fn decode_source_basis(value: &Value) -> Result<SourceBasis> {
+    let Value::Bytes(bytes) = value else {
+        return Err(corrupt("source basis is not canonical bytes"));
+    };
+    serde_json::from_slice(bytes).map_err(|error| {
+        CoreError::with_source(
+            ErrorKind::CorruptState,
+            Phase::Decode,
+            "source basis is malformed",
+            error,
+        )
+    })
+}
+
+fn encode_package_git_scopes(scopes: &[(RevisionPath, Box<[GitScope]>)]) -> Value {
+    Value::Tuple(
+        scopes
+            .iter()
+            .map(|(revision, scopes)| {
+                Value::Tuple(vec![text(revision.to_string()), encode_git_scopes(scopes)])
+            })
+            .collect(),
+    )
+}
+
+fn decode_package_git_scopes(
+    value: &Value,
+    project: ProjectPath,
+) -> Result<Vec<(RevisionPath, Box<[GitScope]>)>> {
+    let mut scopes = Vec::new();
+    let mut prior = None;
+    for value in expect_tuple(value, "planning-review Git scopes")? {
+        let pair = expect_tuple(value, "planning-review Git-scope entry")?;
+        if pair.len() != 2 {
+            return Err(corrupt(
+                "planning-review Git-scope entry has an unknown shape",
+            ));
+        }
+        let revision = parse_revision_path(&pair[0], "planning-review Git-scope revision")?;
+        require_strict_order(&mut prior, revision, "planning-review Git-scope revisions")?;
+        if revision.path().project() != project {
+            return Err(corrupt(
+                "planning-review Git scopes cross project boundaries",
+            ));
+        }
+        scopes.push((revision, decode_git_scopes(&pair[1])?.into_boxed_slice()));
+    }
+    Ok(scopes)
+}
+
+fn encode_candidate_git_scopes(scopes: &BTreeMap<PlanningPath, Box<[GitScope]>>) -> Value {
+    Value::Tuple(
+        scopes
+            .iter()
+            .map(|(path, scopes)| {
+                Value::Tuple(vec![text(path.to_string()), encode_git_scopes(scopes)])
+            })
+            .collect(),
+    )
+}
+
+fn decode_candidate_git_scopes(
+    value: &Value,
+    project: ProjectPath,
+) -> Result<BTreeMap<PlanningPath, Box<[GitScope]>>> {
+    let mut scopes = BTreeMap::new();
+    let mut prior = None;
+    for value in expect_tuple(value, "candidate Git scopes")? {
+        let pair = expect_tuple(value, "candidate Git-scope entry")?;
+        if pair.len() != 2 {
+            return Err(corrupt("candidate Git-scope entry has an unknown shape"));
+        }
+        let path = parse_planning_path(&pair[0], "candidate Git-scope path")?;
+        require_strict_order(&mut prior, path, "candidate Git-scope paths")?;
+        if path.project() != project {
+            return Err(corrupt("candidate Git scopes cross project boundaries"));
+        }
+        scopes.insert(path, decode_git_scopes(&pair[1])?.into_boxed_slice());
+    }
+    validate_project_scope_partition(scopes.values().flat_map(|values| values.iter()))
+        .map_err(as_corrupt)?;
+    Ok(scopes)
 }
 
 fn encode_package_documents(documents: &[(RevisionPath, PlanningDocument)]) -> Value {
@@ -3563,7 +3985,7 @@ fn decode_review_package(
     project: ProjectPath,
     limits: &CoreLimits,
 ) -> Result<PlanningReviewPackage> {
-    let fields = expect_record(value, REVIEW_PACKAGE_TYPE, 12)?;
+    let fields = expect_record(value, REVIEW_PACKAGE_TYPE, 16)?;
     let candidate = decode_candidate_reference(&fields[0])?;
     if candidate.project() != project {
         return Err(corrupt("review package crosses project boundaries"));
@@ -3572,37 +3994,133 @@ fn decode_review_package(
     let delta = decode_candidate_delta(&fields[2], project)?;
     let before_documents = decode_package_documents(&fields[3], project, limits)?;
     let documents = decode_package_documents(&fields[4], project, limits)?;
-    let before_dependencies = decode_dependencies(&fields[5])?
+    let before_git_scopes = decode_package_git_scopes(&fields[5], project)?;
+    let git_scopes = decode_package_git_scopes(&fields[6], project)?;
+    let before_dependencies = decode_dependencies(&fields[7])?
         .into_iter()
         .collect::<Vec<_>>();
-    let dependencies = decode_dependencies(&fields[6])?
+    let dependencies = decode_dependencies(&fields[8])?
         .into_iter()
         .collect::<Vec<_>>();
-    let before_lineage = decode_lineage(&fields[7])?.into_iter().collect::<Vec<_>>();
-    let lineage = decode_lineage(&fields[8])?.into_iter().collect::<Vec<_>>();
-    let before_references = decode_expanded_references(&fields[9])?;
-    let references = decode_expanded_references(&fields[10])?;
-    let active_conflicts = decode_live_owners(&fields[11], project)?;
+    let before_lineage = decode_lineage(&fields[9])?.into_iter().collect::<Vec<_>>();
+    let lineage = decode_lineage(&fields[10])?.into_iter().collect::<Vec<_>>();
+    let before_references = decode_expanded_references(&fields[11])?;
+    let references = decode_expanded_references(&fields[12])?;
+    let before_source_basis = decode_source_basis(&fields[13])?;
+    let source_basis = decode_source_basis(&fields[14])?;
+    let active_conflicts = decode_live_owners(&fields[15], project)?;
     let package = PlanningReviewPackage {
         candidate,
         basis,
         delta,
         before_documents: before_documents.into_boxed_slice(),
         documents: documents.into_boxed_slice(),
+        before_git_scopes: before_git_scopes.into_boxed_slice(),
+        git_scopes: git_scopes.into_boxed_slice(),
         before_dependencies: before_dependencies.into_boxed_slice(),
         dependencies: dependencies.into_boxed_slice(),
         before_lineage: before_lineage.into_boxed_slice(),
         lineage: lineage.into_boxed_slice(),
         before_references: before_references.into_boxed_slice(),
         references: references.into_boxed_slice(),
+        before_source_basis,
+        source_basis,
         active_conflicts: active_conflicts.into_boxed_slice(),
     };
+    validate_review_package_context(&package)?;
     if review_package_bytes(&package) > limits.max_review_package_bytes() {
         return Err(corrupt(
             "persisted review package exceeds its storage limit",
         ));
     }
     Ok(package)
+}
+
+fn validate_review_package_context(package: &PlanningReviewPackage) -> Result<()> {
+    let project = package.candidate().project();
+    if package
+        .basis()
+        .is_some_and(|basis| basis >= package.candidate().revision())
+        || !lineage_is_contextually_valid(
+            package.before_lineage(),
+            project,
+            package.basis().map(ProjectRevision::get),
+        )
+        || !lineage_is_contextually_valid(
+            package.lineage(),
+            project,
+            Some(package.candidate().revision().get()),
+        )
+        || package
+            .before_lineage()
+            .iter()
+            .any(|edge| !package.lineage().contains(edge))
+        || package.lineage().iter().any(|edge| {
+            !package.before_lineage().contains(edge)
+                && edge.established_in() != package.candidate().revision()
+        })
+    {
+        return Err(corrupt(
+            "planning review package lineage is noncanonical, future, cyclic, or temporally inconsistent",
+        ));
+    }
+
+    let documents = package
+        .before_documents()
+        .iter()
+        .chain(package.documents())
+        .map(|(revision, _)| *revision)
+        .collect::<BTreeSet<_>>();
+    if package
+        .before_dependencies()
+        .iter()
+        .chain(package.dependencies())
+        .any(|edge| {
+            !documents.contains(&edge.predecessor()) || !documents.contains(&edge.dependent())
+        })
+        || !revision_graph_is_acyclic(
+            package
+                .before_dependencies()
+                .iter()
+                .map(|edge| (edge.predecessor(), edge.dependent())),
+        )
+        || !revision_graph_is_acyclic(
+            package
+                .dependencies()
+                .iter()
+                .map(|edge| (edge.predecessor(), edge.dependent())),
+        )
+        || package
+            .before_lineage()
+            .iter()
+            .chain(package.lineage())
+            .any(|edge| !documents.contains(&edge.source()) || !documents.contains(&edge.target()))
+    {
+        return Err(corrupt(
+            "planning review package relations require included immutable endpoint documents",
+        ));
+    }
+
+    for (entries, basis, label) in [
+        (
+            package.before_git_scopes(),
+            package.before_source_basis(),
+            "prior",
+        ),
+        (package.git_scopes(), package.source_basis(), "candidate"),
+    ] {
+        let mut scopes = entries
+            .iter()
+            .flat_map(|(_, scopes)| scopes.iter().cloned())
+            .collect::<Vec<_>>();
+        scopes.sort();
+        if !basis.scopes().eq(scopes.iter()) {
+            return Err(corrupt(format!(
+                "planning review package {label} source basis does not exactly cover its Git scopes"
+            )));
+        }
+    }
+    Ok(())
 }
 
 fn decode_live_owners(value: &Value, project: ProjectPath) -> Result<Vec<LivePlanningOwner>> {
@@ -3690,6 +4208,9 @@ pub(crate) fn encode_frozen_candidate(candidate: &PlanningCandidate) -> Value {
             encode_optional_project_revision(candidate.basis),
             Value::U64(candidate.source_draft_revision.get()),
             encode_selection(&candidate.selection),
+            encode_candidate_git_scopes(&candidate.git_scopes),
+            encode_source_basis(&candidate.before_source_basis),
+            encode_source_basis(&candidate.source_basis),
             encode_dependencies(&candidate.dependencies),
             encode_named_references(&candidate.references),
             encode_lineage(&candidate.lineage),
@@ -3705,7 +4226,7 @@ pub(crate) fn decode_frozen_candidate(
     documents: &BTreeMap<RevisionPath, PlanningDocument>,
     limits: &CoreLimits,
 ) -> Result<PlanningCandidate> {
-    let fields = expect_record(value, FROZEN_CANDIDATE_TYPE, 9)?;
+    let fields = expect_record(value, FROZEN_CANDIDATE_TYPE, 12)?;
     let candidate = PlanningCandidate {
         reference: decode_candidate_reference(&fields[0])?,
         basis: decode_optional_project_revision(&fields[1])?,
@@ -3715,11 +4236,14 @@ pub(crate) fn decode_frozen_candidate(
         )?)
         .map_err(as_corrupt)?,
         selection: decode_selection(&fields[3], project)?,
-        dependencies: decode_dependencies(&fields[4])?,
-        references: decode_named_references(&fields[5])?,
-        lineage: decode_lineage(&fields[6])?,
-        delta: decode_candidate_delta(&fields[7], project)?,
-        package: decode_review_package(&fields[8], project, limits)?,
+        git_scopes: decode_candidate_git_scopes(&fields[4], project)?,
+        before_source_basis: decode_source_basis(&fields[5])?,
+        source_basis: decode_source_basis(&fields[6])?,
+        dependencies: decode_dependencies(&fields[7])?,
+        references: decode_named_references(&fields[8])?,
+        lineage: decode_lineage(&fields[9])?,
+        delta: decode_candidate_delta(&fields[10], project)?,
+        package: decode_review_package(&fields[11], project, limits)?,
         reviews: Vec::new(),
     };
     validate_candidate(&candidate, documents, limits)?;
@@ -3819,6 +4343,25 @@ fn validate_candidate(
         documents,
     )?;
     if candidate
+        .git_scopes
+        .keys()
+        .copied()
+        .collect::<BTreeSet<_>>()
+        != candidate.selection.keys().copied().collect()
+    {
+        return Err(corrupt(
+            "candidate Git-scope entries do not exactly cover its selection",
+        ));
+    }
+    validate_project_scope_partition(candidate.git_scopes()).map_err(as_corrupt)?;
+    let mut candidate_scopes = candidate.git_scopes().cloned().collect::<Vec<_>>();
+    candidate_scopes.sort();
+    if !candidate.source_basis.scopes().eq(candidate_scopes.iter()) {
+        return Err(corrupt(
+            "candidate source basis does not exactly cover its authored Git scopes",
+        ));
+    }
+    if candidate
         .lineage
         .iter()
         .any(|edge| edge.established_in() > candidate.reference.revision())
@@ -3873,6 +4416,52 @@ fn validate_candidate(
                 "review package document differs from immutable history",
             ));
         }
+    }
+    let package_scope_revisions = candidate
+        .package
+        .git_scopes()
+        .iter()
+        .map(|(revision, scopes)| (*revision, scopes.as_ref()))
+        .collect::<BTreeMap<_, _>>();
+    let package_scopes = candidate
+        .package
+        .git_scopes()
+        .iter()
+        .flat_map(|(_, scopes)| scopes.iter().cloned())
+        .collect::<Vec<_>>();
+    if candidate
+        .source_basis
+        .subset(&package_scopes)
+        .map_err(as_corrupt)?
+        != candidate.package.source_basis
+    {
+        return Err(corrupt(
+            "review package source basis does not exactly match its frozen Git scopes",
+        ));
+    }
+    let package_before_scopes = candidate
+        .package
+        .before_git_scopes()
+        .iter()
+        .flat_map(|(_, scopes)| scopes.iter().cloned())
+        .collect::<Vec<_>>();
+    if candidate
+        .before_source_basis
+        .subset(&package_before_scopes)
+        .map_err(as_corrupt)?
+        != candidate.package.before_source_basis
+    {
+        return Err(corrupt(
+            "review package prior source basis does not exactly match its frozen Git scopes",
+        ));
+    }
+    if candidate.package.documents().iter().any(|(revision, _)| {
+        candidate.git_scopes_for(revision.path()) != package_scope_revisions.get(revision).copied()
+    }) || package_scope_revisions.len() != candidate.package.documents().len()
+    {
+        return Err(corrupt(
+            "review package Git scopes do not exactly match candidate documents",
+        ));
     }
     if candidate.package.references.len() != candidate.references.len() {
         return Err(corrupt(
@@ -4036,8 +4625,17 @@ fn move_subtree(
     let mut entities = plan
         .entities
         .iter()
-        .map(|(path, document)| DraftEntity::new(remapped[path], document.clone()))
-        .collect::<Vec<_>>();
+        .map(|(path, document)| {
+            DraftEntity::scoped(
+                remapped[path],
+                document.clone(),
+                plan.git_scopes
+                    .get(path)
+                    .expect("draft scopes exactly cover entities")
+                    .to_vec(),
+            )
+        })
+        .collect::<Result<Vec<_>>>()?;
     entities.sort_by_key(DraftEntity::path);
     if entities
         .windows(2)
@@ -4232,36 +4830,42 @@ fn validate_acyclic<T: Copy + Ord>(
     adjacency: &BTreeMap<T, BTreeSet<T>>,
     message: &'static str,
 ) -> Result<()> {
-    fn visit<T: Copy + Ord>(
-        node: T,
-        adjacency: &BTreeMap<T, BTreeSet<T>>,
-        visiting: &mut BTreeSet<T>,
-        visited: &mut BTreeSet<T>,
-    ) -> bool {
-        if visited.contains(&node) {
-            return true;
-        }
-        if !visiting.insert(node) {
-            return false;
-        }
-        if adjacency.get(&node).is_some_and(|next| {
-            next.iter()
-                .any(|next| !visit(*next, adjacency, visiting, visited))
-        }) {
-            return false;
-        }
-        visiting.remove(&node);
-        visited.insert(node);
-        true
-    }
-
-    let mut visiting = BTreeSet::new();
-    let mut visited = BTreeSet::new();
-    if adjacency
+    let mut in_degree = adjacency
         .keys()
         .copied()
-        .any(|node| !visit(node, adjacency, &mut visiting, &mut visited))
-    {
+        .map(|node| (node, 0_usize))
+        .collect::<BTreeMap<_, _>>();
+    for successors in adjacency.values() {
+        for successor in successors {
+            let degree = in_degree.entry(*successor).or_default();
+            *degree += 1;
+        }
+    }
+
+    let mut ready = in_degree
+        .iter()
+        .filter_map(|(node, degree)| (*degree == 0).then_some(*node))
+        .collect::<BTreeSet<_>>();
+    let mut removed = 0_usize;
+    while let Some(node) = ready.pop_first() {
+        removed += 1;
+        let Some(successors) = adjacency.get(&node) else {
+            continue;
+        };
+        for successor in successors {
+            let degree = in_degree.get_mut(successor).ok_or_else(|| {
+                corrupt("acyclic graph target is missing from its in-degree index")
+            })?;
+            *degree = degree
+                .checked_sub(1)
+                .ok_or_else(|| corrupt("acyclic graph in-degree underflowed"))?;
+            if *degree == 0 {
+                ready.insert(*successor);
+            }
+        }
+    }
+
+    if removed != in_degree.len() {
         Err(invalid(message))
     } else {
         Ok(())
@@ -4279,6 +4883,9 @@ fn derive_semantic_changes(
                 changed.insert(*path);
             }
             Some(revision) if current.documents.get(revision) != Some(document) => {
+                changed.insert(*path);
+            }
+            Some(_) if current.accepted_git_scopes_for(*path) != draft.git_scopes_for(*path) => {
                 changed.insert(*path);
             }
             Some(_) => {}
@@ -4386,15 +4993,13 @@ fn derive_affected(
         }
     }
     for edge in old_lineage.symmetric_difference(new_lineage) {
-        let source = edge.source().path();
         let target = edge.target().path();
-        if source != target {
-            affected.insert(source);
-            affected.insert(target);
-        } else if direct_changes.contains(&target) {
-            // Automatic same-path revision lineage records identity history;
-            // it must not widen impact for the project V that every candidate
-            // consumes independently of project-document semantics.
+        if edge.source().path() != target || direct_changes.contains(&target) {
+            // A lineage relation changes the target's lifecycle meaning. Its
+            // immutable source is review evidence, not a newly selected
+            // lifecycle authority. `build_review_package` closes the affected
+            // set over lineage endpoints separately, so the reviewer still
+            // receives both sides without rebinding completed source work.
             affected.insert(target);
         }
     }
@@ -4412,27 +5017,69 @@ fn derive_affected(
     affected.into_iter().collect()
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "review package inputs remain explicit"
-)]
-fn build_review_package(
+/// Authored scopes form a project-wide partition. Rejecting overlap keeps one
+/// deterministic semantic owner for every repository path; no broader scope
+/// silently shadows a narrower declaration.
+fn validate_project_scope_partition<'a>(scopes: impl Iterator<Item = &'a GitScope>) -> Result<()> {
+    let scopes = scopes.collect::<Vec<_>>();
+    for (index, scope) in scopes.iter().enumerate() {
+        if scopes
+            .iter()
+            .skip(index + 1)
+            .any(|other| scope.intersects(other))
+        {
+            return Err(invalid(
+                "authored Git scopes must not overlap anywhere in one project selection",
+            ));
+        }
+    }
+    Ok(())
+}
+
+struct ReviewPackageInput<'a> {
     candidate: CandidateReference,
     basis: Option<ProjectRevision>,
-    delta: &CandidateDelta,
-    before_selection: &BTreeMap<PlanningPath, RevisionPath>,
-    immutable_documents: &BTreeMap<RevisionPath, PlanningDocument>,
-    selection: &BTreeMap<PlanningPath, RevisionPath>,
-    authored_documents: &BTreeMap<PlanningPath, PlanningDocument>,
-    before_dependencies: &BTreeSet<crate::model::Dependency>,
-    dependencies: &BTreeSet<crate::model::Dependency>,
-    before_lineage: &BTreeSet<Lineage>,
-    lineage: &BTreeSet<Lineage>,
-    before_references: &NamedReferenceSet,
-    references: &NamedReferenceSet,
-    live_owners: &[LivePlanningOwner],
-    limits: &CoreLimits,
-) -> Result<PlanningReviewPackage> {
+    delta: &'a CandidateDelta,
+    before_selection: &'a BTreeMap<PlanningPath, RevisionPath>,
+    immutable_documents: &'a BTreeMap<RevisionPath, PlanningDocument>,
+    selection: &'a BTreeMap<PlanningPath, RevisionPath>,
+    authored_documents: &'a BTreeMap<PlanningPath, PlanningDocument>,
+    before_git_scopes: &'a BTreeMap<PlanningPath, Box<[GitScope]>>,
+    git_scopes: &'a BTreeMap<PlanningPath, Box<[GitScope]>>,
+    before_dependencies: &'a BTreeSet<crate::model::Dependency>,
+    dependencies: &'a BTreeSet<crate::model::Dependency>,
+    before_lineage: &'a BTreeSet<Lineage>,
+    lineage: &'a BTreeSet<Lineage>,
+    before_references: &'a NamedReferenceSet,
+    references: &'a NamedReferenceSet,
+    live_owners: &'a [LivePlanningOwner],
+    before_source_basis: SourceBasis,
+    source_basis: SourceBasis,
+    limits: &'a CoreLimits,
+}
+
+fn build_review_package(input: ReviewPackageInput<'_>) -> Result<PlanningReviewPackage> {
+    let ReviewPackageInput {
+        candidate,
+        basis,
+        delta,
+        before_selection,
+        immutable_documents,
+        selection,
+        authored_documents,
+        before_git_scopes,
+        git_scopes,
+        before_dependencies,
+        dependencies,
+        before_lineage,
+        lineage,
+        before_references,
+        references,
+        live_owners,
+        before_source_basis,
+        source_basis,
+        limits,
+    } = input;
     validate_live_owners(live_owners, candidate.project())?;
     let mut included = delta.affected.iter().copied().collect::<BTreeSet<_>>();
     for reference in before_references
@@ -4503,18 +5150,37 @@ fn build_review_package(
         })
         .copied()
         .collect::<Vec<_>>();
+    let lineage_endpoints = before_lineage
+        .iter()
+        .chain(&lineage)
+        .flat_map(|edge| [edge.source(), edge.target()])
+        .collect::<BTreeSet<_>>();
+    let review_before_scopes = included
+        .iter()
+        .filter_map(|path| before_git_scopes.get(path))
+        .flat_map(|scopes| scopes.iter().cloned())
+        .collect::<Vec<_>>();
+    let review_scopes = included
+        .iter()
+        .filter_map(|path| git_scopes.get(path))
+        .flat_map(|scopes| scopes.iter().cloned())
+        .collect::<Vec<_>>();
     let mut package = PlanningReviewPackage {
         candidate,
         basis,
         delta: delta.clone(),
         before_documents: Box::new([]),
         documents: Box::new([]),
+        before_git_scopes: Box::new([]),
+        git_scopes: Box::new([]),
         before_dependencies: before_dependencies.into_boxed_slice(),
         dependencies: dependencies.into_boxed_slice(),
         before_lineage: before_lineage.into_boxed_slice(),
         lineage: lineage.into_boxed_slice(),
         before_references: Box::new([]),
         references: Box::new([]),
+        before_source_basis: before_source_basis.subset(&review_before_scopes)?,
+        source_basis: source_basis.subset(&review_scopes)?,
         active_conflicts: affected_blockers(delta.affected(), live_owners).into_boxed_slice(),
     };
     // An empty collection has the same canonical tag/count framing as a
@@ -4531,6 +5197,8 @@ fn build_review_package(
 
     let mut before_documents = Vec::new();
     let mut documents = Vec::new();
+    let mut frozen_before_scopes = Vec::new();
+    let mut frozen_scopes = Vec::new();
     for path in &included {
         if let Some(revision) = before_selection.get(path) {
             let document = immutable_documents
@@ -4542,6 +5210,16 @@ fn build_review_package(
                 limits,
             )?;
             before_documents.push((*revision, document.clone()));
+            let scopes = before_git_scopes
+                .get(path)
+                .ok_or_else(|| corrupt("accepted review Git scopes are missing"))?
+                .clone();
+            admit_review_package_entry(
+                &mut budget,
+                &Value::Tuple(vec![text(revision.to_string()), encode_git_scopes(&scopes)]),
+                limits,
+            )?;
+            frozen_before_scopes.push((*revision, scopes));
         }
         if let Some(revision) = selection.get(path) {
             let document = authored_documents
@@ -4553,11 +5231,44 @@ fn build_review_package(
                 limits,
             )?;
             documents.push((*revision, document.clone()));
+            let scopes = git_scopes
+                .get(path)
+                .ok_or_else(|| corrupt("candidate review Git scopes are missing"))?
+                .clone();
+            admit_review_package_entry(
+                &mut budget,
+                &Value::Tuple(vec![text(revision.to_string()), encode_git_scopes(&scopes)]),
+                limits,
+            )?;
+            frozen_scopes.push((*revision, scopes));
         }
     }
 
+    let mut packaged_revisions = before_documents
+        .iter()
+        .chain(&documents)
+        .map(|(revision, _)| *revision)
+        .collect::<BTreeSet<_>>();
+    for revision in lineage_endpoints {
+        if packaged_revisions.insert(revision) {
+            let document = immutable_documents
+                .get(&revision)
+                .ok_or_else(|| corrupt("lineage endpoint document is missing"))?;
+            admit_review_package_entry(
+                &mut budget,
+                &Value::Tuple(vec![text(revision.to_string()), encode_document(document)]),
+                limits,
+            )?;
+            before_documents.push((revision, document.clone()));
+        }
+    }
+    before_documents.sort_by_key(|(revision, _)| *revision);
+
     package.before_documents = before_documents.into_boxed_slice();
     package.documents = documents.into_boxed_slice();
+    package.before_git_scopes = frozen_before_scopes.into_boxed_slice();
+    package.git_scopes = frozen_scopes.into_boxed_slice();
+    validate_review_package_context(&package)?;
     if review_package_bytes(&package) != budget {
         return Err(corrupt(
             "planning review package budget disagrees with canonical encoding",
@@ -4847,6 +5558,7 @@ fn document_error(context: &str, error: DocumentError) -> CoreError {
 mod tests {
     use super::*;
     use crate::{
+        GitSelector, SourceRevision,
         document::DocumentSection,
         model::{
             AttemptNumber, Finding, FindingKind, FindingNumber, FindingSeverity, FindingText,
@@ -4854,6 +5566,7 @@ mod tests {
         },
         path::{CyclePath, InitiativePath, PathCode, SequencePath, TaskPath},
     };
+    use pisct_git::RepoPath;
 
     fn document(title: &str, body: &str) -> PlanningDocument {
         PlanningDocument::new(
@@ -4913,6 +5626,47 @@ mod tests {
         .expect("plan")
     }
 
+    fn plan_with_task_scope(selector: GitSelector) -> DraftPlan {
+        plan_with_task_scope_and_body(selector, "One")
+    }
+
+    fn plan_with_task_scope_and_body(selector: GitSelector, task_body: &str) -> DraftPlan {
+        let base = plan(task_body);
+        let (_, _, _, _, task) = paths();
+        let scope = GitScope::new(
+            crate::RepositoryName::new("core").expect("repository"),
+            selector,
+        );
+        let entities = base
+            .entities()
+            .map(|(path, document)| {
+                if path == task {
+                    DraftEntity::scoped(path, document.clone(), vec![scope.clone()])
+                        .expect("scoped task")
+                } else {
+                    DraftEntity::new(path, document.clone())
+                }
+            })
+            .collect::<Vec<_>>();
+        DraftPlan::new(
+            base.project(),
+            entities,
+            base.dependencies().collect(),
+            base.references().to_vec(),
+            base.lineage().collect(),
+            &CoreLimits::default(),
+        )
+        .expect("scoped plan")
+    }
+
+    fn source_basis(scope: GitScope, revision: u64) -> SourceBasis {
+        SourceBasis::new(vec![SourceRevision::new(
+            scope,
+            crate::RepositoryRevision::new(revision).expect("repository revision"),
+        )])
+        .expect("source basis")
+    }
+
     fn sibling_plan(
         project_body: &str,
         first_task_body: &str,
@@ -4952,6 +5706,31 @@ mod tests {
             &CoreLimits::default(),
         )
         .expect("sibling plan")
+    }
+
+    fn plan_with_lineage(plan: DraftPlan, lineage: Vec<DraftLineage>) -> DraftPlan {
+        let entities = plan
+            .entities()
+            .map(|(path, document)| {
+                DraftEntity::scoped(
+                    path,
+                    document.clone(),
+                    plan.git_scopes_for(path)
+                        .expect("draft scopes cover every entity")
+                        .to_vec(),
+                )
+                .expect("copied draft entity")
+            })
+            .collect();
+        DraftPlan::new(
+            plan.project(),
+            entities,
+            plan.dependencies().collect(),
+            plan.references().to_vec(),
+            lineage,
+            &CoreLimits::default(),
+        )
+        .expect("plan with lineage")
     }
 
     fn publish_and_accept(planning: &mut ProjectPlanning) -> CandidateReference {
@@ -5201,6 +5980,7 @@ mod tests {
         let mut planning =
             ProjectPlanning::new(project, plan("One"), CoreLimits::default()).expect("state");
         publish_and_accept(&mut planning);
+        let original = planning.accepted[&initiative];
         let basis = planning.accepted_revision().expect("basis");
         let source_draft = planning.start_draft(Some(basis)).expect("draft");
         let destination = PlanningPath::Initiative(InitiativePath::new(
@@ -5225,9 +6005,65 @@ mod tests {
             .expect("preview");
         planning.confirm(&preview, &[]).expect("confirm");
 
-        // Reusing I01 is legal, but its independently consumed version is V02.
-        assert_eq!(planning.last_path_versions[&initiative].get(), 1);
+        let moved_basis = planning.accepted_revision().expect("moved basis");
+        let reuse_draft = planning
+            .start_draft(Some(moved_basis))
+            .expect("reuse draft");
+        let current = planning.draft().expect("current draft").plan();
+        let mut entities = current
+            .entities()
+            .map(|(path, document)| DraftEntity::new(path, document.clone()))
+            .collect::<Vec<_>>();
+        entities.push(DraftEntity::new(
+            initiative,
+            document("Replacement initiative", "Reused vacated code"),
+        ));
+        entities.sort_by_key(DraftEntity::path);
+        let replacement = DraftPlan::new(
+            project,
+            entities,
+            current.dependencies().collect(),
+            current.references().to_vec(),
+            current.lineage().collect(),
+            &CoreLimits::default(),
+        )
+        .expect("replacement plan");
+        let reuse_draft = planning
+            .replace_draft(reuse_draft, replacement)
+            .expect("replace reuse draft");
+        let reuse_candidate = planning
+            .publish(reuse_draft, Some(moved_basis), &[])
+            .expect("publish reuse");
+        let reused = planning.candidate().expect("reuse candidate").selection[&initiative];
+        assert_eq!(reused.version().get(), 2);
+        assert_ne!(reused, original);
+        planning
+            .record_planning_review(accepted_review(&planning, reuse_candidate, 1))
+            .expect("reuse review");
+        let preview = planning
+            .preview_confirmation(reuse_candidate, &[])
+            .expect("reuse preview");
+        planning.confirm(&preview, &[]).expect("reuse confirm");
+
+        // The immutable V01 remains resolvable while the vacated I01 code
+        // resumes at its independently consumed V02 cursor.
+        assert_eq!(planning.accepted[&initiative], reused);
+        assert_eq!(planning.last_path_versions[&initiative].get(), 2);
         assert_eq!(planning.accepted[&destination].version().get(), 1);
+        assert!(planning.document(original).is_some());
+        assert!(planning.history().iter().any(|entry| {
+            entry
+                .candidate()
+                .selection()
+                .any(|(_, revision)| revision == original)
+        }));
+
+        let projection = planning.to_projection();
+        let rebuilt = ProjectPlanning::from_projection(projection.clone(), CoreLimits::default())
+            .expect("rebuild reused path");
+        assert_eq!(rebuilt.to_projection(), projection);
+        assert_eq!(rebuilt.accepted[&initiative], reused);
+        assert!(rebuilt.document(original).is_some());
     }
 
     #[test]
@@ -5272,6 +6108,41 @@ mod tests {
                 .kind(),
             ErrorKind::Stale
         );
+    }
+
+    #[test]
+    fn acyclic_validation_handles_a_limit_sized_deep_chain_without_recursion() {
+        let edge_count = CoreLimits::default().max_sequence_edges();
+        let adjacency = (0..edge_count).fold(BTreeMap::new(), |mut graph, node| {
+            graph
+                .entry(node)
+                .or_insert_with(BTreeSet::new)
+                .insert(node + 1);
+            graph.entry(node + 1).or_insert_with(BTreeSet::new);
+            graph
+        });
+
+        validate_acyclic(&adjacency, "deep acyclic graph rejected")
+            .expect("a chain at the configured edge bound is acyclic");
+    }
+
+    #[test]
+    fn acyclic_validation_rejects_a_limit_sized_deep_cycle_without_recursion() {
+        let edge_count = CoreLimits::default().max_sequence_edges();
+        let mut adjacency = (0..edge_count - 1).fold(BTreeMap::new(), |mut graph, node| {
+            graph
+                .entry(node)
+                .or_insert_with(BTreeSet::new)
+                .insert(node + 1);
+            graph.entry(node + 1).or_insert_with(BTreeSet::new);
+            graph
+        });
+        adjacency.entry(edge_count - 1).or_default().insert(0);
+
+        let error = validate_acyclic(&adjacency, "deep graph contains a cycle")
+            .expect_err("a deep cycle at the configured edge bound must be rejected");
+        assert_eq!(error.kind(), ErrorKind::InvalidInput);
+        assert!(error.to_string().contains("deep graph contains a cycle"));
     }
 
     #[test]
@@ -5434,6 +6305,420 @@ mod tests {
                 .values()
                 .all(|generation| generation.get() == 3)
         );
+    }
+
+    #[test]
+    fn lineage_source_is_review_evidence_without_rebinding_its_lifecycle_authority() {
+        let (project, initiative, sequence, cycle, task) = paths();
+        let initiative_two = InitiativePath::new(project, PathCode::new(2).expect("code"));
+        let sequence_two = SequencePath::new(initiative_two, PathCode::new(1).expect("code"));
+        let cycle_two = CyclePath::new(sequence_two, PathCode::new(1).expect("code"));
+        let task_two = TaskPath::new(cycle_two, PathCode::new(1).expect("code"));
+
+        let mut planning =
+            ProjectPlanning::new(project, plan("One"), CoreLimits::default()).expect("state");
+        publish_and_accept(&mut planning);
+
+        let basis = planning.accepted_revision().expect("basis");
+        let draft = planning.start_draft(Some(basis)).expect("draft");
+        let current = planning.draft().expect("draft").plan();
+        let mut entities = current
+            .entities()
+            .map(|(path, document)| DraftEntity::new(path, document.clone()))
+            .collect::<Vec<_>>();
+        entities.extend([
+            DraftEntity::new(initiative_two.into(), document("Remediation", "Outcome")),
+            DraftEntity::new(
+                sequence_two.into(),
+                document("Remediation sequence", "Order"),
+            ),
+            DraftEntity::new(cycle_two.into(), document("Remediation cycle", "Boundary")),
+            DraftEntity::new(task_two.into(), document("Remediation task", "Work")),
+        ]);
+        entities.sort_by_key(DraftEntity::path);
+        let replacement = DraftPlan::new(
+            project,
+            entities,
+            current.dependencies().collect(),
+            current.references().to_vec(),
+            vec![
+                DraftLineage::new(LineageKind::Remediates, initiative, initiative_two.into())
+                    .expect("remediation lineage"),
+            ],
+            &CoreLimits::default(),
+        )
+        .expect("remediation plan");
+        let draft = planning
+            .replace_draft(draft, replacement)
+            .expect("replace draft");
+        let candidate = planning.publish(draft, Some(basis), &[]).expect("publish");
+        let frozen = planning.candidate().expect("candidate");
+
+        assert!(!frozen.delta().affected().contains(&initiative));
+        assert!(frozen.delta().affected().contains(&initiative_two.into()));
+        assert!(
+            frozen
+                .review_package()
+                .before_documents()
+                .iter()
+                .any(|(revision, _)| revision.path() == initiative),
+            "the immutable lineage source remains in the review package"
+        );
+
+        planning
+            .record_planning_review(accepted_review(&planning, candidate, 1))
+            .expect("review");
+        let preview = planning
+            .preview_confirmation(candidate, &[])
+            .expect("preview");
+        planning.confirm(&preview, &[]).expect("confirm");
+
+        let impact = planning
+            .accepted_impact_generations()
+            .expect("impact generations");
+        for unchanged in [initiative, sequence, cycle, task] {
+            assert_eq!(impact[&unchanged], ProjectRevision::INITIAL);
+        }
+        for changed in [
+            PlanningPath::Project(project),
+            initiative_two.into(),
+            sequence_two.into(),
+            cycle_two.into(),
+            task_two.into(),
+        ] {
+            assert_eq!(impact[&changed], candidate.revision());
+        }
+        assert_eq!(
+            planning
+                .accepted_planning_reviews()
+                .expect("planning reviews")
+                .keys()
+                .copied()
+                .collect::<Vec<_>>(),
+            vec![ProjectRevision::INITIAL, candidate.revision()]
+        );
+    }
+
+    #[test]
+    fn reopen_merge_and_split_lineage_survive_publication_codec_and_rebuild() {
+        let (project, _, _, cycle, first_task) = paths();
+        let cycle = match cycle {
+            PlanningPath::Cycle(cycle) => cycle,
+            _ => unreachable!(),
+        };
+        let second_task: PlanningPath =
+            TaskPath::new(cycle, PathCode::new(2).expect("code")).into();
+        let third_task: PlanningPath = TaskPath::new(cycle, PathCode::new(3).expect("code")).into();
+        let mut planning = ProjectPlanning::new(
+            project,
+            sibling_plan("Objectives", "Original source", Some("Merge target")),
+            CoreLimits::default(),
+        )
+        .expect("state");
+        publish_and_accept(&mut planning);
+
+        let initial_source = planning.accepted[&first_task];
+        let reopen_basis = planning.accepted_revision().expect("initial basis");
+        let reopen_draft = planning
+            .start_draft(Some(reopen_basis))
+            .expect("reopen draft");
+        let reopen_plan = plan_with_lineage(
+            sibling_plan("Objectives", "Reopened source", Some("Merge target")),
+            vec![
+                DraftLineage::new(LineageKind::Reopens, first_task, first_task)
+                    .expect("reopen lineage"),
+            ],
+        );
+        let reopen_draft = planning
+            .replace_draft(reopen_draft, reopen_plan)
+            .expect("replace reopen draft");
+        let reopen_candidate = planning
+            .publish(reopen_draft, Some(reopen_basis), &[])
+            .expect("publish reopen");
+        assert_eq!(
+            reopen_candidate.revision(),
+            ProjectRevision::new(2).expect("second generation")
+        );
+        let reopened_source =
+            planning.candidate().expect("reopen candidate").selection[&first_task];
+        let expected_reopen = Lineage::new(
+            LineageKind::Reopens,
+            initial_source,
+            reopened_source,
+            reopen_candidate.revision(),
+        )
+        .expect("resolved reopen lineage");
+        {
+            let frozen = planning.candidate().expect("reopen candidate");
+            assert_eq!(frozen.delta().affected(), &[first_task]);
+            assert!(frozen.delta().revised().contains(&reopened_source));
+            assert!(frozen.lineage().any(|edge| edge == expected_reopen));
+            assert!(
+                frozen
+                    .review_package()
+                    .before_documents()
+                    .iter()
+                    .any(|(revision, _)| *revision == initial_source)
+            );
+            let encoded = encode_frozen_candidate(frozen);
+            let decoded = decode_frozen_candidate(
+                &encoded,
+                project,
+                &planning.documents,
+                &CoreLimits::default(),
+            )
+            .expect("reopen candidate codec");
+            assert!(decoded.lineage().any(|edge| edge == expected_reopen));
+        }
+        planning
+            .record_planning_review(accepted_review(&planning, reopen_candidate, 1))
+            .expect("reopen review");
+        let preview = planning
+            .preview_confirmation(reopen_candidate, &[])
+            .expect("reopen preview");
+        planning.confirm(&preview, &[]).expect("reopen confirm");
+
+        let merge_basis = planning.accepted_revision().expect("reopen basis");
+        let merge_source = planning.accepted[&first_task];
+        let prior_merge_target = planning.accepted[&second_task];
+        let merge_draft = planning
+            .start_draft(Some(merge_basis))
+            .expect("merge draft");
+        let merge_plan = plan_with_lineage(
+            sibling_plan("Objectives", "Reopened source", Some("Merge target")),
+            vec![
+                DraftLineage::new(LineageKind::MergedFrom, first_task, second_task)
+                    .expect("merge lineage"),
+            ],
+        );
+        let merge_draft = planning
+            .replace_draft(merge_draft, merge_plan)
+            .expect("replace merge draft");
+        let merge_candidate = planning
+            .publish(merge_draft, Some(merge_basis), &[])
+            .expect("publish merge");
+        assert_eq!(
+            merge_candidate.revision(),
+            ProjectRevision::new(3).expect("third generation")
+        );
+        let merged_target = planning.candidate().expect("merge candidate").selection[&second_task];
+        assert_ne!(merged_target, prior_merge_target);
+        let expected_merge = Lineage::new(
+            LineageKind::MergedFrom,
+            merge_source,
+            merged_target,
+            merge_candidate.revision(),
+        )
+        .expect("resolved merge lineage");
+        {
+            let frozen = planning.candidate().expect("merge candidate");
+            assert_eq!(frozen.delta().affected(), &[second_task]);
+            assert!(!frozen.delta().affected().contains(&first_task));
+            assert!(frozen.delta().revised().contains(&merged_target));
+            assert!(frozen.lineage().any(|edge| edge == expected_reopen));
+            assert!(frozen.lineage().any(|edge| edge == expected_merge));
+            assert!(
+                frozen
+                    .review_package()
+                    .before_documents()
+                    .iter()
+                    .any(|(revision, _)| *revision == merge_source)
+            );
+            assert!(
+                frozen
+                    .review_package()
+                    .before_documents()
+                    .iter()
+                    .any(|(revision, _)| *revision == initial_source),
+                "retained V01→V02 lineage requires the exact historical V01 document",
+            );
+            let packaged_documents = frozen
+                .review_package()
+                .before_documents()
+                .iter()
+                .chain(frozen.review_package().documents())
+                .map(|(revision, _)| *revision)
+                .collect::<BTreeSet<_>>();
+            for edge in frozen
+                .review_package()
+                .before_lineage()
+                .iter()
+                .chain(frozen.review_package().lineage())
+            {
+                assert!(packaged_documents.contains(&edge.source()));
+                assert!(packaged_documents.contains(&edge.target()));
+            }
+
+            let mut missing_endpoint = frozen.review_package().clone();
+            missing_endpoint.before_documents = missing_endpoint
+                .before_documents
+                .iter()
+                .filter(|(revision, _)| *revision != initial_source)
+                .cloned()
+                .collect::<Vec<_>>()
+                .into_boxed_slice();
+            let wire = serde_json::to_value(missing_endpoint).expect("missing-endpoint wire");
+            assert!(serde_json::from_value::<PlanningReviewPackage>(wire).is_err());
+
+            let future_generation = merge_candidate
+                .revision()
+                .checked_next()
+                .expect("future generation");
+            let mut future_lineage = frozen
+                .review_package()
+                .lineage()
+                .iter()
+                .map(|edge| {
+                    if *edge == expected_merge {
+                        Lineage::new(edge.kind(), edge.source(), edge.target(), future_generation)
+                            .expect("future lineage")
+                    } else {
+                        *edge
+                    }
+                })
+                .collect::<Vec<_>>();
+            future_lineage.sort();
+            let mut future_package = frozen.review_package().clone();
+            future_package.lineage = future_lineage.into_boxed_slice();
+            let wire = serde_json::to_value(future_package).expect("future-lineage wire");
+            assert!(serde_json::from_value::<PlanningReviewPackage>(wire).is_err());
+
+            let mut misdated_lineage = frozen
+                .review_package()
+                .lineage()
+                .iter()
+                .map(|edge| {
+                    if *edge == expected_merge {
+                        Lineage::new(edge.kind(), edge.source(), edge.target(), merge_basis)
+                            .expect("misdated lineage")
+                    } else {
+                        *edge
+                    }
+                })
+                .collect::<Vec<_>>();
+            misdated_lineage.sort();
+            let mut misdated_package = frozen.review_package().clone();
+            misdated_package.lineage = misdated_lineage.into_boxed_slice();
+            let wire = serde_json::to_value(misdated_package).expect("misdated-lineage wire");
+            assert!(serde_json::from_value::<PlanningReviewPackage>(wire).is_err());
+            let encoded = encode_frozen_candidate(frozen);
+            let decoded = decode_frozen_candidate(
+                &encoded,
+                project,
+                &planning.documents,
+                &CoreLimits::default(),
+            )
+            .expect("merge candidate codec");
+            assert!(decoded.lineage().any(|edge| edge == expected_reopen));
+            assert!(decoded.lineage().any(|edge| edge == expected_merge));
+        }
+        planning
+            .record_planning_review(accepted_review(&planning, merge_candidate, 1))
+            .expect("merge review");
+        let preview = planning
+            .preview_confirmation(merge_candidate, &[])
+            .expect("merge preview");
+        planning.confirm(&preview, &[]).expect("merge confirm");
+
+        let split_basis = planning.accepted_revision().expect("merge basis");
+        let split_source = planning.accepted[&second_task];
+        let split_draft = planning
+            .start_draft(Some(split_basis))
+            .expect("split draft");
+        let current = planning.draft().expect("split draft").plan();
+        let mut entities = current
+            .entities()
+            .map(|(path, document)| {
+                DraftEntity::scoped(
+                    path,
+                    document.clone(),
+                    current
+                        .git_scopes_for(path)
+                        .expect("draft scopes cover every entity")
+                        .to_vec(),
+                )
+                .expect("copied split entity")
+            })
+            .collect::<Vec<_>>();
+        entities.push(DraftEntity::new(
+            third_task,
+            document("Split task", "Independent follow-up"),
+        ));
+        entities.sort_by_key(DraftEntity::path);
+        let split_plan = DraftPlan::new(
+            project,
+            entities,
+            current.dependencies().collect(),
+            current.references().to_vec(),
+            vec![
+                DraftLineage::new(LineageKind::SplitFrom, second_task, third_task)
+                    .expect("split lineage"),
+            ],
+            &CoreLimits::default(),
+        )
+        .expect("split plan");
+        let split_draft = planning
+            .replace_draft(split_draft, split_plan)
+            .expect("replace split draft");
+        let split_candidate = planning
+            .publish(split_draft, Some(split_basis), &[])
+            .expect("publish split");
+        assert_eq!(
+            split_candidate.revision(),
+            ProjectRevision::new(4).expect("fourth generation")
+        );
+        let split_target = planning.candidate().expect("split candidate").selection[&third_task];
+        let expected_split = Lineage::new(
+            LineageKind::SplitFrom,
+            split_source,
+            split_target,
+            split_candidate.revision(),
+        )
+        .expect("resolved split lineage");
+        {
+            let frozen = planning.candidate().expect("split candidate");
+            assert_eq!(frozen.delta().affected(), &[third_task]);
+            assert!(frozen.delta().added().contains(&split_target));
+            assert!(frozen.lineage().any(|edge| edge == expected_split));
+            assert!(
+                frozen
+                    .review_package()
+                    .before_documents()
+                    .iter()
+                    .any(|(revision, _)| *revision == split_source)
+            );
+            let encoded = encode_frozen_candidate(frozen);
+            let decoded = decode_frozen_candidate(
+                &encoded,
+                project,
+                &planning.documents,
+                &CoreLimits::default(),
+            )
+            .expect("split candidate codec");
+            assert!(decoded.lineage().any(|edge| edge == expected_split));
+        }
+        planning
+            .record_planning_review(accepted_review(&planning, split_candidate, 1))
+            .expect("split review");
+        let preview = planning
+            .preview_confirmation(split_candidate, &[])
+            .expect("split preview");
+        planning.confirm(&preview, &[]).expect("split confirm");
+
+        let lineage = planning.lineage().collect::<BTreeSet<_>>();
+        assert_eq!(
+            decode_lineage(&encode_lineage(&lineage)).expect("lineage codec"),
+            lineage
+        );
+        let projection = planning.to_projection();
+        let rebuilt = ProjectPlanning::from_projection(projection.clone(), CoreLimits::default())
+            .expect("lineage rebuild");
+        assert_eq!(rebuilt.to_projection(), projection);
+        assert!(rebuilt.lineage().any(|edge| edge == expected_reopen));
+        assert!(rebuilt.lineage().any(|edge| edge == expected_merge));
+        assert!(rebuilt.lineage().any(|edge| edge == expected_split));
+        assert!(rebuilt.document(initial_source).is_some());
+        assert!(rebuilt.document(prior_merge_target).is_some());
     }
 
     #[test]
@@ -5735,5 +7020,264 @@ mod tests {
             .expect("project lock")
             .to_projection();
         assert!(projection.locked_prefixes.is_empty());
+    }
+
+    #[test]
+    fn candidate_freezes_scope_allocation_and_scope_changes_consume_path_versions() {
+        let (project, _, _, _, task) = paths();
+        let first_scope = GitScope::new(
+            crate::RepositoryName::new("core").expect("repository"),
+            GitSelector::Subtree(RepoPath::parse("src/task").expect("path")),
+        );
+        let first_basis = source_basis(first_scope.clone(), 1);
+        let mut planning = ProjectPlanning::new(
+            project,
+            plan_with_task_scope(first_scope.selector().clone()),
+            CoreLimits::default(),
+        )
+        .expect("planning");
+        let first = planning
+            .publish_with_source(
+                DraftRevision::INITIAL,
+                None,
+                &[],
+                SourceBasis::empty(),
+                first_basis.clone(),
+            )
+            .expect("publish scoped candidate");
+        let candidate = planning.candidate().expect("candidate");
+        assert_eq!(
+            candidate.git_scopes_for(task),
+            Some(&[first_scope.clone()][..])
+        );
+        assert_eq!(candidate.source_basis(), &first_basis);
+        let task_revision = candidate.selection[&task];
+        assert!(
+            candidate
+                .review_package()
+                .git_scopes()
+                .iter()
+                .any(|(revision, scopes)| *revision == task_revision
+                    && scopes.as_ref() == [first_scope.clone()])
+        );
+        assert_eq!(candidate.review_package().source_basis(), &first_basis);
+        let wire = serde_json::to_value(candidate.review_package()).expect("serialize package");
+        assert_eq!(
+            serde_json::from_value::<PlanningReviewPackage>(wire)
+                .expect("strict package round trip"),
+            *candidate.review_package()
+        );
+
+        planning
+            .record_planning_review(accepted_review(&planning, first, 1))
+            .expect("review");
+        let preview = planning
+            .preview_confirmation(first, &[])
+            .expect("confirmation preview");
+        let accepted = planning.confirm(&preview, &[]).expect("confirm");
+        let draft = planning.start_draft(Some(accepted)).expect("draft");
+        let second_scope = GitScope::new(
+            crate::RepositoryName::new("core").expect("repository"),
+            GitSelector::Exact(RepoPath::parse("src/task/lib.rs").expect("path")),
+        );
+        let replaced = planning
+            .replace_draft(draft, plan_with_task_scope(second_scope.selector().clone()))
+            .expect("replace scope");
+        let second_basis = source_basis(second_scope, 2);
+        planning
+            .publish_with_source(
+                replaced,
+                Some(accepted),
+                &[],
+                first_basis.clone(),
+                second_basis,
+            )
+            .expect("publish scope change");
+        let changed = planning.candidate().expect("scope-change candidate");
+        assert_eq!(changed.selection[&task].version().get(), 2);
+        assert!(
+            changed
+                .delta()
+                .revised()
+                .contains(&changed.selection[&task])
+        );
+    }
+
+    #[test]
+    fn one_planning_snapshot_rejects_overlapping_scope_owners() {
+        let (project, initiative, _, _, task) = paths();
+        let base = plan("One");
+        let repository = crate::RepositoryName::new("core").expect("repository");
+        let entities = base
+            .entities()
+            .map(|(path, document)| {
+                let scopes = if path == initiative {
+                    vec![GitScope::new(
+                        repository.clone(),
+                        GitSelector::Subtree(RepoPath::parse("src").expect("path")),
+                    )]
+                } else if path == task {
+                    vec![GitScope::new(
+                        repository.clone(),
+                        GitSelector::Exact(RepoPath::parse("src/lib.rs").expect("path")),
+                    )]
+                } else {
+                    Vec::new()
+                };
+                DraftEntity::scoped(path, document.clone(), scopes).expect("entity")
+            })
+            .collect::<Vec<_>>();
+        assert!(
+            DraftPlan::new(
+                project,
+                entities,
+                base.dependencies().collect(),
+                base.references().to_vec(),
+                base.lineage().collect(),
+                &CoreLimits::default(),
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn candidate_replay_retains_the_publication_time_repository_basis() {
+        let (project, _, _, _, _) = paths();
+        let scope = GitScope::new(
+            crate::RepositoryName::new("core").expect("repository"),
+            GitSelector::Subtree(RepoPath::parse("src/task").expect("path")),
+        );
+        let initial_source = source_basis(scope.clone(), 1);
+        let mut planning = ProjectPlanning::new(
+            project,
+            plan_with_task_scope_and_body(scope.selector().clone(), "One"),
+            CoreLimits::default(),
+        )
+        .expect("planning");
+        let initial = planning
+            .publish_with_source(
+                DraftRevision::INITIAL,
+                None,
+                &[],
+                SourceBasis::empty(),
+                initial_source,
+            )
+            .expect("initial publication");
+        planning
+            .record_planning_review(accepted_review(&planning, initial, 1))
+            .expect("review");
+        let preview = planning
+            .preview_confirmation(initial, &[])
+            .expect("confirmation preview");
+        let accepted = planning.confirm(&preview, &[]).expect("confirmation");
+
+        let draft = planning.start_draft(Some(accepted)).expect("draft");
+        let draft = planning
+            .replace_draft(
+                draft,
+                plan_with_task_scope_and_body(scope.selector().clone(), "Two"),
+            )
+            .expect("replacement");
+        let adopted_source = source_basis(scope, 2);
+        planning
+            .publish_with_source(
+                draft,
+                Some(accepted),
+                &[],
+                adopted_source.clone(),
+                adopted_source.clone(),
+            )
+            .expect("publication after repository adoption");
+        assert_eq!(
+            planning
+                .candidate()
+                .expect("candidate")
+                .before_source_basis(),
+            &adopted_source
+        );
+
+        let candidate = planning.candidate().expect("candidate");
+        let encoded = encode_frozen_candidate(candidate);
+        let decoded = decode_frozen_candidate(
+            &encoded,
+            project,
+            &planning.documents,
+            &CoreLimits::default(),
+        )
+        .expect("frozen candidate codec preserves nonempty source bases");
+        assert_eq!(decoded.before_source_basis(), &adopted_source);
+        assert_eq!(decoded.source_basis(), &adopted_source);
+
+        let mut projection = planning.to_projection();
+        projection.candidate = Some(decoded);
+        let expected = projection.clone();
+        let rebuilt = ProjectPlanning::from_projection(projection.clone(), CoreLimits::default())
+            .expect("candidate replay uses its frozen publication basis");
+        assert_eq!(rebuilt.to_projection(), expected);
+
+        let mut malformed_package = encode_review_package(candidate.review_package());
+        let Value::Record { fields, .. } = &mut malformed_package else {
+            panic!("review package has a record encoding");
+        };
+        fields[14] = encode_source_basis(&SourceBasis::empty());
+        let malformed_json =
+            serde_json::to_vec(&malformed_package.encode()).expect("serialize malformed bytes");
+        let error = serde_json::from_slice::<PlanningReviewPackage>(&malformed_json)
+            .expect_err("public package decode rejects incomplete source coverage");
+        assert!(error.to_string().contains("does not exactly cover"));
+    }
+
+    #[test]
+    fn publication_scope_coverage_is_independent_of_planning_path_order() {
+        let (project, _, _, _, task) = paths();
+        let base = plan("One");
+        let project_scope = GitScope::new(
+            crate::RepositoryName::new("zeta").expect("repository"),
+            GitSelector::Exact(RepoPath::parse("project.toml").expect("path")),
+        );
+        let task_scope = GitScope::new(
+            crate::RepositoryName::new("alpha").expect("repository"),
+            GitSelector::Subtree(RepoPath::parse("src/task").expect("path")),
+        );
+        let entities = base
+            .entities()
+            .map(|(path, document)| {
+                let scopes = if path == PlanningPath::Project(project) {
+                    vec![project_scope.clone()]
+                } else if path == task {
+                    vec![task_scope.clone()]
+                } else {
+                    Vec::new()
+                };
+                DraftEntity::scoped(path, document.clone(), scopes).expect("entity")
+            })
+            .collect::<Vec<_>>();
+        let plan = DraftPlan::new(
+            project,
+            entities,
+            base.dependencies().collect(),
+            base.references().to_vec(),
+            base.lineage().collect(),
+            &CoreLimits::default(),
+        )
+        .expect("scoped plan");
+        let source = SourceBasis::new(vec![
+            SourceRevision::new(project_scope, crate::RepositoryRevision::INITIAL),
+            SourceRevision::new(task_scope, crate::RepositoryRevision::INITIAL),
+        ])
+        .expect("scope-sorted source basis");
+        let mut planning =
+            ProjectPlanning::new(project, plan, CoreLimits::default()).expect("planning");
+        planning
+            .publish_with_source(
+                DraftRevision::INITIAL,
+                None,
+                &[],
+                SourceBasis::empty(),
+                source,
+            )
+            .expect("path order does not constrain source-basis order");
+        ProjectPlanning::from_projection(planning.to_projection(), CoreLimits::default())
+            .expect("canonical replay is independent of planning-path scope order");
     }
 }
