@@ -133,6 +133,7 @@ impl StateMutation {
 pub(crate) enum CommitDisposition {
     Applied,
     Reconciled,
+    Diverged(ErrorKind),
 }
 
 /// Exact post-commit state returned to the actor.
@@ -152,7 +153,6 @@ impl CommitResult {
         self.state
     }
 
-    #[cfg(test)]
     pub(crate) const fn disposition(&self) -> CommitDisposition {
         self.disposition
     }
@@ -292,6 +292,42 @@ impl Persistence {
                 .map_err(map_batch_error)?;
         }
 
+        // A project created in an existing workspace is serialized by that
+        // workspace's epoch document below. Creating the first project in a
+        // previously unseen workspace has no workspace document to compare,
+        // so revise the always-present storage-contract document as the
+        // global absence guard. The body is intentionally unchanged: only
+        // its immutable revision supplies the compare-and-swap authority.
+        // One revision covers every missing workspace in this transaction.
+        if mutation
+            .workspace_scopes
+            .iter()
+            .any(|workspace| current.workspace_epoch(workspace).is_none())
+        {
+            let anchor = current.storage_contract();
+            let next_revision = anchor
+                .revision()
+                .checked_next()
+                .ok_or_else(epoch_exhausted)?;
+            let next_reference = DocumentReference::new(anchor.document_id(), next_revision);
+            let body = storage_contract_body(&self.limits);
+            batch
+                .revise_document(DocumentRevision::new(
+                    anchor.document_id(),
+                    anchor.revision(),
+                    codec::document_body(body.clone()),
+                ))
+                .map_err(map_batch_error)?;
+            replace_guard_fact(
+                &mut batch,
+                &mut facts,
+                storage_contract_fact(anchor),
+                storage_contract_fact(next_reference),
+            )?;
+            documents.remove(&anchor);
+            documents.insert(next_reference, body);
+        }
+
         for workspace in &mutation.workspace_scopes {
             match current.workspace_epoch(workspace) {
                 Some(anchor) => {
@@ -410,7 +446,10 @@ impl Persistence {
                 state: proposed,
                 disposition: CommitDisposition::Applied,
             }),
-            Err(error) => self.reconcile_commit(proposed, error).await,
+            Err(error) => {
+                self.reconcile_commit(current, proposed, &batch, error)
+                    .await
+            }
         }
     }
 
@@ -500,7 +539,9 @@ impl Persistence {
 
     async fn reconcile_commit(
         &self,
+        current: &DomainState,
         proposed: DomainState,
+        batch: &WriteBatch,
         error: DatabaseError,
     ) -> Result<CommitResult> {
         let should_reconcile = matches!(
@@ -509,16 +550,78 @@ impl Persistence {
                 | DatabaseErrorKind::Stale
                 | DatabaseErrorKind::Conflict
         );
-        if should_reconcile
-            && let Ok(stored) = self.load().await
-            && stored == proposed
-        {
+        if should_reconcile {
+            let stored = self.reload_after_commit_error().await?;
+            if stored == proposed {
+                return Ok(CommitResult {
+                    state: stored,
+                    disposition: CommitDisposition::Reconciled,
+                });
+            }
+
+            // An unknown acknowledgement with the exact pre-state still
+            // current proves that the first attempt did not commit. Retry the
+            // same immutable batch once. This completes an admitted command
+            // without manufacturing a receipt or detaching uncertain work.
+            if error.kind() == DatabaseErrorKind::CommitOutcomeUnknown && stored == *current {
+                match self.database.apply(batch).await {
+                    Ok(_) => {
+                        return Ok(CommitResult {
+                            state: proposed,
+                            disposition: CommitDisposition::Reconciled,
+                        });
+                    }
+                    Err(retry_error)
+                        if matches!(
+                            retry_error.kind(),
+                            DatabaseErrorKind::CommitOutcomeUnknown
+                                | DatabaseErrorKind::Stale
+                                | DatabaseErrorKind::Conflict
+                        ) =>
+                    {
+                        let retried = self.reload_after_commit_error().await?;
+                        if retried == proposed {
+                            return Ok(CommitResult {
+                                state: retried,
+                                disposition: CommitDisposition::Reconciled,
+                            });
+                        }
+                        return Ok(CommitResult {
+                            state: retried,
+                            disposition: CommitDisposition::Diverged(known_divergence_kind(
+                                retry_error.kind(),
+                            )),
+                        });
+                    }
+                    Err(retry_error) => return Err(map_database_error(retry_error)),
+                }
+            }
+
             return Ok(CommitResult {
                 state: stored,
-                disposition: CommitDisposition::Reconciled,
+                disposition: CommitDisposition::Diverged(known_divergence_kind(error.kind())),
             });
         }
         Err(map_database_error(error))
+    }
+
+    async fn reload_after_commit_error(&self) -> Result<DomainState> {
+        self.load().await.map_err(|load_error| {
+            CoreError::with_source(
+                ErrorKind::CommitOutcomeUnknown,
+                Phase::Persist,
+                "database authority could not be reloaded after a failed project CAS",
+                load_error,
+            )
+        })
+    }
+}
+
+fn known_divergence_kind(kind: DatabaseErrorKind) -> ErrorKind {
+    match kind {
+        DatabaseErrorKind::Conflict => ErrorKind::Conflict,
+        DatabaseErrorKind::Stale | DatabaseErrorKind::CommitOutcomeUnknown => ErrorKind::Stale,
+        _ => unreachable!("only reconcilable database errors are classified as divergence"),
     }
 }
 

@@ -1,10 +1,9 @@
 //! Closed workflow declaration and its compile-time structural checks.
 
-#![allow(dead_code)]
+use serde::{Deserialize, Serialize};
 
-use crate::model::{ActionKind, ExecutorKind, VerificationProfile};
+use crate::model::{ExecutorKind, VerificationProfile};
 
-const ACTION_COUNT: usize = 15;
 const MAX_DECLARED_ACTIONS: usize = u64::BITS as usize;
 
 /// The kind of domain object on which an action operates.
@@ -16,6 +15,18 @@ pub(crate) enum TargetKind {
     Initiative,
     Project,
     Finding,
+}
+
+impl TargetKind {
+    pub(crate) const fn matches(self, entity: crate::EntityKind) -> bool {
+        matches!(
+            (self, entity),
+            (Self::Task, crate::EntityKind::Task)
+                | (Self::Cycle, crate::EntityKind::Cycle)
+                | (Self::Initiative, crate::EntityKind::Initiative)
+                | (Self::Project, crate::EntityKind::Project)
+        )
+    }
 }
 
 /// The closed role profile selected by an action declaration.
@@ -30,6 +41,20 @@ pub(crate) enum ProfileId {
     Adjudicator,
 }
 
+impl ProfileId {
+    pub(crate) const fn canonical_name(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Worker => "pisct-worker",
+            Self::PlanningReviewer => "pisct-planning-reviewer",
+            Self::TaskReviewer => "pisct-task-reviewer",
+            Self::HolisticReviewer => "pisct-holistic-reviewer",
+            Self::SprawlReviewer => "pisct-sprawl-reviewer",
+            Self::Adjudicator => "pisct-adjudicator",
+        }
+    }
+}
+
 /// The shape of the result accepted for an action.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub(crate) enum OutcomePolicy {
@@ -42,6 +67,22 @@ pub(crate) enum OutcomePolicy {
     Generation,
     Sprawl,
     Adjudication,
+}
+
+/// Which authoritative source component a successful action may advance.
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub(crate) enum BasisTransitionPolicy {
+    ReadOnly,
+    ImplementationSource,
+    FinalizationSource,
+}
+
+/// Which frozen evidence family is assigned to an action.
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub(crate) enum AssignmentBasisMode {
+    CandidatePackage,
+    Lifecycle,
+    SourceReview,
 }
 
 /// How a prerequisite instance is resolved from the current action instance.
@@ -64,6 +105,23 @@ pub(crate) struct PrerequisiteSpec {
     scope: PrerequisiteScope,
 }
 
+/// Declaration-owned mapping from a finding subject kind to its rework entry.
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub(crate) struct ReworkRoute {
+    subject: crate::EntityKind,
+    action: ActionKind,
+}
+
+impl ReworkRoute {
+    pub(crate) const fn subject(self) -> crate::EntityKind {
+        self.subject
+    }
+
+    pub(crate) const fn action(self) -> ActionKind {
+        self.action
+    }
+}
+
 impl PrerequisiteSpec {
     pub(crate) const fn action(self) -> ActionKind {
         self.action
@@ -84,7 +142,13 @@ pub(crate) struct ActionSpec {
     verification: VerificationProfile,
     profile: ProfileId,
     precedence: u16,
+    active: bool,
     optional: bool,
+    terminal: bool,
+    rework_routes: &'static [ReworkRoute],
+    basis_transition: BasisTransitionPolicy,
+    assignment_basis: AssignmentBasisMode,
+    requires_resolved_findings: bool,
     prerequisites: &'static [PrerequisiteSpec],
 }
 
@@ -117,8 +181,39 @@ impl ActionSpec {
         self.precedence
     }
 
+    pub(crate) const fn active(self) -> bool {
+        self.active
+    }
+
     pub(crate) const fn optional(self) -> bool {
         self.optional
+    }
+
+    pub(crate) const fn rework_routes(self) -> &'static [ReworkRoute] {
+        self.rework_routes
+    }
+
+    pub(crate) const fn rework_action_for(self, subject: crate::EntityKind) -> Option<ActionKind> {
+        let mut index = 0;
+        while index < self.rework_routes.len() {
+            if entity_kinds_equal(self.rework_routes[index].subject(), subject) {
+                return Some(self.rework_routes[index].action());
+            }
+            index += 1;
+        }
+        None
+    }
+
+    pub(crate) const fn basis_transition(self) -> BasisTransitionPolicy {
+        self.basis_transition
+    }
+
+    pub(crate) const fn assignment_basis(self) -> AssignmentBasisMode {
+        self.assignment_basis
+    }
+
+    pub(crate) const fn requires_resolved_findings(self) -> bool {
+        self.requires_resolved_findings
     }
 
     pub(crate) const fn prerequisites(self) -> &'static [PrerequisiteSpec] {
@@ -130,284 +225,434 @@ const fn prerequisite(action: ActionKind, scope: PrerequisiteScope) -> Prerequis
     PrerequisiteSpec { action, scope }
 }
 
-const NONE: &[PrerequisiteSpec] = &[];
-const TASK_IMPLEMENTATION_REQUIRES: &[PrerequisiteSpec] = &[
-    prerequisite(
-        ActionKind::PlanningReview,
-        PrerequisiteScope::SelectedPlanning,
-    ),
-    prerequisite(
-        ActionKind::TaskReview,
-        PrerequisiteScope::Dependencies(TargetKind::Task),
-    ),
-    prerequisite(
-        ActionKind::CycleCleanup,
-        PrerequisiteScope::Dependencies(TargetKind::Cycle),
-    ),
-];
-const TASK_REVIEW_REQUIRES: &[PrerequisiteSpec] = &[prerequisite(
-    ActionKind::TaskImplementation,
-    PrerequisiteScope::SameTarget,
-)];
-const CYCLE_VERIFICATION_REQUIRES: &[PrerequisiteSpec] = &[prerequisite(
-    ActionKind::TaskReview,
-    PrerequisiteScope::Descendants(TargetKind::Task),
-)];
-const CYCLE_REVIEW_REQUIRES: &[PrerequisiteSpec] = &[prerequisite(
-    ActionKind::CycleVerification,
-    PrerequisiteScope::SameTarget,
-)];
-const CYCLE_PUBLICATION_REQUIRES: &[PrerequisiteSpec] = &[prerequisite(
-    ActionKind::CycleReview,
-    PrerequisiteScope::SameTarget,
-)];
-const CYCLE_CLEANUP_REQUIRES: &[PrerequisiteSpec] = &[prerequisite(
-    ActionKind::CyclePublication,
-    PrerequisiteScope::SameTarget,
-)];
-const INITIATIVE_VERIFICATION_REQUIRES: &[PrerequisiteSpec] = &[prerequisite(
-    ActionKind::CycleCleanup,
-    PrerequisiteScope::Descendants(TargetKind::Cycle),
-)];
-const INITIATIVE_REVIEW_REQUIRES: &[PrerequisiteSpec] = &[prerequisite(
-    ActionKind::InitiativeVerification,
-    PrerequisiteScope::SameTarget,
-)];
-const SPRAWL_REVIEW_REQUIRES: &[PrerequisiteSpec] = &[prerequisite(
-    ActionKind::InitiativeReview,
-    PrerequisiteScope::SameTarget,
-)];
-const PROJECT_FINALIZATION_REQUIRES: &[PrerequisiteSpec] = &[prerequisite(
-    ActionKind::SprawlReview,
-    PrerequisiteScope::Descendants(TargetKind::Initiative),
-)];
-const PROJECT_REVIEW_REQUIRES: &[PrerequisiteSpec] = &[prerequisite(
-    ActionKind::ProjectFinalization,
-    PrerequisiteScope::SameTarget,
-)];
-const PLAN_GENERATION_REQUIRES: &[PrerequisiteSpec] = &[prerequisite(
-    ActionKind::ProjectReview,
-    PrerequisiteScope::SameTarget,
-)];
-const PROJECT_PUBLICATION_REQUIRES: &[PrerequisiteSpec] = &[prerequisite(
-    ActionKind::PlanGeneration,
-    PrerequisiteScope::SameTarget,
-)];
+const fn rework(subject: crate::EntityKind, action: ActionKind) -> ReworkRoute {
+    ReworkRoute { subject, action }
+}
 
-const ACTIONS: [ActionSpec; ACTION_COUNT] = [
-    ActionSpec {
-        action: ActionKind::PlanningReview,
-        target: TargetKind::Candidate,
-        executor: ExecutorKind::Reviewer,
-        outcome: OutcomePolicy::Review,
-        verification: VerificationProfile::None,
-        profile: ProfileId::PlanningReviewer,
-        precedence: 10,
+macro_rules! declare_workflow {
+    (
+        $(
+            $action:ident => $wire_name:literal {
+                target: $target:ident,
+                executor: $executor:ident,
+                outcome: $outcome:ident,
+                verification: $verification:ident,
+                profile: $profile:ident,
+                active: $active:literal,
+                optional: $optional:literal,
+                terminal: $terminal:literal,
+                rework: [$(($rework_subject:ident, $rework_action:ident)),* $(,)?],
+                basis_transition: $basis_transition:ident,
+                assignment_basis: $assignment_basis:ident,
+                requires_resolved_findings: $requires_resolved_findings:literal,
+                prerequisites: [$(($required:ident, $scope:expr)),* $(,)?],
+            }
+        ),* $(,)?
+    ) => {
+        $(reject_author_action!($action);)*
+
+        /// Closed action identities known to this binary, including inactive history.
+        #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
+        #[repr(u16)]
+        pub enum ActionKind {
+            $(
+                #[serde(rename = $wire_name)]
+                $action,
+            )*
+        }
+
+        impl ActionKind {
+            /// Returns the stable persisted and protocol spelling.
+            #[must_use]
+            pub const fn canonical_name(self) -> &'static str {
+                match self {
+                    $(Self::$action => $wire_name,)*
+                }
+            }
+
+            const fn identity(self) -> u16 {
+                self as u16
+            }
+
+        }
+
+        impl Ord for ActionKind {
+            fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+                self.canonical_name().cmp(other.canonical_name())
+            }
+        }
+
+        impl PartialOrd for ActionKind {
+            fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+                Some(self.cmp(other))
+            }
+        }
+
+        const ACTIONS: &[ActionSpec] = &[
+            $(
+                ActionSpec {
+                    action: ActionKind::$action,
+                    target: TargetKind::$target,
+                    executor: ExecutorKind::$executor,
+                    outcome: OutcomePolicy::$outcome,
+                    verification: VerificationProfile::$verification,
+                    profile: ProfileId::$profile,
+                    precedence: (ActionKind::$action as u16 + 1) * 10,
+                    active: $active,
+                    optional: $optional,
+                    terminal: $terminal,
+                    rework_routes: &[
+                        $(rework(crate::EntityKind::$rework_subject, ActionKind::$rework_action),)*
+                    ],
+                    basis_transition: BasisTransitionPolicy::$basis_transition,
+                    assignment_basis: AssignmentBasisMode::$assignment_basis,
+                    requires_resolved_findings: $requires_resolved_findings,
+                    prerequisites: &[
+                        $(prerequisite(ActionKind::$required, $scope),)*
+                    ],
+                },
+            )*
+        ];
+    };
+}
+
+macro_rules! reject_author_action {
+    (Author) => {
+        compile_error!("the declarative workflow cannot contain an `author` action");
+    };
+    ($action:ident) => {};
+}
+
+// This invocation is the sole owner of action identity, order, activity, and policy.
+declare_workflow! {
+    PlanningReview => "planning_review" {
+        target: Candidate,
+        executor: Reviewer,
+        outcome: Review,
+        verification: None,
+        profile: PlanningReviewer,
+        active: true,
         optional: false,
-        prerequisites: NONE,
+        terminal: false,
+        rework: [
+            (Project, PlanningReview),
+            (Initiative, PlanningReview),
+            (Sequence, PlanningReview),
+            (Cycle, PlanningReview),
+            (Task, PlanningReview),
+        ],
+        basis_transition: ReadOnly,
+        assignment_basis: CandidatePackage,
+        requires_resolved_findings: false,
+        prerequisites: [],
     },
-    ActionSpec {
-        action: ActionKind::TaskImplementation,
-        target: TargetKind::Task,
-        executor: ExecutorKind::Worker,
-        outcome: OutcomePolicy::Implementation,
-        verification: VerificationProfile::Task,
-        profile: ProfileId::Worker,
-        precedence: 20,
+    TaskImplementation => "task_implementation" {
+        target: Task,
+        executor: Worker,
+        outcome: Implementation,
+        verification: Task,
+        profile: Worker,
+        active: true,
         optional: false,
-        prerequisites: TASK_IMPLEMENTATION_REQUIRES,
+        terminal: false,
+        rework: [],
+        basis_transition: ImplementationSource,
+        assignment_basis: Lifecycle,
+        requires_resolved_findings: false,
+        prerequisites: [
+            (PlanningReview, PrerequisiteScope::SelectedPlanning),
+            (TaskReview, PrerequisiteScope::Dependencies(TargetKind::Task)),
+            (CycleCleanup, PrerequisiteScope::Dependencies(TargetKind::Cycle)),
+        ],
     },
-    ActionSpec {
-        action: ActionKind::TaskReview,
-        target: TargetKind::Task,
-        executor: ExecutorKind::Reviewer,
-        outcome: OutcomePolicy::Review,
-        verification: VerificationProfile::Task,
-        profile: ProfileId::TaskReviewer,
-        precedence: 30,
+    TaskReview => "task_review" {
+        target: Task,
+        executor: Reviewer,
+        outcome: Review,
+        verification: Task,
+        profile: TaskReviewer,
+        active: true,
         optional: false,
-        prerequisites: TASK_REVIEW_REQUIRES,
+        terminal: false,
+        rework: [(Task, TaskImplementation)],
+        basis_transition: ReadOnly,
+        assignment_basis: Lifecycle,
+        requires_resolved_findings: false,
+        prerequisites: [(TaskImplementation, PrerequisiteScope::SameTarget)],
     },
-    ActionSpec {
-        action: ActionKind::CycleVerification,
-        target: TargetKind::Cycle,
-        executor: ExecutorKind::ExternalEffect,
-        outcome: OutcomePolicy::Verification,
-        verification: VerificationProfile::Cycle,
-        profile: ProfileId::None,
-        precedence: 40,
+    CycleVerification => "cycle_verification" {
+        target: Cycle,
+        executor: ExternalEffect,
+        outcome: Verification,
+        verification: Cycle,
+        profile: None,
+        active: true,
         optional: false,
-        prerequisites: CYCLE_VERIFICATION_REQUIRES,
+        terminal: false,
+        rework: [],
+        basis_transition: ReadOnly,
+        assignment_basis: Lifecycle,
+        requires_resolved_findings: false,
+        prerequisites: [(TaskReview, PrerequisiteScope::Descendants(TargetKind::Task))],
     },
-    ActionSpec {
-        action: ActionKind::CycleReview,
-        target: TargetKind::Cycle,
-        executor: ExecutorKind::Reviewer,
-        outcome: OutcomePolicy::Review,
-        verification: VerificationProfile::Cycle,
-        profile: ProfileId::HolisticReviewer,
-        precedence: 50,
+    CycleReview => "cycle_review" {
+        target: Cycle,
+        executor: Reviewer,
+        outcome: Review,
+        verification: Cycle,
+        profile: HolisticReviewer,
+        active: true,
         optional: false,
-        prerequisites: CYCLE_REVIEW_REQUIRES,
+        terminal: false,
+        rework: [
+            (Task, TaskImplementation),
+            (Cycle, CycleVerification),
+        ],
+        basis_transition: ReadOnly,
+        assignment_basis: Lifecycle,
+        requires_resolved_findings: false,
+        prerequisites: [(CycleVerification, PrerequisiteScope::SameTarget)],
     },
-    ActionSpec {
-        action: ActionKind::CyclePublication,
-        target: TargetKind::Cycle,
-        executor: ExecutorKind::ExternalEffect,
-        outcome: OutcomePolicy::Publication,
-        verification: VerificationProfile::Cycle,
-        profile: ProfileId::None,
-        precedence: 60,
+    CyclePublication => "cycle_publication" {
+        target: Cycle,
+        executor: ExternalEffect,
+        outcome: Publication,
+        verification: Cycle,
+        profile: None,
+        active: true,
         optional: false,
-        prerequisites: CYCLE_PUBLICATION_REQUIRES,
+        terminal: false,
+        rework: [],
+        basis_transition: ReadOnly,
+        assignment_basis: Lifecycle,
+        requires_resolved_findings: false,
+        prerequisites: [(CycleReview, PrerequisiteScope::SameTarget)],
     },
-    ActionSpec {
-        action: ActionKind::CycleCleanup,
-        target: TargetKind::Cycle,
-        executor: ExecutorKind::ExternalEffect,
-        outcome: OutcomePolicy::Cleanup,
-        verification: VerificationProfile::Cycle,
-        profile: ProfileId::None,
-        precedence: 70,
+    CycleCleanup => "cycle_cleanup" {
+        target: Cycle,
+        executor: ExternalEffect,
+        outcome: Cleanup,
+        verification: Cycle,
+        profile: None,
+        active: true,
         optional: false,
-        prerequisites: CYCLE_CLEANUP_REQUIRES,
+        terminal: false,
+        rework: [],
+        basis_transition: ReadOnly,
+        assignment_basis: Lifecycle,
+        requires_resolved_findings: false,
+        prerequisites: [(CyclePublication, PrerequisiteScope::SameTarget)],
     },
-    ActionSpec {
-        action: ActionKind::InitiativeVerification,
-        target: TargetKind::Initiative,
-        executor: ExecutorKind::ExternalEffect,
-        outcome: OutcomePolicy::Verification,
-        verification: VerificationProfile::Initiative,
-        profile: ProfileId::None,
-        precedence: 80,
+    InitiativeVerification => "initiative_verification" {
+        target: Initiative,
+        executor: ExternalEffect,
+        outcome: Verification,
+        verification: Initiative,
+        profile: None,
+        active: true,
         optional: false,
-        prerequisites: INITIATIVE_VERIFICATION_REQUIRES,
+        terminal: false,
+        rework: [],
+        basis_transition: ReadOnly,
+        assignment_basis: Lifecycle,
+        requires_resolved_findings: false,
+        prerequisites: [(CycleCleanup, PrerequisiteScope::Descendants(TargetKind::Cycle))],
     },
-    ActionSpec {
-        action: ActionKind::InitiativeReview,
-        target: TargetKind::Initiative,
-        executor: ExecutorKind::Reviewer,
-        outcome: OutcomePolicy::Review,
-        verification: VerificationProfile::Initiative,
-        profile: ProfileId::HolisticReviewer,
-        precedence: 90,
+    InitiativeReview => "initiative_review" {
+        target: Initiative,
+        executor: Reviewer,
+        outcome: Review,
+        verification: Initiative,
+        profile: HolisticReviewer,
+        active: true,
         optional: false,
-        prerequisites: INITIATIVE_REVIEW_REQUIRES,
+        terminal: false,
+        rework: [
+            (Task, TaskImplementation),
+            (Cycle, CycleVerification),
+            (Initiative, InitiativeVerification),
+        ],
+        basis_transition: ReadOnly,
+        assignment_basis: Lifecycle,
+        requires_resolved_findings: false,
+        prerequisites: [(InitiativeVerification, PrerequisiteScope::SameTarget)],
     },
-    ActionSpec {
-        action: ActionKind::SprawlReview,
-        target: TargetKind::Initiative,
-        executor: ExecutorKind::Reviewer,
-        outcome: OutcomePolicy::Sprawl,
-        verification: VerificationProfile::None,
-        profile: ProfileId::SprawlReviewer,
-        precedence: 100,
+    SprawlReview => "sprawl_review" {
+        target: Initiative,
+        executor: Reviewer,
+        outcome: Sprawl,
+        verification: None,
+        profile: SprawlReviewer,
+        active: true,
         optional: false,
-        prerequisites: SPRAWL_REVIEW_REQUIRES,
+        terminal: false,
+        rework: [
+            (Task, TaskImplementation),
+            (Cycle, CycleVerification),
+            (Initiative, InitiativeVerification),
+        ],
+        basis_transition: ReadOnly,
+        assignment_basis: Lifecycle,
+        requires_resolved_findings: false,
+        prerequisites: [(InitiativeReview, PrerequisiteScope::SameTarget)],
     },
-    ActionSpec {
-        action: ActionKind::ProjectFinalization,
-        target: TargetKind::Project,
-        executor: ExecutorKind::ExternalEffect,
-        outcome: OutcomePolicy::Finalization,
-        verification: VerificationProfile::Project,
-        profile: ProfileId::None,
-        precedence: 110,
+    ProjectFinalization => "project_finalization" {
+        target: Project,
+        executor: ExternalEffect,
+        outcome: Finalization,
+        verification: Project,
+        profile: None,
+        active: true,
         optional: false,
-        prerequisites: PROJECT_FINALIZATION_REQUIRES,
+        terminal: false,
+        rework: [],
+        basis_transition: FinalizationSource,
+        assignment_basis: Lifecycle,
+        requires_resolved_findings: true,
+        prerequisites: [(SprawlReview, PrerequisiteScope::Descendants(TargetKind::Initiative))],
     },
-    ActionSpec {
-        action: ActionKind::ProjectReview,
-        target: TargetKind::Project,
-        executor: ExecutorKind::Reviewer,
-        outcome: OutcomePolicy::Review,
-        verification: VerificationProfile::Project,
-        profile: ProfileId::HolisticReviewer,
-        precedence: 120,
+    ProjectReview => "project_review" {
+        target: Project,
+        executor: Reviewer,
+        outcome: Review,
+        verification: Project,
+        profile: HolisticReviewer,
+        active: true,
         optional: false,
-        prerequisites: PROJECT_REVIEW_REQUIRES,
+        terminal: false,
+        rework: [
+            (Task, TaskImplementation),
+            (Cycle, CycleVerification),
+            (Initiative, InitiativeVerification),
+            (Project, ProjectFinalization),
+        ],
+        basis_transition: ReadOnly,
+        assignment_basis: Lifecycle,
+        requires_resolved_findings: false,
+        prerequisites: [(ProjectFinalization, PrerequisiteScope::SameTarget)],
     },
-    ActionSpec {
-        action: ActionKind::PlanGeneration,
-        target: TargetKind::Project,
-        executor: ExecutorKind::ExternalEffect,
-        outcome: OutcomePolicy::Generation,
-        verification: VerificationProfile::Project,
-        profile: ProfileId::None,
-        precedence: 130,
+    PlanGeneration => "plan_generation" {
+        target: Project,
+        executor: ExternalEffect,
+        outcome: Generation,
+        verification: Project,
+        profile: None,
+        active: true,
         optional: false,
-        prerequisites: PLAN_GENERATION_REQUIRES,
+        terminal: false,
+        rework: [],
+        basis_transition: FinalizationSource,
+        assignment_basis: Lifecycle,
+        requires_resolved_findings: false,
+        prerequisites: [(ProjectReview, PrerequisiteScope::SameTarget)],
     },
-    ActionSpec {
-        action: ActionKind::ProjectPublication,
-        target: TargetKind::Project,
-        executor: ExecutorKind::ExternalEffect,
-        outcome: OutcomePolicy::Publication,
-        verification: VerificationProfile::Project,
-        profile: ProfileId::None,
-        precedence: 140,
+    ProjectPublication => "project_publication" {
+        target: Project,
+        executor: ExternalEffect,
+        outcome: Publication,
+        verification: Project,
+        profile: None,
+        active: true,
         optional: false,
-        prerequisites: PROJECT_PUBLICATION_REQUIRES,
+        terminal: true,
+        rework: [],
+        basis_transition: ReadOnly,
+        assignment_basis: Lifecycle,
+        requires_resolved_findings: false,
+        prerequisites: [(PlanGeneration, PrerequisiteScope::SameTarget)],
     },
-    ActionSpec {
-        action: ActionKind::Adjudication,
-        target: TargetKind::Finding,
-        executor: ExecutorKind::Reviewer,
-        outcome: OutcomePolicy::Adjudication,
-        verification: VerificationProfile::None,
-        profile: ProfileId::Adjudicator,
-        precedence: 150,
+    Adjudication => "adjudication" {
+        target: Finding,
+        executor: Reviewer,
+        outcome: Adjudication,
+        verification: None,
+        profile: Adjudicator,
+        active: true,
         optional: true,
-        prerequisites: NONE,
+        terminal: false,
+        rework: [],
+        basis_transition: ReadOnly,
+        assignment_basis: SourceReview,
+        requires_resolved_findings: false,
+        prerequisites: [],
     },
-];
+}
 
 /// Why a declaration is structurally invalid.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum DeclarationError {
     TooManyActions,
     DuplicateAction,
-    MissingAction,
+    DuplicateWireName,
+    MissingTerminal,
+    DuplicateTerminal,
     DuplicatePrecedence,
+    NonMonotonicPrecedence,
     DanglingPrerequisite,
     InvalidExecutorPolicy,
     InvalidProfilePolicy,
     InvalidVerificationPolicy,
+    InvalidBasisTransition,
+    InvalidAssignmentBasis,
+    InvalidResolutionPolicy,
+    InvalidTerminalPolicy,
     PrecedenceCycle,
     UnreachableCompletion,
 }
 
-/// Return the binary-embedded workflow in deterministic precedence order.
-pub(crate) const fn declaration() -> &'static [ActionSpec] {
-    &ACTIONS
+/// Returns active actions in their declared precedence order.
+pub(crate) fn declaration() -> impl Clone + Iterator<Item = &'static ActionSpec> {
+    ACTIONS.iter().filter(|spec| spec.active)
 }
 
-/// Resolve one action without requiring consumers to branch on stage names.
-pub(crate) fn action_spec(action: ActionKind) -> &'static ActionSpec {
-    ACTIONS
+/// The uniquely declared candidate-package review action.
+pub(crate) fn candidate_package_action() -> ActionKind {
+    declaration()
+        .find(|spec| spec.assignment_basis == AssignmentBasisMode::CandidatePackage)
+        .map(|spec| spec.action)
+        .expect("compile-time validation requires one candidate-package action")
+}
+
+/// Resolves one action only when it may grant new authority in this binary.
+pub(crate) fn action_spec(action: ActionKind) -> Option<&'static ActionSpec> {
+    action_spec_in(ACTIONS, action)
+}
+
+/// Resolves a known definition, including an action disabled in this binary.
+pub(crate) fn known_action_spec(action: ActionKind) -> Option<&'static ActionSpec> {
+    known_action_spec_in(ACTIONS, action)
+}
+
+fn action_spec_in(actions: &[ActionSpec], action: ActionKind) -> Option<&ActionSpec> {
+    known_action_spec_in(actions, action).filter(|spec| spec.active)
+}
+
+fn known_action_spec_in(actions: &[ActionSpec], action: ActionKind) -> Option<&ActionSpec> {
+    actions
         .iter()
-        .find(|candidate| candidate.action == action)
-        .expect("the compile-time declaration contains every closed action kind")
+        .find(|candidate| candidate.action.identity() == action.identity())
 }
 
-const fn action_index(action: ActionKind) -> usize {
-    match action {
-        ActionKind::PlanningReview => 0,
-        ActionKind::TaskImplementation => 1,
-        ActionKind::TaskReview => 2,
-        ActionKind::CycleVerification => 3,
-        ActionKind::CycleReview => 4,
-        ActionKind::CyclePublication => 5,
-        ActionKind::CycleCleanup => 6,
-        ActionKind::InitiativeVerification => 7,
-        ActionKind::InitiativeReview => 8,
-        ActionKind::SprawlReview => 9,
-        ActionKind::ProjectFinalization => 10,
-        ActionKind::ProjectReview => 11,
-        ActionKind::PlanGeneration => 12,
-        ActionKind::ProjectPublication => 13,
-        ActionKind::Adjudication => 14,
+const fn known_action_position(actions: &[ActionSpec], action: ActionKind) -> Option<usize> {
+    let mut index = 0;
+    while index < actions.len() {
+        if actions[index].action.identity() == action.identity() {
+            return Some(index);
+        }
+        index += 1;
     }
+    None
+}
+
+const fn action_position(actions: &[ActionSpec], action: ActionKind) -> Option<usize> {
+    let mut index = 0;
+    while index < actions.len() {
+        if actions[index].active && actions[index].action.identity() == action.identity() {
+            return Some(index);
+        }
+        index += 1;
+    }
+    None
 }
 
 const fn is_profile_valid(action: ActionSpec) -> bool {
@@ -483,32 +728,117 @@ const fn is_verification_valid(action: ActionSpec) -> bool {
     }
 }
 
+const fn is_assignment_basis_valid(action: ActionSpec) -> bool {
+    match action.assignment_basis {
+        AssignmentBasisMode::CandidatePackage => {
+            matches!(action.target, TargetKind::Candidate)
+                && matches!(action.executor, ExecutorKind::Reviewer)
+                && matches!(action.outcome, OutcomePolicy::Review)
+        }
+        AssignmentBasisMode::Lifecycle => !matches!(action.target, TargetKind::Candidate),
+        AssignmentBasisMode::SourceReview => {
+            matches!(action.target, TargetKind::Finding)
+                && matches!(action.executor, ExecutorKind::Reviewer)
+                && matches!(action.outcome, OutcomePolicy::Adjudication)
+        }
+    }
+}
+
+const fn is_basis_transition_valid(action: ActionSpec) -> bool {
+    match action.basis_transition {
+        BasisTransitionPolicy::ReadOnly => !matches!(
+            action.outcome,
+            OutcomePolicy::Implementation | OutcomePolicy::Finalization | OutcomePolicy::Generation
+        ),
+        BasisTransitionPolicy::ImplementationSource => {
+            matches!(action.outcome, OutcomePolicy::Implementation)
+                && matches!(action.executor, ExecutorKind::Worker)
+        }
+        BasisTransitionPolicy::FinalizationSource => {
+            matches!(
+                action.outcome,
+                OutcomePolicy::Finalization | OutcomePolicy::Generation
+            ) && matches!(action.executor, ExecutorKind::ExternalEffect)
+        }
+    }
+}
+
+const fn is_terminal_valid(action: ActionSpec) -> bool {
+    !action.terminal
+        || (!action.optional
+            && matches!(action.target, TargetKind::Project)
+            && matches!(action.executor, ExecutorKind::ExternalEffect)
+            && matches!(action.outcome, OutcomePolicy::Publication))
+}
+
+const fn strings_equal(left: &str, right: &str) -> bool {
+    let left = left.as_bytes();
+    let right = right.as_bytes();
+    if left.len() != right.len() {
+        return false;
+    }
+    let mut index = 0;
+    while index < left.len() {
+        if left[index] != right[index] {
+            return false;
+        }
+        index += 1;
+    }
+    true
+}
+
 const fn is_dependency_scope(scope: PrerequisiteScope) -> bool {
     matches!(scope, PrerequisiteScope::Dependencies(_))
 }
 
-/// Validate a declaration using only const-evaluable operations.
+const fn entity_kinds_equal(left: crate::EntityKind, right: crate::EntityKind) -> bool {
+    matches!(
+        (left, right),
+        (crate::EntityKind::Project, crate::EntityKind::Project)
+            | (crate::EntityKind::Initiative, crate::EntityKind::Initiative)
+            | (crate::EntityKind::Sequence, crate::EntityKind::Sequence)
+            | (crate::EntityKind::Cycle, crate::EntityKind::Cycle)
+            | (crate::EntityKind::Task, crate::EntityKind::Task)
+    )
+}
+
+/// Validates a declaration using only const-evaluable operations.
 pub(crate) const fn validate_declaration(actions: &[ActionSpec]) -> Result<(), DeclarationError> {
     if actions.len() > MAX_DECLARED_ACTIONS {
         return Err(DeclarationError::TooManyActions);
     }
 
-    let mut present = 0_u64;
+    let mut terminal = None;
+    let mut candidate_package_actions = 0_usize;
+    let mut resolution_guard_actions = 0_usize;
     let mut index = 0;
     while index < actions.len() {
         let action = actions[index];
-        let bit = 1_u64 << action_index(action.action);
-        if present & bit != 0 {
-            return Err(DeclarationError::DuplicateAction);
-        }
-        present |= bit;
-
         let mut other = 0;
         while other < index {
+            if actions[other].action.identity() == action.action.identity() {
+                return Err(DeclarationError::DuplicateAction);
+            }
+            if strings_equal(
+                actions[other].action.canonical_name(),
+                action.action.canonical_name(),
+            ) {
+                return Err(DeclarationError::DuplicateWireName);
+            }
             if actions[other].precedence == action.precedence {
                 return Err(DeclarationError::DuplicatePrecedence);
             }
             other += 1;
+        }
+        if index > 0 && actions[index - 1].precedence >= action.precedence {
+            return Err(DeclarationError::NonMonotonicPrecedence);
+        }
+
+        if action.active && action.terminal {
+            if terminal.is_some() {
+                return Err(DeclarationError::DuplicateTerminal);
+            }
+            terminal = Some(index);
         }
 
         if !is_executor_valid(action) {
@@ -520,41 +850,116 @@ pub(crate) const fn validate_declaration(actions: &[ActionSpec]) -> Result<(), D
         if !is_verification_valid(action) {
             return Err(DeclarationError::InvalidVerificationPolicy);
         }
-        index += 1;
-    }
-
-    let expected = (1_u64 << ACTION_COUNT) - 1;
-    if present != expected {
-        return Err(DeclarationError::MissingAction);
-    }
-
-    let mut reachability = [0_u64; MAX_DECLARED_ACTIONS];
-    index = 0;
-    while index < actions.len() {
-        let mut requirement_index = 0;
-        while requirement_index < actions[index].prerequisites.len() {
-            let requirement = actions[index].prerequisites[requirement_index];
-            let predecessor_bit = 1_u64 << action_index(requirement.action);
-            if present & predecessor_bit == 0 {
-                return Err(DeclarationError::DanglingPrerequisite);
+        if !is_basis_transition_valid(action) {
+            return Err(DeclarationError::InvalidBasisTransition);
+        }
+        if !is_assignment_basis_valid(action) {
+            return Err(DeclarationError::InvalidAssignmentBasis);
+        }
+        if action.active
+            && matches!(
+                action.assignment_basis,
+                AssignmentBasisMode::CandidatePackage
+            )
+        {
+            candidate_package_actions += 1;
+        }
+        if action.requires_resolved_findings {
+            if !action.active
+                || !matches!(action.target, TargetKind::Project)
+                || !matches!(action.outcome, OutcomePolicy::Finalization)
+            {
+                return Err(DeclarationError::InvalidResolutionPolicy);
             }
-
-            // Dependency-target edges are validated on concrete instances. At
-            // the kind level they intentionally loop back to prior cycles or
-            // tasks and therefore do not define lifecycle precedence.
-            if !is_dependency_scope(requirement.scope) {
-                let predecessor = action_index(requirement.action);
-                reachability[predecessor] |= 1_u64 << action_index(actions[index].action);
-            }
-            requirement_index += 1;
+            resolution_guard_actions += 1;
+        }
+        if matches!(
+            action.outcome,
+            OutcomePolicy::Review | OutcomePolicy::Sprawl
+        ) != !action.rework_routes.is_empty()
+        {
+            return Err(DeclarationError::InvalidResolutionPolicy);
+        }
+        if !is_terminal_valid(action) {
+            return Err(DeclarationError::InvalidTerminalPolicy);
         }
         index += 1;
     }
 
+    let Some(terminal) = terminal else {
+        return Err(DeclarationError::MissingTerminal);
+    };
+
+    let mut reachability = [0_u64; MAX_DECLARED_ACTIONS];
+    index = 0;
+    while index < actions.len() {
+        if !actions[index].active {
+            index += 1;
+            continue;
+        }
+        let mut requirement_index = 0;
+        while requirement_index < actions[index].prerequisites.len() {
+            let requirement = actions[index].prerequisites[requirement_index];
+            let Some(predecessor) = action_position(actions, requirement.action) else {
+                return Err(DeclarationError::DanglingPrerequisite);
+            };
+
+            // Dependency-target edges are validated on concrete instances. At
+            // the kind level they intentionally loop to prior cycles or tasks.
+            if !is_dependency_scope(requirement.scope) {
+                reachability[predecessor] |= 1_u64 << index;
+            }
+            requirement_index += 1;
+        }
+        let routes = actions[index].rework_routes();
+        let mut route_index = 0;
+        while route_index < routes.len() {
+            let route = routes[route_index];
+            let mut prior = 0;
+            while prior < route_index {
+                if entity_kinds_equal(routes[prior].subject(), route.subject()) {
+                    return Err(DeclarationError::InvalidResolutionPolicy);
+                }
+                prior += 1;
+            }
+            let Some(rework_index) = known_action_position(actions, route.action()) else {
+                return Err(DeclarationError::DanglingPrerequisite);
+            };
+            let rework_spec = &actions[rework_index];
+            if actions[index].active && !rework_spec.active {
+                return Err(DeclarationError::DanglingPrerequisite);
+            }
+            let candidate_retry = matches!(
+                actions[index].assignment_basis,
+                AssignmentBasisMode::CandidatePackage
+            ) && matches!(
+                rework_spec.assignment_basis,
+                AssignmentBasisMode::CandidatePackage
+            ) && actions[index].action.identity()
+                == rework_spec.action.identity();
+            if (!candidate_retry
+                && (!matches!(rework_spec.assignment_basis, AssignmentBasisMode::Lifecycle)
+                    || !rework_spec.target.matches(route.subject())))
+                || rework_spec.precedence > actions[index].precedence
+            {
+                return Err(DeclarationError::InvalidResolutionPolicy);
+            }
+            route_index += 1;
+        }
+        index += 1;
+    }
+
+    if candidate_package_actions != 1 {
+        return Err(DeclarationError::InvalidAssignmentBasis);
+    }
+    if resolution_guard_actions != 1 {
+        return Err(DeclarationError::InvalidResolutionPolicy);
+    }
+
     let mut pivot = 0;
-    while pivot < ACTION_COUNT {
+    while pivot < actions.len() {
         let mut source = 0;
-        while source < ACTION_COUNT {
+        while source < actions.len() {
             if reachability[source] & (1_u64 << pivot) != 0 {
                 reachability[source] |= reachability[pivot];
             }
@@ -564,21 +969,20 @@ pub(crate) const fn validate_declaration(actions: &[ActionSpec]) -> Result<(), D
     }
 
     index = 0;
-    while index < ACTION_COUNT {
-        if reachability[index] & (1_u64 << index) != 0 {
+    while index < actions.len() {
+        if actions[index].active && reachability[index] & (1_u64 << index) != 0 {
             return Err(DeclarationError::PrecedenceCycle);
         }
         index += 1;
     }
 
-    let terminal = action_index(ActionKind::ProjectPublication);
     index = 0;
     while index < actions.len() {
         let action = actions[index];
-        let action_position = action_index(action.action);
-        if !action.optional
-            && action_position != terminal
-            && reachability[action_position] & (1_u64 << terminal) == 0
+        if action.active
+            && !action.optional
+            && index != terminal
+            && reachability[index] & (1_u64 << terminal) == 0
         {
             return Err(DeclarationError::UnreachableCompletion);
         }
@@ -588,13 +992,20 @@ pub(crate) const fn validate_declaration(actions: &[ActionSpec]) -> Result<(), D
     Ok(())
 }
 
-const _: () = match validate_declaration(&ACTIONS) {
+const _: () = match validate_declaration(ACTIONS) {
     Ok(()) => (),
     Err(DeclarationError::TooManyActions) => panic!("workflow declares too many actions"),
     Err(DeclarationError::DuplicateAction) => panic!("workflow action identity is duplicated"),
-    Err(DeclarationError::MissingAction) => panic!("workflow omits a closed action identity"),
+    Err(DeclarationError::DuplicateWireName) => {
+        panic!("workflow action wire identity is duplicated")
+    }
+    Err(DeclarationError::MissingTerminal) => panic!("workflow has no terminal action"),
+    Err(DeclarationError::DuplicateTerminal) => panic!("workflow has multiple terminal actions"),
     Err(DeclarationError::DuplicatePrecedence) => {
         panic!("workflow action precedence is ambiguous")
+    }
+    Err(DeclarationError::NonMonotonicPrecedence) => {
+        panic!("workflow declaration is not in precedence order")
     }
     Err(DeclarationError::DanglingPrerequisite) => {
         panic!("workflow prerequisite identity is dangling")
@@ -608,6 +1019,18 @@ const _: () = match validate_declaration(&ACTIONS) {
     Err(DeclarationError::InvalidVerificationPolicy) => {
         panic!("workflow outcome and verification policies contradict")
     }
+    Err(DeclarationError::InvalidBasisTransition) => {
+        panic!("workflow outcome and basis-transition policies contradict")
+    }
+    Err(DeclarationError::InvalidAssignmentBasis) => {
+        panic!("workflow assignment basis contradicts its target or executor")
+    }
+    Err(DeclarationError::InvalidResolutionPolicy) => {
+        panic!("workflow requires exactly one project finalization resolution guard")
+    }
+    Err(DeclarationError::InvalidTerminalPolicy) => {
+        panic!("workflow terminal policy contradicts its target or outcome")
+    }
     Err(DeclarationError::PrecedenceCycle) => panic!("workflow precedence contains a cycle"),
     Err(DeclarationError::UnreachableCompletion) => {
         panic!("workflow contains an action that cannot reach completion")
@@ -619,61 +1042,98 @@ mod tests {
     use super::*;
 
     #[test]
-    fn declaration_contains_the_closed_matrix_in_precedence_order() {
-        assert_eq!(validate_declaration(declaration()), Ok(()));
-        assert_eq!(declaration().len(), ACTION_COUNT);
+    fn invocation_generates_identity_serde_and_complete_active_matrix() {
+        assert_eq!(validate_declaration(ACTIONS), Ok(()));
+        let declaration = declaration().collect::<Vec<_>>();
+        assert_eq!(declaration.len(), ACTIONS.len());
         assert!(
-            declaration()
+            declaration
                 .windows(2)
                 .all(|pair| pair[0].precedence() < pair[1].precedence())
         );
-        assert!(action_spec(ActionKind::Adjudication).optional());
-        assert!(
-            declaration()
-                .iter()
-                .all(|action| action.action() != ActionKind::PlanningReview
-                    || action.profile() == ProfileId::PlanningReviewer)
+        assert_eq!(
+            serde_json::to_string(&ActionKind::CycleCleanup).expect("serialize"),
+            "\"cycle_cleanup\""
+        );
+        assert_eq!(
+            serde_json::from_str::<ActionKind>("\"cycle_cleanup\"").expect("deserialize"),
+            ActionKind::CycleCleanup
+        );
+        assert_eq!(ActionKind::CycleCleanup.canonical_name(), "cycle_cleanup");
+        assert_eq!(
+            action_spec(ActionKind::PlanningReview)
+                .expect("active")
+                .assignment_basis(),
+            AssignmentBasisMode::CandidatePackage
         );
     }
 
     #[test]
-    fn duplicate_identity_and_precedence_are_rejected() {
-        let mut duplicate_identity = ACTIONS;
+    fn duplicate_identity_precedence_and_dangling_links_are_rejected() {
+        let mut duplicate_identity = ACTIONS.to_vec();
         duplicate_identity[1].action = duplicate_identity[0].action;
         assert_eq!(
             validate_declaration(&duplicate_identity),
             Err(DeclarationError::DuplicateAction)
         );
 
-        let mut duplicate_precedence = ACTIONS;
+        let mut duplicate_precedence = ACTIONS.to_vec();
         duplicate_precedence[1].precedence = duplicate_precedence[0].precedence;
         assert_eq!(
             validate_declaration(&duplicate_precedence),
             Err(DeclarationError::DuplicatePrecedence)
         );
+
+        let mut dangling = ACTIONS.to_vec();
+        dangling[0].active = false;
+        assert_eq!(
+            validate_declaration(&dangling),
+            Err(DeclarationError::DanglingPrerequisite)
+        );
     }
 
     #[test]
-    fn executor_profile_and_verification_contradictions_are_rejected() {
-        let mut executor = ACTIONS;
+    fn policy_contradictions_are_rejected() {
+        let mut executor = ACTIONS.to_vec();
         executor[1].executor = ExecutorKind::Coordinator;
         assert_eq!(
             validate_declaration(&executor),
             Err(DeclarationError::InvalidExecutorPolicy)
         );
 
-        let mut profile = ACTIONS;
+        let mut profile = ACTIONS.to_vec();
         profile[1].profile = ProfileId::PlanningReviewer;
         assert_eq!(
             validate_declaration(&profile),
             Err(DeclarationError::InvalidProfilePolicy)
         );
 
-        let mut verification = ACTIONS;
+        let mut verification = ACTIONS.to_vec();
         verification[3].verification = VerificationProfile::None;
         assert_eq!(
             validate_declaration(&verification),
             Err(DeclarationError::InvalidVerificationPolicy)
+        );
+
+        let mut basis = ACTIONS.to_vec();
+        basis[1].basis_transition = BasisTransitionPolicy::ReadOnly;
+        assert_eq!(
+            validate_declaration(&basis),
+            Err(DeclarationError::InvalidBasisTransition)
+        );
+
+        let mut assignment = ACTIONS.to_vec();
+        assignment[1].assignment_basis = AssignmentBasisMode::CandidatePackage;
+        assert_eq!(
+            validate_declaration(&assignment),
+            Err(DeclarationError::InvalidAssignmentBasis)
+        );
+
+        let mut terminal = ACTIONS.to_vec();
+        terminal[13].optional = true;
+        assert_eq!(
+            validate_declaration(&terminal),
+            Err(DeclarationError::InvalidTerminalPolicy)
         );
     }
 
@@ -683,18 +1143,189 @@ mod tests {
             ActionKind::ProjectPublication,
             PrerequisiteScope::SameTarget,
         )];
-        let mut cyclic = ACTIONS;
+        let mut cyclic = ACTIONS.to_vec();
         cyclic[0].prerequisites = CYCLE;
         assert_eq!(
             validate_declaration(&cyclic),
             Err(DeclarationError::PrecedenceCycle)
         );
 
-        let mut unreachable = ACTIONS;
-        unreachable[1].prerequisites = NONE;
+        let mut unreachable = ACTIONS.to_vec();
+        unreachable[1].prerequisites = &[];
         assert_eq!(
             validate_declaration(&unreachable),
             Err(DeclarationError::UnreachableCompletion)
+        );
+    }
+
+    #[test]
+    fn deactivation_preserves_known_identity_but_removes_live_authority() {
+        let mut changed = ACTIONS.to_vec();
+        let adjudication = changed
+            .iter_mut()
+            .find(|spec| spec.action == ActionKind::Adjudication)
+            .expect("known optional action");
+        adjudication.active = false;
+
+        assert_eq!(validate_declaration(&changed), Ok(()));
+        assert!(action_spec_in(&changed, ActionKind::Adjudication).is_none());
+        assert!(known_action_spec_in(&changed, ActionKind::Adjudication).is_some());
+        assert_eq!(
+            serde_json::from_str::<ActionKind>("\"adjudication\"").expect("historical identity"),
+            ActionKind::Adjudication
+        );
+    }
+
+    #[test]
+    fn an_optional_registry_extension_needs_no_consumer_index() {
+        let extension = *ACTIONS.last().expect("optional extension");
+        let mut changed = ACTIONS[..ACTIONS.len() - 1].to_vec();
+        assert_eq!(validate_declaration(&changed), Ok(()));
+
+        changed.push(extension);
+        assert_eq!(validate_declaration(&changed), Ok(()));
+        assert_eq!(
+            known_action_spec_in(&changed, extension.action()),
+            Some(&extension)
+        );
+    }
+
+    #[test]
+    fn declaration_order_drives_precedence_without_consumer_indexes() {
+        let mut changed = ACTIONS.to_vec();
+        changed.swap(0, 1);
+        changed[0].precedence = 10;
+        changed[1].precedence = 20;
+
+        assert_eq!(validate_declaration(&changed), Ok(()));
+        assert_eq!(changed[0].action(), ActionKind::TaskImplementation);
+        assert_eq!(changed[1].action(), ActionKind::PlanningReview);
+        assert_eq!(
+            known_action_spec_in(&changed, ActionKind::PlanningReview)
+                .expect("known")
+                .precedence(),
+            20
+        );
+    }
+
+    #[test]
+    fn declaration_owns_same_version_rework_routing() {
+        assert_eq!(
+            known_action_spec(ActionKind::TaskReview)
+                .expect("declared task review")
+                .rework_action_for(crate::EntityKind::Task),
+            Some(ActionKind::TaskImplementation)
+        );
+        assert_eq!(
+            known_action_spec(ActionKind::CycleReview)
+                .expect("declared cycle review")
+                .rework_action_for(crate::EntityKind::Task),
+            Some(ActionKind::TaskImplementation)
+        );
+        assert_eq!(
+            known_action_spec(ActionKind::CycleReview)
+                .expect("declared cycle review")
+                .rework_action_for(crate::EntityKind::Cycle),
+            Some(ActionKind::CycleVerification)
+        );
+
+        const SELF_REVIEW: &[ReworkRoute] =
+            &[rework(crate::EntityKind::Task, ActionKind::TaskReview)];
+        let mut changed = ACTIONS.to_vec();
+        let task_review = changed
+            .iter_mut()
+            .find(|spec| spec.action == ActionKind::TaskReview)
+            .expect("declared task review");
+        task_review.rework_routes = SELF_REVIEW;
+        assert_eq!(validate_declaration(&changed), Ok(()));
+        assert_eq!(
+            known_action_spec_in(&changed, ActionKind::TaskReview)
+                .expect("changed task review")
+                .rework_action_for(crate::EntityKind::Task),
+            Some(ActionKind::TaskReview)
+        );
+
+        const WRONG_TARGET: &[ReworkRoute] = &[rework(
+            crate::EntityKind::Task,
+            ActionKind::CycleVerification,
+        )];
+        let mut wrong_target = ACTIONS.to_vec();
+        wrong_target
+            .iter_mut()
+            .find(|spec| spec.action == ActionKind::TaskReview)
+            .expect("declared task review")
+            .rework_routes = WRONG_TARGET;
+        assert_eq!(
+            validate_declaration(&wrong_target),
+            Err(DeclarationError::InvalidResolutionPolicy)
+        );
+
+        const LATER_ACTION: &[ReworkRoute] =
+            &[rework(crate::EntityKind::Cycle, ActionKind::CycleCleanup)];
+        let mut later_action = ACTIONS.to_vec();
+        later_action
+            .iter_mut()
+            .find(|spec| spec.action == ActionKind::CycleReview)
+            .expect("declared cycle review")
+            .rework_routes = LATER_ACTION;
+        assert_eq!(
+            validate_declaration(&later_action),
+            Err(DeclarationError::InvalidResolutionPolicy)
+        );
+
+        let mut missing = ACTIONS.to_vec();
+        missing
+            .iter_mut()
+            .find(|spec| spec.action == ActionKind::TaskReview)
+            .expect("declared task review")
+            .rework_routes = &[];
+        assert_eq!(
+            validate_declaration(&missing),
+            Err(DeclarationError::InvalidResolutionPolicy)
+        );
+
+        const MEANINGLESS: &[ReworkRoute] = &[rework(
+            crate::EntityKind::Task,
+            ActionKind::TaskImplementation,
+        )];
+        let mut meaningless = ACTIONS.to_vec();
+        meaningless
+            .iter_mut()
+            .find(|spec| spec.action == ActionKind::TaskImplementation)
+            .expect("declared implementation")
+            .rework_routes = MEANINGLESS;
+        assert_eq!(
+            validate_declaration(&meaningless),
+            Err(DeclarationError::InvalidResolutionPolicy)
+        );
+    }
+
+    #[test]
+    fn persisted_action_order_is_independent_of_live_precedence() {
+        assert!(
+            known_action_spec(ActionKind::TaskReview)
+                .expect("task review")
+                .precedence()
+                < known_action_spec(ActionKind::CycleVerification)
+                    .expect("cycle verification")
+                    .precedence()
+        );
+        let mut persisted = vec![ActionKind::TaskReview, ActionKind::CycleVerification];
+        persisted.sort_unstable();
+        assert_eq!(
+            persisted,
+            vec![ActionKind::CycleVerification, ActionKind::TaskReview]
+        );
+        let wire = serde_json::to_string(&persisted).expect("persisted action list");
+
+        let mut reordered = ACTIONS.to_vec();
+        reordered.swap(2, 3);
+        reordered[2].precedence = 30;
+        reordered[3].precedence = 40;
+        assert_eq!(validate_declaration(&reordered), Ok(()));
+        assert_eq!(
+            serde_json::from_str::<Vec<ActionKind>>(&wire).expect("historical action list"),
+            persisted
         );
     }
 }

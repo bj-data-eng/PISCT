@@ -2,6 +2,7 @@
 
 use pisct_db::{DocumentBody, FactKey, FactTuple, InputFact, RelationName};
 use pisct_state_machine::Value;
+use serde::{Serialize, de::DeserializeOwned};
 
 use crate::error::{CoreError, ErrorKind, Phase};
 
@@ -22,19 +23,22 @@ pub(crate) enum Relation {
     NamedReference,
     Dependency,
     Lineage,
+    LifecycleBasis,
+    LifecycleBasisRevision,
     Attempt,
     AttemptOutcome,
     Effect,
     EffectOutcome,
-    Review,
-    Finding,
+    LifecycleReview,
+    LifecycleFinding,
+    Adjudication,
     FindingResolution,
     GitBasis,
     VersionDecision,
 }
 
 impl Relation {
-    pub(crate) const ALL: [Self; 21] = [
+    pub(crate) const ALL: [Self; 24] = [
         Self::StorageContract,
         Self::WorkspaceEpoch,
         Self::RepositoryAttachment,
@@ -47,12 +51,15 @@ impl Relation {
         Self::NamedReference,
         Self::Dependency,
         Self::Lineage,
+        Self::LifecycleBasis,
+        Self::LifecycleBasisRevision,
         Self::Attempt,
         Self::AttemptOutcome,
         Self::Effect,
         Self::EffectOutcome,
-        Self::Review,
-        Self::Finding,
+        Self::LifecycleReview,
+        Self::LifecycleFinding,
+        Self::Adjudication,
         Self::FindingResolution,
         Self::GitBasis,
         Self::VersionDecision,
@@ -72,12 +79,15 @@ impl Relation {
             Self::NamedReference => "named_reference",
             Self::Dependency => "dependency",
             Self::Lineage => "lineage",
+            Self::LifecycleBasis => "lifecycle_basis",
+            Self::LifecycleBasisRevision => "lifecycle_basis_revision",
             Self::Attempt => "attempt",
             Self::AttemptOutcome => "attempt_outcome",
             Self::Effect => "effect",
             Self::EffectOutcome => "effect_outcome",
-            Self::Review => "review",
-            Self::Finding => "finding",
+            Self::LifecycleReview => "lifecycle_review",
+            Self::LifecycleFinding => "lifecycle_finding",
+            Self::Adjudication => "adjudication",
             Self::FindingResolution => "finding_resolution",
             Self::GitBasis => "git_basis",
             Self::VersionDecision => "version_decision",
@@ -146,6 +156,75 @@ pub(crate) fn decode_document(body: &DocumentBody, label: &str) -> Result<Value,
 
 pub(crate) fn tuple(values: impl IntoIterator<Item = Value>) -> Value {
     Value::Tuple(values.into_iter().collect())
+}
+
+/// Encodes one strict public model into a versioned immutable JSON envelope.
+///
+/// Natural identity remains in typed relation fields. JSON is used only for
+/// the immutable payload so the public model's constructor-backed Serde is the
+/// single validation boundary rather than a second handwritten field model.
+pub(crate) fn canonical_json<T: Serialize>(
+    type_name: &'static str,
+    value: &T,
+) -> Result<Value, CoreError> {
+    let bytes = serde_json::to_vec(value).map_err(|error| {
+        CoreError::with_source(
+            ErrorKind::InvalidInput,
+            Phase::Normalize,
+            format!("failed to encode canonical `{type_name}` document"),
+            error,
+        )
+    })?;
+    Ok(Value::Record {
+        type_name: type_name.to_owned(),
+        fields: vec![Value::Bytes(bytes)],
+    })
+}
+
+/// Decodes and canonicalizes one immutable JSON envelope.
+pub(crate) fn decode_canonical_json<T>(
+    value: &Value,
+    type_name: &'static str,
+    label: &str,
+) -> Result<T, CoreError>
+where
+    T: DeserializeOwned + Serialize,
+{
+    let Value::Record {
+        type_name: actual,
+        fields,
+    } = value
+    else {
+        return Err(corrupt(format!("{label} is not a `{type_name}` document")));
+    };
+    let [Value::Bytes(bytes)] = fields.as_slice() else {
+        return Err(corrupt(format!("{label} is not a `{type_name}` document")));
+    };
+    if actual != type_name {
+        return Err(corrupt(format!(
+            "{label} has unexpected document type `{actual}`"
+        )));
+    }
+    let decoded = serde_json::from_slice::<T>(bytes).map_err(|error| {
+        CoreError::with_source(
+            ErrorKind::CorruptState,
+            Phase::Decode,
+            format!("{label} has invalid canonical JSON"),
+            error,
+        )
+    })?;
+    let canonical = serde_json::to_vec(&decoded).map_err(|error| {
+        CoreError::with_source(
+            ErrorKind::CorruptState,
+            Phase::Decode,
+            format!("{label} cannot be canonically re-encoded"),
+            error,
+        )
+    })?;
+    if canonical != *bytes {
+        return Err(corrupt(format!("{label} uses noncanonical JSON encoding")));
+    }
+    Ok(decoded)
 }
 
 fn corrupt(message: impl Into<String>) -> CoreError {

@@ -5,9 +5,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    CandidateReference, ConfirmationPreview, CoreError, DraftPlan, DraftRevision, EntityKind,
-    ErrorKind, Phase, PlanningReviewPackage, ProjectEpoch, ProjectKey, ProjectRevision,
-    ReviewDecision, RoleKind,
+    ActionKind, ActionTarget, AttemptNumber, BasisObservation, CandidateReference,
+    ConfirmationPreview, CoreError, DraftPlan, DraftRevision, EffectAttemptNumber, EffectCheckout,
+    EffectSubmission, EntityKind, ErrorKind, FindingResolution, LifecycleBasisAuthority, Phase,
+    PlanningReviewPackage, ProjectEpoch, ProjectKey, ProjectRevision, RoleAttemptPath,
+    RoleSubmission,
 };
 
 fn invalid(message: impl Into<String>) -> CoreError {
@@ -34,6 +36,24 @@ fn validate_candidate_project(
         Ok(())
     } else {
         Err(invalid("candidate belongs to a different project"))
+    }
+}
+
+fn validate_action_target(action: ActionKind, target: ActionTarget) -> crate::Result<()> {
+    let spec = crate::workflow::action_spec(action)
+        .ok_or_else(|| invalid("action is not active in the compiled workflow"))?;
+    let matches = match (spec.target(), target) {
+        (crate::workflow::TargetKind::Candidate, ActionTarget::Candidate(_))
+        | (crate::workflow::TargetKind::Finding, ActionTarget::Finding(_)) => true,
+        (kind, ActionTarget::Revision(revision)) => kind.matches(revision.path().kind()),
+        _ => false,
+    };
+    if matches {
+        Ok(())
+    } else {
+        Err(invalid(
+            "action and target kinds contradict the compiled workflow",
+        ))
     }
 }
 
@@ -67,7 +87,7 @@ fn acyclic(edges: impl IntoIterator<Item = (crate::RevisionPath, crate::Revision
 
 /// Exact existence and epoch precondition for a project mutation.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(deny_unknown_fields, rename_all = "snake_case")]
 pub enum ProjectGuard {
     /// No project epoch has ever existed for this workspace-local code.
     Absent,
@@ -555,82 +575,6 @@ impl<'de> Deserialize<'de> for PublishDraft {
     }
 }
 
-/// Records immutable planning-review evidence without promotion.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-pub struct RecordPlanningReview {
-    project: ProjectKey,
-    epoch: ProjectEpoch,
-    candidate: CandidateReference,
-    decision: ReviewDecision,
-}
-
-impl RecordPlanningReview {
-    pub fn new(
-        project: ProjectKey,
-        epoch: ProjectEpoch,
-        candidate: CandidateReference,
-        decision: ReviewDecision,
-    ) -> crate::Result<Self> {
-        validate_candidate_project(&project, candidate)?;
-        let target = decision.attempt().revision();
-        if decision.attempt().role() != RoleKind::Reviewer
-            || target.path().kind() != EntityKind::Project
-            || target.path().project() != project.project()
-            || target.version().get() != candidate.revision().get()
-        {
-            return Err(invalid(
-                "planning review must use a reviewer attempt for the exact candidate project revision",
-            ));
-        }
-        Ok(Self {
-            project,
-            epoch,
-            candidate,
-            decision,
-        })
-    }
-
-    #[must_use]
-    pub const fn project(&self) -> &ProjectKey {
-        &self.project
-    }
-
-    #[must_use]
-    pub const fn epoch(&self) -> ProjectEpoch {
-        self.epoch
-    }
-
-    #[must_use]
-    pub const fn candidate(&self) -> CandidateReference {
-        self.candidate
-    }
-
-    #[must_use]
-    pub const fn decision(&self) -> &ReviewDecision {
-        &self.decision
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RecordPlanningReviewWire {
-    project: ProjectKey,
-    epoch: ProjectEpoch,
-    candidate: CandidateReference,
-    decision: ReviewDecision,
-}
-
-impl<'de> Deserialize<'de> for RecordPlanningReview {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        let wire = RecordPlanningReviewWire::deserialize(deserializer)?;
-        Self::new(wire.project, wire.epoch, wire.candidate, wire.decision)
-            .map_err(serde::de::Error::custom)
-    }
-}
-
 /// Atomically promotes one reviewed candidate after affected-only rechecking.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct ConfirmCandidate {
@@ -825,6 +769,427 @@ impl SetProjectArchived {
     }
 }
 
+/// Establishes the one initial lifecycle evidence basis after planning is accepted.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct EstablishLifecycleBasis {
+    project: ProjectKey,
+    epoch: ProjectEpoch,
+    basis: LifecycleBasisAuthority,
+}
+
+impl EstablishLifecycleBasis {
+    #[must_use]
+    pub const fn new(
+        project: ProjectKey,
+        epoch: ProjectEpoch,
+        basis: LifecycleBasisAuthority,
+    ) -> Self {
+        Self {
+            project,
+            epoch,
+            basis,
+        }
+    }
+
+    #[must_use]
+    pub const fn project(&self) -> &ProjectKey {
+        &self.project
+    }
+
+    #[must_use]
+    pub const fn epoch(&self) -> ProjectEpoch {
+        self.epoch
+    }
+
+    #[must_use]
+    pub const fn basis(&self) -> &LifecycleBasisAuthority {
+        &self.basis
+    }
+}
+
+/// Requests the next exact worker or reviewer attempt for one declared action.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct CheckoutRole {
+    project: ProjectKey,
+    epoch: ProjectEpoch,
+    action: ActionKind,
+    target: ActionTarget,
+    expected_attempt: AttemptNumber,
+}
+
+impl CheckoutRole {
+    pub fn new(
+        project: ProjectKey,
+        epoch: ProjectEpoch,
+        action: ActionKind,
+        target: ActionTarget,
+        expected_attempt: AttemptNumber,
+    ) -> crate::Result<Self> {
+        if target.project() != project.project() {
+            return Err(invalid(
+                "role checkout target belongs to a different project",
+            ));
+        }
+        validate_action_target(action, target)?;
+        if crate::workflow::action_spec(action)
+            .and_then(|spec| spec.executor().role())
+            .is_none()
+        {
+            return Err(invalid("role checkout action is not role-executed"));
+        }
+        Ok(Self {
+            project,
+            epoch,
+            action,
+            target,
+            expected_attempt,
+        })
+    }
+
+    #[must_use]
+    pub const fn project(&self) -> &ProjectKey {
+        &self.project
+    }
+
+    #[must_use]
+    pub const fn epoch(&self) -> ProjectEpoch {
+        self.epoch
+    }
+
+    #[must_use]
+    pub const fn action(&self) -> ActionKind {
+        self.action
+    }
+
+    #[must_use]
+    pub const fn target(&self) -> ActionTarget {
+        self.target
+    }
+
+    #[must_use]
+    pub const fn expected_attempt(&self) -> AttemptNumber {
+        self.expected_attempt
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CheckoutRoleWire {
+    project: ProjectKey,
+    epoch: ProjectEpoch,
+    action: ActionKind,
+    target: ActionTarget,
+    expected_attempt: AttemptNumber,
+}
+
+impl<'de> Deserialize<'de> for CheckoutRole {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let wire = CheckoutRoleWire::deserialize(deserializer)?;
+        Self::new(
+            wire.project,
+            wire.epoch,
+            wire.action,
+            wire.target,
+            wire.expected_attempt,
+        )
+        .map_err(serde::de::Error::custom)
+    }
+}
+
+/// Returns one exact role outcome with its observed post-operation basis.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct SubmitRole {
+    project: ProjectKey,
+    epoch: ProjectEpoch,
+    submission: RoleSubmission,
+    basis_after: Option<BasisObservation>,
+}
+
+impl SubmitRole {
+    pub fn new(
+        project: ProjectKey,
+        epoch: ProjectEpoch,
+        submission: RoleSubmission,
+        basis_after: Option<BasisObservation>,
+    ) -> crate::Result<Self> {
+        if submission.attempt().revision().path().project() != project.project() {
+            return Err(invalid("role submission belongs to a different project"));
+        }
+        Ok(Self {
+            project,
+            epoch,
+            submission,
+            basis_after,
+        })
+    }
+
+    #[must_use]
+    pub const fn project(&self) -> &ProjectKey {
+        &self.project
+    }
+
+    #[must_use]
+    pub const fn epoch(&self) -> ProjectEpoch {
+        self.epoch
+    }
+
+    #[must_use]
+    pub const fn submission(&self) -> &RoleSubmission {
+        &self.submission
+    }
+
+    #[must_use]
+    pub const fn basis_after(&self) -> Option<&BasisObservation> {
+        self.basis_after.as_ref()
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SubmitRoleWire {
+    project: ProjectKey,
+    epoch: ProjectEpoch,
+    submission: RoleSubmission,
+    basis_after: Option<BasisObservation>,
+}
+
+impl<'de> Deserialize<'de> for SubmitRole {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let wire = SubmitRoleWire::deserialize(deserializer)?;
+        Self::new(wire.project, wire.epoch, wire.submission, wire.basis_after)
+            .map_err(serde::de::Error::custom)
+    }
+}
+
+/// Requests the next exact checkout for one declared external effect.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct CheckoutEffect {
+    project: ProjectKey,
+    epoch: ProjectEpoch,
+    action: ActionKind,
+    target: crate::RevisionPath,
+    expected_attempt: EffectAttemptNumber,
+}
+
+impl CheckoutEffect {
+    pub fn new(
+        project: ProjectKey,
+        epoch: ProjectEpoch,
+        action: ActionKind,
+        target: crate::RevisionPath,
+        expected_attempt: EffectAttemptNumber,
+    ) -> crate::Result<Self> {
+        if target.path().project() != project.project() {
+            return Err(invalid(
+                "effect checkout target belongs to a different project",
+            ));
+        }
+        validate_action_target(action, ActionTarget::Revision(target))?;
+        if crate::workflow::action_spec(action)
+            .is_none_or(|spec| spec.executor() != crate::ExecutorKind::ExternalEffect)
+        {
+            return Err(invalid("effect checkout action is not externally executed"));
+        }
+        Ok(Self {
+            project,
+            epoch,
+            action,
+            target,
+            expected_attempt,
+        })
+    }
+
+    #[must_use]
+    pub const fn project(&self) -> &ProjectKey {
+        &self.project
+    }
+
+    #[must_use]
+    pub const fn epoch(&self) -> ProjectEpoch {
+        self.epoch
+    }
+
+    #[must_use]
+    pub const fn action(&self) -> ActionKind {
+        self.action
+    }
+
+    #[must_use]
+    pub const fn target(&self) -> crate::RevisionPath {
+        self.target
+    }
+
+    #[must_use]
+    pub const fn expected_attempt(&self) -> EffectAttemptNumber {
+        self.expected_attempt
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CheckoutEffectWire {
+    project: ProjectKey,
+    epoch: ProjectEpoch,
+    action: ActionKind,
+    target: crate::RevisionPath,
+    expected_attempt: EffectAttemptNumber,
+}
+
+impl<'de> Deserialize<'de> for CheckoutEffect {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let wire = CheckoutEffectWire::deserialize(deserializer)?;
+        Self::new(
+            wire.project,
+            wire.epoch,
+            wire.action,
+            wire.target,
+            wire.expected_attempt,
+        )
+        .map_err(serde::de::Error::custom)
+    }
+}
+
+/// Returns one exact external-effect outcome and observed post-operation basis.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct SubmitEffect {
+    project: ProjectKey,
+    epoch: ProjectEpoch,
+    submission: EffectSubmission,
+    basis_after: BasisObservation,
+}
+
+impl SubmitEffect {
+    pub fn new(
+        project: ProjectKey,
+        epoch: ProjectEpoch,
+        submission: EffectSubmission,
+        basis_after: BasisObservation,
+    ) -> crate::Result<Self> {
+        if submission.outcome().checkout().target().path().project() != project.project() {
+            return Err(invalid("effect submission belongs to a different project"));
+        }
+        Ok(Self {
+            project,
+            epoch,
+            submission,
+            basis_after,
+        })
+    }
+
+    #[must_use]
+    pub const fn project(&self) -> &ProjectKey {
+        &self.project
+    }
+
+    #[must_use]
+    pub const fn epoch(&self) -> ProjectEpoch {
+        self.epoch
+    }
+
+    #[must_use]
+    pub const fn submission(&self) -> &EffectSubmission {
+        &self.submission
+    }
+
+    #[must_use]
+    pub const fn basis_after(&self) -> &BasisObservation {
+        &self.basis_after
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SubmitEffectWire {
+    project: ProjectKey,
+    epoch: ProjectEpoch,
+    submission: EffectSubmission,
+    basis_after: BasisObservation,
+}
+
+impl<'de> Deserialize<'de> for SubmitEffect {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let wire = SubmitEffectWire::deserialize(deserializer)?;
+        Self::new(wire.project, wire.epoch, wire.submission, wire.basis_after)
+            .map_err(serde::de::Error::custom)
+    }
+}
+
+/// Binds one exact blocking finding to its authorized resolution paths.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct ResolveFinding {
+    project: ProjectKey,
+    epoch: ProjectEpoch,
+    resolution: FindingResolution,
+}
+
+impl ResolveFinding {
+    pub fn new(
+        project: ProjectKey,
+        epoch: ProjectEpoch,
+        resolution: FindingResolution,
+    ) -> crate::Result<Self> {
+        if resolution.finding().review().revision().path().project() != project.project()
+            || resolution
+                .targets()
+                .iter()
+                .any(|target| target.path().project() != project.project())
+        {
+            return Err(invalid("finding resolution crosses project boundaries"));
+        }
+        Ok(Self {
+            project,
+            epoch,
+            resolution,
+        })
+    }
+
+    #[must_use]
+    pub const fn project(&self) -> &ProjectKey {
+        &self.project
+    }
+
+    #[must_use]
+    pub const fn epoch(&self) -> ProjectEpoch {
+        self.epoch
+    }
+
+    #[must_use]
+    pub const fn resolution(&self) -> &FindingResolution {
+        &self.resolution
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ResolveFindingWire {
+    project: ProjectKey,
+    epoch: ProjectEpoch,
+    resolution: FindingResolution,
+}
+
+impl<'de> Deserialize<'de> for ResolveFinding {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let wire = ResolveFindingWire::deserialize(deserializer)?;
+        Self::new(wire.project, wire.epoch, wire.resolution).map_err(serde::de::Error::custom)
+    }
+}
+
 /// Closed mutation interface serialized by the core owner.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(
@@ -841,7 +1206,12 @@ pub enum Command {
     AbandonDraft(AbandonDraft),
     MoveDraftSubtree(MoveDraftSubtree),
     PublishDraft(PublishDraft),
-    RecordPlanningReview(RecordPlanningReview),
+    EstablishLifecycleBasis(EstablishLifecycleBasis),
+    CheckoutRole(CheckoutRole),
+    SubmitRole(SubmitRole),
+    CheckoutEffect(CheckoutEffect),
+    SubmitEffect(SubmitEffect),
+    ResolveFinding(ResolveFinding),
     ConfirmCandidate(ConfirmCandidate),
     AbandonCandidate(AbandonCandidate),
     DeleteDraftProject(DeleteDraftProject),
@@ -1047,6 +1417,215 @@ impl AcceptedPlanningQuery {
     }
 }
 
+/// Reads complete current lifecycle authority for one project.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct LifecycleQuery {
+    project: ProjectKey,
+}
+
+impl LifecycleQuery {
+    #[must_use]
+    pub const fn new(project: ProjectKey) -> Self {
+        Self { project }
+    }
+
+    #[must_use]
+    pub const fn project(&self) -> &ProjectKey {
+        &self.project
+    }
+}
+
+/// Reads derived authority for one exact declared action target.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct ActionAuthorityQuery {
+    project: ProjectKey,
+    action: ActionKind,
+    target: ActionTarget,
+}
+
+impl ActionAuthorityQuery {
+    pub fn new(
+        project: ProjectKey,
+        action: ActionKind,
+        target: ActionTarget,
+    ) -> crate::Result<Self> {
+        if target.project() != project.project() {
+            return Err(invalid(
+                "action-authority target belongs to a different project",
+            ));
+        }
+        validate_action_target(action, target)?;
+        Ok(Self {
+            project,
+            action,
+            target,
+        })
+    }
+
+    #[must_use]
+    pub const fn project(&self) -> &ProjectKey {
+        &self.project
+    }
+
+    #[must_use]
+    pub const fn action(&self) -> ActionKind {
+        self.action
+    }
+
+    #[must_use]
+    pub const fn target(&self) -> ActionTarget {
+        self.target
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ActionAuthorityQueryWire {
+    project: ProjectKey,
+    action: ActionKind,
+    target: ActionTarget,
+}
+
+impl<'de> Deserialize<'de> for ActionAuthorityQuery {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let wire = ActionAuthorityQueryWire::deserialize(deserializer)?;
+        Self::new(wire.project, wire.action, wire.target).map_err(serde::de::Error::custom)
+    }
+}
+
+/// Reads one exact immutable role-attempt record.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct RoleAttemptQuery {
+    project: ProjectKey,
+    attempt: RoleAttemptPath,
+}
+
+impl RoleAttemptQuery {
+    pub fn new(project: ProjectKey, attempt: RoleAttemptPath) -> crate::Result<Self> {
+        if attempt.revision().path().project() != project.project() {
+            return Err(invalid("role attempt belongs to a different project"));
+        }
+        Ok(Self { project, attempt })
+    }
+
+    #[must_use]
+    pub const fn project(&self) -> &ProjectKey {
+        &self.project
+    }
+
+    #[must_use]
+    pub const fn attempt(&self) -> RoleAttemptPath {
+        self.attempt
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RoleAttemptQueryWire {
+    project: ProjectKey,
+    attempt: RoleAttemptPath,
+}
+
+impl<'de> Deserialize<'de> for RoleAttemptQuery {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let wire = RoleAttemptQueryWire::deserialize(deserializer)?;
+        Self::new(wire.project, wire.attempt).map_err(serde::de::Error::custom)
+    }
+}
+
+/// Reads one exact immutable external-effect record.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct EffectQuery {
+    project: ProjectKey,
+    checkout: EffectCheckout,
+}
+
+impl EffectQuery {
+    pub fn new(project: ProjectKey, checkout: EffectCheckout) -> crate::Result<Self> {
+        if checkout.target().path().project() != project.project() {
+            return Err(invalid("effect checkout belongs to a different project"));
+        }
+        Ok(Self { project, checkout })
+    }
+
+    #[must_use]
+    pub const fn project(&self) -> &ProjectKey {
+        &self.project
+    }
+
+    #[must_use]
+    pub const fn checkout(&self) -> EffectCheckout {
+        self.checkout
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EffectQueryWire {
+    project: ProjectKey,
+    checkout: EffectCheckout,
+}
+
+impl<'de> Deserialize<'de> for EffectQuery {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let wire = EffectQueryWire::deserialize(deserializer)?;
+        Self::new(wire.project, wire.checkout).map_err(serde::de::Error::custom)
+    }
+}
+
+/// Reads one exact immutable finding-resolution binding.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct FindingResolutionQuery {
+    project: ProjectKey,
+    finding: crate::FindingReference,
+}
+
+impl FindingResolutionQuery {
+    pub fn new(project: ProjectKey, finding: crate::FindingReference) -> crate::Result<Self> {
+        if finding.review().revision().path().project() != project.project() {
+            return Err(invalid("finding belongs to a different project"));
+        }
+        Ok(Self { project, finding })
+    }
+
+    #[must_use]
+    pub const fn project(&self) -> &ProjectKey {
+        &self.project
+    }
+
+    #[must_use]
+    pub const fn finding(&self) -> crate::FindingReference {
+        self.finding
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FindingResolutionQueryWire {
+    project: ProjectKey,
+    finding: crate::FindingReference,
+}
+
+impl<'de> Deserialize<'de> for FindingResolutionQuery {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let wire = FindingResolutionQueryWire::deserialize(deserializer)?;
+        Self::new(wire.project, wire.finding).map_err(serde::de::Error::custom)
+    }
+}
+
 /// Closed read-only interface serialized with mutations.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(
@@ -1062,6 +1641,11 @@ pub enum Query {
     ConfirmationPreview(ConfirmationPreviewQuery),
     PublishedClause(PublishedClauseQuery),
     AcceptedPlanning(AcceptedPlanningQuery),
+    Lifecycle(LifecycleQuery),
+    ActionAuthority(ActionAuthorityQuery),
+    RoleAttempt(RoleAttemptQuery),
+    Effect(EffectQuery),
+    FindingResolution(FindingResolutionQuery),
 }
 
 /// Current planning projection for one project.
@@ -1578,30 +2162,6 @@ impl<'de> Deserialize<'de> for CandidatePublished {
     }
 }
 
-/// Exact state returned after planning-review evidence is recorded.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct PlanningReviewRecorded {
-    epoch: ProjectEpoch,
-    candidate: CandidateReference,
-}
-
-impl PlanningReviewRecorded {
-    pub(crate) const fn new(epoch: ProjectEpoch, candidate: CandidateReference) -> Self {
-        Self { epoch, candidate }
-    }
-
-    #[must_use]
-    pub const fn epoch(self) -> ProjectEpoch {
-        self.epoch
-    }
-
-    #[must_use]
-    pub const fn candidate(self) -> CandidateReference {
-        self.candidate
-    }
-}
-
 /// Exact state returned after candidate confirmation.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -1692,6 +2252,178 @@ impl ArchiveChanged {
     }
 }
 
+/// Exact result of the one-time lifecycle-basis establishment.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct LifecycleBasisEstablished {
+    epoch: ProjectEpoch,
+    basis: LifecycleBasisAuthority,
+}
+
+impl LifecycleBasisEstablished {
+    pub(crate) const fn new(epoch: ProjectEpoch, basis: LifecycleBasisAuthority) -> Self {
+        Self { epoch, basis }
+    }
+
+    #[must_use]
+    pub const fn epoch(&self) -> ProjectEpoch {
+        self.epoch
+    }
+
+    #[must_use]
+    pub const fn basis(&self) -> &LifecycleBasisAuthority {
+        &self.basis
+    }
+}
+
+/// Frozen role assignment derived and persisted by the core.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct RoleCheckedOut {
+    epoch: ProjectEpoch,
+    assignment: crate::RoleAssignment,
+}
+
+impl RoleCheckedOut {
+    pub(crate) const fn new(epoch: ProjectEpoch, assignment: crate::RoleAssignment) -> Self {
+        Self { epoch, assignment }
+    }
+
+    #[must_use]
+    pub const fn epoch(&self) -> ProjectEpoch {
+        self.epoch
+    }
+
+    #[must_use]
+    pub const fn assignment(&self) -> &crate::RoleAssignment {
+        &self.assignment
+    }
+}
+
+/// Immutable terminal return of one role attempt.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct RoleSubmitted {
+    epoch: ProjectEpoch,
+    submission: RoleSubmission,
+    basis_after: Option<BasisObservation>,
+}
+
+impl RoleSubmitted {
+    pub(crate) const fn new(
+        epoch: ProjectEpoch,
+        submission: RoleSubmission,
+        basis_after: Option<BasisObservation>,
+    ) -> Self {
+        Self {
+            epoch,
+            submission,
+            basis_after,
+        }
+    }
+
+    #[must_use]
+    pub const fn epoch(&self) -> ProjectEpoch {
+        self.epoch
+    }
+
+    #[must_use]
+    pub const fn submission(&self) -> &RoleSubmission {
+        &self.submission
+    }
+
+    #[must_use]
+    pub const fn basis_after(&self) -> Option<&BasisObservation> {
+        self.basis_after.as_ref()
+    }
+}
+
+/// Frozen external-effect checkout derived and persisted by the core.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct EffectCheckedOut {
+    epoch: ProjectEpoch,
+    assignment: crate::EffectAssignment,
+}
+
+impl EffectCheckedOut {
+    pub(crate) const fn new(epoch: ProjectEpoch, assignment: crate::EffectAssignment) -> Self {
+        Self { epoch, assignment }
+    }
+
+    #[must_use]
+    pub const fn epoch(&self) -> ProjectEpoch {
+        self.epoch
+    }
+
+    #[must_use]
+    pub const fn assignment(&self) -> &crate::EffectAssignment {
+        &self.assignment
+    }
+}
+
+/// Immutable terminal return of one external effect.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct EffectSubmitted {
+    epoch: ProjectEpoch,
+    submission: EffectSubmission,
+    basis_after: BasisObservation,
+}
+
+impl EffectSubmitted {
+    pub(crate) const fn new(
+        epoch: ProjectEpoch,
+        submission: EffectSubmission,
+        basis_after: BasisObservation,
+    ) -> Self {
+        Self {
+            epoch,
+            submission,
+            basis_after,
+        }
+    }
+
+    #[must_use]
+    pub const fn epoch(&self) -> ProjectEpoch {
+        self.epoch
+    }
+
+    #[must_use]
+    pub const fn submission(&self) -> &EffectSubmission {
+        &self.submission
+    }
+
+    #[must_use]
+    pub const fn basis_after(&self) -> &BasisObservation {
+        &self.basis_after
+    }
+}
+
+/// Immutable accepted resolution binding for one blocking finding.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct FindingResolved {
+    epoch: ProjectEpoch,
+    resolution: FindingResolution,
+}
+
+impl FindingResolved {
+    pub(crate) const fn new(epoch: ProjectEpoch, resolution: FindingResolution) -> Self {
+        Self { epoch, resolution }
+    }
+
+    #[must_use]
+    pub const fn epoch(&self) -> ProjectEpoch {
+        self.epoch
+    }
+
+    #[must_use]
+    pub const fn resolution(&self) -> &FindingResolution {
+        &self.resolution
+    }
+}
+
 /// Successful result of one authoritative command.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(
@@ -1704,11 +2436,119 @@ pub enum CommandResult {
     DraftCurrent(DraftCurrent),
     DraftAbandoned(DraftAbandoned),
     CandidatePublished(CandidatePublished),
-    PlanningReviewRecorded(PlanningReviewRecorded),
     CandidateConfirmed(CandidateConfirmed),
     CandidateAbandoned(CandidateAbandoned),
+    LifecycleBasisEstablished(LifecycleBasisEstablished),
+    RoleCheckedOut(RoleCheckedOut),
+    RoleSubmitted(RoleSubmitted),
+    EffectCheckedOut(EffectCheckedOut),
+    EffectSubmitted(EffectSubmitted),
+    FindingResolved(FindingResolved),
     DraftProjectDeleted,
     ArchiveChanged(ArchiveChanged),
+}
+
+/// Current normalized lifecycle records plus derived action authority.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct LifecycleSnapshot {
+    project: ProjectKey,
+    epoch: ProjectEpoch,
+    projection: crate::LifecycleProjection,
+    authorities: Box<[crate::ActionAuthority]>,
+    live_owners: Box<[crate::LiveLifecycleOwner]>,
+}
+
+impl LifecycleSnapshot {
+    pub(crate) fn new(
+        project: ProjectKey,
+        epoch: ProjectEpoch,
+        projection: crate::LifecycleProjection,
+        authorities: impl Into<Box<[crate::ActionAuthority]>>,
+        live_owners: impl Into<Box<[crate::LiveLifecycleOwner]>>,
+    ) -> crate::Result<Self> {
+        let authorities = authorities.into();
+        let live_owners = live_owners.into();
+        if projection.project() != project.project()
+            || authorities
+                .iter()
+                .any(|authority| authority.target().project() != project.project())
+            || authorities
+                .windows(2)
+                .any(|pair| pair[0].canonical_sort_key() >= pair[1].canonical_sort_key())
+            || live_owners.windows(2).any(|pair| pair[0] >= pair[1])
+            || live_owners.iter().any(|owner| match owner {
+                crate::LiveLifecycleOwner::Role(attempt) => {
+                    attempt.revision().path().project() != project.project()
+                }
+                crate::LiveLifecycleOwner::Effect(checkout) => {
+                    checkout.target().path().project() != project.project()
+                }
+            })
+        {
+            return Err(invalid(
+                "lifecycle snapshot must be canonical and project-local",
+            ));
+        }
+        Ok(Self {
+            project,
+            epoch,
+            projection,
+            authorities,
+            live_owners,
+        })
+    }
+
+    #[must_use]
+    pub const fn project(&self) -> &ProjectKey {
+        &self.project
+    }
+
+    #[must_use]
+    pub const fn epoch(&self) -> ProjectEpoch {
+        self.epoch
+    }
+
+    #[must_use]
+    pub const fn projection(&self) -> &crate::LifecycleProjection {
+        &self.projection
+    }
+
+    #[must_use]
+    pub fn authorities(&self) -> &[crate::ActionAuthority] {
+        &self.authorities
+    }
+
+    #[must_use]
+    pub fn live_owners(&self) -> &[crate::LiveLifecycleOwner] {
+        &self.live_owners
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LifecycleSnapshotWire {
+    project: ProjectKey,
+    epoch: ProjectEpoch,
+    projection: crate::LifecycleProjection,
+    authorities: Box<[crate::ActionAuthority]>,
+    live_owners: Box<[crate::LiveLifecycleOwner]>,
+}
+
+impl<'de> Deserialize<'de> for LifecycleSnapshot {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let wire = LifecycleSnapshotWire::deserialize(deserializer)?;
+        Self::new(
+            wire.project,
+            wire.epoch,
+            wire.projection,
+            wire.authorities,
+            wire.live_owners,
+        )
+        .map_err(serde::de::Error::custom)
+    }
 }
 
 /// Successful result of one read-only query.
@@ -1726,6 +2566,11 @@ pub enum QueryResult {
     ConfirmationPreview(ConfirmationPreview),
     PublishedClause(PublishedClause),
     AcceptedPlanning(AcceptedPlanning),
+    Lifecycle(LifecycleSnapshot),
+    ActionAuthority(crate::ActionAuthority),
+    RoleAttempt(crate::RoleAttemptRecord),
+    Effect(crate::EffectRecord),
+    FindingResolution(crate::FindingResolution),
 }
 
 #[cfg(test)]
@@ -1856,5 +2701,29 @@ mod tests {
         let mut wire = serde_json::to_value(request).expect("request wire");
         wire["candidate"]["project"] = serde_json::json!("P02");
         assert!(serde_json::from_value::<ConfirmCandidate>(wire).is_err());
+
+        let project_revision =
+            crate::RevisionPath::new(project.project().into(), crate::PathVersion::INITIAL);
+        assert!(
+            CheckoutRole::new(
+                project.clone(),
+                ProjectEpoch::INITIAL,
+                ActionKind::TaskImplementation,
+                ActionTarget::Revision(project_revision),
+                AttemptNumber::INITIAL,
+            )
+            .is_err()
+        );
+        let valid = CheckoutRole::new(
+            project,
+            ProjectEpoch::INITIAL,
+            ActionKind::ProjectReview,
+            ActionTarget::Revision(project_revision),
+            AttemptNumber::INITIAL,
+        )
+        .expect("valid project-review checkout");
+        let mut wire = serde_json::to_value(valid).expect("checkout wire");
+        wire["action"] = serde_json::json!("task_implementation");
+        assert!(serde_json::from_value::<CheckoutRole>(wire).is_err());
     }
 }

@@ -279,6 +279,10 @@ impl DomainState {
         self.workspace_epochs.get(workspace).copied()
     }
 
+    pub(crate) const fn storage_contract(&self) -> DocumentReference {
+        self.storage_contract
+    }
+
     pub(crate) fn project_epoch(&self, project: &ProjectKey) -> Option<EpochAnchor> {
         self.project_epochs.get(project).copied()
     }
@@ -393,16 +397,16 @@ fn validate_relation_shape(relation: Relation, fields: &[Value]) -> Result<()> {
         Relation::NamedReference => 4,
         Relation::Dependency => 3,
         Relation::Lineage => 6,
-        Relation::Review => 5,
-        Relation::Finding => 9,
-        Relation::RepositoryAttachment
-        | Relation::Attempt
-        | Relation::AttemptOutcome
-        | Relation::Effect
-        | Relation::EffectOutcome
-        | Relation::FindingResolution
-        | Relation::GitBasis
-        | Relation::VersionDecision => {
+        Relation::LifecycleBasis => 4,
+        Relation::LifecycleBasisRevision => 5,
+        Relation::Attempt | Relation::AttemptOutcome => 5,
+        Relation::Effect | Relation::EffectOutcome => 7,
+        Relation::LifecycleReview => 5,
+        Relation::LifecycleFinding => 5,
+        Relation::Adjudication => 6,
+        Relation::FindingResolution => 6,
+        Relation::VersionDecision => 5,
+        Relation::RepositoryAttachment | Relation::GitBasis => {
             return Err(CoreError::message(
                 ErrorKind::Unsupported,
                 Phase::Decode,

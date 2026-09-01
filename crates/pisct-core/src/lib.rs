@@ -8,6 +8,7 @@ mod config;
 mod document;
 mod error;
 mod identity;
+mod lifecycle;
 mod limits;
 mod model;
 mod path;
@@ -20,13 +21,16 @@ mod workflow;
 
 pub use actor::{CoreHandle, CoreOwner, CoreShutdown, ServeExit};
 pub use api::{
-    AbandonCandidate, AbandonDraft, AcceptedPlanning, AcceptedPlanningQuery, ArchiveChanged,
-    CandidateAbandoned, CandidateConfirmed, CandidatePublished, Command, CommandResult,
-    ConfirmCandidate, ConfirmationPreviewQuery, CreateProjectDraft, DeleteDraftProject,
-    DraftAbandoned, DraftCurrent, MoveDraftSubtree, PlanningReviewPackageQuery,
-    PlanningReviewRecorded, ProjectGuard, ProjectQuery, ProjectSnapshot, PublishDraft,
-    PublishedClause, PublishedClauseQuery, Query, QueryResult, RebaseDraft, RecordPlanningReview,
-    ReplaceDraft, SetProjectArchived, StartDraft,
+    AbandonCandidate, AbandonDraft, AcceptedPlanning, AcceptedPlanningQuery, ActionAuthorityQuery,
+    ArchiveChanged, CandidateAbandoned, CandidateConfirmed, CandidatePublished, CheckoutEffect,
+    CheckoutRole, Command, CommandResult, ConfirmCandidate, ConfirmationPreviewQuery,
+    CreateProjectDraft, DeleteDraftProject, DraftAbandoned, DraftCurrent, EffectCheckedOut,
+    EffectQuery, EffectSubmitted, EstablishLifecycleBasis, FindingResolutionQuery, FindingResolved,
+    LifecycleBasisEstablished, LifecycleQuery, LifecycleSnapshot, MoveDraftSubtree,
+    PlanningReviewPackageQuery, ProjectGuard, ProjectQuery, ProjectSnapshot, PublishDraft,
+    PublishedClause, PublishedClauseQuery, Query, QueryResult, RebaseDraft, ReplaceDraft,
+    ResolveFinding, RoleAttemptQuery, RoleCheckedOut, RoleSubmitted, SetProjectArchived,
+    StartDraft, SubmitEffect, SubmitRole,
 };
 pub use config::CoreConfig;
 pub use document::{
@@ -35,14 +39,28 @@ pub use document::{
 };
 pub use error::{BuildError, CoreError, ErrorKind, Phase, Result};
 pub use identity::{ProjectKey, RepositoryKey};
+pub use lifecycle::{
+    ActionAuthority, ActionTarget, ArtifactIdentity, AssignmentEvidence, BasisObservation,
+    CandidateAssignmentEvidence, CandidateLifecycleContext, CheckPolicyBasis, CleanupEvidence,
+    ConfigurationBasis, EffectAssignment, EffectOutcomeKind, EffectPrerequisite, EffectRecord,
+    EffectResult, EffectSubmission, EvidenceBasis, EvidenceIdentity, EvidencePackage,
+    FinalizationEvidence, GenerationEvidence, ImplementationOutcome, ImplementationStatus,
+    LifecycleBasisAuthority, LifecycleBasisState, LifecycleBlocker, LifecycleContext,
+    LifecyclePlanningContext, LifecycleProjection, LiveLifecycleOwner, ManifestBasis,
+    PrerequisiteEvidence, ProcessCleanupIdentity, PublicationEvidence, ReadbackIdentity,
+    ReturnContract, ReturnReason, ReturnedRole, RoleAssignment, RoleAttemptRecord,
+    RolePrerequisite, RoleSubmission, SemanticVersion, SourceBasis, SourceReviewAssignmentEvidence,
+    SourceReviewOutcome, ToolchainBasis, VerificationEvidence, VersionDecision, VersionNoChange,
+    VersionTransition, WorkspaceCleanupIdentity,
+};
 pub use limits::CoreLimits;
 pub use model::{
     ActionKind, AdjudicationDecision, AdjudicationVerdict, AttemptNumber, CandidateReference,
-    Dependency, DraftRevision, EffectAttemptNumber, EffectCheckout, EffectKind, EffectOutcome,
-    EffectStatus, ExecutorKind, Finding, FindingKind, FindingNumber, FindingReference,
-    FindingResolution, FindingSeverity, FindingText, Lineage, LineageKind, ProfileName,
-    ProjectEpoch, ProjectRevision, RepositoryName, ResolutionKind, ReviewDecision, ReviewVerdict,
-    RoleKind, RoleProfile, SprawlDecision, SprawlVerdict, VerificationProfile, WorkspaceName,
+    Dependency, DraftRevision, EffectAttemptNumber, EffectCheckout, EffectOutcome, EffectStatus,
+    ExecutorKind, Finding, FindingKind, FindingNumber, FindingReference, FindingResolution,
+    FindingSeverity, FindingText, Lineage, LineageKind, ProfileName, ProjectEpoch, ProjectRevision,
+    RepositoryName, ResolutionKind, ReviewDecision, ReviewVerdict, RoleKind, RoleProfile,
+    SprawlDecision, SprawlVerdict, VerificationProfile, WorkspaceName,
 };
 pub use path::{
     ClauseNumber, CyclePath, EntityKind, InitiativePath, MAX_CLAUSE_DEPTH, PathCode, PathError,
@@ -50,8 +68,9 @@ pub use path::{
     SequencePath, TaskPath,
 };
 pub use planning::{
-    CandidateDelta, CandidateDisposition, CandidateHistory, ConfirmationPreview, DraftDependency,
-    DraftEntity, DraftLineage, DraftPlan, DraftReference, ExpandedReference, LiveOwnerKind,
-    LivePlanningOwner, PlanningCandidate, PlanningReviewEvidence, PlanningReviewPackage,
-    ProjectDeletion, ProjectDraft, ProjectPlanning,
+    CandidateDelta, CandidateDisposition, CandidateHistory, CandidateSupersession,
+    ConfirmationPreview, DraftConsumption, DraftDependency, DraftEntity, DraftLineage, DraftPlan,
+    DraftReference, DraftReplacement, ExpandedReference, LiveOwnerKind, LivePlanningOwner,
+    PlanningCandidate, PlanningReviewEvidence, PlanningReviewPackage, ProjectDeletion,
+    ProjectDraft, ProjectPlanning,
 };

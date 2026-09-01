@@ -13,15 +13,17 @@ use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    CandidateReference, Command, CommandResult, CoreConfig, CoreError, ErrorKind, Phase,
-    PlanningReviewEvidence, ProjectEpoch, ProjectKey, ProjectPlanning, ProjectSnapshot, Query,
-    QueryResult, Result, RoleKind,
+    CandidateLifecycleContext, CandidateReference, Command, CommandResult, CoreConfig, CoreError,
+    ErrorKind, LifecycleBasisState, LifecycleContext, Phase, ProjectEpoch, ProjectKey,
+    ProjectPlanning, ProjectSnapshot, Query, QueryResult, Result,
     api::{
         AcceptedPlanning, AcceptedPlanningContent, ArchiveChanged, CandidateAbandoned,
-        CandidateConfirmed, CandidatePublished, DraftAbandoned, DraftCurrent,
-        PlanningReviewRecorded, ProjectGuard, PublishedClause,
+        CandidateConfirmed, CandidatePublished, DraftAbandoned, DraftCurrent, EffectCheckedOut,
+        EffectSubmitted, FindingResolved, LifecycleBasisEstablished, LifecycleSnapshot,
+        ProjectGuard, PublishedClause, RoleCheckedOut, RoleSubmitted,
     },
-    persistence::Persistence,
+    lifecycle::LifecycleState,
+    persistence::{CommitDisposition, Persistence},
     projection,
     state::DomainState,
 };
@@ -84,7 +86,7 @@ impl CoreHandle {
     pub async fn command(&self, command: Command) -> Result<CommandResult> {
         let (sender, receiver) = oneshot::channel();
         self.admit(Request::Command {
-            command,
+            command: Box::new(command),
             response: sender,
         })
         .await?;
@@ -137,6 +139,7 @@ pub struct CoreOwner {
     persistence: Persistence,
     domain: DomainState,
     projects: BTreeMap<ProjectKey, ProjectPlanning>,
+    lifecycles: BTreeMap<ProjectKey, LifecycleState>,
     machine_inputs: MachineInputs,
     machine: crate::program::coordination::Machine,
     git: GitRuntime,
@@ -148,7 +151,9 @@ impl CoreOwner {
         let capacity = config.limits().mailbox_capacity();
         let (persistence, domain) = Persistence::open(database, config.limits().clone()).await?;
         let projects = projection::rebuild(&domain)?;
-        let machine_inputs = MachineInputs::from_projects(projects.iter());
+        let lifecycles = projection::rebuild_lifecycle(&domain, &projects)?;
+        let machine_inputs =
+            MachineInputs::from_authority(&projects, &lifecycles, config.limits())?;
         let machine = machine_inputs.machine()?;
         let (sender, receiver) = mpsc::channel(capacity);
         let shutdown = CoreShutdown {
@@ -162,6 +167,7 @@ impl CoreOwner {
             persistence,
             domain,
             projects,
+            lifecycles,
             machine_inputs,
             machine,
             git,
@@ -260,7 +266,22 @@ impl CoreOwner {
     async fn process(&mut self, request: Request) -> Option<CoreError> {
         match request {
             Request::Command { command, response } => {
-                let result = self.execute(command).await;
+                let retry = (*command).clone();
+                let mut result = self.execute(*command).await;
+                if matches!(
+                    result.as_ref().err(),
+                    Some(error)
+                        if error.phase() == Phase::Persist
+                            && matches!(error.kind(), ErrorKind::Stale | ErrorKind::Conflict)
+                ) {
+                    // A divergent CAS readback has already installed the
+                    // winner's complete authority. Replay this one admitted
+                    // command through the ordinary natural-identity guards:
+                    // exact history recovers, changed meaning conflicts, and
+                    // an overtaken operation stays stale. The replay is
+                    // deliberately bounded to one pass.
+                    result = self.execute(retry).await;
+                }
                 match result {
                     Err(error) if is_fatal(error.kind()) => {
                         let _ = response.send(Err(error.clone()));
@@ -476,14 +497,19 @@ impl CoreOwner {
                     return Err(retry_miss(immediate));
                 }
                 self.guard_epoch(request.project(), request.epoch())?;
+                if let Some(superseded) = request.supersedes() {
+                    self.ensure_candidate_has_no_live_review(request.project(), superseded)?;
+                }
+                let live_owners = self.authoritative_live_owners(request.project());
                 let mut planning = self.project(request.project())?.clone();
                 let candidate = match request.supersedes() {
                     Some(superseded) => planning.publish_superseding(
                         superseded,
                         request.draft(),
                         request.accepted(),
+                        &live_owners,
                     )?,
-                    None => planning.publish(request.draft(), request.accepted())?,
+                    None => planning.publish(request.draft(), request.accepted(), &live_owners)?,
                 };
                 let package = Box::new(
                     planning
@@ -499,36 +525,279 @@ impl CoreOwner {
                     epoch, candidate, package,
                 )?))
             }
-            Command::RecordPlanningReview(request) => {
-                validate_planning_review(
+            Command::EstablishLifecycleBasis(request) => {
+                let stored = projection::initial_lifecycle_basis(&self.domain, request.project())?;
+                if let Some(epoch) = self.lifecycle_retry_epoch(
                     request.project(),
-                    request.candidate(),
-                    request.decision(),
-                )?;
-                let evidence =
-                    PlanningReviewEvidence::new(request.candidate(), request.decision().clone())?;
-                if let Some((epoch, immediate)) =
-                    self.retained_retry_epoch(request.project(), request.epoch())?
-                {
-                    if self
-                        .project(request.project())?
-                        .retry_planning_review(&evidence)
-                    {
-                        return Ok(CommandResult::PlanningReviewRecorded(
-                            PlanningReviewRecorded::new(epoch, request.candidate()),
-                        ));
-                    }
-                    return Err(retry_miss(immediate));
+                    request.epoch(),
+                    stored.as_ref().map(|(epoch, _)| *epoch),
+                    stored.as_ref().is_some_and(|(_, state)| {
+                        state == &LifecycleBasisState::Current(request.basis().clone())
+                    }),
+                )? {
+                    return Ok(CommandResult::LifecycleBasisEstablished(
+                        LifecycleBasisEstablished::new(epoch, request.basis().clone()),
+                    ));
                 }
                 self.guard_epoch(request.project(), request.epoch())?;
-                let mut planning = self.project(request.project())?.clone();
-                planning.record_planning_review(evidence)?;
+                if self
+                    .project(request.project())?
+                    .accepted_revision()
+                    .is_none()
+                {
+                    return Err(CoreError::message(
+                        ErrorKind::InvalidTransition,
+                        Phase::Derive,
+                        "lifecycle basis requires accepted planning",
+                    ));
+                }
+                let mut lifecycle = self.lifecycle(request.project())?.clone();
+                if lifecycle.basis_state() != &LifecycleBasisState::Unestablished
+                    || !lifecycle.live_owners().is_empty()
+                {
+                    return Err(conflict(
+                        "initial lifecycle basis is already established or lifecycle history exists",
+                    ));
+                }
+                let basis = lifecycle.establish_basis(request.basis().clone())?;
                 let epoch = self
-                    .replace_project(request.project().clone(), planning)
+                    .replace_lifecycle(request.project().clone(), lifecycle)
                     .await?;
-                Ok(CommandResult::PlanningReviewRecorded(
-                    PlanningReviewRecorded::new(epoch, request.candidate()),
+                Ok(CommandResult::LifecycleBasisEstablished(
+                    LifecycleBasisEstablished::new(epoch, basis),
                 ))
+            }
+            Command::CheckoutRole(request) => {
+                let role = crate::workflow::known_action_spec(request.action())
+                    .and_then(|spec| spec.executor().role())
+                    .ok_or_else(|| {
+                        CoreError::message(
+                            ErrorKind::InvalidInput,
+                            Phase::Attempt,
+                            "requested lifecycle action is not role-executed",
+                        )
+                    })?;
+                let attempt = crate::RoleAttemptPath::new(
+                    request.target().revision(),
+                    role,
+                    request.expected_attempt(),
+                );
+                let stored_epoch =
+                    projection::role_checkout_epoch(&self.domain, request.project(), attempt)?;
+                let stored = self.role_record(request.project(), attempt)?;
+                let same = stored.as_ref().is_some_and(|record| {
+                    record.assignment().action() == request.action()
+                        && record.assignment().target() == request.target()
+                        && record.assignment().attempt() == attempt
+                });
+                if let Some(epoch) = self.lifecycle_retry_epoch(
+                    request.project(),
+                    request.epoch(),
+                    stored_epoch,
+                    same,
+                )? {
+                    return Ok(CommandResult::RoleCheckedOut(RoleCheckedOut::new(
+                        epoch,
+                        stored
+                            .expect("an equal checkout retry has its persisted assignment")
+                            .assignment()
+                            .clone(),
+                    )));
+                }
+                self.guard_epoch(request.project(), request.epoch())?;
+                let context = self.lifecycle_context(request.project())?;
+                let mut lifecycle = self.lifecycle(request.project())?.clone();
+                let assignment = lifecycle.checkout_role(
+                    request.project(),
+                    &context,
+                    request.action(),
+                    request.target(),
+                    request.expected_attempt(),
+                    self.domain.limits(),
+                )?;
+                let epoch = self
+                    .replace_lifecycle(request.project().clone(), lifecycle)
+                    .await?;
+                Ok(CommandResult::RoleCheckedOut(RoleCheckedOut::new(
+                    epoch, assignment,
+                )))
+            }
+            Command::SubmitRole(request) => {
+                let attempt = request.submission().attempt();
+                let stored_epoch =
+                    projection::role_outcome_epoch(&self.domain, request.project(), attempt)?;
+                let stored = self.role_record(request.project(), attempt)?;
+                let same = stored.as_ref().is_some_and(|record| {
+                    record.submission() == Some(request.submission())
+                        && record.basis_after() == request.basis_after()
+                });
+                if let Some(epoch) = self.lifecycle_retry_epoch(
+                    request.project(),
+                    request.epoch(),
+                    stored_epoch,
+                    same,
+                )? {
+                    return Ok(CommandResult::RoleSubmitted(RoleSubmitted::new(
+                        epoch,
+                        request.submission().clone(),
+                        request.basis_after().cloned(),
+                    )));
+                }
+                self.guard_epoch(request.project(), request.epoch())?;
+                let assignment = stored
+                    .as_ref()
+                    .ok_or_else(|| not_found("role assignment was not found"))?
+                    .assignment()
+                    .clone();
+                let context = self.lifecycle_context(request.project())?;
+                let mut lifecycle = self.lifecycle(request.project())?.clone();
+                let submission = lifecycle.submit_role(
+                    request.project(),
+                    &context,
+                    request.submission().clone(),
+                    request.basis_after().cloned(),
+                    self.domain.limits(),
+                )?;
+                let epoch = if let (
+                    crate::ActionTarget::Candidate(candidate),
+                    crate::RoleSubmission::Review(decision),
+                ) = (assignment.target(), &submission)
+                {
+                    let evidence = crate::PlanningReviewEvidence::new(candidate, decision.clone())?;
+                    let mut planning = self.project(request.project())?.clone();
+                    planning.record_planning_review(evidence)?;
+                    self.replace_authority(request.project().clone(), planning, lifecycle)
+                        .await?
+                } else {
+                    self.replace_lifecycle(request.project().clone(), lifecycle)
+                        .await?
+                };
+                Ok(CommandResult::RoleSubmitted(RoleSubmitted::new(
+                    epoch,
+                    submission,
+                    request.basis_after().cloned(),
+                )))
+            }
+            Command::CheckoutEffect(request) => {
+                let checkout = crate::EffectCheckout::new(
+                    request.target(),
+                    request.action(),
+                    request.expected_attempt(),
+                )?;
+                let stored_epoch =
+                    projection::effect_checkout_epoch(&self.domain, request.project(), checkout)?;
+                let stored = self.effect_record(request.project(), checkout)?;
+                let same = stored.as_ref().is_some_and(|record| {
+                    record.assignment().action() == request.action()
+                        && record.assignment().checkout() == checkout
+                });
+                if let Some(epoch) = self.lifecycle_retry_epoch(
+                    request.project(),
+                    request.epoch(),
+                    stored_epoch,
+                    same,
+                )? {
+                    return Ok(CommandResult::EffectCheckedOut(EffectCheckedOut::new(
+                        epoch,
+                        stored
+                            .expect("an equal effect retry has its persisted assignment")
+                            .assignment()
+                            .clone(),
+                    )));
+                }
+                self.guard_epoch(request.project(), request.epoch())?;
+                let context = self.lifecycle_context(request.project())?;
+                let mut lifecycle = self.lifecycle(request.project())?.clone();
+                let assignment = lifecycle.checkout_effect(
+                    request.project(),
+                    &context,
+                    request.action(),
+                    request.target(),
+                    request.expected_attempt(),
+                    self.domain.limits(),
+                )?;
+                let epoch = self
+                    .replace_lifecycle(request.project().clone(), lifecycle)
+                    .await?;
+                Ok(CommandResult::EffectCheckedOut(EffectCheckedOut::new(
+                    epoch, assignment,
+                )))
+            }
+            Command::SubmitEffect(request) => {
+                let checkout = request.submission().outcome().checkout();
+                let stored_epoch =
+                    projection::effect_outcome_epoch(&self.domain, request.project(), checkout)?;
+                let stored = self.effect_record(request.project(), checkout)?;
+                let same = stored.as_ref().is_some_and(|record| {
+                    record.submission() == Some(request.submission())
+                        && record.basis_after() == Some(request.basis_after())
+                });
+                if let Some(epoch) = self.lifecycle_retry_epoch(
+                    request.project(),
+                    request.epoch(),
+                    stored_epoch,
+                    same,
+                )? {
+                    return Ok(CommandResult::EffectSubmitted(EffectSubmitted::new(
+                        epoch,
+                        request.submission().clone(),
+                        request.basis_after().clone(),
+                    )));
+                }
+                self.guard_epoch(request.project(), request.epoch())?;
+                let context = self.lifecycle_context(request.project())?;
+                let mut lifecycle = self.lifecycle(request.project())?.clone();
+                let submission = lifecycle.submit_effect(
+                    request.project(),
+                    &context,
+                    request.submission().clone(),
+                    request.basis_after().clone(),
+                    self.domain.limits(),
+                )?;
+                let epoch = self
+                    .replace_lifecycle(request.project().clone(), lifecycle)
+                    .await?;
+                Ok(CommandResult::EffectSubmitted(EffectSubmitted::new(
+                    epoch,
+                    submission,
+                    request.basis_after().clone(),
+                )))
+            }
+            Command::ResolveFinding(request) => {
+                let stored_epoch = projection::finding_resolution_epoch(
+                    &self.domain,
+                    request.project(),
+                    request.resolution().finding(),
+                )?;
+                let stored =
+                    self.finding_resolution(request.project(), request.resolution().finding())?;
+                let same = stored.as_ref() == Some(request.resolution());
+                if let Some(epoch) = self.lifecycle_retry_epoch(
+                    request.project(),
+                    request.epoch(),
+                    stored_epoch,
+                    same,
+                )? {
+                    return Ok(CommandResult::FindingResolved(FindingResolved::new(
+                        epoch,
+                        request.resolution().clone(),
+                    )));
+                }
+                self.guard_epoch(request.project(), request.epoch())?;
+                let context = self.lifecycle_context(request.project())?;
+                let mut lifecycle = self.lifecycle(request.project())?.clone();
+                let resolution = lifecycle.resolve_finding(
+                    request.project(),
+                    &context,
+                    request.resolution().clone(),
+                    self.domain.limits(),
+                )?;
+                let epoch = self
+                    .replace_lifecycle(request.project().clone(), lifecycle)
+                    .await?;
+                Ok(CommandResult::FindingResolved(FindingResolved::new(
+                    epoch, resolution,
+                )))
             }
             Command::ConfirmCandidate(request) => {
                 if let Some((epoch, immediate)) =
@@ -579,6 +848,7 @@ impl CoreOwner {
                     return Err(retry_miss(immediate));
                 }
                 self.guard_epoch(request.project(), request.epoch())?;
+                self.ensure_candidate_has_no_live_review(request.project(), request.candidate())?;
                 let mut planning = self.project(request.project())?.clone();
                 planning.abandon_candidate(request.candidate())?;
                 let epoch = self
@@ -746,6 +1016,57 @@ impl CoreOwner {
                 )?;
                 Ok(QueryResult::AcceptedPlanning(projection))
             }
+            Query::Lifecycle(request) => {
+                let lifecycle = self.lifecycle(request.project())?;
+                let projection = lifecycle.to_projection(self.domain.limits())?;
+                let authorities = match lifecycle_context_for(
+                    request.project(),
+                    self.project(request.project())?,
+                    self.domain.limits(),
+                )? {
+                    Some(context) => lifecycle.authorities(request.project(), &context)?,
+                    None if lifecycle == &LifecycleState::new(request.project().project()) => {
+                        Vec::new()
+                    }
+                    None => {
+                        let context = LifecycleContext::history_only(
+                            request.project().project(),
+                            Vec::new(),
+                            self.domain.limits(),
+                        )?;
+                        lifecycle.authorities(request.project(), &context)?
+                    }
+                };
+                Ok(QueryResult::Lifecycle(LifecycleSnapshot::new(
+                    request.project().clone(),
+                    self.current_epoch(request.project())?,
+                    projection,
+                    authorities,
+                    lifecycle.live_owners(),
+                )?))
+            }
+            Query::ActionAuthority(request) => {
+                let context = self.lifecycle_context(request.project())?;
+                let authority = self.lifecycle(request.project())?.authority(
+                    request.project(),
+                    &context,
+                    request.action(),
+                    request.target(),
+                )?;
+                Ok(QueryResult::ActionAuthority(authority))
+            }
+            Query::RoleAttempt(request) => Ok(QueryResult::RoleAttempt(
+                self.role_record(request.project(), request.attempt())?
+                    .ok_or_else(|| not_found("role attempt was not found"))?,
+            )),
+            Query::Effect(request) => Ok(QueryResult::Effect(
+                self.effect_record(request.project(), request.checkout())?
+                    .ok_or_else(|| not_found("external effect was not found"))?,
+            )),
+            Query::FindingResolution(request) => Ok(QueryResult::FindingResolution(
+                self.finding_resolution(request.project(), request.finding())?
+                    .ok_or_else(|| not_found("finding resolution was not found"))?,
+            )),
         }
     }
 
@@ -753,6 +1074,64 @@ impl CoreOwner {
         self.projects
             .get(key)
             .ok_or_else(|| not_found("project does not exist"))
+    }
+
+    fn lifecycle(&self, key: &ProjectKey) -> Result<&LifecycleState> {
+        self.lifecycles
+            .get(key)
+            .ok_or_else(|| corrupt("project planning exists without lifecycle authority"))
+    }
+
+    fn role_record(
+        &self,
+        key: &ProjectKey,
+        attempt: crate::RoleAttemptPath,
+    ) -> Result<Option<crate::RoleAttemptRecord>> {
+        Ok(self
+            .lifecycle(key)?
+            .to_projection(self.domain.limits())?
+            .role_attempts()
+            .iter()
+            .find(|record| record.assignment().attempt() == attempt)
+            .cloned())
+    }
+
+    fn effect_record(
+        &self,
+        key: &ProjectKey,
+        checkout: crate::EffectCheckout,
+    ) -> Result<Option<crate::EffectRecord>> {
+        Ok(self
+            .lifecycle(key)?
+            .to_projection(self.domain.limits())?
+            .effects()
+            .iter()
+            .find(|record| record.assignment().checkout() == checkout)
+            .cloned())
+    }
+
+    fn finding_resolution(
+        &self,
+        key: &ProjectKey,
+        finding: crate::FindingReference,
+    ) -> Result<Option<crate::FindingResolution>> {
+        Ok(self
+            .lifecycle(key)?
+            .to_projection(self.domain.limits())?
+            .resolutions()
+            .iter()
+            .find(|resolution| resolution.finding() == finding)
+            .cloned())
+    }
+
+    fn lifecycle_context(&self, key: &ProjectKey) -> Result<LifecycleContext> {
+        lifecycle_context_for(key, self.project(key)?, self.domain.limits())?.ok_or_else(|| {
+            CoreError::message(
+                ErrorKind::InvalidTransition,
+                Phase::Derive,
+                "project has neither accepted planning nor a review candidate",
+            )
+        })
     }
 
     fn current_epoch(&self, key: &ProjectKey) -> Result<ProjectEpoch> {
@@ -826,11 +1205,65 @@ impl CoreOwner {
         Err(stale("project mutation epoch changed"))
     }
 
-    fn authoritative_live_owners(&self, _key: &ProjectKey) -> Vec<crate::LivePlanningOwner> {
-        // Commit 2 has no role-attempt or effect relation yet. Commit 3 fills
-        // this projection from persisted lifecycle authority; the public API
-        // deliberately exposes no caller-supplied substitute.
-        Vec::new()
+    fn lifecycle_retry_epoch(
+        &self,
+        key: &ProjectKey,
+        expected: ProjectEpoch,
+        stored: Option<ProjectEpoch>,
+        same_meaning: bool,
+    ) -> Result<Option<ProjectEpoch>> {
+        let current = self.current_epoch(key)?;
+        if current == expected {
+            return Ok(None);
+        }
+        let result_epoch = expected.checked_next().ok_or_else(|| {
+            CoreError::message(
+                ErrorKind::ResourceLimit,
+                Phase::Validate,
+                "project mutation epoch is exhausted",
+            )
+        })?;
+        if stored == Some(result_epoch) {
+            return if same_meaning {
+                Ok(Some(result_epoch))
+            } else {
+                Err(retry_conflict())
+            };
+        }
+        if current == result_epoch {
+            Err(retry_conflict())
+        } else {
+            Err(stale("lifecycle mutation identity is no longer current"))
+        }
+    }
+
+    fn authoritative_live_owners(&self, key: &ProjectKey) -> Vec<crate::LivePlanningOwner> {
+        self.lifecycles
+            .get(key)
+            .into_iter()
+            .flat_map(LifecycleState::live_owners)
+            .map(|owner| match owner {
+                crate::LiveLifecycleOwner::Role(attempt) => crate::LivePlanningOwner::role(attempt),
+                crate::LiveLifecycleOwner::Effect(checkout) => {
+                    crate::LivePlanningOwner::effect(checkout)
+                }
+            })
+            .collect()
+    }
+
+    fn ensure_candidate_has_no_live_review(
+        &self,
+        key: &ProjectKey,
+        candidate: CandidateReference,
+    ) -> Result<()> {
+        if self.lifecycle(key)?.has_live_candidate_owner(candidate) {
+            return Err(CoreError::message(
+                ErrorKind::InvalidTransition,
+                Phase::Planning,
+                "every live owner of candidate evidence must return before retirement",
+            ));
+        }
+        Ok(())
     }
 
     fn candidate_confirmable(
@@ -863,7 +1296,8 @@ impl CoreOwner {
         key: ProjectKey,
         planning: ProjectPlanning,
     ) -> Result<ProjectEpoch> {
-        self.persist_project(key.clone(), Some(planning), true)
+        let lifecycle = LifecycleState::new(key.project());
+        self.persist_project(key.clone(), Some(planning), Some(lifecycle), true)
             .await?;
         self.current_epoch(&key)
     }
@@ -873,25 +1307,74 @@ impl CoreOwner {
         key: ProjectKey,
         planning: ProjectPlanning,
     ) -> Result<ProjectEpoch> {
-        self.persist_project(key.clone(), Some(planning), false)
+        let lifecycle = self
+            .lifecycles
+            .get(&key)
+            .cloned()
+            .ok_or_else(|| corrupt("project planning exists without lifecycle authority"))?;
+        self.persist_project(key.clone(), Some(planning), Some(lifecycle), false)
+            .await?;
+        self.current_epoch(&key)
+    }
+
+    async fn replace_lifecycle(
+        &mut self,
+        key: ProjectKey,
+        lifecycle: LifecycleState,
+    ) -> Result<ProjectEpoch> {
+        let planning = self.project(&key)?.clone();
+        self.persist_project(key.clone(), Some(planning), Some(lifecycle), false)
+            .await?;
+        self.current_epoch(&key)
+    }
+
+    async fn replace_authority(
+        &mut self,
+        key: ProjectKey,
+        planning: ProjectPlanning,
+        lifecycle: LifecycleState,
+    ) -> Result<ProjectEpoch> {
+        self.persist_project(key.clone(), Some(planning), Some(lifecycle), false)
             .await?;
         self.current_epoch(&key)
     }
 
     async fn delete_project(&mut self, key: &ProjectKey) -> Result<()> {
-        self.persist_project(key.clone(), None, true).await
+        let lifecycle = self
+            .lifecycles
+            .get(key)
+            .ok_or_else(|| corrupt("project planning exists without lifecycle authority"))?;
+        if lifecycle != &LifecycleState::new(key.project()) {
+            return Err(conflict(
+                "a project with lifecycle authority cannot be semantically deleted",
+            ));
+        }
+        self.persist_project(key.clone(), None, None, true).await
     }
 
     async fn persist_project(
         &mut self,
         key: ProjectKey,
         planning: Option<ProjectPlanning>,
+        lifecycle: Option<LifecycleState>,
         touch_workspace: bool,
     ) -> Result<()> {
-        let prepared =
-            projection::prepare_project(&self.persistence, &self.domain, &key, planning.as_ref())?;
-        let (mut mutation, expected) = prepared.into_parts();
-        let machine_inputs = MachineInputs::from_projects(expected.iter());
+        let planning = match (planning, lifecycle.as_ref()) {
+            (Some(planning), Some(lifecycle)) => {
+                Some(planning.with_derived_locked_prefixes(lifecycle.locked_prefixes())?)
+            }
+            (planning, _) => planning,
+        };
+        let prepared = projection::prepare_authority_project(
+            &self.persistence,
+            &self.domain,
+            &key,
+            planning.as_ref(),
+            lifecycle.as_ref(),
+        )?;
+        let (mut mutation, expected, expected_lifecycles) = prepared.into_parts();
+        let machine_inputs =
+            MachineInputs::from_authority(&expected, &expected_lifecycles, self.domain.limits())?;
         let mut machine = self.machine.clone();
         machine
             .apply(machine_inputs.delta_from(&self.machine_inputs))
@@ -917,24 +1400,95 @@ impl CoreOwner {
         }
         mutation.touch_project(key);
         let committed = self.persistence.commit(&self.domain, mutation).await?;
+        let disposition = committed.disposition();
         let domain = committed.into_state();
         let rebuilt = projection::rebuild(&domain)?;
+        let rebuilt_lifecycles = projection::rebuild_lifecycle(&domain, &rebuilt)?;
+        if let CommitDisposition::Diverged(kind) = disposition {
+            let authoritative_inputs =
+                MachineInputs::from_authority(&rebuilt, &rebuilt_lifecycles, domain.limits())?;
+            let authoritative_machine = authoritative_inputs.machine()?;
+            self.domain = domain;
+            self.projects = rebuilt;
+            self.lifecycles = rebuilt_lifecycles;
+            self.machine_inputs = authoritative_inputs;
+            self.machine = authoritative_machine;
+            return Err(CoreError::message(
+                kind,
+                Phase::Persist,
+                "project CAS lost; authoritative state was reloaded",
+            ));
+        }
         if rebuilt != expected {
             return Err(corrupt(
                 "committed normalized planning differs from its prevalidated rebuild",
             ));
         }
+        if rebuilt_lifecycles != expected_lifecycles {
+            return Err(corrupt(
+                "committed normalized lifecycle differs from its prevalidated rebuild",
+            ));
+        }
         self.domain = domain;
         self.projects = rebuilt;
+        self.lifecycles = rebuilt_lifecycles;
         self.machine_inputs = machine_inputs;
         self.machine = machine;
         Ok(())
     }
 }
 
+fn lifecycle_context_for(
+    key: &ProjectKey,
+    planning: &ProjectPlanning,
+    limits: &crate::CoreLimits,
+) -> Result<Option<LifecycleContext>> {
+    if planning.accepted_revision().is_none() && planning.candidate().is_none() {
+        return Ok(None);
+    }
+    let selected = planning
+        .accepted_selection()
+        .map(|(_, revision)| revision)
+        .collect::<Vec<_>>();
+    let impact_generations = planning
+        .accepted_impact_generations()?
+        .into_iter()
+        .collect::<Vec<_>>();
+    let dependencies = planning.accepted_dependencies().collect::<Vec<_>>();
+    let lineage = planning.lineage().collect::<Vec<_>>();
+    let planning_reviews = planning
+        .accepted_planning_reviews()?
+        .into_iter()
+        .collect::<Vec<_>>();
+    let candidate = planning
+        .candidate()
+        .map(|candidate| {
+            CandidateLifecycleContext::new(
+                candidate.reference(),
+                candidate
+                    .selection()
+                    .map(|(_, revision)| revision)
+                    .collect::<Vec<_>>(),
+                candidate.review_package().clone(),
+                limits,
+            )
+        })
+        .transpose()?;
+    let planning = crate::LifecyclePlanningContext::new(
+        key.project(),
+        selected,
+        impact_generations,
+        dependencies,
+        lineage,
+        planning_reviews,
+        candidate,
+    );
+    LifecycleContext::new(planning, Vec::new(), limits).map(Some)
+}
+
 enum Request {
     Command {
-        command: Command,
+        command: Box<Command>,
         response: oneshot::Sender<Result<CommandResult>>,
     },
     Query {
@@ -959,100 +1513,122 @@ impl Request {
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct MachineInputs {
     basis: SourceBasis,
-    selected_revisions: BTreeSet<crate::program::coordination::selected_revision::Row>,
     candidates: BTreeSet<crate::program::coordination::candidate_declared::Row>,
     candidate_bases: BTreeSet<crate::program::coordination::candidate_basis::Row>,
-    candidate_reviews: BTreeSet<crate::program::coordination::candidate_review::Row>,
+    candidate_basis_complete: BTreeSet<crate::program::coordination::candidate_basis_complete::Row>,
     candidate_effects: BTreeSet<crate::program::coordination::candidate_affects::Row>,
-    accepted_actions: BTreeSet<crate::program::coordination::action_accepted::Row>,
+    lifecycle_facts: BTreeMap<ProjectKey, crate::lifecycle::LifecycleMachineFacts>,
 }
 
 impl MachineInputs {
-    fn from_projects<'project>(
-        projects: impl IntoIterator<Item = (&'project ProjectKey, &'project ProjectPlanning)>,
-    ) -> Self {
+    fn from_authority(
+        projects: &BTreeMap<ProjectKey, ProjectPlanning>,
+        lifecycles: &BTreeMap<ProjectKey, LifecycleState>,
+        limits: &crate::CoreLimits,
+    ) -> Result<Self> {
         use crate::program::coordination;
 
-        let projects = projects.into_iter().collect::<Vec<_>>();
+        if projects.keys().ne(lifecycles.keys()) {
+            return Err(corrupt(
+                "planning and lifecycle projections have different project identities",
+            ));
+        }
         let mut inputs = Self {
             basis: SourceBasis::from_bytes(&[]),
-            selected_revisions: BTreeSet::new(),
             candidates: BTreeSet::new(),
             candidate_bases: BTreeSet::new(),
-            candidate_reviews: BTreeSet::new(),
+            candidate_basis_complete: BTreeSet::new(),
             candidate_effects: BTreeSet::new(),
-            accepted_actions: BTreeSet::new(),
+            lifecycle_facts: BTreeMap::new(),
         };
         for (key, planning) in projects {
-            for (path, revision) in planning.accepted_selection() {
+            let accepted_selection = planning.accepted_selection().collect::<Vec<_>>();
+            if let Some(candidate) = planning.candidate() {
+                let candidate_key = candidate_key(key, candidate.reference());
                 inputs
-                    .selected_revisions
-                    .insert(coordination::selected_revision::Row {
-                        path: machine_path_key(key, path),
-                        revision: u64::from(revision.version().get()),
-                    });
-            }
-            if let Some(accepted) = planning.accepted_revision() {
-                inputs
-                    .selected_revisions
-                    .insert(coordination::selected_revision::Row {
-                        path: machine_planning_revision_key(key),
-                        revision: u64::from(accepted.get()),
-                    });
-            }
-            let Some(candidate) = planning.candidate() else {
-                continue;
-            };
-            let candidate_key = candidate_key(key, candidate.reference());
-            inputs
-                .candidates
-                .insert(coordination::candidate_declared::Row {
-                    candidate: candidate_key.clone(),
-                    project: machine_project_key(key),
-                });
-            if let Some(basis) = candidate.basis() {
-                inputs
-                    .candidate_bases
-                    .insert(coordination::candidate_basis::Row {
+                    .candidates
+                    .insert(coordination::candidate_declared::Row {
                         candidate: candidate_key.clone(),
-                        path: machine_planning_revision_key(key),
-                        revision: u64::from(basis.get()),
+                        project: machine_project_key(key),
                     });
-            }
-            for path in candidate.delta().affected() {
-                inputs
-                    .candidate_effects
-                    .insert(coordination::candidate_affects::Row {
+                inputs.candidate_basis_complete.insert(
+                    coordination::candidate_basis_complete::Row {
                         candidate: candidate_key.clone(),
-                        path: machine_path_key(key, *path),
-                    });
-            }
-            if let Some(review) = candidate.latest_review() {
-                let instance = coordination::InstanceKey(format!(
-                    "{}/{}/V{:02}/planning-review/{}",
-                    key.workspace(),
-                    candidate.reference().project(),
-                    candidate.reference().revision().get(),
-                    review.decision().attempt()
-                ));
-                inputs
-                    .candidate_reviews
-                    .insert(coordination::candidate_review::Row {
-                        candidate: candidate_key,
-                        instance: instance.clone(),
-                    });
-                if review.verdict() == crate::ReviewVerdict::Accepted {
+                    },
+                );
+                if let Some(basis) = candidate.basis() {
                     inputs
-                        .accepted_actions
-                        .insert(coordination::action_accepted::Row { instance });
+                        .candidate_bases
+                        .insert(coordination::candidate_basis::Row {
+                            candidate: candidate_key.clone(),
+                            path: crate::lifecycle::machine_planning_revision_key(key),
+                            revision: u64::from(basis.get()),
+                        });
+                }
+                let impact_universe = accepted_selection
+                    .iter()
+                    .map(|(path, _)| *path)
+                    .chain(candidate.selection().map(|(path, _)| path))
+                    .collect::<BTreeSet<_>>();
+                for overlap in
+                    expanded_candidate_impact(candidate.delta().affected(), &impact_universe)
+                {
+                    inputs
+                        .candidate_effects
+                        .insert(coordination::candidate_affects::Row {
+                            candidate: candidate_key.clone(),
+                            path: crate::lifecycle::machine_selected_path_key(key, overlap),
+                        });
+                }
+            }
+            let lifecycle = lifecycles
+                .get(key)
+                .expect("matching lifecycle key was checked above");
+            let candidate_packages = planning
+                .candidate()
+                .into_iter()
+                .chain(
+                    planning
+                        .history()
+                        .iter()
+                        .map(crate::CandidateHistory::candidate),
+                )
+                .map(|candidate| (candidate.reference(), candidate.review_package().clone()))
+                .collect::<BTreeMap<_, _>>();
+            let immutable_revisions = planning
+                .immutable_document_revisions()
+                .collect::<BTreeSet<_>>();
+            match lifecycle_context_for(key, planning, limits)? {
+                Some(context) => {
+                    lifecycle.validate_against_context(
+                        key,
+                        &context,
+                        &candidate_packages,
+                        &immutable_revisions,
+                        limits,
+                    )?;
+                    inputs
+                        .lifecycle_facts
+                        .insert(key.clone(), lifecycle.machine_facts(key, &context)?);
+                }
+                None if lifecycle == &LifecycleState::new(key.project()) => {}
+                None => {
+                    let context =
+                        LifecycleContext::history_only(key.project(), Vec::new(), limits)?;
+                    lifecycle.validate_against_context(
+                        key,
+                        &context,
+                        &candidate_packages,
+                        &immutable_revisions,
+                        limits,
+                    )?;
+                    inputs
+                        .lifecycle_facts
+                        .insert(key.clone(), lifecycle.machine_facts(key, &context)?);
                 }
             }
         }
         let mut basis = Vec::new();
-        frame_machine_relation::<coordination::selected_revision::Relation>(
-            &mut basis,
-            &inputs.selected_revisions,
-        );
         frame_machine_relation::<coordination::candidate_declared::Relation>(
             &mut basis,
             &inputs.candidates,
@@ -1061,43 +1637,39 @@ impl MachineInputs {
             &mut basis,
             &inputs.candidate_bases,
         );
-        frame_machine_relation::<coordination::candidate_review::Relation>(
+        frame_machine_relation::<coordination::candidate_basis_complete::Relation>(
             &mut basis,
-            &inputs.candidate_reviews,
+            &inputs.candidate_basis_complete,
         );
         frame_machine_relation::<coordination::candidate_affects::Relation>(
             &mut basis,
             &inputs.candidate_effects,
         );
-        frame_machine_relation::<coordination::action_accepted::Relation>(
-            &mut basis,
-            &inputs.accepted_actions,
-        );
+        for facts in inputs.lifecycle_facts.values() {
+            facts.append_canonical_frame(&mut basis);
+        }
         inputs.basis = SourceBasis::from_bytes(&basis);
-        inputs
+        Ok(inputs)
     }
 
     fn machine(&self) -> Result<crate::program::coordination::Machine> {
         use crate::program::coordination;
 
         let mut snapshot = coordination::Snapshot::new(self.basis);
-        for row in &self.selected_revisions {
-            snapshot.insert::<coordination::selected_revision::Relation>(row.clone());
-        }
         for row in &self.candidates {
             snapshot.insert::<coordination::candidate_declared::Relation>(row.clone());
         }
         for row in &self.candidate_bases {
             snapshot.insert::<coordination::candidate_basis::Relation>(row.clone());
         }
-        for row in &self.candidate_reviews {
-            snapshot.insert::<coordination::candidate_review::Relation>(row.clone());
+        for row in &self.candidate_basis_complete {
+            snapshot.insert::<coordination::candidate_basis_complete::Relation>(row.clone());
         }
         for row in &self.candidate_effects {
             snapshot.insert::<coordination::candidate_affects::Relation>(row.clone());
         }
-        for row in &self.accepted_actions {
-            snapshot.insert::<coordination::action_accepted::Relation>(row.clone());
+        for facts in self.lifecycle_facts.values() {
+            facts.insert_into(&mut snapshot);
         }
         let machine = coordination::Machine::from_snapshot(snapshot).map_err(|error| {
             CoreError::with_source(
@@ -1115,11 +1687,6 @@ impl MachineInputs {
         use crate::program::coordination;
 
         let mut delta = coordination::Delta::between(previous.basis, self.basis);
-        apply_set_delta::<coordination::selected_revision::Relation>(
-            &mut delta,
-            &previous.selected_revisions,
-            &self.selected_revisions,
-        );
         apply_set_delta::<coordination::candidate_declared::Relation>(
             &mut delta,
             &previous.candidates,
@@ -1130,23 +1697,47 @@ impl MachineInputs {
             &previous.candidate_bases,
             &self.candidate_bases,
         );
-        apply_set_delta::<coordination::candidate_review::Relation>(
+        apply_set_delta::<coordination::candidate_basis_complete::Relation>(
             &mut delta,
-            &previous.candidate_reviews,
-            &self.candidate_reviews,
+            &previous.candidate_basis_complete,
+            &self.candidate_basis_complete,
         );
         apply_set_delta::<coordination::candidate_affects::Relation>(
             &mut delta,
             &previous.candidate_effects,
             &self.candidate_effects,
         );
-        apply_set_delta::<coordination::action_accepted::Relation>(
-            &mut delta,
-            &previous.accepted_actions,
-            &self.accepted_actions,
-        );
+        for key in previous
+            .lifecycle_facts
+            .keys()
+            .chain(self.lifecycle_facts.keys())
+            .collect::<BTreeSet<_>>()
+        {
+            crate::lifecycle::LifecycleMachineFacts::apply_optional_delta(
+                previous.lifecycle_facts.get(key),
+                self.lifecycle_facts.get(key),
+                &mut delta,
+            );
+        }
         delta
     }
+}
+
+fn expanded_candidate_impact(
+    affected: &[crate::PlanningPath],
+    selected_paths: &BTreeSet<crate::PlanningPath>,
+) -> BTreeSet<crate::PlanningPath> {
+    selected_paths
+        .iter()
+        .copied()
+        .filter(|selected| {
+            affected.iter().copied().any(|changed| {
+                *selected == changed
+                    || selected.is_descendant_of(changed)
+                    || changed.is_descendant_of(*selected)
+            })
+        })
+        .collect()
 }
 
 fn frame_machine_relation<R>(basis: &mut Vec<u8>, rows: &BTreeSet<R::Row>)
@@ -1210,17 +1801,6 @@ fn machine_project_key(key: &ProjectKey) -> crate::program::coordination::Projec
     crate::program::coordination::ProjectKey(format!("{}/{}", key.workspace(), key.project()))
 }
 
-fn machine_path_key(
-    key: &ProjectKey,
-    path: crate::PlanningPath,
-) -> crate::program::coordination::PathKey {
-    crate::program::coordination::PathKey(format!("{}/{}", key.workspace(), path))
-}
-
-fn machine_planning_revision_key(key: &ProjectKey) -> crate::program::coordination::PathKey {
-    crate::program::coordination::PathKey(format!("{}/{}@planning", key.workspace(), key.project()))
-}
-
 fn candidate_key(
     key: &ProjectKey,
     candidate: CandidateReference,
@@ -1231,22 +1811,6 @@ fn candidate_key(
         candidate.project(),
         candidate.revision().get()
     ))
-}
-
-fn validate_planning_review(
-    project: &ProjectKey,
-    candidate: CandidateReference,
-    decision: &crate::ReviewDecision,
-) -> Result<()> {
-    if candidate.project() != project.project()
-        || decision.attempt().role() != RoleKind::Reviewer
-        || decision.attempt().revision().path() != project.project().into()
-    {
-        return Err(invalid(
-            "planning-review attempt must target the candidate's project path",
-        ));
-    }
-    Ok(())
 }
 
 const fn is_fatal(kind: ErrorKind) -> bool {
@@ -1310,11 +1874,10 @@ mod tests {
     use pisct_git::GitLimits;
 
     use crate::{
-        AcceptedPlanningQuery, AttemptNumber, ClauseNumber, ConfirmCandidate, CreateProjectDraft,
-        DeleteDraftProject, DocumentSection, DraftEntity, DraftPlan, Heading, MarkdownBody,
-        PlanningDocument, ProjectPath, PublishDraft, PublishedClauseQuery, RecordPlanningReview,
-        ReplaceDraft, ReviewDecision, ReviewVerdict, RoleAttemptPath, SetProjectArchived,
-        WorkspaceName,
+        AbandonCandidate, AcceptedPlanningQuery, AttemptNumber, ClauseNumber, ConfirmCandidate,
+        CreateProjectDraft, DeleteDraftProject, DocumentSection, DraftEntity, DraftPlan, Heading,
+        MarkdownBody, PlanningDocument, ProjectPath, PublishDraft, PublishedClauseQuery,
+        ReplaceDraft, WorkspaceName,
     };
 
     async fn owner() -> (tempfile::TempDir, CoreOwner) {
@@ -1341,9 +1904,17 @@ mod tests {
     }
 
     fn draft_command_with_body(body: &str) -> (ProjectKey, Command) {
+        project_draft_command("workspace", "P01", body)
+    }
+
+    fn project_draft_command(
+        workspace: &str,
+        project_code: &str,
+        body: &str,
+    ) -> (ProjectKey, Command) {
         let project = ProjectKey::new(
-            WorkspaceName::new("workspace").expect("workspace"),
-            "P01".parse::<ProjectPath>().expect("project"),
+            WorkspaceName::new(workspace).expect("workspace"),
+            project_code.parse::<ProjectPath>().expect("project"),
         );
         let plan = draft_plan(&project, body);
         let command = Command::CreateProjectDraft(
@@ -1372,6 +1943,106 @@ mod tests {
             &crate::CoreLimits::default(),
         )
         .expect("draft plan")
+    }
+
+    #[test]
+    fn candidate_impact_expands_over_exact_ancestor_and_descendant_selected_paths() {
+        let project = "P01".parse::<crate::PlanningPath>().expect("project");
+        let initiative = "P01/I01"
+            .parse::<crate::PlanningPath>()
+            .expect("initiative");
+        let sequence = "P01/I01/S01"
+            .parse::<crate::PlanningPath>()
+            .expect("sequence");
+        let cycle = "P01/I01/S01/C01"
+            .parse::<crate::PlanningPath>()
+            .expect("cycle");
+        let task = "P01/I01/S01/C01/T01"
+            .parse::<crate::PlanningPath>()
+            .expect("task");
+        let sibling = "P01/I01/S01/C02/T01"
+            .parse::<crate::PlanningPath>()
+            .expect("sibling task");
+        let selected = BTreeSet::from([project, initiative, sequence, cycle, task, sibling]);
+
+        assert_eq!(
+            expanded_candidate_impact(&[task], &selected),
+            BTreeSet::from([project, initiative, sequence, cycle, task])
+        );
+        assert_eq!(
+            expanded_candidate_impact(&[cycle], &selected),
+            BTreeSet::from([project, initiative, sequence, cycle, task])
+        );
+        assert!(!expanded_candidate_impact(&[task], &selected).contains(&sibling));
+    }
+
+    #[test]
+    fn compiled_confirmation_blocks_exact_ancestor_and_descendant_live_owners() {
+        use crate::program::coordination as c;
+
+        let key = ProjectKey::new(
+            WorkspaceName::new("workspace").expect("workspace"),
+            "P01".parse::<ProjectPath>().expect("project"),
+        );
+        let project = "P01".parse::<crate::PlanningPath>().expect("project");
+        let initiative = "P01/I01"
+            .parse::<crate::PlanningPath>()
+            .expect("initiative");
+        let cycle = "P01/I01/S01/C01"
+            .parse::<crate::PlanningPath>()
+            .expect("cycle");
+        let task = "P01/I01/S01/C01/T01"
+            .parse::<crate::PlanningPath>()
+            .expect("task");
+        let sibling = "P01/I01/S01/C02/T01"
+            .parse::<crate::PlanningPath>()
+            .expect("sibling");
+        let selected = BTreeSet::from([project, initiative, cycle, task, sibling]);
+        let affected = expanded_candidate_impact(&[cycle], &selected);
+
+        for live_path in [cycle, task, initiative] {
+            let candidate = c::CandidateKey("candidate".to_owned());
+            let review = c::InstanceKey("review".to_owned());
+            let mut snapshot = c::Snapshot::new(SourceBasis::from_bytes(b"overlap"));
+            snapshot.insert::<c::candidate_declared::Relation>(c::candidate_declared::Row {
+                candidate: candidate.clone(),
+                project: machine_project_key(&key),
+            });
+            snapshot.insert::<c::candidate_basis_complete::Relation>(
+                c::candidate_basis_complete::Row {
+                    candidate: candidate.clone(),
+                },
+            );
+            snapshot.insert::<c::candidate_review::Relation>(c::candidate_review::Row {
+                candidate: candidate.clone(),
+                instance: review.clone(),
+            });
+            snapshot.insert::<c::action_accepted::Relation>(c::action_accepted::Row {
+                instance: review,
+            });
+            for path in &affected {
+                snapshot.insert::<c::candidate_affects::Relation>(c::candidate_affects::Row {
+                    candidate: candidate.clone(),
+                    path: crate::lifecycle::machine_selected_path_key(&key, *path),
+                });
+            }
+            snapshot.insert::<c::live_attempt::Relation>(c::live_attempt::Row {
+                attempt: c::AttemptKey("live".to_owned()),
+                path: crate::lifecycle::machine_selected_path_key(&key, live_path),
+            });
+            let machine = c::Machine::from_snapshot(snapshot).expect("compiled state");
+            assert!(
+                machine
+                    .query::<c::candidate_confirmable::Relation>(
+                        &c::candidate_confirmable::Pattern::default(),
+                    )
+                    .expect("confirmation authority")
+                    .is_empty(),
+                "{live_path} must conflict with the changed cycle",
+            );
+        }
+
+        assert!(!affected.contains(&sibling));
     }
 
     #[tokio::test]
@@ -1532,7 +2203,10 @@ mod tests {
         let retry = command.clone();
         let (response, caller) = oneshot::channel();
         handle
-            .admit(Request::Command { command, response })
+            .admit(Request::Command {
+                command: Box::new(command),
+                response,
+            })
             .await
             .expect("admitted command");
         drop(caller);
@@ -1584,6 +2258,146 @@ mod tests {
             serving.await.expect("owner task").expect("shutdown"),
             ServeExit::ShutdownRequested
         );
+    }
+
+    #[tokio::test]
+    async fn losing_project_cas_reloads_the_winning_authority_before_serving_again() {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let path = directory.path().join("core.db");
+        let first_database = Database::open(&path).await.expect("first database");
+        // `pisct-db` deliberately has one file owner per process. Two core
+        // owners can still model a stale CAS by consuming clones of that one
+        // authority handle; independently reopening the file would test an
+        // unsupported database topology and can retain a stale Turso view.
+        let second_database = first_database.clone();
+        let first = CoreOwner::open(
+            first_database,
+            GitRuntime::new(GitLimits::default()).expect("first git runtime"),
+            CoreConfig::default(),
+        )
+        .await
+        .expect("first owner");
+        let second = CoreOwner::open(
+            second_database,
+            GitRuntime::new(GitLimits::default()).expect("second git runtime"),
+            CoreConfig::default(),
+        )
+        .await
+        .expect("second owner");
+        let first_handle = first.handle();
+        let second_handle = second.handle();
+        let first_shutdown = first.shutdown();
+        let second_shutdown = second.shutdown();
+        let first_serving = tokio::spawn(first.run());
+        let second_serving = tokio::spawn(second.run());
+
+        let (project, winning_create) = draft_command_with_body("Winning scope.");
+        first_handle
+            .command(winning_create)
+            .await
+            .expect("winning creation");
+        let (_, losing_create) = draft_command_with_body("Losing scope.");
+        assert!(matches!(
+            second_handle
+                .command(losing_create)
+                .await
+                .expect_err("competing creation loses its CAS")
+                .kind(),
+            ErrorKind::Conflict | ErrorKind::Stale
+        ));
+
+        let first_draft = first_handle
+            .query(Query::Draft(crate::ProjectQuery::new(project.clone())))
+            .await
+            .expect("winning draft query");
+        let second_draft = second_handle
+            .query(Query::Draft(crate::ProjectQuery::new(project)))
+            .await
+            .expect("loser reloads winner before its next query");
+        assert_eq!(second_draft, first_draft);
+
+        first_shutdown.cancel();
+        second_shutdown.cancel();
+        first_serving
+            .await
+            .expect("first owner task")
+            .expect("first shutdown");
+        second_serving
+            .await
+            .expect("second owner task")
+            .expect("second shutdown");
+    }
+
+    async fn distinct_project_race(
+        first_workspace: &str,
+        first_code: &str,
+        second_workspace: &str,
+        second_code: &str,
+    ) {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let database = Database::open(directory.path().join("core.db"))
+            .await
+            .expect("database");
+        let first = CoreOwner::open(
+            database.clone(),
+            GitRuntime::new(GitLimits::default()).expect("first git runtime"),
+            CoreConfig::default(),
+        )
+        .await
+        .expect("first owner");
+        let second = CoreOwner::open(
+            database,
+            GitRuntime::new(GitLimits::default()).expect("second git runtime"),
+            CoreConfig::default(),
+        )
+        .await
+        .expect("second owner");
+        let first_handle = first.handle();
+        let second_handle = second.handle();
+        let first_shutdown = first.shutdown();
+        let second_shutdown = second.shutdown();
+        let first_serving = tokio::spawn(first.run());
+        let second_serving = tokio::spawn(second.run());
+        let (first_project, first_command) =
+            project_draft_command(first_workspace, first_code, "First scope.");
+        let (second_project, second_command) =
+            project_draft_command(second_workspace, second_code, "Second scope.");
+
+        first_handle
+            .command(first_command)
+            .await
+            .expect("first creation");
+        second_handle
+            .command(second_command)
+            .await
+            .expect("second creation reconciles and replays once");
+        for project in [first_project, second_project] {
+            second_handle
+                .query(Query::Project(crate::ProjectQuery::new(project)))
+                .await
+                .expect("reloaded authority contains both projects");
+        }
+
+        first_shutdown.cancel();
+        second_shutdown.cancel();
+        first_serving
+            .await
+            .expect("first owner task")
+            .expect("first shutdown");
+        second_serving
+            .await
+            .expect("second owner task")
+            .expect("second shutdown");
+    }
+
+    #[tokio::test]
+    async fn first_projects_in_one_workspace_serialize_through_the_workspace_guard() {
+        distinct_project_race("workspace", "P01", "workspace", "P02").await;
+    }
+
+    #[tokio::test]
+    async fn first_projects_in_distinct_workspaces_serialize_through_the_global_guard() {
+        distinct_project_race("first", "P01", "second", "P01").await;
     }
 
     #[tokio::test]
@@ -1665,6 +2479,259 @@ mod tests {
                 .kind(),
             ErrorKind::Conflict
         );
+        shutdown.cancel();
+        serving.await.expect("owner task").expect("shutdown");
+    }
+
+    #[tokio::test]
+    async fn planning_review_uses_one_frozen_role_assignment_and_recovers_after_restart() {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let path = directory.path().join("core.db");
+        let database = Database::open(&path).await.expect("database");
+        let git = GitRuntime::new(GitLimits::default()).expect("git runtime");
+        let owner = CoreOwner::open(database, git, CoreConfig::default())
+            .await
+            .expect("core owner");
+        let handle = owner.handle();
+        let shutdown = owner.shutdown();
+        let serving = tokio::spawn(owner.run());
+
+        let (project, create) = draft_command();
+        let CommandResult::DraftCurrent(created) =
+            handle.command(create).await.expect("create planning draft")
+        else {
+            panic!("unexpected create result");
+        };
+        let CommandResult::CandidatePublished(published) = handle
+            .command(Command::PublishDraft(
+                PublishDraft::new(
+                    project.clone(),
+                    created.epoch(),
+                    created.draft(),
+                    None,
+                    None,
+                )
+                .expect("publication request"),
+            ))
+            .await
+            .expect("publish candidate")
+        else {
+            panic!("unexpected publication result");
+        };
+        let checkout = Command::CheckoutRole(
+            crate::CheckoutRole::new(
+                project.clone(),
+                published.epoch(),
+                crate::workflow::candidate_package_action(),
+                crate::ActionTarget::Candidate(published.candidate()),
+                AttemptNumber::INITIAL,
+            )
+            .expect("planning-review checkout request"),
+        );
+        let CommandResult::RoleCheckedOut(checked_out) = handle
+            .command(checkout.clone())
+            .await
+            .expect("checkout planning reviewer")
+        else {
+            panic!("unexpected checkout result");
+        };
+        let crate::AssignmentEvidence::Candidate(package) = checked_out.assignment().evidence()
+        else {
+            panic!("planning review did not freeze its candidate package");
+        };
+        assert_eq!(package.package(), published.package());
+
+        let decision = crate::ReviewDecision::new(
+            checked_out.assignment().attempt(),
+            crate::ReviewVerdict::Accepted,
+            Vec::new(),
+            &crate::CoreLimits::default(),
+        )
+        .expect("accepted planning review");
+        let submission = Command::SubmitRole(
+            crate::SubmitRole::new(
+                project.clone(),
+                checked_out.epoch(),
+                crate::RoleSubmission::Review(decision),
+                None,
+            )
+            .expect("planning-review submission"),
+        );
+        let CommandResult::RoleSubmitted(submitted) = handle
+            .command(submission.clone())
+            .await
+            .expect("submit planning review")
+        else {
+            panic!("unexpected submission result");
+        };
+        let confirm = Command::ConfirmCandidate(
+            ConfirmCandidate::new(project.clone(), submitted.epoch(), published.candidate())
+                .expect("confirmation request"),
+        );
+        let CommandResult::CandidateConfirmed(confirmed) =
+            handle.command(confirm).await.expect("confirm candidate")
+        else {
+            panic!("unexpected confirmation result");
+        };
+        shutdown.cancel();
+        serving.await.expect("owner task").expect("shutdown");
+
+        let database = Database::open(&path).await.expect("reopened database");
+        let git = GitRuntime::new(GitLimits::default()).expect("reopened git runtime");
+        let owner = CoreOwner::open(database, git, CoreConfig::default())
+            .await
+            .expect("reopened owner");
+        let handle = owner.handle();
+        let shutdown = owner.shutdown();
+        let serving = tokio::spawn(owner.run());
+        assert_eq!(
+            handle.command(checkout).await.expect("checkout retry"),
+            CommandResult::RoleCheckedOut(checked_out.clone())
+        );
+        assert_eq!(
+            handle.command(submission).await.expect("submission retry"),
+            CommandResult::RoleSubmitted(submitted.clone())
+        );
+        let QueryResult::RoleAttempt(record) = handle
+            .query(Query::RoleAttempt(
+                crate::RoleAttemptQuery::new(project.clone(), checked_out.assignment().attempt())
+                    .expect("attempt query"),
+            ))
+            .await
+            .expect("persisted attempt")
+        else {
+            panic!("unexpected attempt query result");
+        };
+        assert_eq!(record.assignment(), checked_out.assignment());
+        assert_eq!(record.submission(), Some(submitted.submission()));
+        let QueryResult::AcceptedPlanning(accepted) = handle
+            .query(Query::AcceptedPlanning(AcceptedPlanningQuery::new(
+                project,
+                confirmed.epoch(),
+            )))
+            .await
+            .expect("accepted planning")
+        else {
+            panic!("unexpected accepted-planning result");
+        };
+        assert_eq!(accepted.accepted(), confirmed.accepted());
+        shutdown.cancel();
+        serving.await.expect("owner task").expect("shutdown");
+    }
+
+    #[tokio::test]
+    async fn abandoned_initial_candidate_retains_review_history_without_live_authority() {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let path = directory.path().join("core.db");
+        let database = Database::open(&path).await.expect("database");
+        let git = GitRuntime::new(GitLimits::default()).expect("git runtime");
+        let owner = CoreOwner::open(database, git, CoreConfig::default())
+            .await
+            .expect("core owner");
+        let handle = owner.handle();
+        let shutdown = owner.shutdown();
+        let serving = tokio::spawn(owner.run());
+
+        let (project, create) = draft_command();
+        let CommandResult::DraftCurrent(created) =
+            handle.command(create).await.expect("create planning draft")
+        else {
+            panic!("unexpected create result");
+        };
+        let CommandResult::CandidatePublished(published) = handle
+            .command(Command::PublishDraft(
+                PublishDraft::new(
+                    project.clone(),
+                    created.epoch(),
+                    created.draft(),
+                    None,
+                    None,
+                )
+                .expect("publication request"),
+            ))
+            .await
+            .expect("publish candidate")
+        else {
+            panic!("unexpected publication result");
+        };
+        let CommandResult::RoleCheckedOut(checked_out) = handle
+            .command(Command::CheckoutRole(
+                crate::CheckoutRole::new(
+                    project.clone(),
+                    published.epoch(),
+                    crate::workflow::candidate_package_action(),
+                    crate::ActionTarget::Candidate(published.candidate()),
+                    AttemptNumber::INITIAL,
+                )
+                .expect("review checkout"),
+            ))
+            .await
+            .expect("checkout reviewer")
+        else {
+            panic!("unexpected checkout result");
+        };
+        let decision = crate::ReviewDecision::new(
+            checked_out.assignment().attempt(),
+            crate::ReviewVerdict::Accepted,
+            Vec::new(),
+            &crate::CoreLimits::default(),
+        )
+        .expect("accepted review");
+        let CommandResult::RoleSubmitted(submitted) = handle
+            .command(Command::SubmitRole(
+                crate::SubmitRole::new(
+                    project.clone(),
+                    checked_out.epoch(),
+                    crate::RoleSubmission::Review(decision),
+                    None,
+                )
+                .expect("review submission"),
+            ))
+            .await
+            .expect("submit review")
+        else {
+            panic!("unexpected submission result");
+        };
+        handle
+            .command(Command::AbandonCandidate(
+                AbandonCandidate::new(project.clone(), submitted.epoch(), published.candidate())
+                    .expect("abandonment request"),
+            ))
+            .await
+            .expect("abandon reviewed initial candidate");
+        let QueryResult::Lifecycle(snapshot) = handle
+            .query(Query::Lifecycle(crate::LifecycleQuery::new(
+                project.clone(),
+            )))
+            .await
+            .expect("history-only lifecycle")
+        else {
+            panic!("unexpected lifecycle query result");
+        };
+        assert_eq!(snapshot.projection().role_attempts().len(), 1);
+        assert!(snapshot.live_owners().is_empty());
+        shutdown.cancel();
+        serving.await.expect("owner task").expect("shutdown");
+
+        let database = Database::open(&path).await.expect("reopened database");
+        let git = GitRuntime::new(GitLimits::default()).expect("reopened git runtime");
+        let owner = CoreOwner::open(database, git, CoreConfig::default())
+            .await
+            .expect("history-only authority reopens");
+        let handle = owner.handle();
+        let shutdown = owner.shutdown();
+        let serving = tokio::spawn(owner.run());
+        let QueryResult::RoleAttempt(record) = handle
+            .query(Query::RoleAttempt(
+                crate::RoleAttemptQuery::new(project, checked_out.assignment().attempt())
+                    .expect("attempt query"),
+            ))
+            .await
+            .expect("retained role attempt")
+        else {
+            panic!("unexpected role-attempt result");
+        };
+        assert_eq!(record.submission(), Some(submitted.submission()));
         shutdown.cancel();
         serving.await.expect("owner task").expect("shutdown");
     }
@@ -1817,71 +2884,6 @@ mod tests {
         assert_eq!(resolved.locator(), &locator);
         assert_eq!(resolved.body().as_str(), "Exact scope.");
 
-        let decision = ReviewDecision::new(
-            RoleAttemptPath::new(revision, RoleKind::Reviewer, AttemptNumber::INITIAL),
-            ReviewVerdict::Accepted,
-            Vec::new(),
-            &crate::CoreLimits::default(),
-        )
-        .expect("accepted review");
-        let review = Command::RecordPlanningReview(
-            RecordPlanningReview::new(
-                project.clone(),
-                published_value.epoch(),
-                published_value.candidate(),
-                decision,
-            )
-            .expect("valid review request"),
-        );
-        let reviewed = handle.command(review.clone()).await.expect("record review");
-        let CommandResult::PlanningReviewRecorded(reviewed_value) = reviewed else {
-            panic!("unexpected review result");
-        };
-        let confirm = Command::ConfirmCandidate(
-            ConfirmCandidate::new(
-                project.clone(),
-                reviewed_value.epoch(),
-                reviewed_value.candidate(),
-            )
-            .expect("valid confirmation request"),
-        );
-        let confirmed = handle
-            .command(confirm.clone())
-            .await
-            .expect("confirm candidate");
-        let CommandResult::CandidateConfirmed(confirmed_value) = confirmed else {
-            panic!("unexpected confirmation result");
-        };
-        let accepted = handle
-            .query(Query::AcceptedPlanning(AcceptedPlanningQuery::new(
-                project.clone(),
-                confirmed_value.epoch(),
-            )))
-            .await
-            .expect("accepted planning");
-        let QueryResult::AcceptedPlanning(accepted) = accepted else {
-            panic!("unexpected accepted-planning result");
-        };
-        assert_eq!(accepted.accepted(), confirmed_value.accepted());
-        assert_eq!(accepted.selection().len(), 1);
-        assert_eq!(accepted.documents().len(), 1);
-        let wire = serde_json::to_value(&accepted).expect("accepted wire");
-        assert_eq!(
-            serde_json::from_value::<AcceptedPlanning>(wire).expect("accepted round trip"),
-            accepted
-        );
-
-        let archived = handle
-            .command(Command::SetProjectArchived(SetProjectArchived::new(
-                project,
-                confirmed_value.epoch(),
-                confirmed_value.accepted(),
-                true,
-            )))
-            .await
-            .expect("archive project");
-        assert!(matches!(archived, CommandResult::ArchiveChanged(_)));
-
         assert_eq!(
             handle
                 .command(publish)
@@ -1889,18 +2891,6 @@ mod tests {
                 .expect("late publication retry"),
             published
         );
-        assert_eq!(
-            handle.command(review).await.expect("late review retry"),
-            CommandResult::PlanningReviewRecorded(reviewed_value)
-        );
-        assert_eq!(
-            handle
-                .command(confirm)
-                .await
-                .expect("late confirmation retry"),
-            CommandResult::CandidateConfirmed(confirmed_value)
-        );
-
         shutdown.cancel();
         serving.await.expect("owner task").expect("shutdown");
     }

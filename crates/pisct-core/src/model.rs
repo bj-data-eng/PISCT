@@ -6,6 +6,8 @@ use crate::error::{CoreError, ErrorKind, Phase, Result};
 use crate::limits::CoreLimits;
 use crate::path::{EntityKind, PlanningPath, ProjectPath, RevisionPath, RoleAttemptPath};
 
+pub use crate::workflow::ActionKind;
+
 const MAX_NAME_BYTES: usize = 64;
 const MAX_FINDING_TEXT_BYTES: usize = 16 * 1024;
 
@@ -287,25 +289,16 @@ pub enum ExecutorKind {
     Coordinator,
 }
 
-/// Closed action identifiers in the compiled coordination lifecycle.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ActionKind {
-    PlanningReview,
-    TaskImplementation,
-    TaskReview,
-    CycleVerification,
-    CycleReview,
-    CyclePublication,
-    CycleCleanup,
-    InitiativeVerification,
-    InitiativeReview,
-    SprawlReview,
-    ProjectFinalization,
-    ProjectReview,
-    PlanGeneration,
-    ProjectPublication,
-    Adjudication,
+impl ExecutorKind {
+    /// Returns the role required by a role-owned executor.
+    #[must_use]
+    pub const fn role(self) -> Option<RoleKind> {
+        match self {
+            Self::Worker => Some(RoleKind::Worker),
+            Self::Reviewer => Some(RoleKind::Reviewer),
+            Self::ExternalEffect | Self::Coordinator => None,
+        }
+    }
 }
 
 /// Reusable verification tier selected by the compiled lifecycle.
@@ -472,35 +465,6 @@ pub enum ResolutionKind {
     SameVersionRetry,
     ConfirmedReplacement,
     Remediation,
-}
-
-/// External operation whose execution remains outside `pisct-core`.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum EffectKind {
-    CycleVerification,
-    CyclePublication,
-    CycleCleanup,
-    InitiativeVerification,
-    ProjectFinalization,
-    PlanGeneration,
-    ProjectPublication,
-}
-
-impl EffectKind {
-    /// Returns the matching compiled lifecycle action.
-    #[must_use]
-    pub const fn action(self) -> ActionKind {
-        match self {
-            Self::CycleVerification => ActionKind::CycleVerification,
-            Self::CyclePublication => ActionKind::CyclePublication,
-            Self::CycleCleanup => ActionKind::CycleCleanup,
-            Self::InitiativeVerification => ActionKind::InitiativeVerification,
-            Self::ProjectFinalization => ActionKind::ProjectFinalization,
-            Self::PlanGeneration => ActionKind::PlanGeneration,
-            Self::ProjectPublication => ActionKind::ProjectPublication,
-        }
-    }
 }
 
 /// Terminal submission state for one checked-out external effect.
@@ -819,6 +783,11 @@ impl ReviewDecision {
                     "changes_requested requires at least one blocking finding",
                 ));
             }
+            ReviewVerdict::Blocked if has_blocking => {
+                return Err(invalid(
+                    "a blocked review cannot allocate blocking findings",
+                ));
+            }
             ReviewVerdict::Accepted | ReviewVerdict::ChangesRequested | ReviewVerdict::Blocked => {}
         }
         Ok(Self {
@@ -909,6 +878,11 @@ impl SprawlDecision {
                     "report_with_escalations requires a blocking finding",
                 ));
             }
+            SprawlVerdict::Blocked if has_blocking => {
+                return Err(invalid(
+                    "a blocked sprawl review cannot allocate escalation findings",
+                ));
+            }
             SprawlVerdict::Clean
             | SprawlVerdict::Report
             | SprawlVerdict::ReportWithEscalations
@@ -978,8 +952,10 @@ impl AdjudicationDecision {
         if attempt.role() != RoleKind::Reviewer {
             return Err(invalid("adjudication requires a reviewer attempt"));
         }
-        if attempt.revision().path().project() != finding.review().revision().path().project() {
-            return Err(invalid("adjudication cannot cross project boundaries"));
+        if attempt.revision() != finding.review().revision() {
+            return Err(invalid(
+                "adjudication must target the exact revision reviewed by the disputed finding",
+            ));
         }
         Ok(Self {
             attempt,
@@ -1058,11 +1034,9 @@ impl FindingResolution {
                 "finding resolution cannot cross project boundaries",
             ));
         }
-        if kind == ResolutionKind::SameVersionRetry
-            && (targets.len() != 1 || targets[0] != finding.review().revision())
-        {
+        if kind == ResolutionKind::SameVersionRetry && targets.len() != 1 {
             return Err(invalid(
-                "same-version retry must target exactly the reviewed path revision",
+                "same-version retry requires exactly one project-local target",
             ));
         }
         Ok(Self {
@@ -1116,31 +1090,49 @@ impl<'de> Deserialize<'de> for FindingResolution {
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
 pub struct EffectCheckout {
     target: RevisionPath,
-    kind: EffectKind,
+    action: ActionKind,
     attempt: EffectAttemptNumber,
 }
 
 impl EffectCheckout {
+    /// Constructs a checkout only for an action active in this binary.
     pub fn new(
         target: RevisionPath,
-        kind: EffectKind,
+        action: ActionKind,
         attempt: EffectAttemptNumber,
     ) -> Result<Self> {
-        let expected = match kind {
-            EffectKind::CycleVerification
-            | EffectKind::CyclePublication
-            | EffectKind::CycleCleanup => EntityKind::Cycle,
-            EffectKind::InitiativeVerification => EntityKind::Initiative,
-            EffectKind::ProjectFinalization
-            | EffectKind::PlanGeneration
-            | EffectKind::ProjectPublication => EntityKind::Project,
+        let Some(spec) = crate::workflow::action_spec(action) else {
+            return Err(invalid("external effect action is not active"));
         };
-        if target.path().kind() != expected {
+        Self::validate(target, action, attempt, spec)
+    }
+
+    /// Reconstructs persisted history for a known action, including inactive actions.
+    pub(crate) fn from_known(
+        target: RevisionPath,
+        action: ActionKind,
+        attempt: EffectAttemptNumber,
+    ) -> Result<Self> {
+        let Some(spec) = crate::workflow::known_action_spec(action) else {
+            return Err(invalid("external effect action is not declared"));
+        };
+        Self::validate(target, action, attempt, spec)
+    }
+
+    fn validate(
+        target: RevisionPath,
+        action: ActionKind,
+        attempt: EffectAttemptNumber,
+        spec: &crate::workflow::ActionSpec,
+    ) -> Result<Self> {
+        if spec.executor() != ExecutorKind::ExternalEffect
+            || !spec.target().matches(target.path().kind())
+        {
             return Err(invalid("external effect has the wrong target kind"));
         }
         Ok(Self {
             target,
-            kind,
+            action,
             attempt,
         })
     }
@@ -1151,8 +1143,8 @@ impl EffectCheckout {
     }
 
     #[must_use]
-    pub const fn kind(self) -> EffectKind {
-        self.kind
+    pub const fn action(self) -> ActionKind {
+        self.action
     }
 
     #[must_use]
@@ -1165,7 +1157,7 @@ impl EffectCheckout {
 #[serde(deny_unknown_fields)]
 struct EffectCheckoutWire {
     target: RevisionPath,
-    kind: EffectKind,
+    action: ActionKind,
     attempt: EffectAttemptNumber,
 }
 
@@ -1175,7 +1167,7 @@ impl<'de> Deserialize<'de> for EffectCheckout {
         D: Deserializer<'de>,
     {
         let value = EffectCheckoutWire::deserialize(deserializer)?;
-        Self::new(value.target, value.kind, value.attempt).map_err(de::Error::custom)
+        Self::from_known(value.target, value.action, value.attempt).map_err(de::Error::custom)
     }
 }
 
@@ -1280,10 +1272,9 @@ mod tests {
     }
 
     #[test]
-    fn role_prefixes_and_effect_actions_are_exact() {
+    fn role_prefixes_are_exact() {
         assert_eq!(RoleKind::Worker.prefix(), 'W');
         assert_eq!(RoleKind::Reviewer.prefix(), 'R');
-        assert_eq!(EffectKind::CycleCleanup.action(), ActionKind::CycleCleanup);
     }
 
     #[test]
@@ -1403,7 +1394,7 @@ mod tests {
         assert!(
             EffectCheckout::new(
                 revision("P01/I01/S01/C01/V01"),
-                EffectKind::CycleCleanup,
+                ActionKind::CycleCleanup,
                 EffectAttemptNumber::INITIAL
             )
             .is_ok()
@@ -1411,10 +1402,40 @@ mod tests {
         assert!(
             EffectCheckout::new(
                 revision("P01/I01/V01"),
-                EffectKind::CycleCleanup,
+                ActionKind::CycleCleanup,
                 EffectAttemptNumber::INITIAL
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn adjudication_requires_the_disputed_reviews_exact_revision() {
+        let source_review = reviewer("P01/I01/S01/C01/T01/V01/R01");
+        let finding = FindingReference::new(source_review, FindingNumber::INITIAL)
+            .expect("finding reference");
+        let exact_attempt = reviewer("P01/I01/S01/C01/T01/V01/R02");
+        let decision =
+            AdjudicationDecision::new(exact_attempt, finding, AdjudicationVerdict::Dismiss)
+                .expect("exact source revision");
+
+        for wrong_revision in ["P01/I01/S01/C01/T02/V01/R02", "P01/I01/S01/C01/T01/V02/R02"] {
+            assert!(
+                AdjudicationDecision::new(
+                    reviewer(wrong_revision),
+                    finding,
+                    AdjudicationVerdict::Dismiss,
+                )
+                .is_err(),
+                "accepted adjudication for {wrong_revision}"
+            );
+
+            let mut wire = serde_json::to_value(decision).expect("serialize decision");
+            wire["attempt"] = serde_json::Value::String(wrong_revision.to_owned());
+            assert!(
+                serde_json::from_value::<AdjudicationDecision>(wire).is_err(),
+                "decoded adjudication for {wrong_revision}"
+            );
+        }
     }
 }

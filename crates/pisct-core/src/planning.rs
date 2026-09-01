@@ -342,12 +342,84 @@ pub struct ProjectDraft {
 }
 
 /// Why one immutable draft revision left the mutable slot.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(tag = "disposition", rename_all = "snake_case")]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DraftDisposition {
+    Replaced(DraftReplacement),
+    Consumed(DraftConsumption),
+    Abandoned,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DraftReplacement {
+    next: DraftRevision,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DraftConsumption {
+    candidate: CandidateReference,
+}
+
+impl DraftDisposition {
+    #[must_use]
+    pub const fn replaced(next: DraftRevision) -> Self {
+        Self::Replaced(DraftReplacement { next })
+    }
+
+    #[must_use]
+    pub const fn consumed(candidate: CandidateReference) -> Self {
+        Self::Consumed(DraftConsumption { candidate })
+    }
+}
+
+impl DraftReplacement {
+    #[must_use]
+    pub const fn next(self) -> DraftRevision {
+        self.next
+    }
+}
+
+impl DraftConsumption {
+    #[must_use]
+    pub const fn candidate(self) -> CandidateReference {
+        self.candidate
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(tag = "disposition", rename_all = "snake_case", deny_unknown_fields)]
+enum DraftDispositionWire {
     Replaced { next: DraftRevision },
     Consumed { candidate: CandidateReference },
     Abandoned,
+}
+
+impl Serialize for DraftDisposition {
+    fn serialize<S>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        match *self {
+            Self::Replaced(value) => DraftDispositionWire::Replaced { next: value.next },
+            Self::Consumed(value) => DraftDispositionWire::Consumed {
+                candidate: value.candidate,
+            },
+            Self::Abandoned => DraftDispositionWire::Abandoned,
+        }
+        .serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for DraftDisposition {
+    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        Ok(match DraftDispositionWire::deserialize(deserializer)? {
+            DraftDispositionWire::Replaced { next } => Self::replaced(next),
+            DraftDispositionWire::Consumed { candidate } => Self::consumed(candidate),
+            DraftDispositionWire::Abandoned => Self::Abandoned,
+        })
+    }
 }
 
 /// One retained immutable draft revision for retry and recovery.
@@ -479,6 +551,7 @@ pub struct PlanningReviewPackage {
     lineage: Box<[Lineage]>,
     before_references: Box<[ExpandedReference]>,
     references: Box<[ExpandedReference]>,
+    active_conflicts: Box<[LivePlanningOwner]>,
 }
 
 impl PlanningReviewPackage {
@@ -536,6 +609,12 @@ impl PlanningReviewPackage {
     #[must_use]
     pub fn before_references(&self) -> &[ExpandedReference] {
         &self.before_references
+    }
+
+    /// Exact affected live owners observed when this candidate was frozen.
+    #[must_use]
+    pub fn active_conflicts(&self) -> &[LivePlanningOwner] {
+        &self.active_conflicts
     }
 }
 
@@ -666,7 +745,26 @@ impl PlanningCandidate {
 pub enum CandidateDisposition {
     Confirmed,
     Abandoned,
-    Superseded { by: CandidateReference },
+    Superseded(CandidateSupersession),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CandidateSupersession {
+    by: CandidateReference,
+}
+
+impl CandidateDisposition {
+    #[must_use]
+    pub const fn superseded(by: CandidateReference) -> Self {
+        Self::Superseded(CandidateSupersession { by })
+    }
+}
+
+impl CandidateSupersession {
+    #[must_use]
+    pub const fn by(self) -> CandidateReference {
+        self.by
+    }
 }
 
 /// One immutable candidate-history entry.
@@ -847,23 +945,41 @@ pub(crate) struct PlanningProjection {
     archived: bool,
 }
 
+/// Grouped normalized input for rebuilding one planning projection without a
+/// wide positional constructor.
+pub(crate) struct PlanningProjectionParts {
+    pub(crate) project: ProjectPath,
+    pub(crate) accepted_revision: Option<ProjectRevision>,
+    pub(crate) accepted: BTreeMap<PlanningPath, RevisionPath>,
+    pub(crate) accepted_dependencies: BTreeSet<crate::model::Dependency>,
+    pub(crate) accepted_references: NamedReferenceSet,
+    pub(crate) lineage: BTreeSet<Lineage>,
+    pub(crate) documents: BTreeMap<RevisionPath, PlanningDocument>,
+    pub(crate) draft: Option<ProjectDraft>,
+    pub(crate) draft_history: Vec<DraftHistory>,
+    pub(crate) candidate: Option<PlanningCandidate>,
+    pub(crate) candidate_history: Vec<CandidateHistory>,
+    pub(crate) locked_prefixes: BTreeSet<PlanningPath>,
+    pub(crate) archived: bool,
+}
+
 impl PlanningProjection {
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn new(
-        project: ProjectPath,
-        accepted_revision: Option<ProjectRevision>,
-        accepted: BTreeMap<PlanningPath, RevisionPath>,
-        accepted_dependencies: BTreeSet<crate::model::Dependency>,
-        accepted_references: NamedReferenceSet,
-        lineage: BTreeSet<Lineage>,
-        documents: BTreeMap<RevisionPath, PlanningDocument>,
-        draft: Option<ProjectDraft>,
-        draft_history: Vec<DraftHistory>,
-        candidate: Option<PlanningCandidate>,
-        candidate_history: Vec<CandidateHistory>,
-        locked_prefixes: BTreeSet<PlanningPath>,
-        archived: bool,
-    ) -> Self {
+    pub(crate) fn new(parts: PlanningProjectionParts) -> Self {
+        let PlanningProjectionParts {
+            project,
+            accepted_revision,
+            accepted,
+            accepted_dependencies,
+            accepted_references,
+            lineage,
+            documents,
+            draft,
+            draft_history,
+            candidate,
+            candidate_history,
+            locked_prefixes,
+            archived,
+        } = parts;
         Self {
             project,
             accepted_revision,
@@ -919,10 +1035,6 @@ impl PlanningProjection {
 
     pub(crate) fn candidate_history(&self) -> &[CandidateHistory] {
         &self.candidate_history
-    }
-
-    pub(crate) fn locked_prefixes(&self) -> &BTreeSet<PlanningPath> {
-        &self.locked_prefixes
     }
 
     pub(crate) const fn is_archived(&self) -> bool {
@@ -1013,6 +1125,90 @@ impl ProjectPlanning {
             .map(|(path, revision)| (*path, *revision))
     }
 
+    /// Returns every immutable planning-document revision retained by this
+    /// project, including revisions reachable only through historical drafts
+    /// and candidates. Lifecycle reconstruction uses this as the closed
+    /// authority for all persisted revision references.
+    pub(crate) fn immutable_document_revisions(
+        &self,
+    ) -> impl ExactSizeIterator<Item = RevisionPath> + '_ {
+        self.documents.keys().copied()
+    }
+
+    /// Returns the latest confirmed candidate generation whose affected scope
+    /// overlaps each currently selected path.
+    pub(crate) fn accepted_impact_generations(
+        &self,
+    ) -> Result<BTreeMap<PlanningPath, ProjectRevision>> {
+        let mut generations = BTreeMap::new();
+        let mut confirmed = self
+            .history
+            .iter()
+            .filter(|entry| entry.disposition() == CandidateDisposition::Confirmed)
+            .collect::<Vec<_>>();
+        confirmed.sort_by_key(|entry| entry.reference().revision());
+        for entry in confirmed {
+            let generation = entry.reference().revision();
+            let selection = entry
+                .candidate()
+                .selection()
+                .map(|(path, _)| path)
+                .collect::<BTreeSet<_>>();
+            generations.retain(|path, _| selection.contains(path));
+            for path in selection {
+                if entry.candidate().delta().affected().iter().any(|affected| {
+                    path == *affected
+                        || path.is_descendant_of(*affected)
+                        || affected.is_descendant_of(path)
+                }) {
+                    generations.insert(path, generation);
+                }
+            }
+        }
+        if generations.keys().copied().collect::<BTreeSet<_>>()
+            != self.accepted.keys().copied().collect()
+        {
+            return Err(corrupt(
+                "accepted planning lacks a complete per-path impact generation",
+            ));
+        }
+        Ok(generations)
+    }
+
+    /// Returns the exact accepted planning-review attempt for every confirmed
+    /// candidate generation retained by current planning impact.
+    pub(crate) fn accepted_planning_reviews(
+        &self,
+    ) -> Result<BTreeMap<ProjectRevision, RoleAttemptPath>> {
+        let required = self
+            .accepted_impact_generations()?
+            .into_values()
+            .collect::<BTreeSet<_>>();
+        let mut reviews = BTreeMap::new();
+        for entry in self
+            .history
+            .iter()
+            .filter(|entry| entry.disposition() == CandidateDisposition::Confirmed)
+        {
+            let generation = entry.reference().revision();
+            if !required.contains(&generation) {
+                continue;
+            }
+            let review = entry
+                .candidate()
+                .latest_review()
+                .filter(|review| review.verdict() == ReviewVerdict::Accepted)
+                .ok_or_else(|| corrupt("confirmed impact generation lacks an accepted review"))?;
+            reviews.insert(generation, review.decision().attempt());
+        }
+        if reviews.keys().copied().collect::<BTreeSet<_>>() != required {
+            return Err(corrupt(
+                "accepted planning impact lacks exact review provenance",
+            ));
+        }
+        Ok(reviews)
+    }
+
     #[must_use]
     pub fn accepted_dependencies(
         &self,
@@ -1070,8 +1266,8 @@ impl ProjectPlanning {
             .draft_history
             .iter()
             .filter_map(|entry| match entry.disposition {
-                DraftDisposition::Replaced { next } => Some(next),
-                DraftDisposition::Consumed { .. } | DraftDisposition::Abandoned => None,
+                DraftDisposition::Replaced(replacement) => Some(replacement.next()),
+                DraftDisposition::Consumed(_) | DraftDisposition::Abandoned => None,
             })
             .collect::<BTreeSet<_>>();
         let mut matches = self
@@ -1104,9 +1300,10 @@ impl ProjectPlanning {
             .draft_history
             .iter()
             .find(|entry| entry.draft.revision == expected)?;
-        let DraftDisposition::Replaced { next } = entry.disposition else {
+        let DraftDisposition::Replaced(transition) = entry.disposition else {
             return None;
         };
+        let next = transition.next();
         self.draft_by_revision(next)
             .filter(|draft| draft.base == entry.draft.base && draft.plan == *replacement)
             .map(|_| next)
@@ -1122,9 +1319,10 @@ impl ProjectPlanning {
             .draft_history
             .iter()
             .find(|entry| entry.draft.revision == expected)?;
-        let DraftDisposition::Replaced { next } = entry.disposition else {
+        let DraftDisposition::Replaced(transition) = entry.disposition else {
             return None;
         };
+        let next = transition.next();
         self.draft_by_revision(next)
             .filter(|draft| draft.base == Some(accepted) && draft.plan == *replacement)
             .map(|_| next)
@@ -1140,9 +1338,10 @@ impl ProjectPlanning {
             .draft_history
             .iter()
             .find(|entry| entry.draft.revision == expected)?;
-        let DraftDisposition::Replaced { next } = entry.disposition else {
+        let DraftDisposition::Replaced(replacement) = entry.disposition else {
             return None;
         };
+        let next = replacement.next();
         let expected_plan =
             move_subtree(&entry.draft.plan, source, destination, &self.limits).ok()?;
         self.draft_by_revision(next)
@@ -1167,24 +1366,13 @@ impl ProjectPlanning {
             .chain(self.history.iter().map(CandidateHistory::candidate))
             .find(|candidate| {
                 let recorded_supersession = self.history.iter().find_map(|entry| {
-                    (entry.disposition
-                        == (CandidateDisposition::Superseded {
-                            by: candidate.reference,
-                        }))
-                    .then_some(entry.reference())
+                    (entry.disposition == (CandidateDisposition::superseded(candidate.reference)))
+                        .then_some(entry.reference())
                 });
                 candidate.source_draft_revision == expected_draft
                     && candidate.basis == expected_accepted
                     && recorded_supersession == supersedes
             })
-    }
-
-    pub(crate) fn retry_planning_review(&self, evidence: &PlanningReviewEvidence) -> bool {
-        self.candidate
-            .iter()
-            .chain(self.history.iter().map(CandidateHistory::candidate))
-            .find(|candidate| candidate.reference == evidence.candidate)
-            .is_some_and(|candidate| candidate.reviews.contains(evidence))
     }
 
     pub(crate) fn retry_confirm(&self, reference: CandidateReference) -> Option<ProjectRevision> {
@@ -1263,7 +1451,7 @@ impl ProjectPlanning {
         let next = next_optional_draft_revision(self.last_draft_revision)?;
         self.draft_history.push(DraftHistory {
             draft: prior,
-            disposition: DraftDisposition::Replaced { next },
+            disposition: DraftDisposition::replaced(next),
         });
         self.last_draft_revision = Some(next);
         self.draft = Some(ProjectDraft {
@@ -1302,7 +1490,7 @@ impl ProjectPlanning {
         let revision = next_optional_draft_revision(self.last_draft_revision)?;
         self.draft_history.push(DraftHistory {
             draft: prior,
-            disposition: DraftDisposition::Replaced { next: revision },
+            disposition: DraftDisposition::replaced(revision),
         });
         self.last_draft_revision = Some(revision);
         self.draft = Some(ProjectDraft {
@@ -1371,7 +1559,7 @@ impl ProjectPlanning {
         let next = next_optional_draft_revision(self.last_draft_revision)?;
         self.draft_history.push(DraftHistory {
             draft: draft.clone(),
-            disposition: DraftDisposition::Replaced { next },
+            disposition: DraftDisposition::replaced(next),
         });
         self.last_draft_revision = Some(next);
         self.draft = Some(ProjectDraft {
@@ -1389,14 +1577,16 @@ impl ProjectPlanning {
         &mut self,
         expected_draft: DraftRevision,
         expected_accepted: Option<ProjectRevision>,
+        live_owners: &[LivePlanningOwner],
     ) -> Result<CandidateReference> {
         self.require_active()?;
+        validate_live_owners(live_owners, self.project)?;
         if self.candidate.is_some() {
             return Err(conflict(
                 "a candidate already exists; abandon or explicitly supersede it",
             ));
         }
-        let candidate = self.prepare_candidate(expected_draft, expected_accepted)?;
+        let candidate = self.prepare_candidate(expected_draft, expected_accepted, live_owners)?;
         let reference = candidate.reference;
         self.install_candidate(candidate);
         Ok(reference)
@@ -1409,20 +1599,21 @@ impl ProjectPlanning {
         superseded: CandidateReference,
         expected_draft: DraftRevision,
         expected_accepted: Option<ProjectRevision>,
+        live_owners: &[LivePlanningOwner],
     ) -> Result<CandidateReference> {
+        validate_live_owners(live_owners, self.project)?;
         self.require_candidate(superseded)?;
         let mut proposal = self.clone();
         let superseded_candidate = proposal
             .candidate
             .take()
             .expect("candidate checked before cloning");
-        let replacement = proposal.prepare_candidate(expected_draft, expected_accepted)?;
+        let replacement =
+            proposal.prepare_candidate(expected_draft, expected_accepted, live_owners)?;
         let replacement_reference = replacement.reference;
         proposal.history.push(CandidateHistory {
             candidate: superseded_candidate,
-            disposition: CandidateDisposition::Superseded {
-                by: replacement_reference,
-            },
+            disposition: CandidateDisposition::superseded(replacement_reference),
         });
         let reference = replacement.reference;
         proposal.install_candidate(replacement);
@@ -1551,9 +1742,7 @@ impl ProjectPlanning {
             let draft = self.draft.take().expect("published draft checked above");
             self.draft_history.push(DraftHistory {
                 draft,
-                disposition: DraftDisposition::Consumed {
-                    candidate: reference,
-                },
+                disposition: DraftDisposition::consumed(reference),
             });
         }
         Ok(revision)
@@ -1587,6 +1776,20 @@ impl ProjectPlanning {
             path = current.parent();
         }
         Ok(())
+    }
+
+    /// Installs lifecycle-derived identity locks for one in-memory transition.
+    ///
+    /// Attempt history is the sole persisted authority. These prefixes are a
+    /// transient validation view and are intentionally absent from the
+    /// normalized planning projection.
+    pub(crate) fn with_derived_locked_prefixes(
+        mut self,
+        locked_prefixes: BTreeSet<PlanningPath>,
+    ) -> Result<Self> {
+        validate_derived_locked_prefixes(self.project, &locked_prefixes)?;
+        self.locked_prefixes = locked_prefixes;
+        Ok(self)
     }
 
     /// Produces a deletion proof only for a never-published, never-issued draft
@@ -1638,6 +1841,7 @@ impl ProjectPlanning {
         &self,
         expected_draft: DraftRevision,
         expected_accepted: Option<ProjectRevision>,
+        live_owners: &[LivePlanningOwner],
     ) -> Result<PlanningCandidate> {
         let draft = self
             .draft
@@ -1745,6 +1949,7 @@ impl ProjectPlanning {
             &lineage,
             &self.accepted_references,
             &references,
+            live_owners,
             &self.limits,
         )?;
         Ok(PlanningCandidate {
@@ -1908,27 +2113,32 @@ impl ProjectPlanning {
     }
 
     pub(crate) fn to_projection(&self) -> PlanningProjection {
-        PlanningProjection::new(
-            self.project,
-            self.accepted_revision,
-            self.accepted.clone(),
-            self.accepted_dependencies.clone(),
-            self.accepted_references.clone(),
-            self.lineage.clone(),
-            self.documents.clone(),
-            self.draft.clone(),
-            self.draft_history.clone(),
-            self.candidate.clone(),
-            self.history.clone(),
-            self.locked_prefixes.clone(),
-            self.archived,
-        )
+        PlanningProjection::new(PlanningProjectionParts {
+            project: self.project,
+            accepted_revision: self.accepted_revision,
+            accepted: self.accepted.clone(),
+            accepted_dependencies: self.accepted_dependencies.clone(),
+            accepted_references: self.accepted_references.clone(),
+            lineage: self.lineage.clone(),
+            documents: self.documents.clone(),
+            draft: self.draft.clone(),
+            draft_history: self.draft_history.clone(),
+            candidate: self.candidate.clone(),
+            candidate_history: self.history.clone(),
+            locked_prefixes: BTreeSet::new(),
+            archived: self.archived,
+        })
     }
 
     pub(crate) fn from_projection(
         projection: PlanningProjection,
         limits: CoreLimits,
     ) -> Result<Self> {
+        if !projection.locked_prefixes.is_empty() {
+            return Err(corrupt(
+                "planning projection cannot persist lifecycle-derived identity locks",
+            ));
+        }
         let last_project_revision = projection
             .candidate
             .as_ref()
@@ -1975,7 +2185,7 @@ impl ProjectPlanning {
             draft_history: projection.draft_history,
             candidate: projection.candidate,
             history: projection.candidate_history,
-            locked_prefixes: projection.locked_prefixes,
+            locked_prefixes: BTreeSet::new(),
             archived: projection.archived,
             ever_published: last_project_revision.is_some(),
         };
@@ -2076,7 +2286,8 @@ impl ProjectPlanning {
                 .checked_add(1)
                 .ok_or_else(|| corrupt("candidate revision range overflowed"))?;
             reachable_documents.extend(candidate.selection.values().copied());
-            if let CandidateDisposition::Superseded { by } = entry.disposition {
+            if let CandidateDisposition::Superseded(supersession) = entry.disposition {
+                let by = supersession.by();
                 let actual_successor = self
                     .history
                     .get(index + 1)
@@ -2240,7 +2451,11 @@ impl ProjectPlanning {
                 .ok_or_else(|| corrupt("candidate source draft revision is not retained"))?;
             replay.draft = Some(source.clone());
             let expected = replay
-                .prepare_candidate(actual.source_draft_revision, actual.basis)
+                .prepare_candidate(
+                    actual.source_draft_revision,
+                    actual.basis,
+                    actual.package.active_conflicts(),
+                )
                 .map_err(as_corrupt)?;
             if !same_frozen_candidate(&expected, actual) {
                 return Err(corrupt(
@@ -2275,7 +2490,11 @@ impl ProjectPlanning {
                 .ok_or_else(|| corrupt("candidate source draft revision is not retained"))?;
             replay.draft = Some(source.clone());
             let expected = replay
-                .prepare_candidate(actual.source_draft_revision, actual.basis)
+                .prepare_candidate(
+                    actual.source_draft_revision,
+                    actual.basis,
+                    actual.package.active_conflicts(),
+                )
                 .map_err(as_corrupt)?;
             if !same_frozen_candidate(&expected, actual) {
                 return Err(corrupt(
@@ -2304,6 +2523,27 @@ impl ProjectPlanning {
         }
         Ok(())
     }
+}
+
+fn validate_derived_locked_prefixes(
+    project: ProjectPath,
+    locked_prefixes: &BTreeSet<PlanningPath>,
+) -> Result<()> {
+    for path in locked_prefixes {
+        if path.project() != project {
+            return Err(invalid("derived identity lock crosses project boundaries"));
+        }
+        let mut parent = path.parent();
+        while let Some(prefix) = parent {
+            if !locked_prefixes.contains(&prefix) {
+                return Err(invalid(
+                    "derived identity locks require complete semantic-prefix closure",
+                ));
+            }
+            parent = prefix.parent();
+        }
+    }
+    Ok(())
 }
 
 fn same_frozen_candidate(left: &PlanningCandidate, right: &PlanningCandidate) -> bool {
@@ -2644,7 +2884,7 @@ impl<'de> Deserialize<'de> for PlanningReviewPackage {
     {
         let bytes = Vec::<u8>::deserialize(deserializer)?;
         let value = Value::decode(&bytes).map_err(de::Error::custom)?;
-        let fields = expect_record(&value, REVIEW_PACKAGE_TYPE, 11).map_err(de::Error::custom)?;
+        let fields = expect_record(&value, REVIEW_PACKAGE_TYPE, 12).map_err(de::Error::custom)?;
         let candidate = decode_candidate_reference(&fields[0]).map_err(de::Error::custom)?;
         decode_review_package(&value, candidate.project(), &CoreLimits::intrinsic_decode())
             .map_err(de::Error::custom)
@@ -3285,7 +3525,21 @@ fn encode_review_package(package: &PlanningReviewPackage) -> Value {
             encode_lineage(&package.lineage.iter().copied().collect()),
             encode_expanded_references(&package.before_references),
             encode_expanded_references(&package.references),
+            encode_live_owners(&package.active_conflicts),
         ],
+    )
+}
+
+fn encode_live_owners(owners: &[LivePlanningOwner]) -> Value {
+    Value::Tuple(
+        owners
+            .iter()
+            .map(|owner| {
+                let bytes = serde_json::to_vec(owner)
+                    .expect("validated live-owner serialization is infallible");
+                Value::Bytes(bytes)
+            })
+            .collect(),
     )
 }
 
@@ -3309,7 +3563,7 @@ fn decode_review_package(
     project: ProjectPath,
     limits: &CoreLimits,
 ) -> Result<PlanningReviewPackage> {
-    let fields = expect_record(value, REVIEW_PACKAGE_TYPE, 11)?;
+    let fields = expect_record(value, REVIEW_PACKAGE_TYPE, 12)?;
     let candidate = decode_candidate_reference(&fields[0])?;
     if candidate.project() != project {
         return Err(corrupt("review package crosses project boundaries"));
@@ -3328,6 +3582,7 @@ fn decode_review_package(
     let lineage = decode_lineage(&fields[8])?.into_iter().collect::<Vec<_>>();
     let before_references = decode_expanded_references(&fields[9])?;
     let references = decode_expanded_references(&fields[10])?;
+    let active_conflicts = decode_live_owners(&fields[11], project)?;
     let package = PlanningReviewPackage {
         candidate,
         basis,
@@ -3340,6 +3595,7 @@ fn decode_review_package(
         lineage: lineage.into_boxed_slice(),
         before_references: before_references.into_boxed_slice(),
         references: references.into_boxed_slice(),
+        active_conflicts: active_conflicts.into_boxed_slice(),
     };
     if review_package_bytes(&package) > limits.max_review_package_bytes() {
         return Err(corrupt(
@@ -3347,6 +3603,40 @@ fn decode_review_package(
         ));
     }
     Ok(package)
+}
+
+fn decode_live_owners(value: &Value, project: ProjectPath) -> Result<Vec<LivePlanningOwner>> {
+    let mut owners = Vec::new();
+    for value in expect_tuple(value, "planning-review active conflicts")? {
+        let Value::Bytes(bytes) = value else {
+            return Err(corrupt(
+                "planning-review active conflict is not canonical bytes",
+            ));
+        };
+        let owner = serde_json::from_slice::<LivePlanningOwner>(bytes).map_err(|error| {
+            CoreError::with_source(
+                ErrorKind::CorruptState,
+                Phase::Decode,
+                "planning-review active conflict is malformed",
+                error,
+            )
+        })?;
+        if owners.last().is_some_and(|prior| prior >= &owner) {
+            return Err(corrupt(
+                "planning-review active conflicts are not strictly sorted and unique",
+            ));
+        }
+        owners.push(owner);
+    }
+    validate_live_owners(&owners, project).map_err(|error| {
+        CoreError::with_source(
+            ErrorKind::CorruptState,
+            Phase::Decode,
+            "planning-review active conflicts violate persisted invariants",
+            error,
+        )
+    })?;
+    Ok(owners)
 }
 
 fn decode_package_documents(
@@ -4140,8 +4430,10 @@ fn build_review_package(
     lineage: &BTreeSet<Lineage>,
     before_references: &NamedReferenceSet,
     references: &NamedReferenceSet,
+    live_owners: &[LivePlanningOwner],
     limits: &CoreLimits,
 ) -> Result<PlanningReviewPackage> {
+    validate_live_owners(live_owners, candidate.project())?;
     let mut included = delta.affected.iter().copied().collect::<BTreeSet<_>>();
     for reference in before_references
         .as_slice()
@@ -4223,6 +4515,7 @@ fn build_review_package(
         lineage: lineage.into_boxed_slice(),
         before_references: Box::new([]),
         references: Box::new([]),
+        active_conflicts: affected_blockers(delta.affected(), live_owners).into_boxed_slice(),
     };
     // An empty collection has the same canonical tag/count framing as a
     // populated collection. Each subsequently admitted entry therefore adds
@@ -4470,7 +4763,8 @@ fn validate_draft_disposition(
             .ok_or_else(|| corrupt("draft transition overflowed its revision range"))
     };
     match entry.disposition {
-        DraftDisposition::Replaced { next } => {
+        DraftDisposition::Replaced(replacement) => {
+            let next = replacement.next();
             if next != immediate_next()? {
                 return Err(corrupt("replacement draft transition skips a revision"));
             }
@@ -4478,7 +4772,8 @@ fn validate_draft_disposition(
                 return Err(corrupt("replacement draft outcome is missing"));
             }
         }
-        DraftDisposition::Consumed { candidate } => {
+        DraftDisposition::Consumed(consumption) => {
+            let candidate = consumption.candidate();
             if !candidates.iter().any(|entry| {
                 entry.disposition == CandidateDisposition::Confirmed
                     && entry.reference() == candidate
@@ -4618,9 +4913,50 @@ mod tests {
         .expect("plan")
     }
 
+    fn sibling_plan(
+        project_body: &str,
+        first_task_body: &str,
+        second_task_body: Option<&str>,
+    ) -> DraftPlan {
+        let (project, _, _, cycle, first_task) = paths();
+        let cycle = match cycle {
+            PlanningPath::Cycle(cycle) => cycle,
+            _ => unreachable!(),
+        };
+        let second_task: PlanningPath =
+            TaskPath::new(cycle, PathCode::new(2).expect("code")).into();
+        let base = plan(first_task_body);
+        let mut entities = base
+            .entities()
+            .map(|(path, value)| {
+                let value = if path == PlanningPath::Project(project) {
+                    document("Project", project_body)
+                } else if path == first_task {
+                    document("Task", first_task_body)
+                } else {
+                    value.clone()
+                };
+                DraftEntity::new(path, value)
+            })
+            .collect::<Vec<_>>();
+        if let Some(body) = second_task_body {
+            entities.push(DraftEntity::new(second_task, document("Second task", body)));
+        }
+        entities.sort_by_key(DraftEntity::path);
+        DraftPlan::new(
+            project,
+            entities,
+            base.dependencies().collect(),
+            base.references().to_vec(),
+            base.lineage().collect(),
+            &CoreLimits::default(),
+        )
+        .expect("sibling plan")
+    }
+
     fn publish_and_accept(planning: &mut ProjectPlanning) -> CandidateReference {
         let candidate = planning
-            .publish(DraftRevision::INITIAL, None)
+            .publish(DraftRevision::INITIAL, None, &[])
             .expect("publish");
         planning
             .record_planning_review(accepted_review(planning, candidate, 1))
@@ -4705,7 +5041,7 @@ mod tests {
         let mut planning =
             ProjectPlanning::new(project, plan("Initial"), CoreLimits::default()).expect("state");
         let candidate = planning
-            .publish(DraftRevision::INITIAL, None)
+            .publish(DraftRevision::INITIAL, None, &[])
             .expect("publish");
         planning
             .record_planning_review(accepted_review(&planning, candidate, 1))
@@ -4724,13 +5060,13 @@ mod tests {
         let mut planning =
             ProjectPlanning::new(project, plan("One"), CoreLimits::default()).expect("state");
         let first = planning
-            .publish(DraftRevision::INITIAL, None)
+            .publish(DraftRevision::INITIAL, None, &[])
             .expect("first");
         planning.abandon_candidate(first).expect("abandon");
         let revision = planning
             .replace_draft(DraftRevision::INITIAL, plan("Two"))
             .expect("edit retained initial draft");
-        let second = planning.publish(revision, None).expect("second");
+        let second = planning.publish(revision, None, &[]).expect("second");
         assert_eq!(second.revision().get(), 2);
         assert!(
             planning
@@ -4750,7 +5086,9 @@ mod tests {
         let basis = planning.accepted_revision().expect("basis");
         let draft = planning.start_draft(Some(basis)).expect("draft");
         let draft = planning.replace_draft(draft, plan("Two")).expect("replace");
-        let candidate = planning.publish(draft, Some(basis)).expect("candidate");
+        let candidate = planning
+            .publish(draft, Some(basis), &[])
+            .expect("candidate");
         planning
             .record_planning_review(accepted_review(&planning, candidate, 1))
             .expect("review");
@@ -4876,7 +5214,9 @@ mod tests {
             planning.retry_move(source_draft, initiative, destination,),
             Some(draft)
         );
-        let candidate = planning.publish(draft, Some(basis)).expect("publish move");
+        let candidate = planning
+            .publish(draft, Some(basis), &[])
+            .expect("publish move");
         planning
             .record_planning_review(accepted_review(&planning, candidate, 1))
             .expect("review");
@@ -4926,7 +5266,10 @@ mod tests {
             ProjectPlanning::new(project, plan("One"), CoreLimits::default()).expect("state");
         let stale = DraftRevision::new(2).expect("revision");
         assert_eq!(
-            planning.publish(stale, None).expect_err("stale").kind(),
+            planning
+                .publish(stale, None, &[])
+                .expect_err("stale")
+                .kind(),
             ErrorKind::Stale
         );
     }
@@ -4972,7 +5315,7 @@ mod tests {
         let mut planning =
             ProjectPlanning::new(project, plan("One"), CoreLimits::default()).expect("state");
         planning
-            .publish(DraftRevision::INITIAL, None)
+            .publish(DraftRevision::INITIAL, None, &[])
             .expect("candidate");
         let mut projection = planning.to_projection();
         let candidate = projection.candidate.as_mut().expect("candidate");
@@ -4996,7 +5339,9 @@ mod tests {
         let basis = planning.accepted_revision().expect("basis");
         let draft = planning.start_draft(Some(basis)).expect("draft");
         let draft = planning.replace_draft(draft, plan("Two")).expect("replace");
-        planning.publish(draft, Some(basis)).expect("candidate");
+        planning
+            .publish(draft, Some(basis), &[])
+            .expect("candidate");
         let candidate = planning.candidate().expect("candidate");
 
         assert_eq!(
@@ -5018,12 +5363,160 @@ mod tests {
     }
 
     #[test]
+    fn impact_generations_preserve_siblings_and_stale_overlapping_aggregates() {
+        let (project, initiative, sequence, cycle, first_task) = paths();
+        let cycle_path = match cycle {
+            PlanningPath::Cycle(value) => value,
+            _ => unreachable!(),
+        };
+        let second_task: PlanningPath =
+            TaskPath::new(cycle_path, PathCode::new(2).expect("code")).into();
+        let mut planning = ProjectPlanning::new(
+            project,
+            sibling_plan("Objectives", "One", Some("Sibling")),
+            CoreLimits::default(),
+        )
+        .expect("state");
+        publish_and_accept(&mut planning);
+        let first = planning
+            .accepted_impact_generations()
+            .expect("initial impact");
+        assert!(first.values().all(|generation| generation.get() == 1));
+
+        let basis = planning.accepted_revision().expect("basis");
+        let draft = planning.start_draft(Some(basis)).expect("draft");
+        let draft = planning
+            .replace_draft(
+                draft,
+                sibling_plan("Objectives", "Changed", Some("Sibling")),
+            )
+            .expect("replace");
+        let candidate = planning.publish(draft, Some(basis), &[]).expect("publish");
+        planning
+            .record_planning_review(accepted_review(&planning, candidate, 1))
+            .expect("review");
+        let preview = planning
+            .preview_confirmation(candidate, &[])
+            .expect("preview");
+        planning.confirm(&preview, &[]).expect("confirm");
+        let impact = planning.accepted_impact_generations().expect("task impact");
+        assert_eq!(impact[&second_task].get(), 1);
+        for affected in [
+            PlanningPath::Project(project),
+            initiative,
+            sequence,
+            cycle,
+            first_task,
+        ] {
+            assert_eq!(impact[&affected].get(), 2);
+        }
+
+        let basis = planning.accepted_revision().expect("basis");
+        let draft = planning.start_draft(Some(basis)).expect("draft");
+        let draft = planning
+            .replace_draft(
+                draft,
+                sibling_plan("Changed objectives", "Changed", Some("Sibling")),
+            )
+            .expect("replace");
+        let candidate = planning.publish(draft, Some(basis), &[]).expect("publish");
+        planning
+            .record_planning_review(accepted_review(&planning, candidate, 1))
+            .expect("review");
+        let preview = planning
+            .preview_confirmation(candidate, &[])
+            .expect("preview");
+        planning.confirm(&preview, &[]).expect("confirm");
+        assert!(
+            planning
+                .accepted_impact_generations()
+                .expect("project impact")
+                .values()
+                .all(|generation| generation.get() == 3)
+        );
+    }
+
+    #[test]
+    fn impact_generations_drop_removed_paths_and_reseed_reused_codes() {
+        let (project, _, _, cycle, _) = paths();
+        let cycle = match cycle {
+            PlanningPath::Cycle(value) => value,
+            _ => unreachable!(),
+        };
+        let second: PlanningPath = TaskPath::new(cycle, PathCode::new(2).expect("code")).into();
+        let third: PlanningPath = TaskPath::new(cycle, PathCode::new(3).expect("code")).into();
+        let mut planning = ProjectPlanning::new(
+            project,
+            sibling_plan("Objectives", "One", Some("Two")),
+            CoreLimits::default(),
+        )
+        .expect("state");
+        publish_and_accept(&mut planning);
+
+        let basis = planning.accepted_revision().expect("basis");
+        let draft = planning.start_draft(Some(basis)).expect("draft");
+        let moved = planning
+            .move_draft_subtree(draft, second, third)
+            .expect("move");
+        let candidate = planning.publish(moved, Some(basis), &[]).expect("publish");
+        planning
+            .record_planning_review(accepted_review(&planning, candidate, 1))
+            .expect("review");
+        let preview = planning
+            .preview_confirmation(candidate, &[])
+            .expect("preview");
+        planning.confirm(&preview, &[]).expect("confirm");
+        let moved_impact = planning
+            .accepted_impact_generations()
+            .expect("moved impact");
+        assert!(!moved_impact.contains_key(&second));
+        assert_eq!(moved_impact[&third].get(), 2);
+
+        let basis = planning.accepted_revision().expect("basis");
+        let draft = planning.start_draft(Some(basis)).expect("draft");
+        let current = planning.draft().expect("draft").plan();
+        let mut entities = current
+            .entities()
+            .map(|(path, value)| DraftEntity::new(path, value.clone()))
+            .collect::<Vec<_>>();
+        entities.push(DraftEntity::new(
+            second,
+            document("Reused task", "New meaning"),
+        ));
+        entities.sort_by_key(DraftEntity::path);
+        let reused = DraftPlan::new(
+            project,
+            entities,
+            current.dependencies().collect(),
+            current.references().to_vec(),
+            current.lineage().collect(),
+            &CoreLimits::default(),
+        )
+        .expect("reused plan");
+        let draft = planning.replace_draft(draft, reused).expect("replace");
+        let candidate = planning.publish(draft, Some(basis), &[]).expect("publish");
+        planning
+            .record_planning_review(accepted_review(&planning, candidate, 1))
+            .expect("review");
+        let preview = planning
+            .preview_confirmation(candidate, &[])
+            .expect("preview");
+        planning.confirm(&preview, &[]).expect("confirm");
+        let reused_impact = planning
+            .accepted_impact_generations()
+            .expect("reused impact");
+        assert_eq!(reused_impact[&second].get(), 3);
+        ProjectPlanning::from_projection(planning.to_projection(), CoreLimits::default())
+            .expect("canonical reconstruction");
+    }
+
+    #[test]
     fn review_findings_must_target_frozen_package_evidence() {
         let (project, _, _, _, task) = paths();
         let mut planning =
             ProjectPlanning::new(project, plan("One"), CoreLimits::default()).expect("state");
         let candidate = planning
-            .publish(DraftRevision::INITIAL, None)
+            .publish(DraftRevision::INITIAL, None, &[])
             .expect("candidate");
         let review_target =
             planning.candidate().expect("candidate").selection[&PlanningPath::Project(project)];
@@ -5057,7 +5550,7 @@ mod tests {
         let mut planning =
             ProjectPlanning::new(project, plan("One"), CoreLimits::default()).expect("state");
         planning
-            .publish(DraftRevision::INITIAL, None)
+            .publish(DraftRevision::INITIAL, None, &[])
             .expect("candidate");
         let candidate = planning.candidate().expect("current candidate");
         let value = encode_frozen_candidate(candidate);
@@ -5089,7 +5582,7 @@ mod tests {
             None
         );
 
-        let candidate = planning.publish(draft, None).expect("publish");
+        let candidate = planning.publish(draft, None, &[]).expect("publish");
         assert_eq!(
             planning
                 .retry_publish(draft, None, None)
@@ -5100,7 +5593,11 @@ mod tests {
         planning
             .record_planning_review(review.clone())
             .expect("review");
-        assert!(planning.retry_planning_review(&review));
+        assert!(
+            planning
+                .candidate()
+                .is_some_and(|candidate| candidate.reviews().contains(&review))
+        );
         let preview = planning
             .preview_confirmation(candidate, &[])
             .expect("preview");
@@ -5115,7 +5612,12 @@ mod tests {
                 .map(PlanningCandidate::reference),
             Some(candidate)
         );
-        assert!(planning.retry_planning_review(&review));
+        assert!(
+            planning
+                .history()
+                .iter()
+                .any(|entry| entry.candidate().reviews().contains(&review))
+        );
 
         let basis = planning.accepted_revision().expect("basis");
         let draft = planning.start_draft(Some(basis)).expect("start");
@@ -5135,7 +5637,7 @@ mod tests {
         let mut planning =
             ProjectPlanning::new(project, plan("One"), CoreLimits::default()).expect("state");
         let candidate = planning
-            .publish(DraftRevision::INITIAL, None)
+            .publish(DraftRevision::INITIAL, None, &[])
             .expect("candidate");
         planning
             .abandon_draft(DraftRevision::INITIAL)
@@ -5159,7 +5661,7 @@ mod tests {
         let mut planning =
             ProjectPlanning::new(project, plan("One"), CoreLimits::default()).expect("state");
         let candidate = planning
-            .publish(DraftRevision::INITIAL, None)
+            .publish(DraftRevision::INITIAL, None, &[])
             .expect("candidate");
         let concurrent = planning
             .replace_draft(DraftRevision::INITIAL, plan("Concurrent"))
@@ -5174,7 +5676,7 @@ mod tests {
 
         assert_eq!(
             planning
-                .publish(concurrent, Some(accepted))
+                .publish(concurrent, Some(accepted), &[])
                 .expect_err("stale draft basis")
                 .kind(),
             ErrorKind::Stale
@@ -5197,5 +5699,41 @@ mod tests {
             crate::path::RoleAttemptPath::new(revision, RoleKind::Worker, AttemptNumber::INITIAL);
         assert_eq!(attempt.to_string(), "P01/I01/S01/C01/T01/V01/W01");
         assert_eq!(project.to_string(), "P01");
+    }
+
+    #[test]
+    fn lifecycle_derived_locks_are_transient_and_guard_identity_changes() {
+        let (project, initiative, sequence, cycle, task) = paths();
+        let planning =
+            ProjectPlanning::new(project, plan("One"), CoreLimits::default()).expect("state");
+        let locks = [
+            PlanningPath::Project(project),
+            initiative,
+            sequence,
+            cycle,
+            task,
+        ]
+        .into_iter()
+        .collect::<BTreeSet<_>>();
+        let mut guarded = planning
+            .clone()
+            .with_derived_locked_prefixes(locks)
+            .expect("derived locks");
+        let destination = PlanningPath::Initiative(InitiativePath::new(
+            project,
+            PathCode::new(2).expect("code"),
+        ));
+        assert!(
+            guarded
+                .move_draft_subtree(DraftRevision::INITIAL, initiative, destination)
+                .is_err()
+        );
+        assert!(guarded.semantic_delete(DraftRevision::INITIAL).is_err());
+
+        let projection = planning
+            .with_derived_locked_prefixes([PlanningPath::Project(project)].into_iter().collect())
+            .expect("project lock")
+            .to_projection();
+        assert!(projection.locked_prefixes.is_empty());
     }
 }
