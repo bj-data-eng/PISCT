@@ -1,6 +1,6 @@
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 
-use crate::error::BuildError;
+use crate::{error::BuildError, path::MAX_CLAUSE_DEPTH};
 
 const ONE_MEBIBYTE: usize = 1024 * 1024;
 
@@ -39,6 +39,24 @@ impl Default for CoreLimits {
 }
 
 impl CoreLimits {
+    /// Context-free intrinsic bounds used only while decoding a value before
+    /// its persisted storage contract is available. The owner must revalidate
+    /// the decoded aggregate against its exact configured limits.
+    pub(crate) const fn intrinsic_decode() -> Self {
+        Self {
+            max_selected_entities_per_project: usize::MAX,
+            max_mutations_per_transition: usize::MAX,
+            max_sections_per_document: usize::MAX,
+            max_document_depth: MAX_CLAUSE_DEPTH,
+            max_document_bytes: usize::MAX,
+            max_review_package_bytes: usize::MAX,
+            max_dependencies_per_entity: usize::MAX,
+            max_sequence_edges: usize::MAX,
+            max_findings_per_review: usize::MAX,
+            max_remediation_targets: usize::MAX,
+            mailbox_capacity: usize::MAX,
+        }
+    }
     /// Constructs a complete validated limit set.
     #[expect(
         clippy::too_many_arguments,
@@ -104,6 +122,11 @@ impl CoreLimits {
             return Err(BuildError::invalid(
                 "max_dependencies_per_entity cannot exceed max_sequence_edges",
             ));
+        }
+        if self.max_document_depth > MAX_CLAUSE_DEPTH {
+            return Err(BuildError::invalid(format!(
+                "max_document_depth cannot exceed the addressable ISO 2145 depth of {MAX_CLAUSE_DEPTH}"
+            )));
         }
         Ok(())
     }
@@ -255,6 +278,7 @@ mod tests {
     fn zero_and_contradictory_limits_are_rejected() {
         assert!(CoreLimits::new(0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1).is_err());
         assert!(CoreLimits::new(1, 1, 1, 1, 1, 1, 2, 1, 1, 1, 1).is_err());
+        assert!(CoreLimits::new(1, 1, 1, 9, 1, 1, 1, 1, 1, 1, 1).is_err());
     }
 
     #[test]

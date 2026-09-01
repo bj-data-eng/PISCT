@@ -1,6 +1,9 @@
-use std::{error::Error, fmt};
+use std::{error::Error, fmt, sync::Arc};
 
 use serde::{Deserialize, Serialize};
+
+type BoxError = Box<dyn Error + Send + Sync + 'static>;
+type SharedError = Arc<dyn Error + Send + Sync + 'static>;
 
 /// Stable classification for failures at the coordination-domain boundary.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
@@ -86,6 +89,7 @@ pub struct BuildError {
     kind: ErrorKind,
     phase: Phase,
     message: String,
+    source: Option<BoxError>,
 }
 
 impl BuildError {
@@ -94,6 +98,7 @@ impl BuildError {
             kind: ErrorKind::InvalidConfiguration,
             phase: Phase::Construction,
             message: message.into(),
+            source: None,
         }
     }
 
@@ -116,14 +121,21 @@ impl fmt::Display for BuildError {
     }
 }
 
-impl Error for BuildError {}
+impl Error for BuildError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        self.source
+            .as_deref()
+            .map(|source| source as &(dyn Error + 'static))
+    }
+}
 
 /// Typed failure returned by a core command or query.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct CoreError {
     kind: ErrorKind,
     phase: Phase,
     message: String,
+    source: Option<SharedError>,
 }
 
 impl CoreError {
@@ -132,6 +144,21 @@ impl CoreError {
             kind,
             phase,
             message: message.into(),
+            source: None,
+        }
+    }
+
+    pub(crate) fn with_source(
+        kind: ErrorKind,
+        phase: Phase,
+        message: impl Into<String>,
+        source: impl Error + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            kind,
+            phase,
+            message: message.into(),
+            source: Some(Arc::new(source)),
         }
     }
 
@@ -154,7 +181,13 @@ impl fmt::Display for CoreError {
     }
 }
 
-impl Error for CoreError {}
+impl Error for CoreError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        self.source
+            .as_deref()
+            .map(|source| source as &(dyn Error + 'static))
+    }
+}
 
 /// Result returned by a core command or query.
 pub type Result<T> = std::result::Result<T, CoreError>;

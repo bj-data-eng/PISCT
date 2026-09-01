@@ -862,7 +862,7 @@ impl<'de> Deserialize<'de> for ReviewDecision {
             value.attempt,
             value.verdict,
             value.findings,
-            &CoreLimits::default(),
+            &CoreLimits::intrinsic_decode(),
         )
         .map_err(de::Error::custom)
     }
@@ -955,7 +955,7 @@ impl<'de> Deserialize<'de> for SprawlDecision {
             value.attempt,
             value.verdict,
             value.findings,
-            &CoreLimits::default(),
+            &CoreLimits::intrinsic_decode(),
         )
         .map_err(de::Error::custom)
     }
@@ -1106,7 +1106,7 @@ impl<'de> Deserialize<'de> for FindingResolution {
             value.finding,
             value.kind,
             value.targets,
-            &CoreLimits::default(),
+            &CoreLimits::intrinsic_decode(),
         )
         .map_err(de::Error::custom)
     }

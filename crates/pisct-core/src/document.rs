@@ -97,7 +97,12 @@ impl<'de> Deserialize<'de> for Heading {
     where
         D: Deserializer<'de>,
     {
-        Self::new(String::deserialize(deserializer)?).map_err(de::Error::custom)
+        let authored = String::deserialize(deserializer)?;
+        let value = Self::new(&authored).map_err(de::Error::custom)?;
+        if value.as_str() != authored {
+            return Err(de::Error::custom("heading text is not canonical"));
+        }
+        Ok(value)
     }
 }
 
@@ -139,7 +144,12 @@ impl<'de> Deserialize<'de> for MarkdownBody {
     where
         D: Deserializer<'de>,
     {
-        Self::new(String::deserialize(deserializer)?).map_err(de::Error::custom)
+        let authored = String::deserialize(deserializer)?;
+        let value = Self::new(&authored).map_err(de::Error::custom)?;
+        if value.as_str() != authored {
+            return Err(de::Error::custom("Markdown body is not LF-canonical"));
+        }
+        Ok(value)
     }
 }
 
@@ -356,7 +366,8 @@ impl<'de> Deserialize<'de> for PlanningDocument {
         D: Deserializer<'de>,
     {
         let wire = DocumentWire::deserialize(deserializer)?;
-        Self::new(wire.title, wire.sections, &CoreLimits::default()).map_err(de::Error::custom)
+        Self::new(wire.title, wire.sections, &CoreLimits::intrinsic_decode())
+            .map_err(de::Error::custom)
     }
 }
 
@@ -448,7 +459,7 @@ impl<'de> Deserialize<'de> for DocumentDraft {
     {
         let wire = DraftWire::deserialize(deserializer)?;
         wire.document
-            .validate(&CoreLimits::default())
+            .validate(&CoreLimits::intrinsic_decode())
             .map_err(de::Error::custom)?;
         Ok(Self::new(wire.revision, wire.document))
     }
@@ -587,7 +598,12 @@ impl<'de> Deserialize<'de> for ReferenceName {
     where
         D: Deserializer<'de>,
     {
-        Self::new(String::deserialize(deserializer)?).map_err(de::Error::custom)
+        let authored = String::deserialize(deserializer)?;
+        let value = Self::new(&authored).map_err(de::Error::custom)?;
+        if value.as_str() != authored {
+            return Err(de::Error::custom("reference name is not canonical"));
+        }
+        Ok(value)
     }
 }
 
