@@ -17,9 +17,9 @@ still apply.
 
 `pisct` owns the Rust library and `pisct-mcp` binary that implement the current
 local PISCT coordination runtime. The workspace also owns the standalone
-`pisct-core`, `pisct-db`, `pisct-git`, `pisct-mcp`, `pisct-runtime`, and
-`pisct-state-machine` library crates plus the state machine's private
-procedural-macro crate. Together the repository owns the MCP contracts,
+`pisct-core`, `pisct-db`, `pisct-git`, `pisct-host`, `pisct-ledger`, `pisct-mcp`,
+`pisct-runtime`, and `pisct-state-machine` crates plus the state machine's
+private procedural-macro crate. Together the repository owns the MCP contracts,
 persistence kernels, Git evidence, verification boundary, local runtime,
 loopback dashboard, Codex plugin, bundled skills, and role profiles. Repository
 placement in a parent workspace, project, task, branch, or worktree does not
@@ -35,10 +35,10 @@ generators, deployment, or hosting.
 | --- | --- |
 | Workspace/package identity, versions, Rust edition, MSRV, license declarations, dependencies, lints, and targets | Root and member `Cargo.toml` files |
 | Locked Rust dependency graph | `Cargo.lock` |
-| Public Rust APIs | `src/lib.rs`; `crates/pisct-core/src/lib.rs`; `crates/pisct-db/src/lib.rs`; `crates/pisct-git/src/lib.rs`; `crates/pisct-mcp/src/lib.rs`; `crates/pisct-runtime/src/lib.rs`; `crates/pisct-state-machine/src/lib.rs`; and their reexports |
+| Public Rust APIs | `src/lib.rs`; `crates/pisct-core/src/lib.rs`; `crates/pisct-db/src/lib.rs`; `crates/pisct-git/src/lib.rs`; `crates/pisct-host/src/lib.rs`; `crates/pisct-ledger/src/lib.rs`; `crates/pisct-mcp/src/lib.rs`; `crates/pisct-runtime/src/lib.rs`; `crates/pisct-state-machine/src/lib.rs`; and their reexports |
 | Compile-time state-machine DSL | `crates/pisct-state-machine-macros/` (private implementation) |
-| Standalone crate responsibilities and exclusions | `crates/pisct-core/README.md`, `crates/pisct-db/README.md`, `crates/pisct-git/README.md`, `crates/pisct-mcp/README.md`, `crates/pisct-runtime/README.md`, and `crates/pisct-state-machine/README.md` |
-| Development CLI and MCP process entry point | `src/main.rs` |
+| Standalone crate responsibilities and exclusions | `crates/pisct-core/README.md`, `crates/pisct-db/README.md`, `crates/pisct-git/README.md`, `crates/pisct-host/README.md`, `crates/pisct-ledger/README.md`, `crates/pisct-mcp/README.md`, `crates/pisct-runtime/README.md`, and `crates/pisct-state-machine/README.md` |
+| Development CLI and MCP process entry points | `src/main.rs` and `crates/pisct-host/src/main.rs` |
 | Coordination behavior and transport contract | `src/coordination/` |
 | Declarative lifecycle and verification profiles | `src/coordination/workflow.rs` |
 | Persistence schema and append-only state | `src/coordination/schema.rs` and `src/coordination/store/` |
@@ -57,9 +57,10 @@ transitions, guarded role contracts, MCP transport, persistence, Git-attribution
 evidence, registered verification, deterministic plan generation, issue
 tracking, and read-only dashboard presentation. The standalone `pisct-core`
 crate composes `pisct-state-machine`, `pisct-db`, and `pisct-git` as a separate
-declarative domain authority; it is not a cutover of the root coordination
-implementation. `pisct-mcp` and `pisct-runtime` remain independent protocol and
-local leader/follower kernels. The repository does not own a target
+declarative domain authority; `pisct-ledger` owns typed tabular authority, and
+`pisct-host` composes those domains with the independent `pisct-mcp` and
+`pisct-runtime` kernels. None is a cutover of the root coordination
+implementation. The repository does not own a target
 repository's product implementation, architecture, semantic planning
 decisions, authentication, remote telemetry, cloud synchronization, CI,
 repository hosting, or Codex installation policy.

@@ -1,0 +1,15 @@
+//! Runnable composition of the standalone PISCT kernels.
+
+#![forbid(unsafe_code)]
+#![doc = include_str!("../README.md")]
+
+mod config;
+mod error;
+mod host;
+mod mutation;
+mod supervision;
+mod tools;
+
+pub use config::{HOST_MAX_FRAME_BYTES, HostConfig};
+pub use error::{ErrorKind, HostError, Phase, Result};
+pub use host::{PisctFactory, PisctHost, serve_stdio};
