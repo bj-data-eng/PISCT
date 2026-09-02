@@ -1,0 +1,497 @@
+use super::*;
+
+/// One complete authored document at a manually selected P/I/S/C/T path.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DraftEntity {
+    pub(in crate::planning) path: PlanningPath,
+    pub(in crate::planning) document: PlanningDocument,
+    pub(in crate::planning) git_scopes: Box<[GitScope]>,
+}
+
+impl DraftEntity {
+    /// Binds an authored document to its manually chosen path.
+    #[must_use]
+    pub fn new(path: PlanningPath, document: PlanningDocument) -> Self {
+        Self {
+            path,
+            document,
+            git_scopes: Box::new([]),
+        }
+    }
+
+    /// Binds a document to canonical, non-overlapping authored Git scopes.
+    pub fn scoped(
+        path: PlanningPath,
+        document: PlanningDocument,
+        git_scopes: Vec<GitScope>,
+    ) -> Result<Self> {
+        Ok(Self {
+            path,
+            document,
+            git_scopes: normalize_scopes(git_scopes)?,
+        })
+    }
+
+    #[must_use]
+    pub const fn path(&self) -> PlanningPath {
+        self.path
+    }
+
+    #[must_use]
+    pub const fn document(&self) -> &PlanningDocument {
+        &self.document
+    }
+
+    #[must_use]
+    pub fn git_scopes(&self) -> &[GitScope] {
+        &self.git_scopes
+    }
+}
+
+/// One unversioned predecessor edge in a mutable planning draft.
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct DraftDependency {
+    pub(in crate::planning) predecessor: PlanningPath,
+    pub(in crate::planning) dependent: PlanningPath,
+}
+
+impl DraftDependency {
+    /// Constructs a task edge within one cycle or a cycle edge within one
+    /// sequence.
+    pub fn new(predecessor: PlanningPath, dependent: PlanningPath) -> Result<Self> {
+        let same_boundary = match (predecessor, dependent) {
+            (PlanningPath::Task(left), PlanningPath::Task(right)) => left.cycle() == right.cycle(),
+            (PlanningPath::Cycle(left), PlanningPath::Cycle(right)) => {
+                left.sequence() == right.sequence()
+            }
+            _ => false,
+        };
+        if !same_boundary || predecessor == dependent {
+            return Err(invalid(
+                "draft dependencies must connect distinct tasks in one cycle or cycles in one sequence",
+            ));
+        }
+        Ok(Self {
+            predecessor,
+            dependent,
+        })
+    }
+
+    #[must_use]
+    pub const fn predecessor(self) -> PlanningPath {
+        self.predecessor
+    }
+
+    #[must_use]
+    pub const fn dependent(self) -> PlanningPath {
+        self.dependent
+    }
+}
+
+/// One authored reference that is resolved to an immutable locator only when
+/// its draft is published.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DraftReference {
+    pub(in crate::planning) name: ReferenceName,
+    pub(in crate::planning) target: PlanningPath,
+    pub(in crate::planning) clause: ClauseNumber,
+}
+
+impl DraftReference {
+    #[must_use]
+    pub const fn new(name: ReferenceName, target: PlanningPath, clause: ClauseNumber) -> Self {
+        Self {
+            name,
+            target,
+            clause,
+        }
+    }
+
+    #[must_use]
+    pub const fn name(&self) -> &ReferenceName {
+        &self.name
+    }
+
+    #[must_use]
+    pub const fn target(&self) -> PlanningPath {
+        self.target
+    }
+
+    #[must_use]
+    pub const fn clause(&self) -> &ClauseNumber {
+        &self.clause
+    }
+}
+
+/// One project-local lineage intention resolved against accepted and candidate
+/// path revisions during publication.
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct DraftLineage {
+    pub(in crate::planning) kind: LineageKind,
+    pub(in crate::planning) source: PlanningPath,
+    pub(in crate::planning) target: PlanningPath,
+}
+
+impl DraftLineage {
+    pub fn new(kind: LineageKind, source: PlanningPath, target: PlanningPath) -> Result<Self> {
+        if source.project() != target.project() {
+            return Err(invalid("draft lineage cannot cross project boundaries"));
+        }
+        match kind {
+            LineageKind::Supersedes | LineageKind::Reopens if source != target => {
+                return Err(invalid(
+                    "supersedes and reopens identify two versions of one path",
+                ));
+            }
+            LineageKind::SplitFrom | LineageKind::MergedFrom
+                if source == target || source.kind() != target.kind() =>
+            {
+                return Err(invalid(
+                    "split and merge lineage require distinct paths of the same kind",
+                ));
+            }
+            LineageKind::Supersedes
+            | LineageKind::Reopens
+            | LineageKind::Remediates
+            | LineageKind::SplitFrom
+            | LineageKind::MergedFrom => {}
+        }
+        Ok(Self {
+            kind,
+            source,
+            target,
+        })
+    }
+
+    #[must_use]
+    pub const fn kind(self) -> LineageKind {
+        self.kind
+    }
+
+    #[must_use]
+    pub const fn source(self) -> PlanningPath {
+        self.source
+    }
+
+    #[must_use]
+    pub const fn target(self) -> PlanningPath {
+        self.target
+    }
+}
+
+/// One complete mutable project selection before immutable versions are
+/// allocated.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DraftPlan {
+    pub(in crate::planning) project: ProjectPath,
+    pub(in crate::planning) entities: BTreeMap<PlanningPath, PlanningDocument>,
+    pub(in crate::planning) git_scopes: BTreeMap<PlanningPath, Box<[GitScope]>>,
+    pub(in crate::planning) dependencies: BTreeSet<DraftDependency>,
+    pub(in crate::planning) references: Box<[DraftReference]>,
+    pub(in crate::planning) lineage: BTreeSet<DraftLineage>,
+}
+
+impl DraftPlan {
+    /// Constructs a complete normalized planning snapshot. Inputs must already
+    /// be in canonical path/name order so wire decoders cannot silently repair
+    /// duplicate or reordered authority.
+    pub fn new(
+        project: ProjectPath,
+        entities: Vec<DraftEntity>,
+        dependencies: Vec<DraftDependency>,
+        references: Vec<DraftReference>,
+        lineage: Vec<DraftLineage>,
+        limits: &CoreLimits,
+    ) -> Result<Self> {
+        if entities
+            .windows(2)
+            .any(|pair| pair[0].path() >= pair[1].path())
+        {
+            return Err(invalid(
+                "draft entities must be strictly path-sorted and unique",
+            ));
+        }
+        if dependencies.windows(2).any(|pair| pair[0] >= pair[1]) {
+            return Err(invalid(
+                "draft dependencies must be strictly sorted and unique",
+            ));
+        }
+        if references
+            .windows(2)
+            .any(|pair| pair[0].name() >= pair[1].name())
+        {
+            return Err(invalid(
+                "draft references must be strictly name-sorted and unique",
+            ));
+        }
+        if lineage.windows(2).any(|pair| pair[0] >= pair[1]) {
+            return Err(invalid("draft lineage must be strictly sorted and unique"));
+        }
+
+        let mut documents = BTreeMap::new();
+        let mut git_scopes = BTreeMap::new();
+        for entity in entities {
+            documents.insert(entity.path, entity.document);
+            git_scopes.insert(entity.path, entity.git_scopes);
+        }
+        let plan = Self {
+            project,
+            entities: documents,
+            git_scopes,
+            dependencies: dependencies.into_iter().collect(),
+            references: references.into_boxed_slice(),
+            lineage: lineage.into_iter().collect(),
+        };
+        plan.validate(limits)?;
+        Ok(plan)
+    }
+
+    #[must_use]
+    pub const fn project(&self) -> ProjectPath {
+        self.project
+    }
+
+    #[must_use]
+    pub fn entities(&self) -> impl ExactSizeIterator<Item = (PlanningPath, &PlanningDocument)> {
+        self.entities
+            .iter()
+            .map(|(path, document)| (*path, document))
+    }
+
+    /// Returns the authored scopes for one exact draft path.
+    #[must_use]
+    pub fn git_scopes_for(&self, path: PlanningPath) -> Option<&[GitScope]> {
+        self.git_scopes.get(&path).map(AsRef::as_ref)
+    }
+
+    /// Returns every project-wide authored scope in canonical path/scope order.
+    pub fn git_scopes(&self) -> impl Iterator<Item = &GitScope> {
+        self.git_scopes.values().flat_map(|scopes| scopes.iter())
+    }
+
+    #[must_use]
+    pub fn dependencies(&self) -> impl ExactSizeIterator<Item = DraftDependency> + '_ {
+        self.dependencies.iter().copied()
+    }
+
+    #[must_use]
+    pub fn references(&self) -> &[DraftReference] {
+        &self.references
+    }
+
+    #[must_use]
+    pub fn lineage(&self) -> impl ExactSizeIterator<Item = DraftLineage> + '_ {
+        self.lineage.iter().copied()
+    }
+
+    pub(in crate::planning) fn validate(&self, limits: &CoreLimits) -> Result<()> {
+        if self.entities.len() > limits.max_selected_entities_per_project() {
+            return Err(resource_limit("selected entity limit exceeded"));
+        }
+        if !self.entities.contains_key(&self.project.into()) {
+            return Err(invalid("a draft must contain its project document"));
+        }
+        for (path, document) in &self.entities {
+            if path.project() != self.project {
+                return Err(invalid("a draft cannot cross project boundaries"));
+            }
+            document
+                .validate(limits)
+                .map_err(|error| document_error("invalid draft document", error))?;
+            if let Some(parent) = path.parent()
+                && !self.entities.contains_key(&parent)
+            {
+                return Err(invalid("every selected path must have its selected parent"));
+            }
+        }
+        if self.git_scopes.keys().copied().collect::<BTreeSet<_>>()
+            != self.entities.keys().copied().collect()
+        {
+            return Err(invalid(
+                "draft Git-scope entries must exactly cover authored planning paths",
+            ));
+        }
+        validate_project_scope_partition(self.git_scopes())?;
+        let mut per_dependent = BTreeMap::<PlanningPath, usize>::new();
+        let mut per_local_graph = BTreeMap::<PlanningPath, usize>::new();
+        for dependency in &self.dependencies {
+            if !self.entities.contains_key(&dependency.predecessor)
+                || !self.entities.contains_key(&dependency.dependent)
+            {
+                return Err(invalid("draft dependencies must target selected paths"));
+            }
+            let count = per_dependent.entry(dependency.dependent).or_default();
+            *count += 1;
+            if *count > limits.max_dependencies_per_entity() {
+                return Err(resource_limit("per-entity dependency limit exceeded"));
+            }
+            let boundary = dependency
+                .dependent
+                .parent()
+                .ok_or_else(|| corrupt("dependency target has no local graph boundary"))?;
+            let edge_count = per_local_graph.entry(boundary).or_default();
+            *edge_count += 1;
+            if *edge_count > limits.max_sequence_edges() {
+                return Err(resource_limit("local dependency edge limit exceeded"));
+            }
+        }
+        validate_dependency_dag(&self.dependencies)?;
+        for reference in &self.references {
+            let document = self
+                .entities
+                .get(&reference.target)
+                .ok_or_else(|| invalid("draft reference targets an unselected path"))?;
+            if document.section(&reference.clause).is_none() {
+                return Err(invalid("draft reference targets an unknown clause"));
+            }
+        }
+        for edge in &self.lineage {
+            if edge.source.project() != self.project || edge.target.project() != self.project {
+                return Err(invalid("draft lineage cannot cross project boundaries"));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// A stale-guarded mutable project draft.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ProjectDraft {
+    pub(in crate::planning) base: Option<ProjectRevision>,
+    pub(in crate::planning) revision: DraftRevision,
+    pub(in crate::planning) plan: DraftPlan,
+}
+
+/// Why one immutable draft revision left the mutable slot.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DraftDisposition {
+    Replaced(DraftReplacement),
+    Consumed(DraftConsumption),
+    Abandoned,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DraftReplacement {
+    pub(in crate::planning) next: DraftRevision,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DraftConsumption {
+    pub(in crate::planning) candidate: CandidateReference,
+}
+
+impl DraftDisposition {
+    #[must_use]
+    pub const fn replaced(next: DraftRevision) -> Self {
+        Self::Replaced(DraftReplacement { next })
+    }
+
+    #[must_use]
+    pub const fn consumed(candidate: CandidateReference) -> Self {
+        Self::Consumed(DraftConsumption { candidate })
+    }
+}
+
+impl DraftReplacement {
+    #[must_use]
+    pub const fn next(self) -> DraftRevision {
+        self.next
+    }
+}
+
+impl DraftConsumption {
+    #[must_use]
+    pub const fn candidate(self) -> CandidateReference {
+        self.candidate
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(tag = "disposition", rename_all = "snake_case", deny_unknown_fields)]
+enum DraftDispositionWire {
+    Replaced { next: DraftRevision },
+    Consumed { candidate: CandidateReference },
+    Abandoned,
+}
+
+impl Serialize for DraftDisposition {
+    fn serialize<S>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        match *self {
+            Self::Replaced(value) => DraftDispositionWire::Replaced { next: value.next },
+            Self::Consumed(value) => DraftDispositionWire::Consumed {
+                candidate: value.candidate,
+            },
+            Self::Abandoned => DraftDispositionWire::Abandoned,
+        }
+        .serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for DraftDisposition {
+    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        Ok(match DraftDispositionWire::deserialize(deserializer)? {
+            DraftDispositionWire::Replaced { next } => Self::replaced(next),
+            DraftDispositionWire::Consumed { candidate } => Self::consumed(candidate),
+            DraftDispositionWire::Abandoned => Self::Abandoned,
+        })
+    }
+}
+
+/// One retained immutable draft revision for retry and recovery.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct DraftHistory {
+    pub(in crate::planning) draft: ProjectDraft,
+    pub(in crate::planning) disposition: DraftDisposition,
+}
+
+impl DraftHistory {
+    pub(crate) const fn new(draft: ProjectDraft, disposition: DraftDisposition) -> Self {
+        Self { draft, disposition }
+    }
+
+    #[must_use]
+    pub const fn draft(&self) -> &ProjectDraft {
+        &self.draft
+    }
+
+    #[must_use]
+    pub const fn disposition(&self) -> DraftDisposition {
+        self.disposition
+    }
+}
+
+impl ProjectDraft {
+    pub(crate) const fn from_parts(
+        base: Option<ProjectRevision>,
+        revision: DraftRevision,
+        plan: DraftPlan,
+    ) -> Self {
+        Self {
+            base,
+            revision,
+            plan,
+        }
+    }
+
+    #[must_use]
+    pub const fn base(&self) -> Option<ProjectRevision> {
+        self.base
+    }
+
+    #[must_use]
+    pub const fn revision(&self) -> DraftRevision {
+        self.revision
+    }
+
+    #[must_use]
+    pub const fn plan(&self) -> &DraftPlan {
+        &self.plan
+    }
+}
