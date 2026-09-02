@@ -1,0 +1,32 @@
+[package]
+name = "pisct-ledger"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97"
+license = "MIT"
+description = "Typed workspace ledger authority for PISCT"
+publish = false
+
+[lib]
+name = "pisct_ledger"
+path = "src/lib.rs"
+
+[dependencies]
+pisct-db = { path = "../pisct-db", version = "=0.1.0" }
+pisct-state-machine = { path = "../pisct-state-machine", version = "=0.1.0" }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+tokio = { version = "1.48", features = ["rt", "sync"] }
+tokio-util = { version = "0.7", features = ["rt"] }
+
+[dev-dependencies]
+tempfile = "3.20"
+tokio = { version = "1.48", features = ["macros", "rt-multi-thread", "sync", "time"] }
+
+[lints.rust]
+unsafe_code = "forbid"
+unfulfilled_lint_expectations = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+disallowed_methods = "deny"

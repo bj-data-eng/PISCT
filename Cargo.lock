@@ -2437,6 +2437,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "pisct-ledger"
+version = "0.1.0"
+dependencies = [
+ "pisct-db",
+ "pisct-state-machine",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+]
+
+[[package]]
 name = "pisct-mcp"
 version = "0.1.0"
 dependencies = [
