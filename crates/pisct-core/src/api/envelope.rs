@@ -13,6 +13,7 @@ pub enum Command {
     CreateProjectDraft(CreateProjectDraft),
     StartDraft(StartDraft),
     ReplaceDraft(ReplaceDraft),
+    PatchDraft(PatchDraft),
     RebaseDraft(RebaseDraft),
     AbandonDraft(AbandonDraft),
     MoveDraftSubtree(MoveDraftSubtree),
@@ -38,6 +39,11 @@ pub enum Command {
     rename_all = "snake_case"
 )]
 pub enum Query {
+    WorkspaceProjects(WorkspaceProjectsQuery),
+    PlanningOutline(PlanningOutlineQuery),
+    ProjectInspection(ProjectInspectionQuery),
+    DraftDocument(DraftDocumentQuery),
+    DraftClause(DraftClauseQuery),
     Repository(RepositoryQuery),
     RepositoryPreview(RepositoryPreviewQuery),
     RepositoryFileReference(RepositoryFileReferenceQuery),
@@ -89,6 +95,11 @@ pub enum CommandResult {
     rename_all = "snake_case"
 )]
 pub enum QueryResult {
+    WorkspaceProjects(WorkspaceProjectsPage),
+    PlanningOutline(PlanningOutlinePage),
+    ProjectInspection(ProjectInspection),
+    DraftDocument(DraftDocument),
+    DraftClause(DraftClause),
     Repository(RepositoryAttachment),
     RepositoryPreview(RepositoryChangePreview),
     RepositoryFileReference(RepositoryFileReference),

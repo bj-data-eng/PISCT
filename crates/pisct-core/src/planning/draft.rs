@@ -352,6 +352,158 @@ impl DraftPlan {
         }
         Ok(())
     }
+
+    pub(in crate::planning) fn patched(
+        &self,
+        edits: &[crate::DraftEdit],
+        locked_prefixes: &BTreeSet<PlanningPath>,
+        limits: &CoreLimits,
+    ) -> Result<Self> {
+        let mutation_count = edits.iter().try_fold(0usize, |count, edit| {
+            count
+                .checked_add(edit.mutation_count())
+                .ok_or_else(|| resource_limit("draft patch mutation count overflowed"))
+        })?;
+        if mutation_count > limits.max_mutations_per_transition() {
+            return Err(resource_limit(
+                "draft patch exceeds the per-transition mutation limit",
+            ));
+        }
+
+        let mut patched = self.clone();
+        for edit in edits {
+            match edit {
+                crate::DraftEdit::CreateEntity(entity) => {
+                    if patched.entities.contains_key(&entity.path()) {
+                        return Err(conflict("draft entity already exists"));
+                    }
+                    patched
+                        .entities
+                        .insert(entity.path(), entity.document().clone());
+                    patched.git_scopes.insert(
+                        entity.path(),
+                        normalize_scopes(entity.git_scopes().to_vec())?,
+                    );
+                }
+                crate::DraftEdit::ReplaceDocument(replacement) => {
+                    let document = patched
+                        .entities
+                        .get_mut(&replacement.path())
+                        .ok_or_else(|| not_found("draft document path does not exist"))?;
+                    *document = replacement.document().clone();
+                }
+                crate::DraftEdit::EditDocument(document_edits) => {
+                    let document = patched
+                        .entities
+                        .get_mut(&document_edits.path())
+                        .ok_or_else(|| not_found("draft document path does not exist"))?;
+                    *document = document
+                        .edited(document_edits.edits(), limits)
+                        .map_err(|error| document_error("invalid draft document edit", error))?;
+                }
+                crate::DraftEdit::RemoveSubtree(removal) => {
+                    let root = removal.root();
+                    if !patched.entities.contains_key(&root) {
+                        return Err(not_found("draft subtree root does not exist"));
+                    }
+                    let removed = patched
+                        .entities
+                        .keys()
+                        .copied()
+                        .filter(|path| *path == root || path.is_descendant_of(root))
+                        .collect::<BTreeSet<_>>();
+                    patched.entities.retain(|path, _| !removed.contains(path));
+                    patched.git_scopes.retain(|path, _| !removed.contains(path));
+                    patched.dependencies.retain(|edge| {
+                        !removed.contains(&edge.predecessor) && !removed.contains(&edge.dependent)
+                    });
+                    patched.references = patched
+                        .references
+                        .iter()
+                        .filter(|reference| !removed.contains(&reference.target))
+                        .cloned()
+                        .collect::<Vec<_>>()
+                        .into_boxed_slice();
+                    patched.lineage.retain(|edge| {
+                        !removed.contains(&edge.source) && !removed.contains(&edge.target)
+                    });
+                }
+                crate::DraftEdit::MoveSubtree(movement) => {
+                    if locked_prefixes.iter().any(|locked| {
+                        *locked == movement.source()
+                            || locked.is_descendant_of(movement.source())
+                            || *locked == movement.destination()
+                            || locked.is_descendant_of(movement.destination())
+                    }) {
+                        return Err(transition(
+                            "a subtree move cannot source from or intersect an issued identity",
+                        ));
+                    }
+                    patched =
+                        move_subtree(&patched, movement.source(), movement.destination(), limits)?;
+                }
+                crate::DraftEdit::SetGitScopes(scopes) => {
+                    let current = patched
+                        .git_scopes
+                        .get_mut(&scopes.path())
+                        .ok_or_else(|| not_found("draft scope path does not exist"))?;
+                    let normalized = normalize_scopes(scopes.scopes().to_vec())?;
+                    if normalized.as_ref() != scopes.scopes() {
+                        return Err(invalid("draft Git scopes are not canonical"));
+                    }
+                    *current = normalized;
+                }
+                crate::DraftEdit::AddDependency(edge) => {
+                    if !patched.dependencies.insert(*edge) {
+                        return Err(conflict("draft dependency already exists"));
+                    }
+                }
+                crate::DraftEdit::RemoveDependency(edge) => {
+                    if !patched.dependencies.remove(edge) {
+                        return Err(not_found("draft dependency does not exist"));
+                    }
+                }
+                crate::DraftEdit::AddReference(reference) => {
+                    if patched
+                        .references
+                        .iter()
+                        .any(|current| current.name() == reference.name())
+                    {
+                        return Err(conflict("draft reference name already exists"));
+                    }
+                    let mut references = patched.references.to_vec();
+                    references.push(reference.clone());
+                    references.sort_by(|left, right| left.name().cmp(right.name()));
+                    patched.references = references.into_boxed_slice();
+                }
+                crate::DraftEdit::RemoveReference(name) => {
+                    let before = patched.references.len();
+                    patched.references = patched
+                        .references
+                        .iter()
+                        .filter(|reference| reference.name() != name)
+                        .cloned()
+                        .collect::<Vec<_>>()
+                        .into_boxed_slice();
+                    if patched.references.len() == before {
+                        return Err(not_found("draft reference does not exist"));
+                    }
+                }
+                crate::DraftEdit::AddLineage(edge) => {
+                    if !patched.lineage.insert(*edge) {
+                        return Err(conflict("draft lineage already exists"));
+                    }
+                }
+                crate::DraftEdit::RemoveLineage(edge) => {
+                    if !patched.lineage.remove(edge) {
+                        return Err(not_found("draft lineage does not exist"));
+                    }
+                }
+            }
+        }
+        patched.validate(limits)?;
+        Ok(patched)
+    }
 }
 
 /// A stale-guarded mutable project draft.

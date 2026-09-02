@@ -490,3 +490,120 @@ async fn immutable_queries_and_retained_candidate_retries_survive_later_epochs()
     shutdown.cancel();
     serving.await.expect("owner task").expect("shutdown");
 }
+
+#[tokio::test]
+async fn bounded_draft_inspection_uses_natural_revision_guarded_pages() {
+    let (_directory, owner) = owner().await;
+    let handle = owner.handle();
+    let shutdown = owner.shutdown();
+    let serving = tokio::spawn(owner.run());
+
+    let (project, _) = draft_command();
+    let scope = crate::GitScope::new(
+        RepositoryName::new("source").expect("repository"),
+        crate::GitSelector::EntireRepository,
+    );
+    let (plan, _) = single_task_scoped_draft_plan(&project, scope);
+    let create = Command::CreateProjectDraft(
+        CreateProjectDraft::new(project.clone(), plan).expect("create request"),
+    );
+    let CommandResult::DraftCurrent(created) =
+        handle.command(create).await.expect("create project")
+    else {
+        panic!("unexpected create result");
+    };
+    let size = crate::InspectionPageSize::new(2).expect("page size");
+    let QueryResult::WorkspaceProjects(projects) = handle
+        .query(Query::WorkspaceProjects(
+            crate::WorkspaceProjectsQuery::new(project.workspace().clone(), None, size),
+        ))
+        .await
+        .expect("workspace projects")
+    else {
+        panic!("unexpected workspace-project result");
+    };
+    assert_eq!(projects.projects().len(), 1);
+    assert_eq!(projects.projects()[0].project(), &project);
+    assert_eq!(projects.next(), None);
+
+    let QueryResult::PlanningOutline(first) = handle
+        .query(Query::PlanningOutline(
+            crate::PlanningOutlineQuery::new(
+                project.clone(),
+                created.epoch(),
+                crate::PlanningOutlineSource::Draft(created.draft()),
+                None,
+                size,
+            )
+            .expect("outline query"),
+        ))
+        .await
+        .expect("first outline page")
+    else {
+        panic!("unexpected outline result");
+    };
+    assert_eq!(first.entries().len(), 2);
+    let cursor = first.next().expect("additional outline page");
+    let QueryResult::PlanningOutline(second) = handle
+        .query(Query::PlanningOutline(
+            crate::PlanningOutlineQuery::new(
+                project.clone(),
+                created.epoch(),
+                crate::PlanningOutlineSource::Draft(created.draft()),
+                Some(cursor),
+                size,
+            )
+            .expect("continued outline query"),
+        ))
+        .await
+        .expect("second outline page")
+    else {
+        panic!("unexpected outline result");
+    };
+    assert!(!second.entries().is_empty());
+    assert!(second.entries()[0].path() > cursor);
+
+    let QueryResult::ProjectInspection(inspection) = handle
+        .query(Query::ProjectInspection(
+            crate::ProjectInspectionQuery::new(project.clone(), created.epoch(), None, size)
+                .expect("project inspection query"),
+        ))
+        .await
+        .expect("draft-only project inspection")
+    else {
+        panic!("unexpected project inspection result");
+    };
+    assert!(inspection.authorities().is_empty());
+    assert!(inspection.live_owners().is_empty());
+
+    let project_path: crate::PlanningPath = project.project().into();
+    let document_query = crate::DraftDocumentQuery::new(
+        project.clone(),
+        created.epoch(),
+        created.draft(),
+        project_path,
+    )
+    .expect("document query");
+    let QueryResult::DraftDocument(document) = handle
+        .query(Query::DraftDocument(document_query.clone()))
+        .await
+        .expect("draft document")
+    else {
+        panic!("unexpected draft document result");
+    };
+    assert_eq!(document.path(), project_path);
+    let QueryResult::DraftClause(clause) = handle
+        .query(Query::DraftClause(crate::DraftClauseQuery::new(
+            document_query,
+            ClauseNumber::new([1]).expect("clause"),
+        )))
+        .await
+        .expect("draft clause")
+    else {
+        panic!("unexpected draft clause result");
+    };
+    assert_eq!(clause.body().as_str(), "Exercise `P01`.");
+
+    shutdown.cancel();
+    serving.await.expect("owner task").expect("shutdown");
+}

@@ -20,20 +20,25 @@ mod repository;
 mod state;
 mod workflow;
 
-pub use actor::{CoreHandle, CoreOwner, CoreShutdown, ServeExit};
+pub use actor::{CoreHandle, CoreOwner, CoreShutdown, HostExecutionContext, ServeExit};
 pub use api::{
     AbandonCandidate, AbandonDraft, AcceptedPlanning, AcceptedPlanningQuery, ActionAuthorityQuery,
-    ArchiveChanged, CandidateAbandoned, CandidateConfirmed, CandidatePublished, CheckoutEffect,
-    CheckoutRole, Command, CommandResult, ConfirmCandidate, ConfirmRepository,
-    ConfirmationPreviewQuery, CreateProjectDraft, DeleteDraftProject, DraftAbandoned, DraftCurrent,
+    ActionCursor, ArchiveChanged, CandidateAbandoned, CandidateConfirmed, CandidatePublished,
+    CheckoutEffect, CheckoutRole, Command, CommandResult, ConfirmCandidate, ConfirmRepository,
+    ConfirmationPreviewQuery, CreateProjectDraft, DeleteDraftProject, DraftAbandoned, DraftClause,
+    DraftClauseQuery, DraftCurrent, DraftDocument, DraftDocumentEdits, DraftDocumentQuery,
+    DraftDocumentReplacement, DraftEdit, DraftGitScopes, DraftSubtreeMove, DraftSubtreeRemoval,
     EffectCheckedOut, EffectQuery, EffectSubmitted, EstablishLifecycleBasis,
-    FindingResolutionQuery, FindingResolved, LifecycleBasisEstablished, LifecycleQuery,
-    LifecycleSnapshot, MoveDraftSubtree, PlanningReviewPackageQuery, ProjectGuard, ProjectQuery,
-    ProjectSnapshot, PublishDraft, PublishedClause, PublishedClauseQuery, Query, QueryResult,
-    RebaseDraft, ReplaceDraft, RepositoryBlobQuery, RepositoryBlockingOwner,
-    RepositoryChangePreview, RepositoryConfirmed, RepositoryFileReferenceQuery,
-    RepositoryPreviewQuery, RepositoryQuery, ResolveFinding, RoleAttemptQuery, RoleCheckedOut,
-    RoleSubmitted, SetProjectArchived, StartDraft, SubmitEffect, SubmitRole, WorkspaceGuard,
+    FindingResolutionQuery, FindingResolved, InspectionPageSize, LifecycleBasisEstablished,
+    LifecycleQuery, LifecycleSnapshot, MoveDraftSubtree, PatchDraft, PlanningOutlineEntry,
+    PlanningOutlinePage, PlanningOutlineQuery, PlanningOutlineSource, PlanningReviewPackageQuery,
+    ProjectGuard, ProjectInspection, ProjectInspectionQuery, ProjectQuery, ProjectSnapshot,
+    PublishDraft, PublishedClause, PublishedClauseQuery, Query, QueryResult, RebaseDraft,
+    ReplaceDraft, RepositoryBlobQuery, RepositoryBlockingOwner, RepositoryChangePreview,
+    RepositoryConfirmed, RepositoryFileReferenceQuery, RepositoryPreviewQuery, RepositoryQuery,
+    ResolveFinding, RoleAttemptQuery, RoleCheckedOut, RoleSubmitted, SetProjectArchived,
+    StartDraft, SubmitEffect, SubmitRole, WorkspaceGuard, WorkspaceProjectsPage,
+    WorkspaceProjectsQuery,
 };
 pub use config::CoreConfig;
 pub use document::{

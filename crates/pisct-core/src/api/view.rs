@@ -1,5 +1,480 @@
 use super::*;
 
+/// One bounded canonical page of workspace-local projects.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct WorkspaceProjectsPage {
+    workspace: WorkspaceName,
+    projects: Box<[ProjectSnapshot]>,
+    next: Option<ProjectPath>,
+}
+
+impl WorkspaceProjectsPage {
+    pub(crate) fn new(
+        workspace: WorkspaceName,
+        projects: impl Into<Box<[ProjectSnapshot]>>,
+        next: Option<ProjectPath>,
+    ) -> crate::Result<Self> {
+        let projects = projects.into();
+        if projects
+            .windows(2)
+            .any(|pair| pair[0].project() >= pair[1].project())
+            || projects
+                .iter()
+                .any(|project| project.project().workspace() != &workspace)
+            || next.is_some_and(|cursor| {
+                projects
+                    .last()
+                    .is_none_or(|last| last.project().project() != cursor)
+            })
+        {
+            return Err(invalid("workspace project page is not canonical"));
+        }
+        Ok(Self {
+            workspace,
+            projects,
+            next,
+        })
+    }
+
+    #[must_use]
+    pub const fn workspace(&self) -> &WorkspaceName {
+        &self.workspace
+    }
+    #[must_use]
+    pub fn projects(&self) -> &[ProjectSnapshot] {
+        &self.projects
+    }
+    #[must_use]
+    pub const fn next(&self) -> Option<ProjectPath> {
+        self.next
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WorkspaceProjectsPageWire {
+    workspace: WorkspaceName,
+    projects: Box<[ProjectSnapshot]>,
+    next: Option<ProjectPath>,
+}
+
+impl<'de> Deserialize<'de> for WorkspaceProjectsPage {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let wire = WorkspaceProjectsPageWire::deserialize(deserializer)?;
+        Self::new(wire.workspace, wire.projects, wire.next).map_err(serde::de::Error::custom)
+    }
+}
+
+/// One path-only entry in a current planning outline.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlanningOutlineEntry {
+    path: crate::PlanningPath,
+    revision: Option<crate::RevisionPath>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PlanningOutlineEntryWire {
+    path: crate::PlanningPath,
+    revision: Option<crate::RevisionPath>,
+}
+
+impl<'de> Deserialize<'de> for PlanningOutlineEntry {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let wire = PlanningOutlineEntryWire::deserialize(deserializer)?;
+        match wire.revision {
+            Some(revision) => Self::accepted(wire.path, revision),
+            None => Ok(Self::draft(wire.path)),
+        }
+        .map_err(serde::de::Error::custom)
+    }
+}
+
+impl PlanningOutlineEntry {
+    pub(crate) fn draft(path: crate::PlanningPath) -> Self {
+        Self {
+            path,
+            revision: None,
+        }
+    }
+    pub(crate) fn accepted(
+        path: crate::PlanningPath,
+        revision: crate::RevisionPath,
+    ) -> crate::Result<Self> {
+        if revision.path() != path {
+            return Err(invalid("outline revision does not belong to its path"));
+        }
+        Ok(Self {
+            path,
+            revision: Some(revision),
+        })
+    }
+    #[must_use]
+    pub const fn path(self) -> crate::PlanningPath {
+        self.path
+    }
+    #[must_use]
+    pub const fn revision(self) -> Option<crate::RevisionPath> {
+        self.revision
+    }
+}
+
+/// Bounded path-only view of one exact current planning selection.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlanningOutlinePage {
+    project: ProjectKey,
+    epoch: ProjectEpoch,
+    source: PlanningOutlineSource,
+    entries: Box<[PlanningOutlineEntry]>,
+    next: Option<crate::PlanningPath>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PlanningOutlinePageWire {
+    project: ProjectKey,
+    epoch: ProjectEpoch,
+    source: PlanningOutlineSource,
+    entries: Vec<PlanningOutlineEntry>,
+    next: Option<crate::PlanningPath>,
+}
+
+impl<'de> Deserialize<'de> for PlanningOutlinePage {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let wire = PlanningOutlinePageWire::deserialize(deserializer)?;
+        Self::new(
+            wire.project,
+            wire.epoch,
+            wire.source,
+            wire.entries,
+            wire.next,
+        )
+        .map_err(serde::de::Error::custom)
+    }
+}
+
+impl PlanningOutlinePage {
+    pub(crate) fn new(
+        project: ProjectKey,
+        epoch: ProjectEpoch,
+        source: PlanningOutlineSource,
+        entries: Vec<PlanningOutlineEntry>,
+        next: Option<crate::PlanningPath>,
+    ) -> crate::Result<Self> {
+        if entries.windows(2).any(|pair| pair[0].path >= pair[1].path)
+            || entries
+                .iter()
+                .any(|entry| entry.path.project() != project.project())
+            || entries.iter().any(|entry| match source {
+                PlanningOutlineSource::Draft(_) => entry.revision.is_some(),
+                PlanningOutlineSource::Accepted(_) => entry.revision.is_none(),
+            })
+            || next.is_some_and(|cursor| entries.last().is_none_or(|last| last.path != cursor))
+        {
+            return Err(invalid("planning outline page is not canonical"));
+        }
+        Ok(Self {
+            project,
+            epoch,
+            source,
+            entries: entries.into_boxed_slice(),
+            next,
+        })
+    }
+    #[must_use]
+    pub const fn project(&self) -> &ProjectKey {
+        &self.project
+    }
+    #[must_use]
+    pub const fn epoch(&self) -> ProjectEpoch {
+        self.epoch
+    }
+    #[must_use]
+    pub const fn source(&self) -> PlanningOutlineSource {
+        self.source
+    }
+    #[must_use]
+    pub fn entries(&self) -> &[PlanningOutlineEntry] {
+        &self.entries
+    }
+    #[must_use]
+    pub const fn next(&self) -> Option<crate::PlanningPath> {
+        self.next
+    }
+}
+
+/// One exact complete document from a mutable draft.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct DraftDocument {
+    project: ProjectKey,
+    epoch: ProjectEpoch,
+    draft: DraftRevision,
+    path: crate::PlanningPath,
+    document: crate::PlanningDocument,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DraftDocumentWire {
+    project: ProjectKey,
+    epoch: ProjectEpoch,
+    draft: DraftRevision,
+    path: crate::PlanningPath,
+    document: crate::PlanningDocument,
+}
+
+impl<'de> Deserialize<'de> for DraftDocument {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let wire = DraftDocumentWire::deserialize(deserializer)?;
+        Self::new(
+            wire.project,
+            wire.epoch,
+            wire.draft,
+            wire.path,
+            wire.document,
+        )
+        .map_err(serde::de::Error::custom)
+    }
+}
+
+impl DraftDocument {
+    pub(crate) fn new(
+        project: ProjectKey,
+        epoch: ProjectEpoch,
+        draft: DraftRevision,
+        path: crate::PlanningPath,
+        document: crate::PlanningDocument,
+    ) -> crate::Result<Self> {
+        if path.project() != project.project() {
+            return Err(invalid("draft document belongs to another project"));
+        }
+        Ok(Self {
+            project,
+            epoch,
+            draft,
+            path,
+            document,
+        })
+    }
+    #[must_use]
+    pub const fn project(&self) -> &ProjectKey {
+        &self.project
+    }
+    #[must_use]
+    pub const fn epoch(&self) -> ProjectEpoch {
+        self.epoch
+    }
+    #[must_use]
+    pub const fn draft(&self) -> DraftRevision {
+        self.draft
+    }
+    #[must_use]
+    pub const fn path(&self) -> crate::PlanningPath {
+        self.path
+    }
+    #[must_use]
+    pub const fn document(&self) -> &crate::PlanningDocument {
+        &self.document
+    }
+}
+
+/// One exact current clause from a mutable draft document.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct DraftClause {
+    project: ProjectKey,
+    epoch: ProjectEpoch,
+    draft: DraftRevision,
+    path: crate::PlanningPath,
+    clause: crate::ClauseNumber,
+    heading: crate::Heading,
+    body: crate::MarkdownBody,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DraftClauseWire {
+    project: ProjectKey,
+    epoch: ProjectEpoch,
+    draft: DraftRevision,
+    path: crate::PlanningPath,
+    clause: crate::ClauseNumber,
+    heading: crate::Heading,
+    body: crate::MarkdownBody,
+}
+
+impl<'de> Deserialize<'de> for DraftClause {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let wire = DraftClauseWire::deserialize(deserializer)?;
+        Self::new(
+            wire.project,
+            wire.epoch,
+            wire.draft,
+            wire.path,
+            wire.clause,
+            wire.heading,
+            wire.body,
+        )
+        .map_err(serde::de::Error::custom)
+    }
+}
+
+impl DraftClause {
+    pub(crate) fn new(
+        project: ProjectKey,
+        epoch: ProjectEpoch,
+        draft: DraftRevision,
+        path: crate::PlanningPath,
+        clause: crate::ClauseNumber,
+        heading: crate::Heading,
+        body: crate::MarkdownBody,
+    ) -> crate::Result<Self> {
+        if path.project() != project.project() {
+            return Err(invalid("draft clause belongs to another project"));
+        }
+        Ok(Self {
+            project,
+            epoch,
+            draft,
+            path,
+            clause,
+            heading,
+            body,
+        })
+    }
+    #[must_use]
+    pub const fn project(&self) -> &ProjectKey {
+        &self.project
+    }
+    #[must_use]
+    pub const fn epoch(&self) -> ProjectEpoch {
+        self.epoch
+    }
+    #[must_use]
+    pub const fn draft(&self) -> DraftRevision {
+        self.draft
+    }
+    #[must_use]
+    pub const fn path(&self) -> crate::PlanningPath {
+        self.path
+    }
+    #[must_use]
+    pub const fn clause(&self) -> &crate::ClauseNumber {
+        &self.clause
+    }
+    #[must_use]
+    pub const fn heading(&self) -> &crate::Heading {
+        &self.heading
+    }
+    #[must_use]
+    pub const fn body(&self) -> &crate::MarkdownBody {
+        &self.body
+    }
+}
+
+/// Current project state, live owners, and one bounded authority page.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectInspection {
+    snapshot: ProjectSnapshot,
+    authorities: Box<[crate::ActionAuthority]>,
+    next: Option<ActionCursor>,
+    live_owners: Box<[crate::LiveLifecycleOwner]>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProjectInspectionWire {
+    snapshot: ProjectSnapshot,
+    authorities: Vec<crate::ActionAuthority>,
+    next: Option<ActionCursor>,
+    live_owners: Vec<crate::LiveLifecycleOwner>,
+}
+
+impl<'de> Deserialize<'de> for ProjectInspection {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let wire = ProjectInspectionWire::deserialize(deserializer)?;
+        Self::new(wire.snapshot, wire.authorities, wire.next, wire.live_owners)
+            .map_err(serde::de::Error::custom)
+    }
+}
+
+impl ProjectInspection {
+    pub(crate) fn new(
+        snapshot: ProjectSnapshot,
+        authorities: Vec<crate::ActionAuthority>,
+        next: Option<ActionCursor>,
+        live_owners: Vec<crate::LiveLifecycleOwner>,
+    ) -> crate::Result<Self> {
+        if authorities
+            .windows(2)
+            .any(|pair| pair[0].canonical_sort_key() >= pair[1].canonical_sort_key())
+            || authorities
+                .iter()
+                .any(|authority| authority.target().project() != snapshot.project().project())
+            || live_owners.windows(2).any(|pair| pair[0] >= pair[1])
+            || live_owners.iter().any(|owner| match owner {
+                crate::LiveLifecycleOwner::Role(attempt) => {
+                    attempt.revision().path().project() != snapshot.project().project()
+                }
+                crate::LiveLifecycleOwner::Effect(checkout) => {
+                    checkout.target().path().project() != snapshot.project().project()
+                }
+            })
+            || next.is_some_and(|cursor| {
+                authorities.last().is_none_or(|last| {
+                    last.action() != cursor.action() || last.target() != cursor.target()
+                })
+            })
+        {
+            return Err(invalid("project inspection is not canonical"));
+        }
+        Ok(Self {
+            snapshot,
+            authorities: authorities.into_boxed_slice(),
+            next,
+            live_owners: live_owners.into_boxed_slice(),
+        })
+    }
+    #[must_use]
+    pub const fn snapshot(&self) -> &ProjectSnapshot {
+        &self.snapshot
+    }
+    #[must_use]
+    pub fn authorities(&self) -> &[crate::ActionAuthority] {
+        &self.authorities
+    }
+    #[must_use]
+    pub const fn next(&self) -> Option<ActionCursor> {
+        self.next
+    }
+    #[must_use]
+    pub fn live_owners(&self) -> &[crate::LiveLifecycleOwner] {
+        &self.live_owners
+    }
+}
+
 /// Current planning projection for one project.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct ProjectSnapshot {

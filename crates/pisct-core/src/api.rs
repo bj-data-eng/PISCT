@@ -11,11 +11,13 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     ActionKind, ActionTarget, AttemptNumber, BasisObservation, CandidateReference,
-    ConfirmationPreview, CoreError, DraftPlan, DraftRevision, EffectAttemptNumber, EffectCheckout,
-    EffectSubmission, EntityKind, ErrorKind, FindingResolution, LifecycleBasisAuthority, Phase,
-    PlanningReviewPackage, ProjectEpoch, ProjectKey, ProjectRevision, RepositoryAttachment,
-    RepositoryBlobEvidence, RepositoryChangeKind, RepositoryFileReference, RepositoryImpact,
-    RepositoryKey, RepositoryRevision, RoleAttemptPath, RoleSubmission, WorkspaceEpoch,
+    ConfirmationPreview, CoreError, DraftDependency, DraftEntity, DraftLineage, DraftPlan,
+    DraftReference, DraftRevision, EffectAttemptNumber, EffectCheckout, EffectSubmission,
+    EntityKind, ErrorKind, FindingResolution, LifecycleBasisAuthority, Phase,
+    PlanningReviewPackage, ProjectEpoch, ProjectKey, ProjectPath, ProjectRevision, ReferenceName,
+    RepositoryAttachment, RepositoryBlobEvidence, RepositoryChangeKind, RepositoryFileReference,
+    RepositoryImpact, RepositoryKey, RepositoryRevision, RoleAttemptPath, RoleSubmission,
+    WorkspaceEpoch, WorkspaceName,
     model::{lineage_is_contextually_valid, revision_graph_is_acyclic},
 };
 

@@ -261,6 +261,7 @@ async fn admitted_command_survives_a_dropped_caller_and_restart() {
     let (response, caller) = oneshot::channel();
     handle
         .admit(Request::Command {
+            context: crate::HostExecutionContext::Coordinator,
             command: Box::new(command),
             response,
         })

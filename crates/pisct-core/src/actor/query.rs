@@ -3,6 +3,178 @@ use super::*;
 impl CoreOwner {
     pub(super) async fn execute_query(&mut self, query: Query) -> Result<QueryResult> {
         match query {
+            Query::WorkspaceProjects(request) => {
+                let mut keys = self
+                    .projects
+                    .keys()
+                    .filter(|key| key.workspace() == request.workspace())
+                    .filter(|key| request.after().is_none_or(|after| key.project() > after))
+                    .take(request.limit().get() + 1)
+                    .cloned()
+                    .collect::<Vec<_>>();
+                let has_more = keys.len() > request.limit().get();
+                if has_more {
+                    keys.pop();
+                }
+                let projects = keys
+                    .iter()
+                    .map(|key| self.project_snapshot(key))
+                    .collect::<Result<Vec<_>>>()?;
+                let next = has_more.then(|| keys.last().expect("nonempty bounded page").project());
+                Ok(QueryResult::WorkspaceProjects(WorkspaceProjectsPage::new(
+                    request.workspace().clone(),
+                    projects,
+                    next,
+                )?))
+            }
+            Query::PlanningOutline(request) => {
+                self.guard_epoch(request.project(), request.epoch())?;
+                let planning = self.project(request.project())?;
+                let mut entries = match request.source() {
+                    PlanningOutlineSource::Draft(expected) => {
+                        let draft = planning
+                            .draft()
+                            .filter(|draft| draft.revision() == expected)
+                            .ok_or_else(|| stale("mutable draft revision changed"))?;
+                        draft
+                            .plan()
+                            .entities()
+                            .map(|(path, _)| PlanningOutlineEntry::draft(path))
+                            .collect::<Vec<_>>()
+                    }
+                    PlanningOutlineSource::Accepted(expected) => {
+                        if planning.accepted_revision() != Some(expected) {
+                            return Err(stale("accepted planning revision changed"));
+                        }
+                        planning
+                            .accepted_selection()
+                            .map(|(path, revision)| PlanningOutlineEntry::accepted(path, revision))
+                            .collect::<Result<Vec<_>>>()?
+                    }
+                };
+                let start = match request.after() {
+                    Some(after) => entries
+                        .iter()
+                        .position(|entry| entry.path() == after)
+                        .map(|index| index + 1)
+                        .ok_or_else(|| stale("planning outline cursor is no longer current"))?,
+                    None => 0,
+                };
+                let tail = entries.split_off(start);
+                let has_more = tail.len() > request.limit().get();
+                let page = tail
+                    .into_iter()
+                    .take(request.limit().get())
+                    .collect::<Vec<_>>();
+                let next = has_more.then(|| page.last().expect("nonempty bounded page").path());
+                Ok(QueryResult::PlanningOutline(PlanningOutlinePage::new(
+                    request.project().clone(),
+                    request.epoch(),
+                    request.source(),
+                    page,
+                    next,
+                )?))
+            }
+            Query::ProjectInspection(request) => {
+                self.guard_epoch(request.project(), request.epoch())?;
+                self.observed_accepted_source_basis(request.project())
+                    .await?;
+                let lifecycle = self.lifecycle(request.project())?;
+                let authorities = match lifecycle_context_for(
+                    request.project(),
+                    self.project(request.project())?,
+                    &self.repositories,
+                    self.domain.limits(),
+                )? {
+                    Some(context) => lifecycle.authorities(request.project(), &context)?,
+                    None if lifecycle == &LifecycleState::new(request.project().project()) => {
+                        Vec::new()
+                    }
+                    None => {
+                        let context = LifecycleContext::history_only(
+                            request.project().project(),
+                            Vec::new(),
+                            self.domain.limits(),
+                        )?;
+                        lifecycle.authorities(request.project(), &context)?
+                    }
+                };
+                let start = match request.after() {
+                    Some(after) => authorities
+                        .iter()
+                        .position(|authority| {
+                            authority.action() == after.action()
+                                && authority.target() == after.target()
+                        })
+                        .map(|index| index + 1)
+                        .ok_or_else(|| stale("action cursor is no longer current"))?,
+                    None => 0,
+                };
+                let has_more = authorities.len().saturating_sub(start) > request.limit().get();
+                let page = authorities
+                    .into_iter()
+                    .skip(start)
+                    .take(request.limit().get())
+                    .collect::<Vec<_>>();
+                let next = has_more.then(|| {
+                    let last = page.last().expect("nonempty bounded page");
+                    ActionCursor::new(last.action(), last.target())
+                });
+                Ok(QueryResult::ProjectInspection(ProjectInspection::new(
+                    self.project_snapshot(request.project())?,
+                    page,
+                    next,
+                    lifecycle.live_owners(),
+                )?))
+            }
+            Query::DraftDocument(request) => {
+                self.guard_epoch(request.project(), request.epoch())?;
+                let draft = self
+                    .project(request.project())?
+                    .draft()
+                    .filter(|draft| draft.revision() == request.draft())
+                    .ok_or_else(|| stale("mutable draft revision changed"))?;
+                let document = draft
+                    .plan()
+                    .entities()
+                    .find_map(|(path, document)| (path == request.path()).then(|| document.clone()))
+                    .ok_or_else(|| not_found("draft document path does not exist"))?;
+                Ok(QueryResult::DraftDocument(DraftDocument::new(
+                    request.project().clone(),
+                    request.epoch(),
+                    request.draft(),
+                    request.path(),
+                    document,
+                )?))
+            }
+            Query::DraftClause(request) => {
+                let document_request = request.document();
+                self.guard_epoch(document_request.project(), document_request.epoch())?;
+                let draft = self
+                    .project(document_request.project())?
+                    .draft()
+                    .filter(|draft| draft.revision() == document_request.draft())
+                    .ok_or_else(|| stale("mutable draft revision changed"))?;
+                let document = draft
+                    .plan()
+                    .entities()
+                    .find_map(|(path, document)| {
+                        (path == document_request.path()).then_some(document)
+                    })
+                    .ok_or_else(|| not_found("draft document path does not exist"))?;
+                let section = document
+                    .section(request.clause())
+                    .ok_or_else(|| not_found("draft clause does not exist"))?;
+                Ok(QueryResult::DraftClause(DraftClause::new(
+                    document_request.project().clone(),
+                    document_request.epoch(),
+                    document_request.draft(),
+                    document_request.path(),
+                    request.clause().clone(),
+                    section.heading().clone(),
+                    section.body().clone(),
+                )?))
+            }
             Query::Repository(request) => Ok(QueryResult::Repository(
                 self.repository(request.repository())?.attachment().clone(),
             )),
@@ -57,24 +229,9 @@ impl CoreOwner {
                     )?,
                 ))
             }
-            Query::Project(request) => {
-                let planning = self.project(request.project())?;
-                let epoch = self.current_epoch(request.project())?;
-                Ok(QueryResult::Project(ProjectSnapshot::new(
-                    request.project().clone(),
-                    epoch,
-                    planning.accepted_revision(),
-                    planning.draft().map(crate::ProjectDraft::revision),
-                    planning
-                        .candidate()
-                        .map(crate::PlanningCandidate::reference),
-                    planning
-                        .candidate()
-                        .and_then(crate::PlanningCandidate::latest_review)
-                        .cloned(),
-                    planning.is_archived(),
-                )?))
-            }
+            Query::Project(request) => Ok(QueryResult::Project(
+                self.project_snapshot(request.project())?,
+            )),
             Query::Draft(request) => {
                 let draft = self
                     .project(request.project())?
@@ -221,5 +378,23 @@ impl CoreOwner {
                     .ok_or_else(|| not_found("finding resolution was not found"))?,
             )),
         }
+    }
+
+    fn project_snapshot(&self, project: &ProjectKey) -> Result<ProjectSnapshot> {
+        let planning = self.project(project)?;
+        ProjectSnapshot::new(
+            project.clone(),
+            self.current_epoch(project)?,
+            planning.accepted_revision(),
+            planning.draft().map(crate::ProjectDraft::revision),
+            planning
+                .candidate()
+                .map(crate::PlanningCandidate::reference),
+            planning
+                .candidate()
+                .and_then(crate::PlanningCandidate::latest_review)
+                .cloned(),
+            planning.is_archived(),
+        )
     }
 }

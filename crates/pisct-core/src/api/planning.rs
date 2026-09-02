@@ -289,6 +289,318 @@ impl<'de> Deserialize<'de> for ReplaceDraft {
     }
 }
 
+/// One atomic edit to a mutable project draft.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(
+    deny_unknown_fields,
+    tag = "edit",
+    content = "value",
+    rename_all = "snake_case"
+)]
+pub enum DraftEdit {
+    CreateEntity(DraftEntity),
+    ReplaceDocument(DraftDocumentReplacement),
+    EditDocument(DraftDocumentEdits),
+    RemoveSubtree(DraftSubtreeRemoval),
+    MoveSubtree(DraftSubtreeMove),
+    SetGitScopes(DraftGitScopes),
+    AddDependency(DraftDependency),
+    RemoveDependency(DraftDependency),
+    AddReference(DraftReference),
+    RemoveReference(ReferenceName),
+    AddLineage(DraftLineage),
+    RemoveLineage(DraftLineage),
+}
+
+impl DraftEdit {
+    pub(crate) fn mutation_count(&self) -> usize {
+        match self {
+            Self::EditDocument(edit) => edit.edits.len(),
+            _ => 1,
+        }
+    }
+
+    pub(crate) fn belongs_to(&self, project: ProjectPath) -> bool {
+        match self {
+            Self::CreateEntity(entity) => entity.path().project() == project,
+            Self::ReplaceDocument(edit) => edit.path.project() == project,
+            Self::EditDocument(edit) => edit.path.project() == project,
+            Self::RemoveSubtree(edit) => edit.root.project() == project,
+            Self::MoveSubtree(edit) => {
+                edit.source.project() == project && edit.destination.project() == project
+            }
+            Self::SetGitScopes(edit) => edit.path.project() == project,
+            Self::AddDependency(edge) | Self::RemoveDependency(edge) => {
+                edge.predecessor().project() == project && edge.dependent().project() == project
+            }
+            Self::AddReference(reference) => reference.target().project() == project,
+            Self::RemoveReference(_) => true,
+            Self::AddLineage(edge) | Self::RemoveLineage(edge) => {
+                edge.source().project() == project && edge.target().project() == project
+            }
+        }
+    }
+}
+
+/// Replaces one exact selected path's complete structured document.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct DraftDocumentReplacement {
+    path: crate::PlanningPath,
+    document: crate::PlanningDocument,
+}
+
+impl DraftDocumentReplacement {
+    #[must_use]
+    pub const fn new(path: crate::PlanningPath, document: crate::PlanningDocument) -> Self {
+        Self { path, document }
+    }
+
+    #[must_use]
+    pub const fn path(&self) -> crate::PlanningPath {
+        self.path
+    }
+
+    #[must_use]
+    pub const fn document(&self) -> &crate::PlanningDocument {
+        &self.document
+    }
+}
+
+/// Ordered clause edits applied to one exact selected path before validation.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct DraftDocumentEdits {
+    path: crate::PlanningPath,
+    edits: Box<[crate::SectionEdit]>,
+}
+
+impl DraftDocumentEdits {
+    pub fn new(
+        path: crate::PlanningPath,
+        edits: impl Into<Box<[crate::SectionEdit]>>,
+    ) -> crate::Result<Self> {
+        let edits = edits.into();
+        if edits.is_empty() {
+            return Err(invalid("document edit list must not be empty"));
+        }
+        Ok(Self { path, edits })
+    }
+
+    #[must_use]
+    pub const fn path(&self) -> crate::PlanningPath {
+        self.path
+    }
+
+    #[must_use]
+    pub fn edits(&self) -> &[crate::SectionEdit] {
+        &self.edits
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DraftDocumentEditsWire {
+    path: crate::PlanningPath,
+    edits: Box<[crate::SectionEdit]>,
+}
+
+impl<'de> Deserialize<'de> for DraftDocumentEdits {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let wire = DraftDocumentEditsWire::deserialize(deserializer)?;
+        Self::new(wire.path, wire.edits).map_err(serde::de::Error::custom)
+    }
+}
+
+/// Removes one selected non-project path and every selected descendant.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+pub struct DraftSubtreeRemoval {
+    root: crate::PlanningPath,
+}
+
+impl DraftSubtreeRemoval {
+    pub fn new(root: crate::PlanningPath) -> crate::Result<Self> {
+        if root.kind() == EntityKind::Project {
+            return Err(invalid("a draft patch cannot remove the project root"));
+        }
+        Ok(Self { root })
+    }
+
+    #[must_use]
+    pub const fn root(self) -> crate::PlanningPath {
+        self.root
+    }
+}
+
+impl<'de> Deserialize<'de> for DraftSubtreeRemoval {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            root: crate::PlanningPath,
+        }
+        Self::new(Wire::deserialize(deserializer)?.root).map_err(serde::de::Error::custom)
+    }
+}
+
+/// Moves one wholly unissued subtree to a compatible unused path.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+pub struct DraftSubtreeMove {
+    source: crate::PlanningPath,
+    destination: crate::PlanningPath,
+}
+
+impl DraftSubtreeMove {
+    pub fn new(
+        source: crate::PlanningPath,
+        destination: crate::PlanningPath,
+    ) -> crate::Result<Self> {
+        if source.kind() == EntityKind::Project
+            || source.kind() != destination.kind()
+            || source.project() != destination.project()
+        {
+            return Err(invalid(
+                "draft subtree move requires compatible non-project paths",
+            ));
+        }
+        Ok(Self {
+            source,
+            destination,
+        })
+    }
+
+    #[must_use]
+    pub const fn source(self) -> crate::PlanningPath {
+        self.source
+    }
+
+    #[must_use]
+    pub const fn destination(self) -> crate::PlanningPath {
+        self.destination
+    }
+}
+
+impl<'de> Deserialize<'de> for DraftSubtreeMove {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            source: crate::PlanningPath,
+            destination: crate::PlanningPath,
+        }
+        let wire = Wire::deserialize(deserializer)?;
+        Self::new(wire.source, wire.destination).map_err(serde::de::Error::custom)
+    }
+}
+
+/// Replaces the complete canonical Git-scope set for one selected path.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct DraftGitScopes {
+    path: crate::PlanningPath,
+    scopes: Box<[crate::GitScope]>,
+}
+
+impl DraftGitScopes {
+    #[must_use]
+    pub fn new(path: crate::PlanningPath, scopes: impl Into<Box<[crate::GitScope]>>) -> Self {
+        Self {
+            path,
+            scopes: scopes.into(),
+        }
+    }
+
+    #[must_use]
+    pub const fn path(&self) -> crate::PlanningPath {
+        self.path
+    }
+
+    #[must_use]
+    pub fn scopes(&self) -> &[crate::GitScope] {
+        &self.scopes
+    }
+}
+
+/// Applies a bounded edit set to one exact mutable draft in one transition.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct PatchDraft {
+    project: ProjectKey,
+    epoch: ProjectEpoch,
+    draft: DraftRevision,
+    edits: Box<[DraftEdit]>,
+}
+
+impl PatchDraft {
+    pub fn new(
+        project: ProjectKey,
+        epoch: ProjectEpoch,
+        draft: DraftRevision,
+        edits: impl Into<Box<[DraftEdit]>>,
+    ) -> crate::Result<Self> {
+        let edits = edits.into();
+        if edits.is_empty() {
+            return Err(invalid("draft patch must contain at least one edit"));
+        }
+        if edits.iter().any(|edit| !edit.belongs_to(project.project())) {
+            return Err(invalid("draft patch cannot cross project boundaries"));
+        }
+        Ok(Self {
+            project,
+            epoch,
+            draft,
+            edits,
+        })
+    }
+
+    #[must_use]
+    pub const fn project(&self) -> &ProjectKey {
+        &self.project
+    }
+
+    #[must_use]
+    pub const fn epoch(&self) -> ProjectEpoch {
+        self.epoch
+    }
+
+    #[must_use]
+    pub const fn draft(&self) -> DraftRevision {
+        self.draft
+    }
+
+    #[must_use]
+    pub fn edits(&self) -> &[DraftEdit] {
+        &self.edits
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PatchDraftWire {
+    project: ProjectKey,
+    epoch: ProjectEpoch,
+    draft: DraftRevision,
+    edits: Box<[DraftEdit]>,
+}
+
+impl<'de> Deserialize<'de> for PatchDraft {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let wire = PatchDraftWire::deserialize(deserializer)?;
+        Self::new(wire.project, wire.epoch, wire.draft, wire.edits)
+            .map_err(serde::de::Error::custom)
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RebaseDraftWire {

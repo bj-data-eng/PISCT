@@ -79,6 +79,29 @@ impl ProjectPlanning {
             .map(|_| next)
     }
 
+    pub(crate) fn retry_patch(
+        &self,
+        expected: DraftRevision,
+        edits: &[crate::DraftEdit],
+    ) -> Option<DraftRevision> {
+        let entry = self
+            .draft_history
+            .iter()
+            .find(|entry| entry.draft.revision == expected)?;
+        let DraftDisposition::Replaced(transition) = entry.disposition else {
+            return None;
+        };
+        let next = transition.next();
+        let expected_plan = entry
+            .draft
+            .plan
+            .patched(edits, &BTreeSet::new(), &self.limits)
+            .ok()?;
+        self.draft_by_revision(next)
+            .filter(|draft| draft.base == entry.draft.base && draft.plan == expected_plan)
+            .map(|_| next)
+    }
+
     pub(crate) fn retry_rebase(
         &self,
         expected: DraftRevision,

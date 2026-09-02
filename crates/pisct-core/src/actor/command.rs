@@ -105,6 +105,26 @@ impl CoreOwner {
                     .await?;
                 Ok(CommandResult::DraftCurrent(DraftCurrent::new(epoch, draft)))
             }
+            Command::PatchDraft(request) => {
+                if let Some((epoch, immediate)) =
+                    self.retained_retry_epoch(request.project(), request.epoch())?
+                {
+                    if let Some(draft) = self
+                        .project(request.project())?
+                        .retry_patch(request.draft(), request.edits())
+                    {
+                        return Ok(CommandResult::DraftCurrent(DraftCurrent::new(epoch, draft)));
+                    }
+                    return Err(retry_miss(immediate));
+                }
+                self.guard_epoch(request.project(), request.epoch())?;
+                let mut planning = self.project(request.project())?.clone();
+                let draft = planning.patch_draft(request.draft(), request.edits())?;
+                let epoch = self
+                    .replace_project(request.project().clone(), planning)
+                    .await?;
+                Ok(CommandResult::DraftCurrent(DraftCurrent::new(epoch, draft)))
+            }
             Command::RebaseDraft(request) => {
                 if let Some((epoch, immediate)) =
                     self.retained_retry_epoch(request.project(), request.epoch())?

@@ -338,6 +338,19 @@ impl PlanningDocument {
             }
         }
     }
+
+    pub(crate) fn edited(
+        &self,
+        edits: &[SectionEdit],
+        limits: &CoreLimits,
+    ) -> Result<Self, DocumentError> {
+        let mut document = self.clone();
+        for edit in edits {
+            document.apply(edit.clone())?;
+        }
+        document.validate(limits)?;
+        Ok(document)
+    }
 }
 
 #[derive(Deserialize, Serialize)]

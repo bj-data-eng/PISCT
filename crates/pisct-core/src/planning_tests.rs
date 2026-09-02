@@ -216,6 +216,86 @@ fn live_reviewer(revision: RevisionPath, attempt: u32) -> LivePlanningOwner {
     ))
 }
 
+#[test]
+fn draft_patch_validates_one_final_state_and_advances_once() {
+    let (project, _, _, cycle, first_task) = paths();
+    let PlanningPath::Cycle(cycle_path) = cycle else {
+        unreachable!();
+    };
+    let second_task: PlanningPath =
+        TaskPath::new(cycle_path, PathCode::new(2).expect("code")).into();
+    let mut planning =
+        ProjectPlanning::new(project, plan("first"), CoreLimits::default()).expect("planning");
+    let project_path = PlanningPath::Project(project);
+    let edits = vec![
+        crate::DraftEdit::CreateEntity(DraftEntity::new(
+            second_task,
+            document("Second task", "second"),
+        )),
+        crate::DraftEdit::AddDependency(
+            DraftDependency::new(first_task, second_task).expect("dependency"),
+        ),
+        crate::DraftEdit::EditDocument(
+            crate::DraftDocumentEdits::new(
+                project_path,
+                vec![crate::SectionEdit::replace_content(
+                    ClauseNumber::new([1]).expect("clause"),
+                    Heading::new("Purpose").expect("heading"),
+                    MarkdownBody::new("Patched atomically").expect("body"),
+                )],
+            )
+            .expect("document edits"),
+        ),
+    ];
+
+    let revision = planning
+        .patch_draft(DraftRevision::INITIAL, &edits)
+        .expect("patch");
+    assert_eq!(revision, DraftRevision::new(2).expect("revision"));
+    let current = planning.draft().expect("current draft");
+    assert!(
+        current
+            .plan()
+            .entities()
+            .any(|(path, _)| path == second_task)
+    );
+    assert_eq!(
+        current.plan().dependencies().collect::<Vec<_>>(),
+        vec![DraftDependency::new(first_task, second_task).expect("dependency")],
+    );
+    assert_eq!(
+        current
+            .plan()
+            .entities()
+            .find_map(|(path, document)| (path == project_path).then_some(document))
+            .expect("project document")
+            .section(&ClauseNumber::new([1]).expect("clause"))
+            .expect("section")
+            .body()
+            .as_str(),
+        "Patched atomically",
+    );
+
+    let before = current.clone();
+    let invalid = vec![
+        crate::DraftEdit::RemoveSubtree(
+            crate::DraftSubtreeRemoval::new(cycle).expect("subtree removal"),
+        ),
+        crate::DraftEdit::CreateEntity(DraftEntity::new(
+            second_task,
+            document("Orphan task", "invalid"),
+        )),
+    ];
+    assert_eq!(
+        planning
+            .patch_draft(revision, &invalid)
+            .expect_err("orphaned final state")
+            .kind(),
+        ErrorKind::InvalidInput,
+    );
+    assert_eq!(planning.draft(), Some(&before));
+}
+
 fn accepted_review_decision(target: RevisionPath) -> ReviewDecision {
     ReviewDecision::new(
         RoleAttemptPath::new(target, RoleKind::Reviewer, AttemptNumber::INITIAL),

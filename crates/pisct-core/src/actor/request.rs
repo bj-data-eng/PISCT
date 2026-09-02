@@ -2,6 +2,7 @@ use super::*;
 
 pub(super) enum Request {
     Command {
+        context: HostExecutionContext,
         command: Box<Command>,
         response: oneshot::Sender<Result<CommandResult>>,
     },

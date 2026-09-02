@@ -21,12 +21,13 @@ use crate::{
     RoleAssignment, RoleSubmission, SourceBasis, SourceRevision, VerificationEvidence,
     WorkspaceEpoch,
     api::{
-        AcceptedPlanning, AcceptedPlanningContent, ArchiveChanged, CandidateAbandoned,
-        CandidateConfirmed, CandidatePublished, DraftAbandoned, DraftCurrent, EffectCheckedOut,
-        EffectSubmitted, FindingResolved, LifecycleBasisEstablished, LifecycleSnapshot,
-        ProjectGuard, PublishedClause, RepositoryBlockingOwner, RepositoryChangePreview,
-        RepositoryChangePreviewParts, RepositoryConfirmed, RoleCheckedOut, RoleSubmitted,
-        WorkspaceGuard,
+        AcceptedPlanning, AcceptedPlanningContent, ActionCursor, ArchiveChanged,
+        CandidateAbandoned, CandidateConfirmed, CandidatePublished, DraftAbandoned, DraftClause,
+        DraftCurrent, DraftDocument, EffectCheckedOut, EffectSubmitted, FindingResolved,
+        LifecycleBasisEstablished, LifecycleSnapshot, PlanningOutlineEntry, PlanningOutlinePage,
+        PlanningOutlineSource, ProjectGuard, ProjectInspection, PublishedClause,
+        RepositoryBlockingOwner, RepositoryChangePreview, RepositoryChangePreviewParts,
+        RepositoryConfirmed, RoleCheckedOut, RoleSubmitted, WorkspaceGuard, WorkspaceProjectsPage,
     },
     lifecycle::{
         LifecycleState, PreparedEffectAssignment, PreparedRoleAssignment,
@@ -90,20 +91,54 @@ pub struct CoreHandle {
     shutdown: CoreShutdown,
 }
 
+/// Trusted, in-process authority attached by the composition host.
+///
+/// This value deliberately has no Serde implementation: transport input can
+/// select an operation, but only the host that validated an exact checkout can
+/// construct its execution authority.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum HostExecutionContext {
+    /// Project coordination and administrative authority.
+    Coordinator,
+    /// One exact worker or reviewer attempt.
+    Role(crate::RoleAttemptPath),
+    /// One exact externally executed effect checkout.
+    Effect(crate::EffectCheckout),
+}
+
 impl CoreHandle {
-    /// Admits one mutation and waits for its authoritative result.
+    /// Admits one host-authorized mutation and waits for its authoritative result.
     ///
     /// Dropping this future before admission cancels only the wait. Once the
     /// request is placed in the FIFO mailbox, the owner completes it even if
     /// this caller stops waiting.
-    pub async fn command(&self, command: Command) -> Result<CommandResult> {
+    pub async fn command_in(
+        &self,
+        context: HostExecutionContext,
+        command: Command,
+    ) -> Result<CommandResult> {
         let (sender, receiver) = oneshot::channel();
         self.admit(Request::Command {
+            context,
             command: Box::new(command),
             response: sender,
         })
         .await?;
         receiver.await.map_err(|_| owner_unavailable())?
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn command(&self, command: Command) -> Result<CommandResult> {
+        let context = match &command {
+            Command::SubmitRole(request) => {
+                HostExecutionContext::Role(request.submission().attempt())
+            }
+            Command::SubmitEffect(request) => {
+                HostExecutionContext::Effect(request.submission().outcome().checkout())
+            }
+            _ => HostExecutionContext::Coordinator,
+        };
+        self.command_in(context, command).await
     }
 
     /// Admits one ordered read and waits for its projection.
@@ -289,7 +324,15 @@ impl CoreOwner {
 
     async fn process(&mut self, request: Request) -> Option<CoreError> {
         match request {
-            Request::Command { command, response } => {
+            Request::Command {
+                context,
+                command,
+                response,
+            } => {
+                if let Err(error) = authorize_command(context, &command) {
+                    let _ = response.send(Err(error));
+                    return None;
+                }
                 let retry = (*command).clone();
                 let mut result = self.execute(*command).await;
                 if matches!(

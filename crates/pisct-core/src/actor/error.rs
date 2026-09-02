@@ -1,5 +1,37 @@
 use super::*;
 
+pub(super) fn authorize_command(context: HostExecutionContext, command: &Command) -> Result<()> {
+    let authorized = match (context, command) {
+        (HostExecutionContext::Coordinator, Command::SubmitRole(request)) => {
+            matches!(request.submission(), RoleSubmission::Returned(_))
+        }
+        (HostExecutionContext::Coordinator, Command::SubmitEffect(request)) => {
+            request.submission().outcome().status() == crate::EffectStatus::Interrupted
+        }
+        (HostExecutionContext::Coordinator, _) => true,
+        (HostExecutionContext::Role(attempt), Command::SubmitRole(request)) => {
+            request.submission().attempt() == attempt
+        }
+        (HostExecutionContext::Effect(checkout), Command::SubmitEffect(request)) => {
+            request.submission().outcome().checkout() == checkout
+        }
+        (HostExecutionContext::Role(_), _) | (HostExecutionContext::Effect(_), _) => false,
+    };
+    if authorized {
+        Ok(())
+    } else {
+        Err(CoreError::message(
+            ErrorKind::InvalidTransition,
+            match context {
+                HostExecutionContext::Role(_) => Phase::Attempt,
+                HostExecutionContext::Effect(_) => Phase::Effect,
+                HostExecutionContext::Coordinator => Phase::Admission,
+            },
+            "host execution authority does not permit this command",
+        ))
+    }
+}
+
 pub(super) const fn is_fatal(kind: ErrorKind) -> bool {
     matches!(
         kind,
@@ -125,4 +157,96 @@ pub(super) fn owner_unavailable() -> CoreError {
         Phase::Admission,
         "core owner is not serving",
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn attempt(number: u32) -> crate::RoleAttemptPath {
+        crate::RoleAttemptPath::new(
+            "P01/V01".parse().expect("revision"),
+            crate::RoleKind::Reviewer,
+            crate::AttemptNumber::new(number).expect("attempt"),
+        )
+    }
+
+    fn submission(attempt: crate::RoleAttemptPath, returned: bool) -> Command {
+        let project = crate::ProjectKey::new(
+            crate::WorkspaceName::new("workspace").expect("workspace"),
+            "P01".parse().expect("project"),
+        );
+        let submission = if returned {
+            crate::RoleSubmission::returned(attempt, crate::ReturnReason::Returned)
+        } else {
+            crate::RoleSubmission::Review(
+                crate::ReviewDecision::new(
+                    attempt,
+                    crate::ReviewVerdict::Accepted,
+                    Vec::new(),
+                    &crate::CoreLimits::default(),
+                )
+                .expect("review decision"),
+            )
+        };
+        Command::SubmitRole(
+            crate::SubmitRole::new(project, crate::ProjectEpoch::INITIAL, submission)
+                .expect("submission"),
+        )
+    }
+
+    #[test]
+    fn exact_role_context_is_the_only_role_result_authority() {
+        let first = attempt(1);
+        let second = attempt(2);
+        assert!(
+            authorize_command(HostExecutionContext::Role(first), &submission(first, false)).is_ok()
+        );
+        assert_eq!(
+            authorize_command(
+                HostExecutionContext::Role(second),
+                &submission(first, false)
+            )
+            .expect_err("mismatched attempt")
+            .kind(),
+            ErrorKind::InvalidTransition,
+        );
+        assert_eq!(
+            authorize_command(
+                HostExecutionContext::Effect(
+                    crate::EffectCheckout::new(
+                        "P01/I01/S01/C01/V01".parse().expect("revision"),
+                        crate::ActionKind::CycleVerification,
+                        crate::EffectAttemptNumber::INITIAL,
+                    )
+                    .expect("checkout"),
+                ),
+                &submission(first, false)
+            )
+            .expect_err("effect cannot submit role result")
+            .kind(),
+            ErrorKind::InvalidTransition,
+        );
+    }
+
+    #[test]
+    fn coordinator_can_return_but_cannot_fabricate_role_evidence() {
+        let attempt = attempt(1);
+        assert!(
+            authorize_command(
+                HostExecutionContext::Coordinator,
+                &submission(attempt, true)
+            )
+            .is_ok()
+        );
+        assert_eq!(
+            authorize_command(
+                HostExecutionContext::Coordinator,
+                &submission(attempt, false)
+            )
+            .expect_err("coordinator review evidence")
+            .kind(),
+            ErrorKind::InvalidTransition,
+        );
+    }
 }

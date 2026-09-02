@@ -68,6 +68,26 @@ impl ProjectPlanning {
         Ok(next)
     }
 
+    /// Applies one bounded edit set and advances the draft exactly once.
+    pub fn patch_draft(
+        &mut self,
+        expected: DraftRevision,
+        edits: &[crate::DraftEdit],
+    ) -> Result<DraftRevision> {
+        self.require_active()?;
+        let draft = self
+            .draft
+            .as_ref()
+            .ok_or_else(|| transition("no mutable draft exists"))?;
+        if draft.revision != expected {
+            return Err(stale("draft revision changed"));
+        }
+        let replacement = draft
+            .plan
+            .patched(edits, &self.locked_prefixes, &self.limits)?;
+        self.replace_draft(expected, replacement)
+    }
+
     /// Reconciles a stale concurrent draft against the exact newly accepted
     /// basis using a coordinator-supplied complete replacement. No authored
     /// content is silently merged or discarded.

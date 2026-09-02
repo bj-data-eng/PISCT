@@ -1,5 +1,354 @@
 use super::*;
 
+const MAX_INSPECTION_PAGE: u16 = 256;
+
+/// Positive bounded number of entries returned by one inspection query.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(transparent)]
+pub struct InspectionPageSize(u16);
+
+impl InspectionPageSize {
+    pub fn new(value: u16) -> crate::Result<Self> {
+        if value == 0 || value > MAX_INSPECTION_PAGE {
+            return Err(invalid(format!(
+                "inspection page size must be between 1 and {MAX_INSPECTION_PAGE}",
+            )));
+        }
+        Ok(Self(value))
+    }
+
+    #[must_use]
+    pub const fn get(self) -> usize {
+        self.0 as usize
+    }
+}
+
+impl<'de> Deserialize<'de> for InspectionPageSize {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        Self::new(u16::deserialize(deserializer)?).map_err(serde::de::Error::custom)
+    }
+}
+
+/// Reads a bounded canonical page of projects in one workspace.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkspaceProjectsQuery {
+    workspace: WorkspaceName,
+    after: Option<ProjectPath>,
+    limit: InspectionPageSize,
+}
+
+impl WorkspaceProjectsQuery {
+    #[must_use]
+    pub const fn new(
+        workspace: WorkspaceName,
+        after: Option<ProjectPath>,
+        limit: InspectionPageSize,
+    ) -> Self {
+        Self {
+            workspace,
+            after,
+            limit,
+        }
+    }
+
+    #[must_use]
+    pub const fn workspace(&self) -> &WorkspaceName {
+        &self.workspace
+    }
+
+    #[must_use]
+    pub const fn after(&self) -> Option<ProjectPath> {
+        self.after
+    }
+
+    #[must_use]
+    pub const fn limit(&self) -> InspectionPageSize {
+        self.limit
+    }
+}
+
+/// Exact current planning selection used by an outline query.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlanningOutlineSource {
+    Draft(DraftRevision),
+    Accepted(ProjectRevision),
+}
+
+/// Reads a bounded path-only planning outline without document bodies.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlanningOutlineQuery {
+    project: ProjectKey,
+    epoch: ProjectEpoch,
+    source: PlanningOutlineSource,
+    after: Option<crate::PlanningPath>,
+    limit: InspectionPageSize,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PlanningOutlineQueryWire {
+    project: ProjectKey,
+    epoch: ProjectEpoch,
+    source: PlanningOutlineSource,
+    after: Option<crate::PlanningPath>,
+    limit: InspectionPageSize,
+}
+
+impl<'de> Deserialize<'de> for PlanningOutlineQuery {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let wire = PlanningOutlineQueryWire::deserialize(deserializer)?;
+        Self::new(
+            wire.project,
+            wire.epoch,
+            wire.source,
+            wire.after,
+            wire.limit,
+        )
+        .map_err(serde::de::Error::custom)
+    }
+}
+
+impl PlanningOutlineQuery {
+    pub fn new(
+        project: ProjectKey,
+        epoch: ProjectEpoch,
+        source: PlanningOutlineSource,
+        after: Option<crate::PlanningPath>,
+        limit: InspectionPageSize,
+    ) -> crate::Result<Self> {
+        if after.is_some_and(|path| path.project() != project.project()) {
+            return Err(invalid(
+                "planning outline cursor belongs to another project",
+            ));
+        }
+        Ok(Self {
+            project,
+            epoch,
+            source,
+            after,
+            limit,
+        })
+    }
+
+    #[must_use]
+    pub const fn project(&self) -> &ProjectKey {
+        &self.project
+    }
+    #[must_use]
+    pub const fn epoch(&self) -> ProjectEpoch {
+        self.epoch
+    }
+    #[must_use]
+    pub const fn source(&self) -> PlanningOutlineSource {
+        self.source
+    }
+    #[must_use]
+    pub const fn after(&self) -> Option<crate::PlanningPath> {
+        self.after
+    }
+    #[must_use]
+    pub const fn limit(&self) -> InspectionPageSize {
+        self.limit
+    }
+}
+
+/// Natural cursor for one derived action authority.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ActionCursor {
+    action: ActionKind,
+    target: ActionTarget,
+}
+
+impl ActionCursor {
+    #[must_use]
+    pub const fn new(action: ActionKind, target: ActionTarget) -> Self {
+        Self { action, target }
+    }
+    #[must_use]
+    pub const fn action(self) -> ActionKind {
+        self.action
+    }
+    #[must_use]
+    pub const fn target(self) -> ActionTarget {
+        self.target
+    }
+}
+
+/// Reads current project state plus a bounded current authority page.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct ProjectInspectionQuery {
+    project: ProjectKey,
+    epoch: ProjectEpoch,
+    after: Option<ActionCursor>,
+    limit: InspectionPageSize,
+}
+
+impl ProjectInspectionQuery {
+    pub fn new(
+        project: ProjectKey,
+        epoch: ProjectEpoch,
+        after: Option<ActionCursor>,
+        limit: InspectionPageSize,
+    ) -> crate::Result<Self> {
+        if after.is_some_and(|cursor| cursor.target().project() != project.project()) {
+            return Err(invalid("action cursor belongs to another project"));
+        }
+        Ok(Self {
+            project,
+            epoch,
+            after,
+            limit,
+        })
+    }
+    #[must_use]
+    pub const fn project(&self) -> &ProjectKey {
+        &self.project
+    }
+    #[must_use]
+    pub const fn epoch(&self) -> ProjectEpoch {
+        self.epoch
+    }
+    #[must_use]
+    pub const fn after(&self) -> Option<ActionCursor> {
+        self.after
+    }
+    #[must_use]
+    pub const fn limit(&self) -> InspectionPageSize {
+        self.limit
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProjectInspectionQueryWire {
+    project: ProjectKey,
+    epoch: ProjectEpoch,
+    after: Option<ActionCursor>,
+    limit: InspectionPageSize,
+}
+
+impl<'de> Deserialize<'de> for ProjectInspectionQuery {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let wire = ProjectInspectionQueryWire::deserialize(deserializer)?;
+        Self::new(wire.project, wire.epoch, wire.after, wire.limit)
+            .map_err(serde::de::Error::custom)
+    }
+}
+
+/// Reads one exact document from the current mutable draft.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct DraftDocumentQuery {
+    project: ProjectKey,
+    epoch: ProjectEpoch,
+    draft: DraftRevision,
+    path: crate::PlanningPath,
+}
+
+impl DraftDocumentQuery {
+    pub fn new(
+        project: ProjectKey,
+        epoch: ProjectEpoch,
+        draft: DraftRevision,
+        path: crate::PlanningPath,
+    ) -> crate::Result<Self> {
+        if path.project() != project.project() {
+            return Err(invalid("draft document belongs to another project"));
+        }
+        Ok(Self {
+            project,
+            epoch,
+            draft,
+            path,
+        })
+    }
+    #[must_use]
+    pub const fn project(&self) -> &ProjectKey {
+        &self.project
+    }
+    #[must_use]
+    pub const fn epoch(&self) -> ProjectEpoch {
+        self.epoch
+    }
+    #[must_use]
+    pub const fn draft(&self) -> DraftRevision {
+        self.draft
+    }
+    #[must_use]
+    pub const fn path(&self) -> crate::PlanningPath {
+        self.path
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DraftDocumentQueryWire {
+    project: ProjectKey,
+    epoch: ProjectEpoch,
+    draft: DraftRevision,
+    path: crate::PlanningPath,
+}
+
+impl<'de> Deserialize<'de> for DraftDocumentQuery {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let wire = DraftDocumentQueryWire::deserialize(deserializer)?;
+        Self::new(wire.project, wire.epoch, wire.draft, wire.path).map_err(serde::de::Error::custom)
+    }
+}
+
+/// Reads one current clause without returning its complete draft document.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct DraftClauseQuery {
+    document: DraftDocumentQuery,
+    clause: crate::ClauseNumber,
+}
+
+impl DraftClauseQuery {
+    #[must_use]
+    pub const fn new(document: DraftDocumentQuery, clause: crate::ClauseNumber) -> Self {
+        Self { document, clause }
+    }
+    #[must_use]
+    pub const fn document(&self) -> &DraftDocumentQuery {
+        &self.document
+    }
+    #[must_use]
+    pub const fn clause(&self) -> &crate::ClauseNumber {
+        &self.clause
+    }
+}
+
+impl<'de> Deserialize<'de> for DraftClauseQuery {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            document: DraftDocumentQuery,
+            clause: crate::ClauseNumber,
+        }
+        let wire = Wire::deserialize(deserializer)?;
+        Ok(Self::new(wire.document, wire.clause))
+    }
+}
+
 /// Reads the current planning projection for one project.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
