@@ -1,4 +1,4 @@
-use super::harness::CoreHarness;
+use super::rebuild_harness::CoreHarness;
 use crate::{
     AbandonCandidate, ActionTarget, AttemptNumber, CheckoutRole, Command, CommandResult,
     ConfirmCandidate, CreateProjectDraft, DocumentSection, DraftDependency, DraftEntity, DraftPlan,

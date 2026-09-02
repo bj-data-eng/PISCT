@@ -2,7 +2,7 @@ use std::{collections::BTreeSet, path::Path, process::Command as ProcessCommand}
 
 use pisct_git::RepoPath;
 
-use super::harness::CoreHarness;
+use super::rebuild_harness::CoreHarness;
 use crate::{
     AcceptedPlanning, AcceptedPlanningQuery, ActionAuthority, ActionAuthorityQuery, ActionKind,
     ActionTarget, ArchitecturalChangeKind, ArchitecturalFinding, ArchitecturalReviewDecision,
