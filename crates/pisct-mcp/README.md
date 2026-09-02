@@ -9,6 +9,11 @@ cancellation, concurrency limits, and the distinction between protocol errors
 and structured tool failures. A host owns tool semantics and interprets custom
 request metadata.
 
+[`Server::serve_stdio`](crate::Server::serve_stdio) serves a process directly.
+[`Server::serve_io`](crate::Server::serve_io) accepts caller-owned asynchronous
+reader and writer halves so a local runtime can host the same protocol kernel
+without adapting through process standard I/O.
+
 ## Boundary
 
 This crate does not own PISCT paths, workflow rules, persistence, Git authority,

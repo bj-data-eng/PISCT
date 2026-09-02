@@ -374,38 +374,62 @@ where
     Reader: AsyncRead + Send + 'static,
     Writer: AsyncWrite + Send + 'static,
 {
+    let (leader_read, leader_write) = stream.into_split();
+    route_follower(leader_read, leader_write, reader, writer).await
+}
+
+async fn route_follower<LeaderReader, LeaderWriter, Reader, Writer>(
+    leader_reader: LeaderReader,
+    leader_writer: LeaderWriter,
+    reader: Reader,
+    writer: Writer,
+) -> Result<(), ServeError>
+where
+    LeaderReader: AsyncRead + Send,
+    LeaderWriter: AsyncWrite + Send,
+    Reader: AsyncRead + Send,
+    Writer: AsyncWrite + Send,
+{
     let mut reader = Box::pin(reader);
     let mut writer = Box::pin(writer);
-    let (mut leader_read, mut leader_write) = stream.into_split();
-    let upstream = async {
-        tokio::io::copy(&mut reader, &mut leader_write).await?;
-        leader_write.shutdown().await
-    };
-    let downstream = async {
-        tokio::io::copy(&mut leader_read, &mut writer).await?;
+    let mut leader_reader = Box::pin(leader_reader);
+    let mut leader_writer = Box::pin(leader_writer);
+    let mut upstream = Box::pin(tokio::io::copy(&mut reader, &mut leader_writer));
+    let mut downstream = Box::pin(async {
+        tokio::io::copy(&mut leader_reader, &mut writer).await?;
         writer.flush().await?;
         Ok::<(), io::Error>(())
-    };
-    tokio::pin!(upstream);
-    tokio::pin!(downstream);
-    let result: io::Result<()> = tokio::select! {
+    });
+
+    enum FirstCompletion {
+        Input(io::Result<u64>),
+        Output(io::Result<()>),
+    }
+
+    let first = tokio::select! {
         biased;
-        result = &mut upstream => {
-            match result {
-                Ok(()) => downstream.await,
+        result = &mut upstream => FirstCompletion::Input(result),
+        result = &mut downstream => FirstCompletion::Output(result),
+    };
+
+    let result = match first {
+        FirstCompletion::Input(Ok(_copied)) => {
+            // `copy` returns success only after observing caller-input EOF.
+            // Release its borrow before half-closing the leader connection.
+            drop(upstream);
+            match normalize_broken_pipe(leader_writer.shutdown().await) {
+                Ok(()) => normalize_broken_pipe(downstream.await),
                 Err(error) => Err(error),
             }
         }
-        result = &mut downstream => {
-            match result {
-                Ok(()) => Err(io::Error::new(
-                    io::ErrorKind::ConnectionAborted,
-                    "runtime leader closed before follower input completed",
-                )),
-                Err(error) => Err(error),
-            }
-        },
+        FirstCompletion::Input(Err(error)) => Err(error),
+        FirstCompletion::Output(Ok(())) => Err(io::Error::new(
+            io::ErrorKind::ConnectionAborted,
+            "runtime leader closed before follower input completed",
+        )),
+        FirstCompletion::Output(Err(error)) => Err(error),
     };
+
     result.map_err(|error| {
         ServeError::with_source(
             ErrorKind::Transport,
@@ -414,6 +438,13 @@ where
             error,
         )
     })
+}
+
+fn normalize_broken_pipe(result: io::Result<()>) -> io::Result<()> {
+    match result {
+        Err(error) if error.kind() == io::ErrorKind::BrokenPipe => Ok(()),
+        result => result,
+    }
 }
 
 trait Retainable {
@@ -1279,14 +1310,18 @@ fn join_error(error: JoinError, phase: Phase) -> ServeError {
 mod tests {
     use std::{
         error::Error,
-        fmt,
+        fmt, io,
+        pin::Pin,
         sync::{
             Arc,
             atomic::{AtomicU8, AtomicUsize, Ordering},
         },
+        task::{Context, Poll},
     };
 
-    use super::{Runtime, Shutdown};
+    use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+
+    use super::{Runtime, Shutdown, route_follower};
     use crate::{
         AuthorityPath, ErrorKind, Host, HostFactory, LeaderContext, Phase, Role, RuntimeConfig,
         ServeError, Session, ShutdownReason,
@@ -1295,6 +1330,88 @@ mod tests {
 
     #[derive(Debug)]
     struct FakeError;
+
+    struct PendingReader;
+
+    impl AsyncRead for PendingReader {
+        fn poll_read(
+            self: Pin<&mut Self>,
+            _context: &mut Context<'_>,
+            _buffer: &mut ReadBuf<'_>,
+        ) -> Poll<io::Result<()>> {
+            Poll::Pending
+        }
+    }
+
+    struct BytesReader {
+        bytes: &'static [u8],
+        offset: usize,
+    }
+
+    impl BytesReader {
+        const fn new(bytes: &'static [u8]) -> Self {
+            Self { bytes, offset: 0 }
+        }
+    }
+
+    impl AsyncRead for BytesReader {
+        fn poll_read(
+            mut self: Pin<&mut Self>,
+            _context: &mut Context<'_>,
+            buffer: &mut ReadBuf<'_>,
+        ) -> Poll<io::Result<()>> {
+            let count = buffer
+                .remaining()
+                .min(self.bytes.len().saturating_sub(self.offset));
+            let end = self.offset + count;
+            buffer.put_slice(&self.bytes[self.offset..end]);
+            self.offset = end;
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    struct FailingWriter(io::ErrorKind);
+
+    impl AsyncWrite for FailingWriter {
+        fn poll_write(
+            self: Pin<&mut Self>,
+            _context: &mut Context<'_>,
+            _buffer: &[u8],
+        ) -> Poll<io::Result<usize>> {
+            Poll::Ready(Err(io::Error::new(self.0, "injected write failure")))
+        }
+
+        fn poll_flush(self: Pin<&mut Self>, _context: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+
+        fn poll_shutdown(self: Pin<&mut Self>, _context: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    struct ShutdownBrokenPipeWriter;
+
+    impl AsyncWrite for ShutdownBrokenPipeWriter {
+        fn poll_write(
+            self: Pin<&mut Self>,
+            _context: &mut Context<'_>,
+            buffer: &[u8],
+        ) -> Poll<io::Result<usize>> {
+            Poll::Ready(Ok(buffer.len()))
+        }
+
+        fn poll_flush(self: Pin<&mut Self>, _context: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+
+        fn poll_shutdown(self: Pin<&mut Self>, _context: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Ready(Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "injected shutdown failure",
+            )))
+        }
+    }
 
     impl fmt::Display for FakeError {
         fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -1462,12 +1579,102 @@ mod tests {
 
     fn assert_send_sync<T: Send + Sync>() {}
 
+    fn assert_session_io_kind(error: &ServeError, expected: io::ErrorKind) {
+        assert_eq!(error.kind(), ErrorKind::Transport);
+        assert_eq!(error.phase(), Phase::Session);
+        let source = error
+            .source()
+            .and_then(|source| source.downcast_ref::<io::Error>())
+            .expect("session transport error retains its I/O source");
+        assert_eq!(source.kind(), expected);
+    }
+
     #[test]
     fn public_runtime_handles_have_owned_thread_safe_shapes() {
         assert_send_sync::<Shutdown>();
         assert_send_sync::<ServeError>();
         assert_send::<Runtime<CountingFactory>>();
         assert_send::<Session>();
+    }
+
+    #[tokio::test]
+    async fn caller_eof_normalizes_leader_half_close_broken_pipe() {
+        route_follower(
+            tokio::io::empty(),
+            ShutdownBrokenPipeWriter,
+            tokio::io::empty(),
+            tokio::io::sink(),
+        )
+        .await
+        .expect("input EOF owns clean half-close completion");
+    }
+
+    #[tokio::test]
+    async fn caller_eof_normalizes_output_broken_pipe() {
+        route_follower(
+            BytesReader::new(b"response"),
+            tokio::io::sink(),
+            tokio::io::empty(),
+            FailingWriter(io::ErrorKind::BrokenPipe),
+        )
+        .await
+        .expect("output BrokenPipe after input EOF is a clean close");
+    }
+
+    #[tokio::test]
+    async fn broken_pipe_before_caller_eof_remains_a_transport_error() {
+        let error = route_follower(
+            BytesReader::new(b"response"),
+            tokio::io::sink(),
+            PendingReader,
+            FailingWriter(io::ErrorKind::BrokenPipe),
+        )
+        .await
+        .expect_err("output failure precedes caller EOF");
+
+        assert_session_io_kind(&error, io::ErrorKind::BrokenPipe);
+    }
+
+    #[tokio::test]
+    async fn upstream_broken_pipe_without_proven_eof_remains_a_transport_error() {
+        let error = route_follower(
+            tokio::io::empty(),
+            FailingWriter(io::ErrorKind::BrokenPipe),
+            BytesReader::new(b"request"),
+            tokio::io::sink(),
+        )
+        .await
+        .expect_err("failed upstream copy has not observed caller EOF");
+
+        assert_session_io_kind(&error, io::ErrorKind::BrokenPipe);
+    }
+
+    #[tokio::test]
+    async fn non_broken_output_failure_after_caller_eof_remains_an_error() {
+        let error = route_follower(
+            BytesReader::new(b"response"),
+            tokio::io::sink(),
+            tokio::io::empty(),
+            FailingWriter(io::ErrorKind::ConnectionReset),
+        )
+        .await
+        .expect_err("only BrokenPipe is a clean post-EOF close");
+
+        assert_session_io_kind(&error, io::ErrorKind::ConnectionReset);
+    }
+
+    #[tokio::test]
+    async fn leader_eof_before_caller_eof_remains_an_early_close_error() {
+        let error = route_follower(
+            tokio::io::empty(),
+            tokio::io::sink(),
+            PendingReader,
+            tokio::io::sink(),
+        )
+        .await
+        .expect_err("leader closed before caller input completed");
+
+        assert_session_io_kind(&error, io::ErrorKind::ConnectionAborted);
     }
 
     #[test]

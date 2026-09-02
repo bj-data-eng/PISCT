@@ -81,7 +81,18 @@ where
             .await
     }
 
-    pub(crate) async fn serve_io<Reader, Writer>(
+    /// Serves newline-delimited MCP messages over a caller-owned asynchronous
+    /// input and output pair.
+    ///
+    /// This is the transport-neutral host seam. The reader and writer may be
+    /// unrelated halves of a local runtime session; full-duplex behavior does
+    /// not require a single combined stream.
+    ///
+    /// # Errors
+    ///
+    /// Returns a typed error when the input frame limit is crossed, the input
+    /// reader fails, or RMCP's owned service task cannot be joined.
+    pub async fn serve_io<Reader, Writer>(
         self,
         reader: Reader,
         writer: Writer,
