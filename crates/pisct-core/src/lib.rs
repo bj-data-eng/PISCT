@@ -17,7 +17,6 @@ mod planning;
 mod program;
 mod projection;
 mod repository;
-mod repository_projection;
 mod state;
 mod workflow;
 

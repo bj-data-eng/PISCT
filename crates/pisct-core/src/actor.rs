@@ -168,7 +168,7 @@ impl CoreOwner {
         let (persistence, domain) = Persistence::open(database, config.limits().clone()).await?;
         let projects = projection::rebuild(&domain)?;
         let lifecycles = projection::rebuild_lifecycle(&domain, &projects)?;
-        let repositories = crate::repository_projection::rebuild_repositories(&domain)?;
+        let repositories = projection::rebuild_repositories(&domain)?;
         let machine_inputs = MachineInputs::from_authority(
             &domain,
             &projects,
@@ -2305,11 +2305,8 @@ impl CoreOwner {
     }
 
     async fn persist_repository(&mut self, desired: RepositoryBasis) -> Result<()> {
-        let prepared = crate::repository_projection::prepare_repository_update(
-            &self.persistence,
-            &self.domain,
-            &desired,
-        )?;
+        let prepared =
+            projection::prepare_repository_update(&self.persistence, &self.domain, &desired)?;
         let (mutation, expected) = prepared.into_parts();
         let machine_inputs = MachineInputs::from_authority(
             &self.domain,
@@ -2341,7 +2338,7 @@ impl CoreOwner {
         let committed = self.persistence.commit(&self.domain, mutation).await?;
         let disposition = committed.disposition();
         let domain = committed.into_state();
-        let rebuilt = crate::repository_projection::rebuild_repositories(&domain)?;
+        let rebuilt = projection::rebuild_repositories(&domain)?;
         let rebuilt_projects = projection::rebuild(&domain)?;
         let rebuilt_lifecycles = projection::rebuild_lifecycle(&domain, &rebuilt_projects)?;
         if let CommitDisposition::Diverged(kind) = disposition {
@@ -2762,7 +2759,7 @@ impl CoreOwner {
                     "one role return cannot update repositories in another workspace",
                 ));
             }
-            let prepared_repositories = crate::repository_projection::prepare_repository_updates(
+            let prepared_repositories = projection::prepare_repository_updates(
                 &self.persistence,
                 &self.domain,
                 repository_updates,
@@ -2807,7 +2804,7 @@ impl CoreOwner {
         let domain = committed.into_state();
         let rebuilt = projection::rebuild(&domain)?;
         let rebuilt_lifecycles = projection::rebuild_lifecycle(&domain, &rebuilt)?;
-        let rebuilt_repositories = crate::repository_projection::rebuild_repositories(&domain)?;
+        let rebuilt_repositories = projection::rebuild_repositories(&domain)?;
         if let CommitDisposition::Diverged(kind) = disposition {
             let authoritative_inputs = MachineInputs::from_authority(
                 &domain,

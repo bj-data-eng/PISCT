@@ -286,8 +286,8 @@ async fn seed_foreign_current_attachment(
     let (persistence, state) = Persistence::open(database, limits)
         .await
         .expect("persistence reopens");
-    let repositories = crate::repository_projection::rebuild_repositories(&state)
-        .expect("repository projection rebuilds");
+    let repositories =
+        crate::projection::rebuild_repositories(&state).expect("repository projection rebuilds");
     let current = repositories
         .get(repository)
         .expect("attached repository")
@@ -330,7 +330,7 @@ async fn seed_foreign_current_attachment(
     let foreign = serde_json::from_value::<RepositoryBasis>(wire)
         .expect("foreign current attachment is portable");
     let (mutation, _) =
-        crate::repository_projection::prepare_repository_update(&persistence, &state, &foreign)
+        crate::projection::prepare_repository_update(&persistence, &state, &foreign)
             .expect("prepare foreign attachment seed")
             .into_parts();
     let committed = persistence
@@ -339,7 +339,7 @@ async fn seed_foreign_current_attachment(
         .expect("commit foreign attachment seed");
     assert_eq!(committed.disposition(), CommitDisposition::Applied);
     assert_eq!(
-        crate::repository_projection::rebuild_repositories(committed.state())
+        crate::projection::rebuild_repositories(committed.state())
             .expect("foreign projection rebuilds")
             .get(repository)
             .expect("foreign attachment")

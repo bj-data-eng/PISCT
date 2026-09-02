@@ -431,5 +431,5 @@ fn resource_limit(message: impl Into<String>) -> CoreError {
 }
 
 #[cfg(test)]
-#[path = "repository_projection_tests.rs"]
+#[path = "repository_tests.rs"]
 mod tests;

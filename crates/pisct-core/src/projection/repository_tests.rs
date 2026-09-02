@@ -1,3 +1,5 @@
+//! Repository persistence projection tests.
+
 use std::process::Command as ProcessCommand;
 
 use pisct_db::Database;

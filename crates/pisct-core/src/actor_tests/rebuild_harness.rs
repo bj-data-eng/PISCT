@@ -191,7 +191,7 @@ impl CoreHarness {
             "incremental lifecycle diverged"
         );
 
-        let repositories = crate::repository_projection::rebuild_repositories(&owner.domain)
+        let repositories = crate::projection::rebuild_repositories(&owner.domain)
             .expect("independently rebuild repository projection");
         assert_eq!(
             owner.repositories, repositories,
