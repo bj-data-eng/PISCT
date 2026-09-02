@@ -1,0 +1,25 @@
+use super::*;
+
+pub(super) enum Request {
+    Command {
+        command: Box<Command>,
+        response: oneshot::Sender<Result<CommandResult>>,
+    },
+    Query {
+        query: Query,
+        response: oneshot::Sender<Result<QueryResult>>,
+    },
+}
+
+impl Request {
+    pub(super) fn reject_fail_closed(self) {
+        match self {
+            Self::Command { response, .. } => {
+                let _ = response.send(Err(owner_unavailable()));
+            }
+            Self::Query { response, .. } => {
+                let _ = response.send(Err(owner_unavailable()));
+            }
+        }
+    }
+}
