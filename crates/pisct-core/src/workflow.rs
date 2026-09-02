@@ -37,7 +37,7 @@ pub(crate) enum ProfileId {
     PlanningReviewer,
     TaskReviewer,
     HolisticReviewer,
-    SprawlReviewer,
+    ArchitecturalReviewer,
     Adjudicator,
 }
 
@@ -49,7 +49,7 @@ impl ProfileId {
             Self::PlanningReviewer => "pisct-planning-reviewer",
             Self::TaskReviewer => "pisct-task-reviewer",
             Self::HolisticReviewer => "pisct-holistic-reviewer",
-            Self::SprawlReviewer => "pisct-sprawl-reviewer",
+            Self::ArchitecturalReviewer => "pisct-architectural-reviewer",
             Self::Adjudicator => "pisct-adjudicator",
         }
     }
@@ -65,7 +65,7 @@ pub(crate) enum OutcomePolicy {
     Cleanup,
     Finalization,
     Generation,
-    Sprawl,
+    ArchitecturalReview,
     Adjudication,
 }
 
@@ -477,12 +477,12 @@ declare_workflow! {
         requires_resolved_findings: false,
         prerequisites: [(InitiativeVerification, PrerequisiteScope::SameTarget)],
     },
-    SprawlReview => "sprawl_review" {
+    ArchitecturalReview => "architectural_review" {
         target: Initiative,
         executor: Reviewer,
-        outcome: Sprawl,
+        outcome: ArchitecturalReview,
         verification: None,
-        profile: SprawlReviewer,
+        profile: ArchitecturalReviewer,
         active: true,
         optional: false,
         terminal: false,
@@ -509,7 +509,7 @@ declare_workflow! {
         basis_transition: FinalizationSource,
         assignment_basis: Lifecycle,
         requires_resolved_findings: true,
-        prerequisites: [(SprawlReview, PrerequisiteScope::Descendants(TargetKind::Initiative))],
+        prerequisites: [(ArchitecturalReview, PrerequisiteScope::Descendants(TargetKind::Initiative))],
     },
     ProjectReview => "project_review" {
         target: Project,
@@ -691,9 +691,9 @@ const fn is_profile_valid(action: ActionSpec) -> bool {
                     VerificationProfile::None | VerificationProfile::Task
                 )
         }
-        ProfileId::SprawlReviewer => {
+        ProfileId::ArchitecturalReviewer => {
             matches!(action.executor, ExecutorKind::Reviewer)
-                && matches!(action.outcome, OutcomePolicy::Sprawl)
+                && matches!(action.outcome, OutcomePolicy::ArchitecturalReview)
                 && matches!(action.verification, VerificationProfile::None)
         }
         ProfileId::Adjudicator => {
@@ -709,7 +709,9 @@ const fn is_executor_valid(action: ActionSpec) -> bool {
         ExecutorKind::Worker => matches!(action.outcome, OutcomePolicy::Implementation),
         ExecutorKind::Reviewer => matches!(
             action.outcome,
-            OutcomePolicy::Review | OutcomePolicy::Sprawl | OutcomePolicy::Adjudication
+            OutcomePolicy::Review
+                | OutcomePolicy::ArchitecturalReview
+                | OutcomePolicy::Adjudication
         ),
         ExecutorKind::ExternalEffect => matches!(
             action.outcome,
@@ -727,7 +729,7 @@ const fn is_verification_valid(action: ActionSpec) -> bool {
     match action.outcome {
         OutcomePolicy::Implementation => matches!(action.verification, VerificationProfile::Task),
         OutcomePolicy::Review => true,
-        OutcomePolicy::Sprawl | OutcomePolicy::Adjudication => {
+        OutcomePolicy::ArchitecturalReview | OutcomePolicy::Adjudication => {
             matches!(action.verification, VerificationProfile::None)
         }
         OutcomePolicy::Verification
@@ -885,7 +887,7 @@ pub(crate) const fn validate_declaration(actions: &[ActionSpec]) -> Result<(), D
         }
         if matches!(
             action.outcome,
-            OutcomePolicy::Review | OutcomePolicy::Sprawl
+            OutcomePolicy::Review | OutcomePolicy::ArchitecturalReview
         ) != !action.rework_routes.is_empty()
         {
             return Err(DeclarationError::InvalidResolutionPolicy);

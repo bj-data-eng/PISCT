@@ -12,10 +12,11 @@ use std::{
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 
 use crate::{
-    CandidateReference, CoreError, CoreLimits, EffectCheckout, EffectOutcome, EffectStatus,
-    EntityKind, ErrorKind, Finding, FindingReference, FindingResolution, Phase, PlanningPath,
-    ProfileName, ProjectPath, ProjectRevision, ResolutionKind, Result, ReviewDecision,
-    ReviewVerdict, RoleAttemptPath, RoleKind, RoleProfile, SprawlDecision, SprawlVerdict,
+    ArchitecturalChangeKind, ArchitecturalFinding, ArchitecturalReviewDecision,
+    ArchitecturalReviewVerdict, CandidateReference, CoreError, CoreLimits, EffectCheckout,
+    EffectOutcome, EffectStatus, EntityKind, ErrorKind, Finding, FindingReference,
+    FindingResolution, Phase, PlanningPath, ProfileName, ProjectPath, ProjectRevision,
+    ResolutionKind, Result, ReviewDecision, ReviewVerdict, RoleAttemptPath, RoleKind, RoleProfile,
     VerificationProfile,
     model::{
         ActionKind, AdjudicationDecision, AdjudicationVerdict, AttemptNumber,
@@ -364,7 +365,7 @@ pub enum AssignmentEvidence {
 #[serde(rename_all = "snake_case")]
 pub enum SourceReviewOutcome {
     Review(ReviewVerdict),
-    Sprawl(SprawlVerdict),
+    ArchitecturalReview(ArchitecturalReviewVerdict),
 }
 
 /// Exact source review owner, disposition, finding, and frozen evidence.
@@ -375,6 +376,8 @@ pub struct SourceReviewAssignmentEvidence {
     source_outcome: SourceReviewOutcome,
     finding_reference: FindingReference,
     finding: Finding,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    architectural_change_kind: Option<ArchitecturalChangeKind>,
 }
 
 impl SourceReviewAssignmentEvidence {
@@ -396,18 +399,35 @@ impl SourceReviewAssignmentEvidence {
                 "source-review evidence owner is not a role attempt",
             )
         })?;
-        let (source_outcome, findings) = match &source_submission {
-            RoleSubmission::Review(decision) if decision.attempt() == source_attempt => (
-                SourceReviewOutcome::Review(decision.verdict()),
-                decision.findings(),
-            ),
-            RoleSubmission::Sprawl(decision) if decision.attempt() == source_attempt => (
-                SourceReviewOutcome::Sprawl(decision.verdict()),
-                decision.findings(),
-            ),
+        let (source_outcome, finding, architectural_change_kind) = match &source_submission {
+            RoleSubmission::Review(decision) if decision.attempt() == source_attempt => {
+                let finding = decision
+                    .findings()
+                    .iter()
+                    .find(|finding| finding.number() == finding_reference.number())
+                    .cloned();
+                (
+                    SourceReviewOutcome::Review(decision.verdict()),
+                    finding,
+                    None,
+                )
+            }
+            RoleSubmission::ArchitecturalReview(decision)
+                if decision.attempt() == source_attempt =>
+            {
+                let finding = decision
+                    .findings()
+                    .iter()
+                    .find(|finding| finding.number() == finding_reference.number());
+                (
+                    SourceReviewOutcome::ArchitecturalReview(decision.verdict()),
+                    finding.map(|finding| finding.finding().clone()),
+                    finding.map(ArchitecturalFinding::change_kind),
+                )
+            }
             RoleSubmission::Implementation(_)
             | RoleSubmission::Review(_)
-            | RoleSubmission::Sprawl(_)
+            | RoleSubmission::ArchitecturalReview(_)
             | RoleSubmission::Adjudication(_)
             | RoleSubmission::Returned(_) => {
                 return Err(invalid(
@@ -416,21 +436,17 @@ impl SourceReviewAssignmentEvidence {
                 ));
             }
         };
-        let finding = findings
-            .iter()
-            .find(|finding| finding.number() == finding_reference.number())
-            .cloned()
-            .ok_or_else(|| {
-                invalid(
-                    Phase::Normalize,
-                    "source-review evidence does not contain the disputed finding",
-                )
-            })?;
+        let finding = finding.ok_or_else(|| {
+            invalid(
+                Phase::Normalize,
+                "source-review evidence does not contain the disputed finding",
+            )
+        })?;
         if finding_reference.review() != source_attempt
             || spec.executor() != crate::ExecutorKind::Reviewer
             || !matches!(
                 spec.outcome(),
-                OutcomePolicy::Review | OutcomePolicy::Sprawl
+                OutcomePolicy::Review | OutcomePolicy::ArchitecturalReview
             )
             || matches!(frozen, AssignmentEvidence::SourceReview(_))
         {
@@ -445,6 +461,7 @@ impl SourceReviewAssignmentEvidence {
             source_outcome,
             finding_reference,
             finding,
+            architectural_change_kind,
         })
     }
 
@@ -472,6 +489,11 @@ impl SourceReviewAssignmentEvidence {
     pub const fn finding(&self) -> &Finding {
         &self.finding
     }
+
+    #[must_use]
+    pub const fn architectural_change_kind(&self) -> Option<ArchitecturalChangeKind> {
+        self.architectural_change_kind
+    }
 }
 
 #[derive(Deserialize)]
@@ -482,6 +504,7 @@ struct SourceReviewAssignmentEvidenceWire {
     source_outcome: SourceReviewOutcome,
     finding_reference: FindingReference,
     finding: Finding,
+    architectural_change_kind: Option<ArchitecturalChangeKind>,
 }
 
 impl<'de> Deserialize<'de> for SourceReviewAssignmentEvidence {
@@ -503,20 +526,29 @@ impl<'de> Deserialize<'de> for SourceReviewAssignmentEvidence {
                     )
                     .map_err(de::Error::custom)?,
                 ),
-                SourceReviewOutcome::Sprawl(verdict) => RoleSubmission::Sprawl(
-                    SprawlDecision::new(
-                        wire.finding_reference.review(),
-                        verdict,
-                        vec![wire.finding.clone()],
-                        &CoreLimits::intrinsic_decode(),
+                SourceReviewOutcome::ArchitecturalReview(verdict) => {
+                    let change_kind = wire.architectural_change_kind.ok_or_else(|| {
+                        de::Error::custom(
+                            "architectural-review source evidence requires a change kind",
+                        )
+                    })?;
+                    RoleSubmission::ArchitecturalReview(
+                        ArchitecturalReviewDecision::new(
+                            wire.finding_reference.review(),
+                            verdict,
+                            vec![ArchitecturalFinding::new(change_kind, wire.finding.clone())],
+                            &CoreLimits::intrinsic_decode(),
+                        )
+                        .map_err(de::Error::custom)?,
                     )
-                    .map_err(de::Error::custom)?,
-                ),
+                }
             },
             wire.finding_reference,
         )
         .map_err(de::Error::custom)?;
-        if value.finding != wire.finding {
+        if value.finding != wire.finding
+            || value.architectural_change_kind != wire.architectural_change_kind
+        {
             return Err(de::Error::custom(
                 "source-review finding content is not canonical",
             ));
@@ -868,7 +900,7 @@ impl ActionTarget {
 pub enum ReturnContract {
     Implementation,
     Review,
-    Sprawl,
+    ArchitecturalReview,
     Adjudication,
 }
 
@@ -877,7 +909,7 @@ impl ReturnContract {
         match outcome {
             OutcomePolicy::Implementation => Some(Self::Implementation),
             OutcomePolicy::Review => Some(Self::Review),
-            OutcomePolicy::Sprawl => Some(Self::Sprawl),
+            OutcomePolicy::ArchitecturalReview => Some(Self::ArchitecturalReview),
             OutcomePolicy::Adjudication => Some(Self::Adjudication),
             OutcomePolicy::Verification
             | OutcomePolicy::Publication
@@ -1672,7 +1704,7 @@ impl ImplementationOutcome {
 pub enum RoleSubmission {
     Implementation(ImplementationOutcome),
     Review(ReviewDecision),
-    Sprawl(SprawlDecision),
+    ArchitecturalReview(ArchitecturalReviewDecision),
     Adjudication(AdjudicationDecision),
     Returned(ReturnedRole),
 }
@@ -1696,7 +1728,7 @@ impl RoleSubmission {
         match self {
             Self::Implementation(outcome) => outcome.attempt(),
             Self::Review(decision) => decision.attempt(),
-            Self::Sprawl(decision) => decision.attempt(),
+            Self::ArchitecturalReview(decision) => decision.attempt(),
             Self::Adjudication(decision) => decision.attempt(),
             Self::Returned(value) => value.attempt,
         }
@@ -1706,7 +1738,10 @@ impl RoleSubmission {
     pub(crate) fn repository_spans(&self) -> &[RepositorySpanEvidence] {
         match self {
             Self::Implementation(outcome) => outcome.repository_spans(),
-            Self::Review(_) | Self::Sprawl(_) | Self::Adjudication(_) | Self::Returned(_) => &[],
+            Self::Review(_)
+            | Self::ArchitecturalReview(_)
+            | Self::Adjudication(_)
+            | Self::Returned(_) => &[],
         }
     }
 
@@ -1724,12 +1759,13 @@ impl RoleSubmission {
                 )?,
             )),
             submission if repository_spans.is_empty() => Ok(submission),
-            Self::Review(_) | Self::Sprawl(_) | Self::Adjudication(_) | Self::Returned(_) => {
-                Err(invalid(
-                    Phase::Normalize,
-                    "only implementation outcomes may carry operational repository spans",
-                ))
-            }
+            Self::Review(_)
+            | Self::ArchitecturalReview(_)
+            | Self::Adjudication(_)
+            | Self::Returned(_) => Err(invalid(
+                Phase::Normalize,
+                "only implementation outcomes may carry operational repository spans",
+            )),
         }
     }
 }
@@ -2545,7 +2581,7 @@ impl EffectOutcomeKind {
             OutcomePolicy::Generation => Some(Self::Generation),
             OutcomePolicy::Implementation
             | OutcomePolicy::Review
-            | OutcomePolicy::Sprawl
+            | OutcomePolicy::ArchitecturalReview
             | OutcomePolicy::Adjudication => None,
         }
     }
@@ -3710,7 +3746,7 @@ pub enum LifecycleBlocker {
     LiveAttempt,
     AcceptedTerminal,
     UnresolvedFinding,
-    UnresolvedSprawlEscalation,
+    UnresolvedArchitecturalEscalation,
     SparseDescendants,
     ActionRemoved,
 }
@@ -4301,8 +4337,8 @@ impl LifecycleState {
                         Some(RoleSubmission::Review(decision)) => {
                             Some(SourceReviewOutcome::Review(decision.verdict()))
                         }
-                        Some(RoleSubmission::Sprawl(decision)) => {
-                            Some(SourceReviewOutcome::Sprawl(decision.verdict()))
+                        Some(RoleSubmission::ArchitecturalReview(decision)) => {
+                            Some(SourceReviewOutcome::ArchitecturalReview(decision.verdict()))
                         }
                         Some(RoleSubmission::Implementation(_))
                         | Some(RoleSubmission::Adjudication(_))
@@ -4713,17 +4749,24 @@ impl LifecycleState {
             let Some(submission) = record.submission() else {
                 continue;
             };
-            let (attempt, values): (RoleAttemptPath, &[Finding]) = match submission {
-                RoleSubmission::Review(decision) => (decision.attempt(), decision.findings()),
-                RoleSubmission::Sprawl(decision) => (decision.attempt(), decision.findings()),
+            match submission {
+                RoleSubmission::Review(decision) => {
+                    for finding in decision.findings() {
+                        let reference = FindingReference::new(decision.attempt(), finding.number())
+                            .expect("review decisions always use reviewer attempts");
+                        findings.insert(reference, finding.clone());
+                    }
+                }
+                RoleSubmission::ArchitecturalReview(decision) => {
+                    for finding in decision.findings() {
+                        let reference = FindingReference::new(decision.attempt(), finding.number())
+                            .expect("review decisions always use reviewer attempts");
+                        findings.insert(reference, finding.finding().clone());
+                    }
+                }
                 RoleSubmission::Implementation(_)
                 | RoleSubmission::Adjudication(_)
-                | RoleSubmission::Returned(_) => continue,
-            };
-            for finding in values {
-                let reference = FindingReference::new(attempt, finding.number())
-                    .expect("review decisions always use reviewer attempts");
-                findings.insert(reference, finding.clone());
+                | RoleSubmission::Returned(_) => {}
             }
         }
         findings
@@ -5368,6 +5411,47 @@ mod tests {
             .expect("outcome object")
             .insert("repository_spans".to_owned(), serde_json::json!([]));
         assert!(serde_json::from_value::<ImplementationOutcome>(outcome_wire).is_err());
+    }
+
+    #[test]
+    fn lifecycle_wires_reject_retired_review_spellings() {
+        let retired_term = ["sp", "rawl"].concat();
+        let retired_contract = serde_json::to_string(&retired_term).expect("retired contract");
+        assert!(serde_json::from_str::<ReturnContract>(&retired_contract).is_err());
+        let retired_outcome = format!(r#"{{"{retired_term}":"clean"}}"#);
+        assert!(serde_json::from_str::<SourceReviewOutcome>(&retired_outcome).is_err());
+        let retired_submission = format!(r#"{{"{retired_term}":{{}}}}"#);
+        assert!(serde_json::from_str::<RoleSubmission>(&retired_submission).is_err());
+    }
+
+    #[test]
+    fn architectural_change_direction_does_not_change_lifecycle_acceptance() {
+        let attempt: RoleAttemptPath = "P01/I01/V01/R01".parse().expect("reviewer attempt");
+        for change_kind in [
+            ArchitecturalChangeKind::Consolidation,
+            ArchitecturalChangeKind::Decomposition,
+        ] {
+            let decision = ArchitecturalReviewDecision::new(
+                attempt,
+                ArchitecturalReviewVerdict::Report,
+                vec![ArchitecturalFinding::new(
+                    change_kind,
+                    Finding::new(
+                        FindingNumber::INITIAL,
+                        FindingKind::Architecture,
+                        FindingSeverity::Advisory,
+                        attempt.revision(),
+                        FindingText::new("The review found an advisory architecture change.")
+                            .expect("finding text"),
+                    ),
+                )],
+                &CoreLimits::default(),
+            )
+            .expect("architectural-review decision");
+            assert!(role_submission_semantically_accepted(Some(
+                &RoleSubmission::ArchitecturalReview(decision)
+            )));
+        }
     }
 
     #[test]
@@ -7091,33 +7175,45 @@ mod tests {
             initiative,
             AttemptNumber::INITIAL,
         );
-        let sprawl = state
+        let architectural_review = state
             .checkout_role(
                 &key,
                 &context,
-                ActionKind::SprawlReview,
+                ActionKind::ArchitecturalReview,
                 ActionTarget::Revision(initiative),
                 AttemptNumber::new(2).expect("attempt"),
                 &CoreLimits::default(),
             )
-            .expect("sprawl checkout");
+            .expect("architectural review checkout");
         state
             .submit_role(
                 &key,
                 &context,
-                RoleSubmission::Sprawl(
-                    SprawlDecision::new(
-                        sprawl.attempt(),
-                        SprawlVerdict::Clean,
-                        Vec::new(),
+                RoleSubmission::ArchitecturalReview(
+                    ArchitecturalReviewDecision::new(
+                        architectural_review.attempt(),
+                        ArchitecturalReviewVerdict::Report,
+                        vec![ArchitecturalFinding::new(
+                            ArchitecturalChangeKind::Consolidation,
+                            Finding::new(
+                                crate::FindingNumber::INITIAL,
+                                crate::FindingKind::Architecture,
+                                crate::FindingSeverity::Advisory,
+                                initiative,
+                                crate::FindingText::new(
+                                    "The shared validation path can be consolidated.",
+                                )
+                                .expect("finding text"),
+                            ),
+                        )],
                         &CoreLimits::default(),
                     )
-                    .expect("sprawl"),
+                    .expect("architectural review"),
                 ),
                 Some(BasisObservation::Known(authority("source-a"))),
                 &CoreLimits::default(),
             )
-            .expect("sprawl return");
+            .expect("architectural review return");
 
         let project_revision = context
             .selected()
@@ -7597,7 +7693,7 @@ fn role_record_basis(record: &RoleAttemptRecord) -> Option<&EvidenceBasis> {
         Some(
             RoleSubmission::Implementation(_)
             | RoleSubmission::Review(_)
-            | RoleSubmission::Sprawl(_)
+            | RoleSubmission::ArchitecturalReview(_)
             | RoleSubmission::Adjudication(_)
             | RoleSubmission::Returned(_),
         )
@@ -7652,9 +7748,11 @@ pub(crate) fn role_submission_semantically_accepted(submission: Option<&RoleSubm
             outcome.status() == ImplementationStatus::Completed
         }
         Some(RoleSubmission::Review(decision)) => decision.verdict() == ReviewVerdict::Accepted,
-        Some(RoleSubmission::Sprawl(decision)) => matches!(
+        Some(RoleSubmission::ArchitecturalReview(decision)) => matches!(
             decision.verdict(),
-            SprawlVerdict::Clean | SprawlVerdict::Report | SprawlVerdict::ReportWithEscalations
+            ArchitecturalReviewVerdict::Clean
+                | ArchitecturalReviewVerdict::Report
+                | ArchitecturalReviewVerdict::ReportWithEscalations
         ),
         Some(RoleSubmission::Adjudication(_)) => true,
         Some(RoleSubmission::Returned(_)) | None => false,
@@ -7776,16 +7874,17 @@ fn project_resolutions(
             .insert(c::resolution_waits_for_target::Row {
                 finding: finding.clone(),
             });
-        let sprawl = origin
+        let architectural_review = origin
             .submission()
-            .is_some_and(|submission| matches!(submission, RoleSubmission::Sprawl(_)));
+            .is_some_and(|submission| matches!(submission, RoleSubmission::ArchitecturalReview(_)));
         for target in resolution.targets() {
-            let closure_target = if (sprawl
+            let closure_target = if (architectural_review
                 && resolution.kind() != ResolutionKind::SameVersionRetry)
                 || target.path().kind() == EntityKind::Sequence
             {
-                target_revision_of_kind(context, *target, TargetKind::Initiative)
-                    .ok_or_else(|| corrupt("sprawl remediation target has no initiative"))?
+                target_revision_of_kind(context, *target, TargetKind::Initiative).ok_or_else(
+                    || corrupt("architectural-review remediation target has no initiative"),
+                )?
             } else {
                 *target
             };
@@ -8015,14 +8114,14 @@ impl LifecycleState {
                 .iter()
                 .any(|row| row.instance == *instance)
                 && machine
-                    .query::<crate::program::coordination::action_has_unresolved_sprawl::Relation>(
-                        &crate::program::coordination::action_has_unresolved_sprawl::Pattern::default(),
+                    .query::<crate::program::coordination::action_has_unresolved_architectural_review::Relation>(
+                        &crate::program::coordination::action_has_unresolved_architectural_review::Pattern::default(),
                     )
-                    .map_err(|error| machine_query_error("sprawl-currentness", error))?
+                    .map_err(|error| machine_query_error("architectural-review-currentness", error))?
                     .iter()
                     .any(|row| row.instance == *instance)
             {
-                blockers.insert(LifecycleBlocker::UnresolvedSprawlEscalation);
+                blockers.insert(LifecycleBlocker::UnresolvedArchitecturalEscalation);
             }
             if facts
                 .action_requires_resolved_findings
@@ -8863,36 +8962,36 @@ impl LifecycleState {
                 "resolution targets must be exact current selected revisions",
             ));
         }
-        let is_sprawl_escalation = matches!(
+        let is_architectural_escalation = matches!(
             origin.submission(),
-            Some(RoleSubmission::Sprawl(decision))
-                if decision.verdict() == SprawlVerdict::ReportWithEscalations
+            Some(RoleSubmission::ArchitecturalReview(decision))
+                if decision.verdict() == ArchitecturalReviewVerdict::ReportWithEscalations
         );
         let is_changes_requested = matches!(
             origin.submission(),
             Some(RoleSubmission::Review(decision))
                 if decision.verdict() == ReviewVerdict::ChangesRequested
         );
-        if !is_sprawl_escalation && !is_changes_requested {
+        if !is_architectural_escalation && !is_changes_requested {
             return Err(invalid(
                 Phase::Review,
-                "only changes-requested or sprawl-escalation findings authorize resolution",
+                "only changes-requested or architectural-review escalation findings authorize resolution",
             ));
         }
-        if is_sprawl_escalation && resolution.kind() == ResolutionKind::SameVersionRetry {
+        if is_architectural_escalation && resolution.kind() == ResolutionKind::SameVersionRetry {
             return Err(invalid(
                 Phase::Review,
-                "sprawl escalation requires confirmed replacement or remediation paths",
+                "architectural-review escalation requires confirmed replacement or remediation paths",
             ));
         }
-        if is_sprawl_escalation
+        if is_architectural_escalation
             && resolution.targets().iter().any(|target| {
                 target_revision_of_kind(context, *target, TargetKind::Initiative).is_none()
             })
         {
             return Err(invalid(
                 Phase::Review,
-                "sprawl resolution targets must close through an exact selected initiative",
+                "architectural-review resolution targets must close through an exact selected initiative",
             ));
         }
         if resolution.targets().iter().any(|target| {
@@ -9063,7 +9162,10 @@ fn validate_role_submission(
             ReturnContract::Implementation,
             RoleSubmission::Implementation(_)
         ) | (ReturnContract::Review, RoleSubmission::Review(_))
-            | (ReturnContract::Sprawl, RoleSubmission::Sprawl(_))
+            | (
+                ReturnContract::ArchitecturalReview,
+                RoleSubmission::ArchitecturalReview(_)
+            )
             | (
                 ReturnContract::Adjudication,
                 RoleSubmission::Adjudication(_)
@@ -9147,18 +9249,32 @@ fn validate_submission_findings(
     context: &LifecycleContext,
     limits: &CoreLimits,
 ) -> Result<()> {
-    let findings: &[Finding] = match submission {
-        RoleSubmission::Review(decision) => decision.findings(),
-        RoleSubmission::Sprawl(decision) => decision.findings(),
+    let invalid_findings = match submission {
+        RoleSubmission::Review(decision) => {
+            decision.findings().len() > limits.max_findings_per_review()
+                || decision.findings().iter().any(|finding| {
+                    !assignment_evidence_contains_subject(
+                        assignment.evidence(),
+                        context,
+                        finding.subject(),
+                    )
+                })
+        }
+        RoleSubmission::ArchitecturalReview(decision) => {
+            decision.findings().len() > limits.max_findings_per_review()
+                || decision.findings().iter().any(|finding| {
+                    !assignment_evidence_contains_subject(
+                        assignment.evidence(),
+                        context,
+                        finding.subject(),
+                    )
+                })
+        }
         RoleSubmission::Implementation(_)
         | RoleSubmission::Adjudication(_)
         | RoleSubmission::Returned(_) => return Ok(()),
     };
-    if findings.len() > limits.max_findings_per_review()
-        || findings.iter().any(|finding| {
-            !assignment_evidence_contains_subject(assignment.evidence(), context, finding.subject())
-        })
-    {
+    if invalid_findings {
         return Err(invalid(
             Phase::Review,
             "review findings must address exact revisions in the frozen evidence package",
@@ -9225,7 +9341,7 @@ pub(crate) struct LifecycleMachineFacts {
     resolution_waits_for_target:
         BTreeSet<crate::program::coordination::resolution_waits_for_target::Row>,
     finding_dismissed: BTreeSet<crate::program::coordination::finding_dismissed::Row>,
-    sprawl_escalation: BTreeSet<crate::program::coordination::sprawl_escalation::Row>,
+    architectural_escalation: BTreeSet<crate::program::coordination::architectural_escalation::Row>,
     project_target: BTreeSet<crate::program::coordination::project_target::Row>,
     owners: BTreeMap<crate::program::coordination::InstanceKey, PrerequisiteEvidence>,
     current_instances:
@@ -9267,7 +9383,7 @@ impl LifecycleMachineFacts {
             resolution_retry_instance: BTreeSet::new(),
             resolution_waits_for_target: BTreeSet::new(),
             finding_dismissed: BTreeSet::new(),
-            sprawl_escalation: BTreeSet::new(),
+            architectural_escalation: BTreeSet::new(),
             project_target: BTreeSet::new(),
             owners: BTreeMap::new(),
             current_instances: BTreeMap::new(),
@@ -9404,8 +9520,8 @@ impl LifecycleMachineFacts {
             &self.finding_dismissed
         );
         frame!(
-            crate::program::coordination::sprawl_escalation::Relation,
-            &self.sprawl_escalation
+            crate::program::coordination::architectural_escalation::Relation,
+            &self.architectural_escalation
         );
         frame!(
             crate::program::coordination::project_target::Relation,
@@ -9534,8 +9650,8 @@ impl LifecycleMachineFacts {
             &self.finding_dismissed
         );
         insert!(
-            crate::program::coordination::sprawl_escalation::Relation,
-            &self.sprawl_escalation
+            crate::program::coordination::architectural_escalation::Relation,
+            &self.architectural_escalation
         );
         insert!(
             crate::program::coordination::project_target::Relation,
@@ -9741,9 +9857,9 @@ impl LifecycleMachineFacts {
             &self.finding_dismissed
         );
         relation_delta!(
-            crate::program::coordination::sprawl_escalation::Relation,
-            &previous.sprawl_escalation,
-            &self.sprawl_escalation
+            crate::program::coordination::architectural_escalation::Relation,
+            &previous.architectural_escalation,
+            &self.architectural_escalation
         );
         relation_delta!(
             crate::program::coordination::project_target::Relation,
@@ -10414,35 +10530,56 @@ fn project_current_rework_findings(
             ActionTarget::Revision(_) | ActionTarget::Finding(_) => false,
         };
         if !candidate_is_retired {
-            let values: &[Finding] = match record.submission() {
-                Some(RoleSubmission::Review(decision)) => decision.findings(),
-                Some(RoleSubmission::Sprawl(decision)) => decision.findings(),
+            match record.submission() {
+                Some(RoleSubmission::Review(decision)) => {
+                    for finding in decision
+                        .findings()
+                        .iter()
+                        .filter(|finding| finding.severity() == crate::FindingSeverity::Blocking)
+                    {
+                        let reference =
+                            FindingReference::new(record.assignment().attempt(), finding.number())?;
+                        facts
+                            .project_blocking_finding
+                            .insert(c::project_blocking_finding::Row {
+                                finding: machine_finding_key(project, reference),
+                                project: c::ProjectKey(format!(
+                                    "{}/{}",
+                                    project.workspace(),
+                                    project.project()
+                                )),
+                            });
+                    }
+                }
+                Some(RoleSubmission::ArchitecturalReview(decision)) => {
+                    for finding in decision
+                        .findings()
+                        .iter()
+                        .filter(|finding| finding.severity() == crate::FindingSeverity::Blocking)
+                    {
+                        let reference =
+                            FindingReference::new(record.assignment().attempt(), finding.number())?;
+                        facts
+                            .project_blocking_finding
+                            .insert(c::project_blocking_finding::Row {
+                                finding: machine_finding_key(project, reference),
+                                project: c::ProjectKey(format!(
+                                    "{}/{}",
+                                    project.workspace(),
+                                    project.project()
+                                )),
+                            });
+                    }
+                }
                 Some(RoleSubmission::Implementation(_))
                 | Some(RoleSubmission::Adjudication(_))
                 | Some(RoleSubmission::Returned(_))
-                | None => &[],
-            };
-            for finding in values
-                .iter()
-                .filter(|finding| finding.severity() == crate::FindingSeverity::Blocking)
-            {
-                let reference =
-                    FindingReference::new(record.assignment().attempt(), finding.number())?;
-                facts
-                    .project_blocking_finding
-                    .insert(c::project_blocking_finding::Row {
-                        finding: machine_finding_key(project, reference),
-                        project: c::ProjectKey(format!(
-                            "{}/{}",
-                            project.workspace(),
-                            project.project()
-                        )),
-                    });
+                | None => {}
             }
         }
         match record.submission() {
-            Some(RoleSubmission::Sprawl(decision))
-                if decision.verdict() == SprawlVerdict::ReportWithEscalations =>
+            Some(RoleSubmission::ArchitecturalReview(decision))
+                if decision.verdict() == ArchitecturalReviewVerdict::ReportWithEscalations =>
             {
                 for finding in decision
                     .findings()
@@ -10450,14 +10587,16 @@ fn project_current_rework_findings(
                     .filter(|finding| finding.severity() == crate::FindingSeverity::Blocking)
                 {
                     let reference = FindingReference::new(decision.attempt(), finding.number())?;
-                    facts.sprawl_escalation.insert(c::sprawl_escalation::Row {
-                        finding: machine_finding_key(project, reference),
-                        project: c::ProjectKey(format!(
-                            "{}/{}",
-                            project.workspace(),
-                            project.project()
-                        )),
-                    });
+                    facts
+                        .architectural_escalation
+                        .insert(c::architectural_escalation::Row {
+                            finding: machine_finding_key(project, reference),
+                            project: c::ProjectKey(format!(
+                                "{}/{}",
+                                project.workspace(),
+                                project.project()
+                            )),
+                        });
                 }
             }
             Some(RoleSubmission::Adjudication(decision))

@@ -55,7 +55,7 @@ pisct_state_machine::program! {
         input relation resolution_retry_instance(finding: FindingKey, instance: InstanceKey);
         input relation resolution_waits_for_target(finding: FindingKey);
         input relation finding_dismissed(finding: FindingKey);
-        input relation sprawl_escalation(finding: FindingKey, project: ProjectKey);
+        input relation architectural_escalation(finding: FindingKey, project: ProjectKey);
         input relation project_target(project: ProjectKey, target: TargetKey);
 
         derived relation action_precedes(before: InstanceKey, after: InstanceKey);
@@ -69,7 +69,7 @@ pisct_state_machine::program! {
         derived relation unbound_finding(finding: FindingKey, instance: InstanceKey);
         derived relation action_has_open_finding(instance: InstanceKey);
         derived relation action_has_open_resolution(instance: InstanceKey);
-        derived relation action_has_unresolved_sprawl(instance: InstanceKey);
+        derived relation action_has_unresolved_architectural_review(instance: InstanceKey);
         derived relation action_has_unresolved_project_finding(instance: InstanceKey);
         derived relation action_current_accepted(instance: InstanceKey);
         derived relation action_ready(instance: InstanceKey, target: TargetKey, action: ActionKey);
@@ -168,8 +168,8 @@ pisct_state_machine::program! {
                        resolution_waits_for_target(finding),
                        resolution_has_open_target(finding);
             }
-            rule sprawl_blocks_action {
-                action_has_unresolved_sprawl(instance)
+            rule architectural_review_blocks_action {
+                action_has_unresolved_architectural_review(instance)
                     :- action_requires_resolved_findings(instance, project),
                        project_has_unresolved_escalation(project);
             }
@@ -188,7 +188,7 @@ pisct_state_machine::program! {
                        not action_invalidated(instance),
                        not action_has_open_finding(instance),
                        not action_has_open_resolution(instance),
-                       not action_has_unresolved_sprawl(instance),
+                       not action_has_unresolved_architectural_review(instance),
                        not action_has_unresolved_project_finding(instance),
                        not action_checked_out(instance),
                        not action_return_only(instance),
@@ -318,11 +318,11 @@ pisct_state_machine::program! {
                        resolution_retry_instance(finding, instance),
                        action_accepted(instance);
             }
-            rule unresolved_sprawl {
+            rule unresolved_architectural_review {
                 unresolved_escalation(finding, project)
-                    :- sprawl_escalation(finding, project), not finding_resolved(finding);
+                    :- architectural_escalation(finding, project), not finding_resolved(finding);
             }
-            rule project_blocked_by_sprawl {
+            rule project_blocked_by_architectural_review {
                 project_has_unresolved_escalation(project)
                     :- unresolved_escalation(_, project);
             }
@@ -603,10 +603,10 @@ mod tests {
     }
 
     #[test]
-    fn completion_is_withdrawn_while_sprawl_escalation_is_unresolved() {
+    fn completion_is_withdrawn_while_architectural_escalation_is_unresolved() {
         let publication = instance("project-publication");
         let target = target("P01/V01");
-        let finding = coordination::FindingKey("sprawl-1".to_owned());
+        let finding = coordination::FindingKey("architectural-review-1".to_owned());
         let project = project("P01");
         let mut snapshot = coordination::Snapshot::new(basis("published"));
         snapshot.insert::<coordination::target_declared::Relation>(
@@ -654,8 +654,8 @@ mod tests {
                 instance: publication,
             },
         );
-        snapshot.insert::<coordination::sprawl_escalation::Relation>(
-            coordination::sprawl_escalation::Row {
+        snapshot.insert::<coordination::architectural_escalation::Relation>(
+            coordination::architectural_escalation::Row {
                 finding: finding.clone(),
                 project: project.clone(),
             },

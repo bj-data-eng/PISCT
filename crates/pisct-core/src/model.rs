@@ -364,7 +364,15 @@ pub enum FindingKind {
     Scope,
     Safety,
     Process,
-    Sprawl,
+    Architecture,
+}
+
+/// Remediation direction identified by an architectural review.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ArchitecturalChangeKind {
+    Consolidation,
+    Decomposition,
 }
 
 /// Whether a finding blocks its reviewed transition.
@@ -446,10 +454,10 @@ pub enum ReviewVerdict {
     Blocked,
 }
 
-/// Initiative-closure sprawl verdict.
+/// Initiative-closure architectural review verdict.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub enum SprawlVerdict {
+pub enum ArchitecturalReviewVerdict {
     Clean,
     Report,
     ReportWithEscalations,
@@ -762,6 +770,59 @@ impl Finding {
     }
 }
 
+/// One architectural-review finding and its required remediation direction.
+#[derive(Clone, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ArchitecturalFinding {
+    change_kind: ArchitecturalChangeKind,
+    finding: Finding,
+}
+
+impl ArchitecturalFinding {
+    #[must_use]
+    pub const fn new(change_kind: ArchitecturalChangeKind, finding: Finding) -> Self {
+        Self {
+            change_kind,
+            finding,
+        }
+    }
+
+    #[must_use]
+    pub const fn change_kind(&self) -> ArchitecturalChangeKind {
+        self.change_kind
+    }
+
+    #[must_use]
+    pub const fn finding(&self) -> &Finding {
+        &self.finding
+    }
+
+    #[must_use]
+    pub const fn number(&self) -> FindingNumber {
+        self.finding.number()
+    }
+
+    #[must_use]
+    pub const fn kind(&self) -> FindingKind {
+        self.finding.kind()
+    }
+
+    #[must_use]
+    pub const fn severity(&self) -> FindingSeverity {
+        self.finding.severity()
+    }
+
+    #[must_use]
+    pub const fn subject(&self) -> RevisionPath {
+        self.finding.subject()
+    }
+
+    #[must_use]
+    pub const fn text(&self) -> &FindingText {
+        self.finding.text()
+    }
+}
+
 /// Exact immutable identity of a finding within one reviewer attempt.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
 pub struct FindingReference {
@@ -893,56 +954,58 @@ impl<'de> Deserialize<'de> for ReviewDecision {
     }
 }
 
-/// Immutable initiative sprawl review decision.
+/// Immutable initiative architectural-review decision.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-pub struct SprawlDecision {
+pub struct ArchitecturalReviewDecision {
     attempt: RoleAttemptPath,
-    verdict: SprawlVerdict,
-    findings: Box<[Finding]>,
+    verdict: ArchitecturalReviewVerdict,
+    findings: Box<[ArchitecturalFinding]>,
 }
 
-impl SprawlDecision {
+impl ArchitecturalReviewDecision {
     pub fn new(
         attempt: RoleAttemptPath,
-        verdict: SprawlVerdict,
-        findings: impl Into<Box<[Finding]>>,
+        verdict: ArchitecturalReviewVerdict,
+        findings: impl Into<Box<[ArchitecturalFinding]>>,
         limits: &CoreLimits,
     ) -> Result<Self> {
         if attempt.role() != RoleKind::Reviewer
             || attempt.revision().path().kind() != EntityKind::Initiative
         {
             return Err(invalid(
-                "a sprawl decision requires a reviewer attempt on an initiative",
+                "an architectural-review decision requires a reviewer attempt on an initiative",
             ));
         }
         let findings = findings.into();
-        validate_findings(attempt, &findings, limits)?;
+        validate_architectural_findings(attempt, &findings, limits)?;
         let has_blocking = findings
             .iter()
             .any(|finding| finding.severity() == FindingSeverity::Blocking);
         match verdict {
-            SprawlVerdict::Clean if !findings.is_empty() => {
-                return Err(invalid("a clean sprawl review cannot contain findings"));
-            }
-            SprawlVerdict::Report if findings.is_empty() || has_blocking => {
+            ArchitecturalReviewVerdict::Clean if !findings.is_empty() => {
                 return Err(invalid(
-                    "a sprawl report requires advisory findings and no escalations",
+                    "a clean architectural review cannot contain findings",
                 ));
             }
-            SprawlVerdict::ReportWithEscalations if !has_blocking => {
+            ArchitecturalReviewVerdict::Report if findings.is_empty() || has_blocking => {
+                return Err(invalid(
+                    "an architectural-review report requires advisory findings and no escalations",
+                ));
+            }
+            ArchitecturalReviewVerdict::ReportWithEscalations if !has_blocking => {
                 return Err(invalid(
                     "report_with_escalations requires a blocking finding",
                 ));
             }
-            SprawlVerdict::Blocked if has_blocking => {
+            ArchitecturalReviewVerdict::Blocked if has_blocking => {
                 return Err(invalid(
-                    "a blocked sprawl review cannot allocate escalation findings",
+                    "a blocked architectural review cannot allocate escalation findings",
                 ));
             }
-            SprawlVerdict::Clean
-            | SprawlVerdict::Report
-            | SprawlVerdict::ReportWithEscalations
-            | SprawlVerdict::Blocked => {}
+            ArchitecturalReviewVerdict::Clean
+            | ArchitecturalReviewVerdict::Report
+            | ArchitecturalReviewVerdict::ReportWithEscalations
+            | ArchitecturalReviewVerdict::Blocked => {}
         }
         Ok(Self {
             attempt,
@@ -957,30 +1020,30 @@ impl SprawlDecision {
     }
 
     #[must_use]
-    pub const fn verdict(&self) -> SprawlVerdict {
+    pub const fn verdict(&self) -> ArchitecturalReviewVerdict {
         self.verdict
     }
 
     #[must_use]
-    pub fn findings(&self) -> &[Finding] {
+    pub fn findings(&self) -> &[ArchitecturalFinding] {
         &self.findings
     }
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct SprawlDecisionWire {
+struct ArchitecturalReviewDecisionWire {
     attempt: RoleAttemptPath,
-    verdict: SprawlVerdict,
-    findings: Box<[Finding]>,
+    verdict: ArchitecturalReviewVerdict,
+    findings: Box<[ArchitecturalFinding]>,
 }
 
-impl<'de> Deserialize<'de> for SprawlDecision {
+impl<'de> Deserialize<'de> for ArchitecturalReviewDecision {
     fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
     where
         D: Deserializer<'de>,
     {
-        let value = SprawlDecisionWire::deserialize(deserializer)?;
+        let value = ArchitecturalReviewDecisionWire::deserialize(deserializer)?;
         Self::new(
             value.attempt,
             value.verdict,
@@ -1278,6 +1341,32 @@ fn validate_findings(
     Ok(())
 }
 
+fn validate_architectural_findings(
+    attempt: RoleAttemptPath,
+    findings: &[ArchitecturalFinding],
+    limits: &CoreLimits,
+) -> Result<()> {
+    if findings.len() > limits.max_findings_per_review() {
+        return Err(resource_limit("review finding limit exceeded"));
+    }
+    if findings
+        .windows(2)
+        .any(|pair| pair[0].number() >= pair[1].number())
+    {
+        return Err(invalid(
+            "review findings must be strictly sorted by number and unique",
+        ));
+    }
+    let project = attempt.revision().path().project();
+    if findings
+        .iter()
+        .any(|finding| finding.subject().path().project() != project)
+    {
+        return Err(invalid("review findings cannot cross project boundaries"));
+    }
+    Ok(())
+}
+
 fn invalid(message: impl Into<String>) -> CoreError {
     CoreError::message(ErrorKind::InvalidInput, Phase::Normalize, message)
 }
@@ -1341,6 +1430,200 @@ mod tests {
         assert!(
             serde_json::from_str::<RoleProfile>(
                 r#"{"name":"worker","role":"worker","extra":true}"#
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn architectural_change_kinds_have_closed_canonical_wire_forms() {
+        assert_eq!(
+            serde_json::to_string(&ArchitecturalChangeKind::Consolidation)
+                .expect("serialize consolidation"),
+            r#""consolidation""#
+        );
+        assert_eq!(
+            serde_json::to_string(&ArchitecturalChangeKind::Decomposition)
+                .expect("serialize decomposition"),
+            r#""decomposition""#
+        );
+        let retired_term = ["sp", "rawl"].concat();
+        let retired_value = serde_json::to_string(&retired_term).expect("retired wire value");
+        assert!(serde_json::from_str::<ArchitecturalChangeKind>(&retired_value).is_err());
+        assert!(serde_json::from_str::<FindingKind>(&retired_value).is_err());
+        let retired_action =
+            serde_json::to_string(&format!("{retired_term}_review")).expect("retired action value");
+        assert!(serde_json::from_str::<ActionKind>(&retired_action).is_err());
+
+        let value = ArchitecturalFinding::new(
+            ArchitecturalChangeKind::Consolidation,
+            Finding::new(
+                FindingNumber::INITIAL,
+                FindingKind::Architecture,
+                FindingSeverity::Advisory,
+                revision("P01/I01/V01"),
+                FindingText::new("Two validators own the same invariant.").expect("text"),
+            ),
+        );
+        let mut wire = serde_json::to_value(&value).expect("serialize finding");
+        wire.as_object_mut().expect("object").remove("change_kind");
+        assert!(serde_json::from_value::<ArchitecturalFinding>(wire).is_err());
+
+        let mut wire = serde_json::to_value(&value).expect("serialize finding");
+        wire["change_kind"] = serde_json::Value::String("unknown".to_owned());
+        assert!(serde_json::from_value::<ArchitecturalFinding>(wire).is_err());
+
+        let mut wire = serde_json::to_value(&value).expect("serialize finding");
+        wire["extra"] = serde_json::Value::Bool(true);
+        assert!(serde_json::from_value::<ArchitecturalFinding>(wire).is_err());
+    }
+
+    #[test]
+    fn architectural_review_verdicts_depend_on_severity_not_direction() {
+        let attempt = reviewer("P01/I01/V01/R01");
+        let finding = |number, change_kind, severity| {
+            ArchitecturalFinding::new(
+                change_kind,
+                Finding::new(
+                    FindingNumber::new(number).expect("finding number"),
+                    FindingKind::Architecture,
+                    severity,
+                    revision("P01/I01/V01"),
+                    FindingText::new(format!("Architectural finding {number}."))
+                        .expect("finding text"),
+                ),
+            )
+        };
+        for change_kind in [
+            ArchitecturalChangeKind::Consolidation,
+            ArchitecturalChangeKind::Decomposition,
+        ] {
+            assert!(
+                ArchitecturalReviewDecision::new(
+                    attempt,
+                    ArchitecturalReviewVerdict::Report,
+                    vec![finding(1, change_kind, FindingSeverity::Advisory)],
+                    &CoreLimits::default(),
+                )
+                .is_ok()
+            );
+            assert!(
+                ArchitecturalReviewDecision::new(
+                    attempt,
+                    ArchitecturalReviewVerdict::ReportWithEscalations,
+                    vec![finding(1, change_kind, FindingSeverity::Blocking)],
+                    &CoreLimits::default(),
+                )
+                .is_ok()
+            );
+        }
+        assert!(
+            ArchitecturalReviewDecision::new(
+                attempt,
+                ArchitecturalReviewVerdict::Clean,
+                vec![finding(
+                    1,
+                    ArchitecturalChangeKind::Consolidation,
+                    FindingSeverity::Advisory,
+                )],
+                &CoreLimits::default(),
+            )
+            .is_err()
+        );
+        assert!(
+            ArchitecturalReviewDecision::new(
+                attempt,
+                ArchitecturalReviewVerdict::Blocked,
+                vec![finding(
+                    1,
+                    ArchitecturalChangeKind::Decomposition,
+                    FindingSeverity::Blocking,
+                )],
+                &CoreLimits::default(),
+            )
+            .is_err()
+        );
+
+        let unsorted = vec![
+            finding(
+                2,
+                ArchitecturalChangeKind::Consolidation,
+                FindingSeverity::Advisory,
+            ),
+            finding(
+                1,
+                ArchitecturalChangeKind::Decomposition,
+                FindingSeverity::Advisory,
+            ),
+        ];
+        assert!(
+            ArchitecturalReviewDecision::new(
+                attempt,
+                ArchitecturalReviewVerdict::Report,
+                unsorted,
+                &CoreLimits::default(),
+            )
+            .is_err()
+        );
+
+        let duplicate = vec![
+            finding(
+                1,
+                ArchitecturalChangeKind::Consolidation,
+                FindingSeverity::Advisory,
+            ),
+            finding(
+                1,
+                ArchitecturalChangeKind::Decomposition,
+                FindingSeverity::Advisory,
+            ),
+        ];
+        assert!(
+            ArchitecturalReviewDecision::new(
+                attempt,
+                ArchitecturalReviewVerdict::Report,
+                duplicate,
+                &CoreLimits::default(),
+            )
+            .is_err()
+        );
+
+        let cross_project = ArchitecturalFinding::new(
+            ArchitecturalChangeKind::Decomposition,
+            Finding::new(
+                FindingNumber::INITIAL,
+                FindingKind::Architecture,
+                FindingSeverity::Advisory,
+                revision("P02/I01/V01"),
+                FindingText::new("This subject belongs to another project.").expect("text"),
+            ),
+        );
+        assert!(
+            ArchitecturalReviewDecision::new(
+                attempt,
+                ArchitecturalReviewVerdict::Report,
+                vec![cross_project],
+                &CoreLimits::default(),
+            )
+            .is_err()
+        );
+
+        let limits = CoreLimits::default();
+        let over_limit = (1..=limits.max_findings_per_review() + 1)
+            .map(|number| {
+                finding(
+                    u32::try_from(number).expect("finding number fits"),
+                    ArchitecturalChangeKind::Consolidation,
+                    FindingSeverity::Advisory,
+                )
+            })
+            .collect::<Vec<_>>();
+        assert!(
+            ArchitecturalReviewDecision::new(
+                attempt,
+                ArchitecturalReviewVerdict::Report,
+                over_limit,
+                &limits,
             )
             .is_err()
         );
@@ -1427,22 +1710,22 @@ mod tests {
     }
 
     #[test]
-    fn sprawl_and_effects_enforce_their_target_kinds() {
+    fn architectural_review_and_effects_enforce_their_target_kinds() {
         let initiative_review = reviewer("P01/I01/V01/R01");
         assert!(
-            SprawlDecision::new(
+            ArchitecturalReviewDecision::new(
                 initiative_review,
-                SprawlVerdict::Clean,
-                Vec::<Finding>::new(),
+                ArchitecturalReviewVerdict::Clean,
+                Vec::<ArchitecturalFinding>::new(),
                 &CoreLimits::default()
             )
             .is_ok()
         );
         assert!(
-            SprawlDecision::new(
+            ArchitecturalReviewDecision::new(
                 reviewer("P01/I01/S01/C01/V01/R01"),
-                SprawlVerdict::Clean,
-                Vec::<Finding>::new(),
+                ArchitecturalReviewVerdict::Clean,
+                Vec::<ArchitecturalFinding>::new(),
                 &CoreLimits::default()
             )
             .is_err()

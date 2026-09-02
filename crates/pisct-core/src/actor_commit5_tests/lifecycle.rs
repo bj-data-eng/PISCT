@@ -5,9 +5,10 @@ use pisct_git::RepoPath;
 use super::harness::CoreHarness;
 use crate::{
     AcceptedPlanning, AcceptedPlanningQuery, ActionAuthority, ActionAuthorityQuery, ActionKind,
-    ActionTarget, ArtifactIdentity, AssignmentEvidence, AttemptNumber, CheckPolicyBasis,
-    CheckoutEffect, CheckoutRole, CleanupEvidence, Command, CommandResult, ConfigurationBasis,
-    CreateProjectDraft, DraftEntity, DraftLineage, DraftPlan, EffectAssignment,
+    ActionTarget, ArchitecturalChangeKind, ArchitecturalFinding, ArchitecturalReviewDecision,
+    ArchitecturalReviewVerdict, ArtifactIdentity, AssignmentEvidence, AttemptNumber,
+    CheckPolicyBasis, CheckoutEffect, CheckoutRole, CleanupEvidence, Command, CommandResult,
+    ConfigurationBasis, CreateProjectDraft, DraftEntity, DraftLineage, DraftPlan, EffectAssignment,
     EffectAttemptNumber, EffectOutcome, EffectResult, EffectStatus, EffectSubmission,
     EstablishLifecycleBasis, EvidenceIdentity, FinalizationProposal, Finding, FindingKind,
     FindingNumber, FindingReference, FindingResolution, FindingSeverity, FindingText,
@@ -17,9 +18,8 @@ use crate::{
     ProjectPath, ProjectRevision, PublicationEvidence, PublishDraft, Query, QueryResult,
     ReadbackIdentity, RepositoryKey, RepositoryName, ResolutionKind, ReviewDecision, ReviewVerdict,
     RoleAssignment, RoleAttemptPath, RoleSubmission, SourceBasis, SourceEffectProposal,
-    SourceRevision, SprawlDecision, SprawlVerdict, StartDraft, SubmitEffect, SubmitRole,
-    ToolchainBasis, VerificationEvidence, VerificationProfile, VersionDecision,
-    WorkspaceCleanupIdentity, WorkspaceName,
+    SourceRevision, StartDraft, SubmitEffect, SubmitRole, ToolchainBasis, VerificationEvidence,
+    VerificationProfile, VersionDecision, WorkspaceCleanupIdentity, WorkspaceName,
 };
 
 struct PlanningPaths {
@@ -627,7 +627,7 @@ async fn action_authority(
 }
 
 #[test]
-fn persisted_sprawl_remediation_closes_two_initiatives_before_project_completion() {
+fn persisted_architectural_review_remediation_closes_two_initiatives_before_project_completion() {
     std::thread::Builder::new()
         .name("pisct-core-full-lifecycle".to_owned())
         .stack_size(16 * 1024 * 1024)
@@ -636,14 +636,14 @@ fn persisted_sprawl_remediation_closes_two_initiatives_before_project_completion
                 .enable_all()
                 .build()
                 .expect("full-lifecycle test runtime")
-                .block_on(persisted_sprawl_remediation_trace());
+                .block_on(persisted_architectural_review_remediation_trace());
         })
         .expect("spawn full-lifecycle test thread")
         .join()
         .expect("full-lifecycle test thread");
 }
 
-async fn persisted_sprawl_remediation_trace() {
+async fn persisted_architectural_review_remediation_trace() {
     let mut harness = CoreHarness::open().await;
     let repository = repository();
     let repository_root = std::fs::canonicalize(repository.path()).expect("repository root");
@@ -746,42 +746,50 @@ async fn persisted_sprawl_remediation_trace() {
     )
     .await;
 
-    let sprawl = checkout_role(
+    let architectural_review = checkout_role(
         &mut harness,
         &project,
         &mut epoch,
-        ActionKind::SprawlReview,
+        ActionKind::ArchitecturalReview,
         initial.initiative_one,
         AttemptNumber::new(2).expect("second initiative reviewer attempt"),
     )
     .await;
-    assert_reviewed_workers(lifecycle_package(&sprawl), &[first_worker]);
+    assert_reviewed_workers(lifecycle_package(&architectural_review), &[first_worker]);
     let finding = Finding::new(
         FindingNumber::INITIAL,
-        FindingKind::Sprawl,
+        FindingKind::Architecture,
         FindingSeverity::Blocking,
         initial.initiative_one,
         FindingText::new("A separate remediation initiative must prove the missing boundary.")
             .expect("finding text"),
     );
-    let escalation = SprawlDecision::new(
-        sprawl.attempt(),
-        SprawlVerdict::ReportWithEscalations,
-        vec![finding],
+    let escalation = ArchitecturalReviewDecision::new(
+        architectural_review.attempt(),
+        ArchitecturalReviewVerdict::ReportWithEscalations,
+        vec![ArchitecturalFinding::new(
+            ArchitecturalChangeKind::Decomposition,
+            finding,
+        )],
         &crate::CoreLimits::default(),
     )
-    .expect("sprawl escalation");
+    .expect("architectural review escalation");
     let finding_reference =
-        FindingReference::new(sprawl.attempt(), FindingNumber::INITIAL).expect("finding reference");
+        FindingReference::new(architectural_review.attempt(), FindingNumber::INITIAL)
+            .expect("finding reference");
     let CommandResult::RoleSubmitted(submitted) = harness
         .apply(Command::SubmitRole(
-            SubmitRole::new(project.clone(), epoch, RoleSubmission::Sprawl(escalation))
-                .expect("sprawl submission"),
+            SubmitRole::new(
+                project.clone(),
+                epoch,
+                RoleSubmission::ArchitecturalReview(escalation),
+            )
+            .expect("architectural review submission"),
         ))
         .await
-        .expect("submit sprawl escalation")
+        .expect("submit architectural review escalation")
     else {
-        panic!("unexpected sprawl submission result");
+        panic!("unexpected architectural review submission result");
     };
     epoch = submitted.epoch();
 
@@ -797,8 +805,8 @@ async fn persisted_sprawl_remediation_trace() {
     assert!(
         blocked
             .blockers()
-            .contains(&LifecycleBlocker::UnresolvedSprawlEscalation),
-        "unresolved sprawl escalation must survive cold recovery"
+            .contains(&LifecycleBlocker::UnresolvedArchitecturalEscalation),
+        "unresolved architectural review escalation must survive cold recovery"
     );
     let first_worker_before_replanning = harness
         .owner()
@@ -889,7 +897,7 @@ async fn persisted_sprawl_remediation_trace() {
     assert!(
         still_blocked
             .blockers()
-            .contains(&LifecycleBlocker::UnresolvedSprawlEscalation),
+            .contains(&LifecycleBlocker::UnresolvedArchitecturalEscalation),
         "declaring remediation cannot resolve an escalation before its initiative closes"
     );
 
@@ -924,32 +932,39 @@ async fn persisted_sprawl_remediation_trace() {
         "initiative-two",
     )
     .await;
-    let clean_sprawl = checkout_role(
+    let clean_architectural_review = checkout_role(
         &mut harness,
         &project,
         &mut epoch,
-        ActionKind::SprawlReview,
+        ActionKind::ArchitecturalReview,
         second_initiative,
         AttemptNumber::new(2).expect("second remediation reviewer attempt"),
     )
     .await;
-    assert_reviewed_workers(lifecycle_package(&clean_sprawl), &[second_worker]);
-    let clean = SprawlDecision::new(
-        clean_sprawl.attempt(),
-        SprawlVerdict::Clean,
+    assert_reviewed_workers(
+        lifecycle_package(&clean_architectural_review),
+        &[second_worker],
+    );
+    let clean = ArchitecturalReviewDecision::new(
+        clean_architectural_review.attempt(),
+        ArchitecturalReviewVerdict::Clean,
         Vec::new(),
         &crate::CoreLimits::default(),
     )
-    .expect("clean sprawl decision");
+    .expect("clean architectural review decision");
     let CommandResult::RoleSubmitted(clean_submitted) = harness
         .apply(Command::SubmitRole(
-            SubmitRole::new(project.clone(), epoch, RoleSubmission::Sprawl(clean))
-                .expect("clean sprawl submission"),
+            SubmitRole::new(
+                project.clone(),
+                epoch,
+                RoleSubmission::ArchitecturalReview(clean),
+            )
+            .expect("clean architectural review submission"),
         ))
         .await
-        .expect("submit clean sprawl")
+        .expect("submit clean architectural review")
     else {
-        panic!("unexpected clean sprawl result");
+        panic!("unexpected clean architectural review result");
     };
     epoch = clean_submitted.epoch();
 
@@ -962,7 +977,7 @@ async fn persisted_sprawl_remediation_trace() {
     .await;
     assert!(
         finalization_authority.is_ready(),
-        "completed remediation and clean sprawl must unlock finalization: {:?}",
+        "completed remediation and clean architectural review must unlock finalization: {:?}",
         finalization_authority.blockers()
     );
     let expected_workers = [first_worker, second_worker];

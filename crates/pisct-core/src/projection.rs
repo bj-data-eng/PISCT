@@ -1765,7 +1765,7 @@ fn desired_lifecycle(
                         )?);
                     }
                 }
-                RoleSubmission::Sprawl(decision) => {
+                RoleSubmission::ArchitecturalReview(decision) => {
                     facts.insert(lifecycle_review_fact(
                         key,
                         assignment.action(),
@@ -2583,7 +2583,7 @@ fn lifecycle_crosslink_facts(rows: &DecodedLifecycleRows) -> Result<LifecycleCro
                     )?);
                 }
             }
-            RoleSubmission::Sprawl(decision) => {
+            RoleSubmission::ArchitecturalReview(decision) => {
                 reviews.insert(lifecycle_review_fact(
                     key,
                     assignment.action(),

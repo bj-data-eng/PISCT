@@ -52,7 +52,7 @@ path is:
 planning review
   -> task implementation -> task review
   -> cycle verification -> cycle review -> publication -> cleanup
-  -> initiative verification -> initiative review -> sprawl review
+  -> initiative verification -> initiative review -> architectural review
   -> project finalization -> project review -> plan generation -> publication
 ```
 
@@ -62,6 +62,16 @@ explicit external-effect checkouts. Findings are immutable and must be bound
 to an authorized retry, replacement, or remediation path before a blocked
 transition can advance. Adjudication is an optional read-only reviewer action
 over one exact disputed finding.
+
+Initiative closure includes a read-only architectural review with no Git span.
+Each finding states exactly one remediation direction. **Consolidation** covers
+duplicated or drifting semantic ownership, validation, conversion,
+serialization, dispatch, adapters, or test infrastructure. **Decomposition**
+covers responsibilities with distinct owners, invariants, lifecycles,
+dependency directions, or independently changing reasons. The finding's
+ordinary kind describes the concern while its architectural change kind
+describes direction; only finding severity controls whether finalization is
+blocked.
 
 ## Persistence and recovery
 

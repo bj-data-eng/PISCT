@@ -60,12 +60,13 @@ pub use lifecycle::{
 };
 pub use limits::CoreLimits;
 pub use model::{
-    ActionKind, AdjudicationDecision, AdjudicationVerdict, AttemptNumber, CandidateReference,
-    Dependency, DraftRevision, EffectAttemptNumber, EffectCheckout, EffectOutcome, EffectStatus,
-    ExecutorKind, Finding, FindingKind, FindingNumber, FindingReference, FindingResolution,
-    FindingSeverity, FindingText, Lineage, LineageKind, ProfileName, ProjectEpoch, ProjectRevision,
-    RepositoryName, ResolutionKind, ReviewDecision, ReviewVerdict, RoleKind, RoleProfile,
-    SprawlDecision, SprawlVerdict, VerificationProfile, WorkspaceName,
+    ActionKind, AdjudicationDecision, AdjudicationVerdict, ArchitecturalChangeKind,
+    ArchitecturalFinding, ArchitecturalReviewDecision, ArchitecturalReviewVerdict, AttemptNumber,
+    CandidateReference, Dependency, DraftRevision, EffectAttemptNumber, EffectCheckout,
+    EffectOutcome, EffectStatus, ExecutorKind, Finding, FindingKind, FindingNumber,
+    FindingReference, FindingResolution, FindingSeverity, FindingText, Lineage, LineageKind,
+    ProfileName, ProjectEpoch, ProjectRevision, RepositoryName, ResolutionKind, ReviewDecision,
+    ReviewVerdict, RoleKind, RoleProfile, VerificationProfile, WorkspaceName,
 };
 pub use path::{
     ClauseNumber, CyclePath, EntityKind, InitiativePath, MAX_CLAUSE_DEPTH, PathCode, PathError,
