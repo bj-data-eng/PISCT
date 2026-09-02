@@ -886,6 +886,58 @@ async fn persisted_architectural_review_remediation_trace() {
         panic!("unexpected resolution result");
     };
     epoch = resolved.epoch();
+    let retained_candidates = harness
+        .owner()
+        .projects
+        .get(&project)
+        .expect("planning")
+        .history()
+        .iter()
+        .map(crate::CandidateHistory::reference)
+        .collect::<BTreeSet<_>>();
+    let purge_change = harness
+        .owner()
+        .lifecycles
+        .get(&project)
+        .expect("lifecycle")
+        .purge_subtree(paths.initiative_two, &retained_candidates);
+    assert_eq!(purge_change.removed_resolutions, vec![finding_reference]);
+    let purged_resolution = purge_change
+        .lifecycle
+        .to_projection(&crate::CoreLimits::default())
+        .expect("purged lifecycle projection");
+    assert!(
+        purged_resolution
+            .resolutions()
+            .iter()
+            .all(|resolution| resolution.finding() != finding_reference),
+        "purging a remediation target retracts its now-dangling resolution"
+    );
+    assert!(
+        purged_resolution
+            .role_attempts()
+            .iter()
+            .any(|record| { record.assignment().attempt() == architectural_review.attempt() }),
+        "the unrelated source review and finding remain authoritative"
+    );
+    let QueryResult::PlanningPurgePreview(purge_preview) = harness
+        .query(Query::PlanningPurgePreview(
+            crate::PlanningPurgePreviewQuery::new(project.clone(), paths.initiative_two)
+                .expect("remediation purge preview query"),
+        ))
+        .await
+        .expect("remediation purge preview")
+    else {
+        panic!("unexpected purge-preview result");
+    };
+    assert_eq!(purge_preview.totals().finding_resolutions(), 1);
+    assert!(
+        purge_preview
+            .items()
+            .contains(&crate::PlanningPurgeImpactItem::FindingResolution(
+                finding_reference
+            ))
+    );
     let still_blocked = action_authority(
         &mut harness,
         &project,

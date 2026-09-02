@@ -14,8 +14,8 @@ use crate::{
     persistence::{Persistence, PreparedDocument},
     planning::{
         DraftDisposition, DraftHistory, PlanningProjection, PlanningProjectionParts,
-        decode_document, decode_draft_plan, decode_frozen_candidate, encode_document,
-        encode_draft_plan, encode_frozen_candidate,
+        PlanningPurgeBaseline, decode_document, decode_draft_plan, decode_frozen_candidate,
+        encode_document, encode_draft_plan, encode_frozen_candidate,
     },
     state::{AuthoritativeFact, DocumentReference, DomainState},
 };
@@ -29,9 +29,10 @@ use super::{
     lifecycle::{DecodedLifecycleRows, decode_lifecycle_rows, lifecycle_locked_prefixes},
 };
 
-const DRAFT_STATE_TYPE: &str = "pisct.core.v1.draft_state";
-const CANDIDATE_STATE_TYPE: &str = "pisct.core.v1.candidate_state";
-const LINEAGE_KIND_TYPE: &str = "pisct.core.v1.lineage_kind";
+const DRAFT_STATE_TYPE: &str = "pisct.core.v2.draft_state";
+const CANDIDATE_STATE_TYPE: &str = "pisct.core.v2.candidate_state";
+const LINEAGE_KIND_TYPE: &str = "pisct.core.v2.lineage_kind";
+const PURGE_BASELINE_TYPE: &str = "pisct.core.v2.purge_baseline";
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum DraftState {
     Open,
@@ -96,6 +97,8 @@ pub(crate) struct DecodedRows {
     pub(crate) references: BTreeMap<ProjectKey, BTreeMap<ReferenceName, RevisionLocator>>,
     pub(crate) dependencies: BTreeMap<ProjectKey, BTreeSet<Dependency>>,
     pub(crate) lineage: BTreeMap<ProjectKey, BTreeSet<Lineage>>,
+    pub(crate) purge_baselines:
+        BTreeMap<ProjectKey, (PlanningPurgeBaseline, DocumentReference, AuthoritativeFact)>,
 }
 
 pub(crate) fn decode_rows(domain: &DomainState) -> Result<DecodedRows> {
@@ -117,6 +120,7 @@ pub(super) fn decode_rows_with_epoch_policy(
             Relation::NamedReference => decode_named_reference(fact, &mut rows)?,
             Relation::Dependency => decode_dependency(fact, &mut rows)?,
             Relation::Lineage => decode_lineage(fact, &mut rows)?,
+            Relation::PurgeBaseline => decode_purge_baseline(domain, fact, &mut rows)?,
             Relation::StorageContract | Relation::WorkspaceEpoch | Relation::ProjectEpoch => {}
             Relation::LifecycleBasis
             | Relation::LifecycleBasisRevision
@@ -129,7 +133,10 @@ pub(super) fn decode_rows_with_epoch_policy(
             | Relation::Adjudication
             | Relation::FindingResolution
             | Relation::VersionDecision => {}
-            Relation::RepositoryAttachment | Relation::GitBasis => {}
+            Relation::RepositoryAttachment
+            | Relation::GitBasis
+            | Relation::GitBasisOwner
+            | Relation::GitBasisRetired => {}
         }
     }
 
@@ -325,6 +332,10 @@ pub(super) fn rebuild_project(
         candidate_history,
         locked_prefixes: BTreeSet::new(),
         archived: state.archived,
+        purge_baseline: rows
+            .purge_baselines
+            .get(key)
+            .map(|(baseline, _, _)| Box::new(baseline.clone())),
     });
     ProjectPlanning::from_projection(projection, domain.limits().clone())?
         .with_derived_locked_prefixes(locked_prefixes)
@@ -348,6 +359,31 @@ pub(super) fn desired_project(
         projection.accepted_revision(),
         projection.is_archived(),
     )?);
+    if let Some(baseline) = projection.purge_baseline() {
+        let expected = crate::codec::canonical_json(PURGE_BASELINE_TYPE, baseline)?;
+        let document = match rows.purge_baselines.get(key) {
+            Some((_, reference, _)) => {
+                let stored = domain
+                    .document(*reference)
+                    .ok_or_else(|| corrupt("purge baseline document is missing"))?;
+                if stored == &expected {
+                    *reference
+                } else {
+                    let replacement = persistence.prepare_document(expected)?;
+                    let reference = replacement.reference();
+                    prepared.push(replacement);
+                    reference
+                }
+            }
+            None => {
+                let document = persistence.prepare_document(expected)?;
+                let reference = document.reference();
+                prepared.push(document);
+                reference
+            }
+        };
+        facts.insert(purge_baseline_fact(key, document)?);
+    }
 
     for history in projection.draft_history() {
         let draft = history.draft();
@@ -493,7 +529,11 @@ pub(super) fn desired_project(
 pub(super) fn document_allocators(
     projection: &PlanningProjection,
 ) -> Result<BTreeMap<RevisionPath, ProjectRevision>> {
-    let mut allocators = BTreeMap::new();
+    let mut allocators = projection
+        .purge_baseline()
+        .into_iter()
+        .flat_map(|baseline| baseline.document_allocators().iter().copied())
+        .collect::<BTreeMap<_, _>>();
     for candidate in projection.candidate().into_iter().chain(
         projection
             .candidate_history()
@@ -592,7 +632,12 @@ pub(super) fn validate_document_allocators(
     current: Option<&crate::PlanningCandidate>,
     history: &[CandidateHistory],
 ) -> Result<()> {
-    let mut allocators = BTreeMap::new();
+    let mut allocators = rows
+        .purge_baselines
+        .get(key)
+        .into_iter()
+        .flat_map(|(baseline, _, _)| baseline.document_allocators().iter().copied())
+        .collect::<BTreeMap<_, _>>();
     for candidate in current
         .into_iter()
         .chain(history.iter().map(CandidateHistory::candidate))
@@ -762,6 +807,31 @@ pub(super) fn decode_lineage(fact: &AuthoritativeFact, rows: &mut DecodedRows) -
     Ok(())
 }
 
+fn decode_purge_baseline(
+    domain: &DomainState,
+    fact: &AuthoritativeFact,
+    rows: &mut DecodedRows,
+) -> Result<()> {
+    let fields = fact.fields();
+    let key = project_key(&fields[0], &fields[1], "purge baseline")?;
+    let document = document_reference(&fields[2], "purge baseline document")?;
+    let body = domain
+        .document(document)
+        .ok_or_else(|| corrupt("purge baseline document is missing"))?;
+    let baseline = crate::codec::decode_canonical_json::<PlanningPurgeBaseline>(
+        body,
+        PURGE_BASELINE_TYPE,
+        "purge baseline",
+    )?;
+    baseline.validate()?;
+    insert_unique(
+        &mut rows.purge_baselines,
+        key,
+        (baseline, document, fact.clone()),
+        "purge baseline",
+    )
+}
+
 pub(super) fn ensure_no_orphan_project_rows(rows: &DecodedRows) -> Result<()> {
     let mut referenced = BTreeSet::<ProjectKey>::new();
     referenced.extend(rows.drafts.keys().map(|(key, _)| key.clone()));
@@ -773,6 +843,7 @@ pub(super) fn ensure_no_orphan_project_rows(rows: &DecodedRows) -> Result<()> {
     referenced.extend(rows.references.keys().cloned());
     referenced.extend(rows.dependencies.keys().cloned());
     referenced.extend(rows.lineage.keys().cloned());
+    referenced.extend(rows.purge_baselines.keys().cloned());
     if referenced
         .into_iter()
         .any(|key| !rows.projects.contains_key(&key))
@@ -914,6 +985,17 @@ pub(super) fn lineage_fact(key: &ProjectKey, lineage: Lineage) -> Result<Authori
     )
 }
 
+fn purge_baseline_fact(key: &ProjectKey, document: DocumentReference) -> Result<AuthoritativeFact> {
+    AuthoritativeFact::new(
+        Relation::PurgeBaseline,
+        [
+            workspace_value(key.workspace()),
+            Value::Text(key.project().to_string()),
+            document.to_value(),
+        ],
+    )
+}
+
 pub(super) fn project_facts(
     domain: &DomainState,
     key: &ProjectKey,
@@ -963,7 +1045,13 @@ fn fact_belongs_to_project(fact: &AuthoritativeFact, key: &ProjectKey) -> Result
         | Relation::Adjudication
         | Relation::FindingResolution
         | Relation::GitBasis
+        | Relation::GitBasisOwner
+        | Relation::GitBasisRetired
         | Relation::VersionDecision => Ok(false),
+        Relation::PurgeBaseline => Ok(workspace(&fields[0], "fact workspace")? == *key.workspace()
+            && ProjectPath::from_str(text(&fields[1], "fact project")?)
+                .map_err(|error| corrupt(format!("invalid fact project: {error}")))?
+                == key.project()),
     }
 }
 

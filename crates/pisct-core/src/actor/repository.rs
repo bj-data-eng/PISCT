@@ -340,6 +340,7 @@ impl CoreOwner {
             && &established.head_identity() == preview.head()
             && established.impact() == preview.impact()
             && established.provenance().is_none()
+            && !established.owner_retired()
             && established.location().native_path().ok().as_deref() == Some(worktree)
         {
             Ok(Some(crate::RepositoryAttachment::from_basis(established)))

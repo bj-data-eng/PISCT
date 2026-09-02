@@ -14,8 +14,8 @@ fn relation_codec_is_closed_and_canonical() {
             .expect("foreign")
             .is_none()
     );
-    assert!(Relation::parse("pisct.core.v1.future").is_err());
-    assert!(Relation::parse("pisct.core.v2.project_epoch").is_err());
+    assert!(Relation::parse("pisct.core.v2.future").is_err());
+    assert!(Relation::parse("pisct.core.v1.project_epoch").is_err());
 }
 
 #[test]

@@ -1,19 +1,20 @@
 //! Normalized persistence projection for portable repository authority.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use pisct_state_machine::Value;
 
 use crate::{
-    CoreError, ErrorKind, Phase, RepositoryAttachment, RepositoryKey, RepositoryName,
-    RepositoryRevision, Result, WorkspaceEpoch, WorkspaceName,
+    CoreError, EffectCheckout, ErrorKind, Phase, RepositoryAttachment, RepositoryKey,
+    RepositoryName, RepositoryRevision, Result, RoleAttemptPath, WorkspaceEpoch, WorkspaceName,
     codec::{self, Relation},
     persistence::{Persistence, StateMutation},
-    repository::{RepositoryBasis, RepositoryLedger},
+    repository::{RepositoryBasis, RepositoryChangeProvenance, RepositoryLedger},
     state::{AuthoritativeFact, DocumentReference, DomainState, referenced_documents_in_facts},
 };
 
-const GIT_BASIS_DOCUMENT: &str = "pisct.core.v1.git_basis";
+const GIT_BASIS_DOCUMENT: &str = "pisct.core.v2.git_basis";
+const GIT_BASIS_OWNER_DOCUMENT: &str = "pisct.core.v2.git_basis_owner";
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 struct DecodedRepositoryRows {
@@ -27,6 +28,15 @@ struct DecodedRepositoryRows {
             AuthoritativeFact,
         ),
     >,
+    owners: BTreeMap<
+        (RepositoryKey, RepositoryRevision),
+        (
+            RepositoryChangeProvenance,
+            DocumentReference,
+            AuthoritativeFact,
+        ),
+    >,
+    retired: BTreeMap<(RepositoryKey, RepositoryRevision), AuthoritativeFact>,
 }
 
 /// One prevalidated repository mutation and its exact rebuilt registry.
@@ -145,6 +155,13 @@ pub(crate) fn prepare_repository_updates(
 
         let document =
             persistence.prepare_document(codec::canonical_json(GIT_BASIS_DOCUMENT, desired)?)?;
+        let owner_document = desired
+            .provenance()
+            .map(|owner| {
+                persistence
+                    .prepare_document(codec::canonical_json(GIT_BASIS_OWNER_DOCUMENT, &owner)?)
+            })
+            .transpose()?;
         if let Some((_, _, previous)) = rows.attachments.get(key) {
             mutation.retract_fact(previous.clone())?;
             facts.remove(previous);
@@ -159,6 +176,12 @@ pub(crate) fn prepare_repository_updates(
         mutation.assert_fact(pointer.clone())?;
         mutation.assert_fact(basis.clone())?;
         mutation.create_document(document.clone())?;
+        if let Some(owner_document) = owner_document.as_ref() {
+            let owner = git_basis_owner_fact(key, desired.revision(), owner_document.reference())?;
+            mutation.assert_fact(owner.clone())?;
+            mutation.create_document(owner_document.clone())?;
+            facts.insert(owner);
+        }
         mutation.touch_workspace(key.workspace().clone());
         facts.insert(pointer);
         facts.insert(basis);
@@ -168,6 +191,15 @@ pub(crate) fn prepare_repository_updates(
         {
             return Err(conflict(
                 "repository update prepared a duplicate document identity",
+            ));
+        }
+        if let Some(owner_document) = owner_document
+            && documents
+                .insert(owner_document.reference(), owner_document.value().clone())
+                .is_some()
+        {
+            return Err(conflict(
+                "repository update prepared a duplicate owner document identity",
             ));
         }
 
@@ -191,6 +223,67 @@ pub(crate) fn prepare_repository_updates(
         ));
     }
 
+    Ok(PreparedRepositoryProjection {
+        mutation,
+        repositories: expected,
+    })
+}
+
+/// Retracts lifecycle-owner cross-relations whose exact role/effect identity
+/// is removed by semantic purge. The immutable Git-basis document and logical
+/// repository revision remain unchanged; a neutral retirement relation keeps
+/// the history shape explicit without retaining the purged path identity.
+pub(crate) fn prepare_repository_owner_purge(
+    domain: &DomainState,
+    removed_roles: &BTreeSet<RoleAttemptPath>,
+    removed_effects: &BTreeSet<EffectCheckout>,
+) -> Result<PreparedRepositoryProjection> {
+    let current = rebuild_repositories(domain)?;
+    let rows = decode_repository_rows(domain, true)?;
+    let mut mutation = StateMutation::new();
+    let mut facts = domain.cloned_facts();
+    let mut expected = current.clone();
+
+    for ((key, revision), (owner, _, owner_fact)) in &rows.owners {
+        let removed = match owner {
+            RepositoryChangeProvenance::Role(attempt) => removed_roles.contains(attempt),
+            RepositoryChangeProvenance::Effect(checkout) => removed_effects.contains(checkout),
+        };
+        if !removed {
+            continue;
+        }
+        let retired_fact = git_basis_retired_fact(key, *revision)?;
+        mutation.retract_fact(owner_fact.clone())?;
+        mutation.assert_fact(retired_fact.clone())?;
+        mutation.touch_workspace(key.workspace().clone());
+        facts.remove(owner_fact);
+        facts.insert(retired_fact);
+
+        let ledger = expected
+            .get(key)
+            .ok_or_else(|| corrupt("Git-basis owner has no repository ledger"))?;
+        let mut history = ledger.history().to_vec();
+        history
+            .iter_mut()
+            .find(|basis| basis.revision() == *revision)
+            .ok_or_else(|| corrupt("Git-basis owner has no immutable basis"))?
+            .retire_provenance()?;
+        expected.insert(
+            key.clone(),
+            RepositoryLedger::new(ledger.attachment().clone(), history)?,
+        );
+    }
+
+    let referenced = referenced_documents_in_facts(&facts)?;
+    let mut documents = domain.cloned_documents();
+    documents.retain(|reference, _| referenced.contains(reference));
+    let proposed = DomainState::from_parts(domain.limits().clone(), facts, documents)?;
+    let rebuilt = rebuild_repositories(&proposed)?;
+    if rebuilt != expected {
+        return Err(corrupt(
+            "repository owner purge does not rebuild its exact expected authority",
+        ));
+    }
     Ok(PreparedRepositoryProjection {
         mutation,
         repositories: expected,
@@ -246,8 +339,59 @@ fn decode_repository_rows(
                     return Err(corrupt("duplicate immutable Git-basis revision"));
                 }
             }
+            Relation::GitBasisOwner => {
+                let key = repository_key(&fields[0], &fields[1], "Git-basis owner")?;
+                let revision = repository_revision(&fields[2], "Git-basis owner revision")?;
+                let reference = DocumentReference::from_value(&fields[3], "Git-basis owner")?;
+                let value = domain
+                    .document(reference)
+                    .ok_or_else(|| corrupt("Git-basis owner document is missing"))?;
+                let owner = codec::decode_canonical_json::<RepositoryChangeProvenance>(
+                    value,
+                    GIT_BASIS_OWNER_DOCUMENT,
+                    "Git-basis owner",
+                )?;
+                if rows
+                    .owners
+                    .insert((key, revision), (owner, reference, fact.clone()))
+                    .is_some()
+                {
+                    return Err(corrupt("duplicate Git-basis owner relation"));
+                }
+            }
+            Relation::GitBasisRetired => {
+                let key = repository_key(&fields[0], &fields[1], "retired Git-basis owner")?;
+                let revision = repository_revision(&fields[2], "retired Git-basis owner revision")?;
+                if rows.retired.insert((key, revision), fact.clone()).is_some() {
+                    return Err(corrupt("duplicate retired Git-basis owner relation"));
+                }
+            }
             _ => {}
         }
+    }
+
+    if rows
+        .owners
+        .keys()
+        .any(|identity| rows.retired.contains_key(identity))
+    {
+        return Err(corrupt(
+            "one Git-basis revision cannot have both live and retired ownership",
+        ));
+    }
+    for (identity, (owner, _, _)) in &rows.owners {
+        rows.bases
+            .get_mut(identity)
+            .ok_or_else(|| corrupt("Git-basis owner references a missing basis"))?
+            .0
+            .attach_provenance(*owner)?;
+    }
+    for identity in rows.retired.keys() {
+        rows.bases
+            .get_mut(identity)
+            .ok_or_else(|| corrupt("retired Git-basis owner references a missing basis"))?
+            .0
+            .retire_owner()?;
     }
 
     for (key, (current, pointer_epoch, _)) in &rows.attachments {
@@ -366,6 +510,36 @@ fn git_basis_fact(
             Value::U64(revision.get()),
             Value::U64(epoch.get()),
             document.to_value(),
+        ],
+    )
+}
+
+fn git_basis_owner_fact(
+    key: &RepositoryKey,
+    revision: RepositoryRevision,
+    document: DocumentReference,
+) -> Result<AuthoritativeFact> {
+    AuthoritativeFact::new(
+        Relation::GitBasisOwner,
+        [
+            Value::Text(key.workspace().as_str().to_owned()),
+            Value::Text(key.repository().as_str().to_owned()),
+            Value::U64(revision.get()),
+            document.to_value(),
+        ],
+    )
+}
+
+fn git_basis_retired_fact(
+    key: &RepositoryKey,
+    revision: RepositoryRevision,
+) -> Result<AuthoritativeFact> {
+    AuthoritativeFact::new(
+        Relation::GitBasisRetired,
+        [
+            Value::Text(key.workspace().as_str().to_owned()),
+            Value::Text(key.repository().as_str().to_owned()),
+            Value::U64(revision.get()),
         ],
     )
 }

@@ -29,6 +29,12 @@ pub(crate) enum RepositoryChangeProvenance {
     Effect(EffectCheckout),
 }
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum RepositoryOwnership {
+    Active(RepositoryChangeProvenance),
+    Retired,
+}
+
 /// One immutable Git-basis document in a repository's contiguous history.
 #[derive(Clone, Eq, PartialEq, Serialize)]
 pub(crate) struct RepositoryBasis {
@@ -39,7 +45,8 @@ pub(crate) struct RepositoryBasis {
     kind: RepositoryChangeKind,
     whole_repository_basis: PortableSpanBasis,
     impact: RepositoryImpact,
-    provenance: Option<RepositoryChangeProvenance>,
+    #[serde(skip)]
+    ownership: Option<RepositoryOwnership>,
     span_proof: Option<PortableSpanEvidence>,
 }
 
@@ -56,7 +63,8 @@ impl fmt::Debug for RepositoryBasis {
             )
             .field("kind", &self.kind)
             .field("impact", &self.impact)
-            .field("provenance", &self.provenance)
+            .field("provenance", &self.provenance())
+            .field("owner_retired", &self.owner_retired())
             .finish_non_exhaustive()
     }
 }
@@ -174,7 +182,7 @@ impl RepositoryBasis {
             kind,
             whole_repository_basis,
             impact,
-            provenance,
+            ownership: provenance.map(RepositoryOwnership::Active),
             span_proof,
         })
     }
@@ -234,7 +242,63 @@ impl RepositoryBasis {
 
     #[must_use]
     pub const fn provenance(&self) -> Option<RepositoryChangeProvenance> {
-        self.provenance
+        match self.ownership {
+            Some(RepositoryOwnership::Active(provenance)) => Some(provenance),
+            Some(RepositoryOwnership::Retired) | None => None,
+        }
+    }
+
+    pub(crate) fn attach_provenance(
+        &mut self,
+        provenance: RepositoryChangeProvenance,
+    ) -> Result<()> {
+        if self.ownership.is_some()
+            || self.kind != RepositoryChangeKind::Adopt
+            || !matches!(self.impact, RepositoryImpact::Paths(_))
+            || self.span_proof.is_some()
+            || self.revision == RepositoryRevision::INITIAL
+        {
+            return Err(corrupt(
+                "repository owner provenance contradicts its Git-basis revision",
+            ));
+        }
+        self.ownership = Some(RepositoryOwnership::Active(provenance));
+        Ok(())
+    }
+
+    pub(crate) fn retire_owner(&mut self) -> Result<()> {
+        if self.ownership.is_some()
+            || self.kind != RepositoryChangeKind::Adopt
+            || !matches!(self.impact, RepositoryImpact::Paths(_))
+            || self.span_proof.is_some()
+            || self.revision == RepositoryRevision::INITIAL
+        {
+            return Err(corrupt(
+                "retired repository ownership contradicts its Git-basis revision",
+            ));
+        }
+        self.ownership = Some(RepositoryOwnership::Retired);
+        Ok(())
+    }
+
+    pub(crate) fn retire_provenance(&mut self) -> Result<()> {
+        if !matches!(self.ownership, Some(RepositoryOwnership::Active(_)))
+            || self.kind != RepositoryChangeKind::Adopt
+            || !matches!(self.impact, RepositoryImpact::Paths(_))
+            || self.span_proof.is_some()
+            || self.revision == RepositoryRevision::INITIAL
+        {
+            return Err(corrupt(
+                "repository ownership retirement requires one live owner",
+            ));
+        }
+        self.ownership = Some(RepositoryOwnership::Retired);
+        Ok(())
+    }
+
+    #[must_use]
+    pub(crate) const fn owner_retired(&self) -> bool {
+        matches!(self.ownership, Some(RepositoryOwnership::Retired))
     }
 
     const fn span_proof(&self) -> Option<&PortableSpanEvidence> {
@@ -252,7 +316,6 @@ struct RepositoryBasisWire {
     kind: RepositoryChangeKind,
     whole_repository_basis: PortableSpanBasis,
     impact: RepositoryImpact,
-    provenance: Option<RepositoryChangeProvenance>,
     span_proof: Option<PortableSpanEvidence>,
 }
 
@@ -273,31 +336,26 @@ impl<'de> Deserialize<'de> for RepositoryBasis {
                 "repository basis predecessor must be the exact prior revision",
             ));
         }
-        let shape_is_valid = match (
-            wire.kind,
-            &wire.impact,
-            wire.revision,
-            wire.provenance,
-            &wire.span_proof,
-        ) {
+        let shape_is_valid = match (wire.kind, &wire.impact, wire.revision, &wire.span_proof) {
             (
                 RepositoryChangeKind::Attach,
                 RepositoryImpact::EntireRepository,
                 RepositoryRevision::INITIAL,
                 None,
-                None,
             ) => true,
-            (RepositoryChangeKind::Adopt, RepositoryImpact::Paths(_), _, None, Some(_))
+            (RepositoryChangeKind::Adopt, RepositoryImpact::Paths(_), _, Some(_))
                 if wire.revision != RepositoryRevision::INITIAL =>
             {
                 true
             }
-            (RepositoryChangeKind::Adopt, RepositoryImpact::Paths(_), _, Some(_), None)
+            // Owner provenance is stored in its own retractable relation and is
+            // joined after every Git-basis document has decoded.
+            (RepositoryChangeKind::Adopt, RepositoryImpact::Paths(_), _, None)
                 if wire.revision != RepositoryRevision::INITIAL =>
             {
                 true
             }
-            (RepositoryChangeKind::Adopt, RepositoryImpact::EntireRepository, _, None, None)
+            (RepositoryChangeKind::Adopt, RepositoryImpact::EntireRepository, _, None)
                 if wire.revision != RepositoryRevision::INITIAL =>
             {
                 true
@@ -306,7 +364,6 @@ impl<'de> Deserialize<'de> for RepositoryBasis {
                 RepositoryChangeKind::Reattach,
                 RepositoryImpact::None | RepositoryImpact::EntireRepository,
                 _,
-                None,
                 None,
             ) if wire.revision != RepositoryRevision::INITIAL => true,
             _ => false,
@@ -334,7 +391,7 @@ impl<'de> Deserialize<'de> for RepositoryBasis {
             kind: wire.kind,
             whole_repository_basis: wire.whole_repository_basis,
             impact: wire.impact,
-            provenance: wire.provenance,
+            ownership: None,
             span_proof: wire.span_proof,
         })
     }
@@ -469,6 +526,7 @@ impl RepositoryLedger {
                         }
                         if let RepositoryImpact::Paths(_) = basis.impact()
                             && basis.provenance().is_none()
+                            && !basis.owner_retired()
                         {
                             let proof = basis.span_proof().ok_or_else(|| {
                                 corrupt("path-scoped repository adoption lacks span proof")
@@ -488,6 +546,13 @@ impl RepositoryLedger {
                                     "path-scoped repository adoption proof contradicts its predecessor or result",
                                 ));
                             }
+                        }
+                        if basis.owner_retired()
+                            && (basis.provenance().is_some() || basis.span_proof().is_some())
+                        {
+                            return Err(corrupt(
+                                "retired repository ownership has contradictory evidence",
+                            ));
                         }
                     }
                     RepositoryChangeKind::Reattach => {

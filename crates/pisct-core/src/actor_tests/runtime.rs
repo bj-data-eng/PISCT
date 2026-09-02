@@ -51,31 +51,27 @@ async fn post_shutdown_admission_is_rejected() {
 }
 
 #[tokio::test]
-async fn cancelling_the_run_waiter_does_not_drop_owned_authority() {
+async fn cancelling_the_run_task_drops_owned_authority_and_closes_admission() {
     let (_directory, owner) = owner().await;
     let handle = owner.handle();
-    let shutdown = owner.shutdown();
-    let waiter = owner.run();
-    drop(waiter);
-
-    let (_, command) = draft_command();
-    assert!(matches!(
-        handle
-            .command(command)
+    let serving = tokio::spawn(owner.run());
+    tokio::task::yield_now().await;
+    serving.abort();
+    assert!(
+        serving
             .await
-            .expect("detached owner completes admitted command"),
-        CommandResult::DraftCurrent(_)
-    ));
-    shutdown.cancel();
+            .expect_err("run task is cancelled")
+            .is_cancelled()
+    );
+    handle.sender.closed().await;
     assert_eq!(
         handle
             .query(missing_query())
             .await
-            .expect_err("shutdown closes detached owner admission")
+            .expect_err("cancelled owner closes admission")
             .kind(),
         ErrorKind::Shutdown
     );
-    handle.sender.closed().await;
 }
 
 #[tokio::test]

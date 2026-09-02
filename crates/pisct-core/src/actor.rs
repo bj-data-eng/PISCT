@@ -2,7 +2,6 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    future::Future,
     sync::{Arc, Mutex},
 };
 
@@ -16,10 +15,10 @@ use crate::{
     AssignmentEvidence, BasisObservation, CandidateLifecycleContext, CandidateReference, Command,
     CommandResult, CoreConfig, CoreError, ErrorKind, EvidenceBasis, ImplementationOutcome,
     ImplementationStatus, LifecycleBasisAuthority, LifecycleBasisState, LifecycleContext, Phase,
-    ProjectEpoch, ProjectKey, ProjectPlanning, ProjectSnapshot, Query, QueryResult,
-    RepositoryChangeKind, RepositoryImpact, RepositoryKey, RepositoryRevision, Result,
-    RoleAssignment, RoleSubmission, SourceBasis, SourceRevision, VerificationEvidence,
-    WorkspaceEpoch,
+    PlanningPathPurged, PlanningPurgeGuard, PlanningPurgePreview, ProjectEpoch, ProjectKey,
+    ProjectPlanning, ProjectSnapshot, PurgePlanningPath, Query, QueryResult, RepositoryChangeKind,
+    RepositoryImpact, RepositoryKey, RepositoryRevision, Result, RoleAssignment, RoleSubmission,
+    SourceBasis, SourceRevision, VerificationEvidence, WorkspaceEpoch, WorkspaceQuiescence,
     api::{
         AcceptedPlanning, AcceptedPlanningContent, ActionCursor, ArchiveChanged,
         CandidateAbandoned, CandidateConfirmed, CandidatePublished, DraftAbandoned, DraftClause,
@@ -27,7 +26,8 @@ use crate::{
         LifecycleBasisEstablished, LifecycleSnapshot, PlanningOutlineEntry, PlanningOutlinePage,
         PlanningOutlineSource, ProjectGuard, ProjectInspection, PublishedClause,
         RepositoryBlockingOwner, RepositoryChangePreview, RepositoryChangePreviewParts,
-        RepositoryConfirmed, RoleCheckedOut, RoleSubmitted, WorkspaceGuard, WorkspaceProjectsPage,
+        RepositoryConfirmed, RoleCheckedOut, RoleSubmitted, WorkspaceGuard, WorkspaceNamesPage,
+        WorkspaceProjectsPage,
     },
     lifecycle::{
         LifecycleState, PreparedEffectAssignment, PreparedRoleAssignment,
@@ -96,14 +96,40 @@ pub struct CoreHandle {
 /// This value deliberately has no Serde implementation: transport input can
 /// select an operation, but only the host that validated an exact checkout can
 /// construct its execution authority.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum HostExecutionContext {
     /// Project coordination and administrative authority.
     Coordinator,
     /// One exact worker or reviewer attempt.
-    Role(crate::RoleAttemptPath),
+    Role(ProjectKey, crate::RoleAttemptPath),
     /// One exact externally executed effect checkout.
-    Effect(crate::EffectCheckout),
+    Effect(ProjectKey, crate::EffectCheckout),
+}
+
+impl HostExecutionContext {
+    /// Binds one exact role attempt to its workspace-scoped project authority.
+    pub fn role(project: ProjectKey, attempt: crate::RoleAttemptPath) -> Result<Self> {
+        if project.project() != attempt.revision().path().project() {
+            return Err(CoreError::message(
+                ErrorKind::InvalidInput,
+                Phase::Admission,
+                "role execution context crosses project boundaries",
+            ));
+        }
+        Ok(Self::Role(project, attempt))
+    }
+
+    /// Binds one exact effect checkout to its workspace-scoped project authority.
+    pub fn effect(project: ProjectKey, checkout: crate::EffectCheckout) -> Result<Self> {
+        if project.project() != checkout.target().path().project() {
+            return Err(CoreError::message(
+                ErrorKind::InvalidInput,
+                Phase::Admission,
+                "effect execution context crosses project boundaries",
+            ));
+        }
+        Ok(Self::Effect(project, checkout))
+    }
 }
 
 impl CoreHandle {
@@ -130,12 +156,16 @@ impl CoreHandle {
     #[cfg(test)]
     pub(crate) async fn command(&self, command: Command) -> Result<CommandResult> {
         let context = match &command {
-            Command::SubmitRole(request) => {
-                HostExecutionContext::Role(request.submission().attempt())
-            }
-            Command::SubmitEffect(request) => {
-                HostExecutionContext::Effect(request.submission().outcome().checkout())
-            }
+            Command::SubmitRole(request) => HostExecutionContext::role(
+                request.project().clone(),
+                request.submission().attempt(),
+            )
+            .expect("role submission request already validates its project"),
+            Command::SubmitEffect(request) => HostExecutionContext::effect(
+                request.project().clone(),
+                request.submission().outcome().checkout(),
+            )
+            .expect("effect submission request already validates its project"),
             _ => HostExecutionContext::Coordinator,
         };
         self.command_in(context, command).await
@@ -256,25 +286,10 @@ impl CoreOwner {
     ///
     /// The owner drains every admitted request, then shuts down passive Git
     /// work before returning. It never constructs a nested runtime.
-    pub fn run(self) -> impl Future<Output = Result<ServeExit>> + Send + 'static {
-        let supervisor = tokio::spawn(async move { self.run_owned().await });
-        async move {
-            supervisor.await.map_err(|error| {
-                CoreError::with_source(
-                    ErrorKind::Panic,
-                    Phase::Shutdown,
-                    "owned core supervisor did not complete",
-                    error,
-                )
-            })?
-        }
-    }
-
-    /// The detached owner task retains the mailbox and resources if the
-    /// caller awaiting [`Self::run`] is itself cancelled. Tokio owns this task
-    /// on the caller-supplied runtime; no nested runtime or untracked domain
-    /// task is constructed.
-    async fn run_owned(mut self) -> Result<ServeExit> {
+    /// The returned future owns the core, Git, and database authority. Dropping
+    /// or cancelling it drops that authority and closes admission; the core
+    /// never spawns or detaches an authority-owning task.
+    pub async fn run(mut self) -> Result<ServeExit> {
         drop(self.seed_sender.take());
         let mut exit = None;
         let mut fatal = None;
@@ -329,7 +344,7 @@ impl CoreOwner {
                 command,
                 response,
             } => {
-                if let Err(error) = authorize_command(context, &command) {
+                if let Err(error) = authorize_command(&context, &command) {
                     let _ = response.send(Err(error));
                     return None;
                 }
@@ -377,11 +392,19 @@ impl CoreOwner {
     }
 }
 
+impl Drop for CoreOwner {
+    fn drop(&mut self) {
+        self.receiver.close();
+        self.shutdown.cancel();
+    }
+}
+
 mod authority;
 mod command;
 mod context;
 mod error;
 mod machine;
+mod purge;
 mod query;
 mod repository;
 mod request;

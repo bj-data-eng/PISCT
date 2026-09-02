@@ -14,6 +14,13 @@ pub(crate) struct LifecycleState {
     pub(in crate::lifecycle) resolutions: BTreeMap<FindingReference, FindingResolution>,
 }
 
+pub(crate) struct LifecyclePurgeChange {
+    pub(crate) lifecycle: LifecycleState,
+    pub(crate) removed_role_attempts: Vec<RoleAttemptPath>,
+    pub(crate) removed_effects: Vec<EffectCheckout>,
+    pub(crate) removed_resolutions: Vec<FindingReference>,
+}
+
 pub(in crate::lifecycle) use dispatch::{validate_role_submission, validate_target};
 pub(crate) use machine::{
     LifecycleMachineFacts, effect_submission_semantically_accepted, machine_planning_revision_key,

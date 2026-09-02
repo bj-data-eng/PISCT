@@ -48,6 +48,7 @@ pub struct ProjectPlanning {
     pub(in crate::planning) locked_prefixes: BTreeSet<PlanningPath>,
     pub(in crate::planning) archived: bool,
     pub(in crate::planning) ever_published: bool,
+    pub(in crate::planning) purge_baseline: Option<Box<PlanningPurgeBaseline>>,
 }
 
 /// Normalized planning components exchanged with the persistence projection.
@@ -67,6 +68,7 @@ pub(crate) struct PlanningProjection {
     pub(in crate::planning) candidate_history: Vec<CandidateHistory>,
     pub(in crate::planning) locked_prefixes: BTreeSet<PlanningPath>,
     pub(in crate::planning) archived: bool,
+    pub(in crate::planning) purge_baseline: Option<Box<PlanningPurgeBaseline>>,
 }
 
 /// Grouped normalized input for rebuilding one planning projection without a
@@ -85,6 +87,7 @@ pub(crate) struct PlanningProjectionParts {
     pub(crate) candidate_history: Vec<CandidateHistory>,
     pub(crate) locked_prefixes: BTreeSet<PlanningPath>,
     pub(crate) archived: bool,
+    pub(crate) purge_baseline: Option<Box<PlanningPurgeBaseline>>,
 }
 
 impl PlanningProjection {
@@ -103,6 +106,7 @@ impl PlanningProjection {
             candidate_history,
             locked_prefixes,
             archived,
+            purge_baseline,
         } = parts;
         Self {
             project,
@@ -118,6 +122,7 @@ impl PlanningProjection {
             candidate_history,
             locked_prefixes,
             archived,
+            purge_baseline,
         }
     }
 
@@ -164,6 +169,10 @@ impl PlanningProjection {
     pub(crate) const fn is_archived(&self) -> bool {
         self.archived
     }
+
+    pub(crate) fn purge_baseline(&self) -> Option<&PlanningPurgeBaseline> {
+        self.purge_baseline.as_deref()
+    }
 }
 
 impl ProjectPlanning {
@@ -197,6 +206,7 @@ impl ProjectPlanning {
             locked_prefixes: BTreeSet::new(),
             archived: false,
             ever_published: false,
+            purge_baseline: None,
         })
     }
 
@@ -208,6 +218,24 @@ impl ProjectPlanning {
     #[must_use]
     pub const fn limits(&self) -> &CoreLimits {
         &self.limits
+    }
+
+    pub(crate) fn purge_checkpoints(
+        &self,
+    ) -> impl Iterator<Item = (ProjectRevision, DraftRevision, &SourceBasis)> {
+        self.purge_baseline.iter().flat_map(|baseline| {
+            baseline
+                .replay_roots()
+                .iter()
+                .chain(std::iter::once(baseline.as_ref()))
+                .filter_map(|checkpoint| {
+                    Some((
+                        checkpoint.last_project_revision()?,
+                        checkpoint.last_draft_revision()?,
+                        checkpoint.source_basis()?,
+                    ))
+                })
+        })
     }
 
     #[must_use]
@@ -253,9 +281,9 @@ impl ProjectPlanning {
     /// planning. Duplicate scopes across the before/candidate snapshots are
     /// harmless here; each snapshot is independently canonical.
     pub(crate) fn git_scopes(&self) -> impl Iterator<Item = &GitScope> {
-        self.accepted_candidate()
+        self.accepted_git_scopes_map()
             .into_iter()
-            .flat_map(PlanningCandidate::git_scopes)
+            .flat_map(|scopes| scopes.values().flat_map(|values| values.iter()))
             .chain(
                 self.candidate
                     .iter()
@@ -268,23 +296,27 @@ impl ProjectPlanning {
     }
 
     pub(crate) fn accepted_git_scopes_for(&self, path: PlanningPath) -> Option<&[GitScope]> {
-        self.accepted_candidate()?.git_scopes_for(path)
+        self.accepted_git_scopes_map()?
+            .get(&path)
+            .map(AsRef::as_ref)
     }
 
     pub(crate) fn accepted_git_scope_allocations(
         &self,
     ) -> impl Iterator<Item = (PlanningPath, &[GitScope])> {
-        self.accepted_candidate().into_iter().flat_map(|candidate| {
-            candidate
-                .git_scopes
-                .iter()
-                .map(|(path, scopes)| (*path, scopes.as_ref()))
-        })
+        self.accepted_git_scopes_map()
+            .into_iter()
+            .flat_map(|scopes| scopes.iter().map(|(path, scopes)| (*path, scopes.as_ref())))
     }
 
     pub(crate) fn accepted_source_basis(&self) -> Option<&SourceBasis> {
         self.accepted_candidate()
             .map(PlanningCandidate::source_basis)
+            .or_else(|| {
+                self.purge_baseline
+                    .as_deref()
+                    .and_then(PlanningPurgeBaseline::source_basis)
+            })
     }
 
     /// Immutable source selections which were promoted by an accepted
@@ -293,10 +325,21 @@ impl ProjectPlanning {
     pub(crate) fn confirmed_source_bases(
         &self,
     ) -> impl Iterator<Item = (CandidateReference, &SourceBasis)> {
-        self.history
+        self.purge_baseline
             .iter()
-            .filter(|entry| entry.disposition() == CandidateDisposition::Confirmed)
-            .map(|entry| (entry.reference(), entry.candidate().source_basis()))
+            .flat_map(|baseline| {
+                baseline
+                    .confirmed_source_bases()
+                    .iter()
+                    .map(|(candidate, source)| (*candidate, source))
+            })
+            .chain(
+                self.history
+                    .iter()
+                    .filter(|entry| self.is_post_purge_candidate(entry.reference()))
+                    .filter(|entry| entry.disposition() == CandidateDisposition::Confirmed)
+                    .map(|entry| (entry.reference(), entry.candidate().source_basis())),
+            )
     }
 
     /// Every immutable planning source basis retained in current candidate or
@@ -304,26 +347,72 @@ impl ProjectPlanning {
     /// validates each stored authority-bearing field, not only the currently
     /// selected snapshot.
     pub(crate) fn persisted_source_bases(&self) -> Vec<&SourceBasis> {
-        self.candidate
+        let mut values = self
+            .purge_baseline
             .iter()
-            .chain(self.history.iter().map(CandidateHistory::candidate))
-            .flat_map(|candidate| {
-                [
-                    candidate.before_source_basis(),
-                    candidate.source_basis(),
-                    candidate.review_package().before_source_basis(),
-                    candidate.review_package().source_basis(),
-                ]
+            .flat_map(|baseline| {
+                baseline
+                    .confirmed_source_bases()
+                    .iter()
+                    .map(|(_, source)| source)
             })
-            .collect()
+            .collect::<Vec<_>>();
+        values.extend(
+            self.candidate
+                .iter()
+                .chain(self.history.iter().map(CandidateHistory::candidate))
+                .flat_map(|candidate| {
+                    [
+                        candidate.before_source_basis(),
+                        candidate.source_basis(),
+                        candidate.review_package().before_source_basis(),
+                        candidate.review_package().source_basis(),
+                    ]
+                }),
+        );
+        values
     }
 
     pub(in crate::planning) fn accepted_candidate(&self) -> Option<&PlanningCandidate> {
         self.history
             .iter()
             .rev()
-            .find(|entry| entry.disposition() == CandidateDisposition::Confirmed)
+            .find(|entry| {
+                self.is_post_purge_candidate(entry.reference())
+                    && entry.disposition() == CandidateDisposition::Confirmed
+            })
             .map(CandidateHistory::candidate)
+    }
+
+    pub(in crate::planning) fn is_post_purge_candidate(
+        &self,
+        candidate: CandidateReference,
+    ) -> bool {
+        self.purge_baseline.as_ref().is_none_or(|baseline| {
+            baseline
+                .last_project_revision()
+                .is_none_or(|cutoff| candidate.revision() > cutoff)
+        })
+    }
+
+    pub(in crate::planning) fn is_post_purge_draft(&self, revision: DraftRevision) -> bool {
+        self.purge_baseline.as_ref().is_none_or(|baseline| {
+            baseline
+                .last_draft_revision()
+                .is_none_or(|cutoff| revision > cutoff)
+        })
+    }
+
+    pub(in crate::planning) fn accepted_git_scopes_map(
+        &self,
+    ) -> Option<&BTreeMap<PlanningPath, Box<[GitScope]>>> {
+        self.accepted_candidate()
+            .map(|candidate| &candidate.git_scopes)
+            .or_else(|| {
+                self.purge_baseline
+                    .as_deref()
+                    .map(PlanningPurgeBaseline::git_scopes)
+            })
     }
 
     /// Returns every immutable planning-document revision retained by this
@@ -341,11 +430,18 @@ impl ProjectPlanning {
     pub(crate) fn accepted_impact_generations(
         &self,
     ) -> Result<BTreeMap<PlanningPath, ProjectRevision>> {
-        let mut generations = BTreeMap::new();
+        let mut generations = self
+            .purge_baseline
+            .iter()
+            .flat_map(|baseline| baseline.impact_generations().iter().copied())
+            .collect::<BTreeMap<_, _>>();
         let mut confirmed = self
             .history
             .iter()
-            .filter(|entry| entry.disposition() == CandidateDisposition::Confirmed)
+            .filter(|entry| {
+                self.is_post_purge_candidate(entry.reference())
+                    && entry.disposition() == CandidateDisposition::Confirmed
+            })
             .collect::<Vec<_>>();
         confirmed.sort_by_key(|entry| entry.reference().revision());
         for entry in confirmed {
@@ -385,12 +481,16 @@ impl ProjectPlanning {
             .accepted_impact_generations()?
             .into_values()
             .collect::<BTreeSet<_>>();
-        let mut reviews = BTreeMap::new();
-        for entry in self
-            .history
+        let mut reviews = self
+            .purge_baseline
             .iter()
-            .filter(|entry| entry.disposition() == CandidateDisposition::Confirmed)
-        {
+            .flat_map(|baseline| baseline.planning_reviews().iter().copied())
+            .collect::<BTreeMap<_, _>>();
+        reviews.retain(|generation, _| required.contains(generation));
+        for entry in self.history.iter().filter(|entry| {
+            self.is_post_purge_candidate(entry.reference())
+                && entry.disposition() == CandidateDisposition::Confirmed
+        }) {
             let generation = entry.reference().revision();
             if !required.contains(&generation) {
                 continue;

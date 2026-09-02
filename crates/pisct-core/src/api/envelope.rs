@@ -28,6 +28,7 @@ pub enum Command {
     AbandonCandidate(AbandonCandidate),
     DeleteDraftProject(DeleteDraftProject),
     SetProjectArchived(SetProjectArchived),
+    PurgePlanningPath(PurgePlanningPath),
 }
 
 /// Closed read-only interface serialized with mutations.
@@ -39,6 +40,7 @@ pub enum Command {
     rename_all = "snake_case"
 )]
 pub enum Query {
+    WorkspaceNames(WorkspaceNamesQuery),
     WorkspaceProjects(WorkspaceProjectsQuery),
     PlanningOutline(PlanningOutlineQuery),
     ProjectInspection(ProjectInspectionQuery),
@@ -59,6 +61,8 @@ pub enum Query {
     RoleAttempt(RoleAttemptQuery),
     Effect(EffectQuery),
     FindingResolution(FindingResolutionQuery),
+    PlanningPurgePreview(PlanningPurgePreviewQuery),
+    WorkspaceQuiescence(WorkspaceQuiescenceQuery),
 }
 
 /// Successful result of one authoritative command.
@@ -84,6 +88,7 @@ pub enum CommandResult {
     FindingResolved(FindingResolved),
     DraftProjectDeleted,
     ArchiveChanged(ArchiveChanged),
+    PlanningPathPurged(PlanningPathPurged),
 }
 
 /// Successful result of one read-only query.
@@ -95,6 +100,7 @@ pub enum CommandResult {
     rename_all = "snake_case"
 )]
 pub enum QueryResult {
+    WorkspaceNames(WorkspaceNamesPage),
     WorkspaceProjects(WorkspaceProjectsPage),
     PlanningOutline(PlanningOutlinePage),
     ProjectInspection(ProjectInspection),
@@ -115,4 +121,6 @@ pub enum QueryResult {
     RoleAttempt(Box<crate::RoleAttemptRecord>),
     Effect(Box<crate::EffectRecord>),
     FindingResolution(crate::FindingResolution),
+    PlanningPurgePreview(Box<PlanningPurgePreview>),
+    WorkspaceQuiescence(WorkspaceQuiescence),
 }

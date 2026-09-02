@@ -15,9 +15,10 @@ use crate::{
     limits::CoreLimits,
     model::WorkspaceName,
     state::{
-        AuthoritativeFact, DocumentReference, DomainState, project_epoch_body, project_epoch_fact,
-        referenced_documents_in_facts, storage_contract_body, storage_contract_fact,
-        workspace_epoch_body, workspace_epoch_fact,
+        AuthoritativeFact, DocumentReference, DomainState, PlanningPurgeMarker, project_epoch_body,
+        project_epoch_body_with_marker, project_epoch_fact, referenced_documents_in_facts,
+        storage_contract_body, storage_contract_fact, workspace_epoch_body,
+        workspace_epoch_body_with_marker, workspace_epoch_fact,
     },
 };
 
@@ -55,6 +56,10 @@ pub(crate) struct StateMutation {
     documents: BTreeMap<DocumentReference, PreparedDocument>,
     workspace_scopes: BTreeSet<WorkspaceName>,
     project_scopes: BTreeSet<ProjectKey>,
+    removed_project_scopes: BTreeSet<ProjectKey>,
+    workspace_purge_markers: BTreeMap<WorkspaceName, PlanningPurgeMarker>,
+    project_purge_markers: BTreeMap<ProjectKey, PlanningPurgeMarker>,
+    semantic_purge: bool,
 }
 
 impl StateMutation {
@@ -65,6 +70,10 @@ impl StateMutation {
             documents: BTreeMap::new(),
             workspace_scopes: BTreeSet::new(),
             project_scopes: BTreeSet::new(),
+            removed_project_scopes: BTreeSet::new(),
+            workspace_purge_markers: BTreeMap::new(),
+            project_purge_markers: BTreeMap::new(),
+            semantic_purge: false,
         }
     }
 
@@ -111,6 +120,72 @@ impl StateMutation {
         self.project_scopes.insert(project);
     }
 
+    pub(crate) fn mark_workspace_purge(
+        &mut self,
+        workspace: WorkspaceName,
+        marker: PlanningPurgeMarker,
+    ) {
+        self.workspace_scopes.insert(workspace.clone());
+        self.workspace_purge_markers.insert(workspace, marker);
+        self.semantic_purge = true;
+    }
+
+    pub(crate) fn mark_project_purge(&mut self, project: ProjectKey, marker: PlanningPurgeMarker) {
+        self.project_scopes.insert(project.clone());
+        self.project_purge_markers.insert(project, marker);
+        self.semantic_purge = true;
+    }
+
+    pub(crate) fn remove_project_for_purge(&mut self, project: ProjectKey) -> Result<()> {
+        if self.project_scopes.contains(&project) {
+            return Err(invalid_transition(
+                "one transition cannot revise and remove the same project epoch",
+            ));
+        }
+        self.removed_project_scopes.insert(project);
+        self.semantic_purge = true;
+        Ok(())
+    }
+
+    pub(crate) fn purge_blast_radius(
+        &self,
+        current: &DomainState,
+        project: &ProjectKey,
+    ) -> Result<(u64, u64)> {
+        let workspace_anchor = current
+            .workspace_epoch(project.workspace())
+            .ok_or_else(|| invalid_transition("purge workspace epoch is not current"))?;
+        let project_anchor = current
+            .project_epoch(project)
+            .ok_or_else(|| invalid_transition("purge project epoch is not current"))?;
+        let current_facts = current.facts().cloned().collect::<BTreeSet<_>>();
+        let current_references = referenced_documents_in_facts(&current_facts)?;
+        let mut surviving_facts = current.cloned_facts();
+        for fact in &self.retractions {
+            surviving_facts.remove(fact);
+        }
+        surviving_facts.extend(self.assertions.iter().cloned());
+        surviving_facts.remove(&workspace_epoch_fact(
+            project.workspace(),
+            workspace_anchor.epoch(),
+            workspace_anchor.document(),
+        ));
+        surviving_facts.remove(&project_epoch_fact(
+            project,
+            project_anchor.epoch(),
+            project_anchor.document(),
+        ));
+        let surviving_references = referenced_documents_in_facts(&surviving_facts)?;
+        let orphaned_documents =
+            u64::try_from(current_references.difference(&surviving_references).count())
+                .map_err(|_| invalid_transition("purge orphaned-document count overflowed"))?;
+        let retracted_facts = u64::try_from(self.retractions.len())
+            .ok()
+            .and_then(|count| count.checked_add(2))
+            .ok_or_else(|| invalid_transition("purge retracted-fact count overflowed"))?;
+        Ok((retracted_facts, orphaned_documents))
+    }
+
     /// Merges another independently normalized authority delta into this
     /// transaction while preserving the same contradiction checks used by
     /// ordinary construction.
@@ -126,6 +201,14 @@ impl StateMutation {
         }
         self.workspace_scopes.extend(other.workspace_scopes);
         self.project_scopes.extend(other.project_scopes);
+        for project in other.removed_project_scopes {
+            self.remove_project_for_purge(project)?;
+        }
+        self.workspace_purge_markers
+            .extend(other.workspace_purge_markers);
+        self.project_purge_markers
+            .extend(other.project_purge_markers);
+        self.semantic_purge |= other.semantic_purge;
         Ok(())
     }
 
@@ -142,6 +225,7 @@ impl StateMutation {
             && self.documents.is_empty()
             && self.workspace_scopes.is_empty()
             && self.project_scopes.is_empty()
+            && self.removed_project_scopes.is_empty()
     }
 }
 
@@ -232,7 +316,7 @@ impl Persistence {
     pub(crate) async fn commit(
         &self,
         current: &DomainState,
-        mutation: StateMutation,
+        mut mutation: StateMutation,
     ) -> Result<CommitResult> {
         if current.limits() != &self.limits {
             return Err(CoreError::message(
@@ -240,6 +324,20 @@ impl Persistence {
                 Phase::Persist,
                 "in-memory state uses a different core storage contract",
             ));
+        }
+        let stale_workspace_purge_markers = mutation
+            .project_scopes
+            .iter()
+            .chain(&mutation.removed_project_scopes)
+            .filter_map(|project| {
+                current
+                    .workspace_epoch(project.workspace())
+                    .filter(|anchor| anchor.last_planning_purge().is_some())
+                    .map(|_| project.workspace().clone())
+            })
+            .collect::<BTreeSet<_>>();
+        for workspace in stale_workspace_purge_markers {
+            mutation.touch_workspace(workspace);
         }
         if mutation.is_empty() {
             return Err(invalid_transition(
@@ -253,14 +351,18 @@ impl Persistence {
                 "transition operation count overflowed",
             )
         })?;
-        if operation_count > self.limits.max_mutations_per_transition() {
+        if !mutation.semantic_purge && operation_count > self.limits.max_mutations_per_transition()
+        {
             return Err(CoreError::message(
                 ErrorKind::ResourceLimit,
                 Phase::Validate,
                 "transition exceeds the configured mutation limit",
             ));
         }
-        if mutation.workspace_scopes.is_empty() && mutation.project_scopes.is_empty() {
+        if mutation.workspace_scopes.is_empty()
+            && mutation.project_scopes.is_empty()
+            && mutation.removed_project_scopes.is_empty()
+        {
             return Err(invalid_transition(
                 "an authoritative mutation requires an exact workspace or project epoch scope",
             ));
@@ -357,7 +459,11 @@ impl Persistence {
                         .ok_or_else(epoch_exhausted)?;
                     let next_reference =
                         DocumentReference::new(anchor.document().document_id(), next_revision);
-                    let body = workspace_epoch_body(workspace, next_epoch);
+                    let body = workspace_epoch_body_with_marker(
+                        workspace,
+                        next_epoch,
+                        mutation.workspace_purge_markers.get(workspace).copied(),
+                    );
                     batch
                         .revise_document(DocumentRevision::new(
                             anchor.document().document_id(),
@@ -387,6 +493,28 @@ impl Persistence {
             }
         }
 
+        for project in &mutation.removed_project_scopes {
+            let anchor = current.project_epoch(project).ok_or_else(|| {
+                CoreError::message(
+                    ErrorKind::Stale,
+                    Phase::Validate,
+                    "transition removes a project epoch that is not current",
+                )
+            })?;
+            let fact = project_epoch_fact(project, anchor.epoch(), anchor.document());
+            if !facts.remove(&fact) {
+                return Err(CoreError::message(
+                    ErrorKind::Stale,
+                    Phase::Validate,
+                    "transition removes a project epoch fact that is not current",
+                ));
+            }
+            batch
+                .retract_fact(fact.to_input_fact().key().clone())
+                .map_err(map_batch_error)?;
+            documents.remove(&anchor.document());
+        }
+
         for project in &mutation.project_scopes {
             match current.project_epoch(project) {
                 Some(anchor) => {
@@ -398,7 +526,11 @@ impl Persistence {
                         .ok_or_else(epoch_exhausted)?;
                     let next_reference =
                         DocumentReference::new(anchor.document().document_id(), next_revision);
-                    let body = project_epoch_body(project, next_epoch);
+                    let body = project_epoch_body_with_marker(
+                        project,
+                        next_epoch,
+                        mutation.project_purge_markers.get(project).copied(),
+                    );
                     batch
                         .revise_document(DocumentRevision::new(
                             anchor.document().document_id(),

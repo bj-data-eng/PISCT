@@ -31,6 +31,7 @@ use crate::{
 mod candidate;
 mod codec;
 mod draft;
+mod purge;
 mod resolve;
 mod review;
 mod state;
@@ -60,6 +61,7 @@ pub(in crate::planning) use codec::{
     encode_expanded_reference, encode_git_scopes, encode_review_package, require_strict_order,
     text, validate_review_package_context,
 };
+pub(crate) use purge::PlanningPurgeBaseline;
 pub(in crate::planning) use resolve::*;
 pub(in crate::planning) use state::validation::*;
 pub(crate) use state::{PlanningProjection, PlanningProjectionParts};

@@ -2,6 +2,36 @@ use crate::planning::*;
 
 impl ProjectPlanning {
     pub(in crate::planning) fn validate_authoritative_state(&self) -> Result<()> {
+        if let Some(baseline) = &self.purge_baseline {
+            baseline.validate()?;
+            let has_confirmed_suffix = self.history.iter().any(|entry| {
+                self.is_post_purge_candidate(entry.reference())
+                    && entry.disposition() == CandidateDisposition::Confirmed
+            });
+            if (!has_confirmed_suffix
+                && (baseline.accepted_revision() != self.accepted_revision
+                    || baseline
+                        .selection()
+                        .iter()
+                        .copied()
+                        .collect::<BTreeMap<_, _>>()
+                        != self.accepted
+                    || baseline
+                        .dependencies()
+                        .iter()
+                        .copied()
+                        .collect::<BTreeSet<_>>()
+                        != self.accepted_dependencies
+                    || baseline.references() != &self.accepted_references
+                    || baseline.lineage().iter().copied().collect::<BTreeSet<_>>() != self.lineage))
+                || baseline.last_project_revision() > self.last_project_revision
+                || baseline.last_draft_revision() > self.last_draft_revision
+            {
+                return Err(corrupt(
+                    "purge baseline disagrees with current accepted authority",
+                ));
+            }
+        }
         if self.ever_published != self.last_project_revision.is_some() {
             return Err(corrupt(
                 "publication flag and last project revision disagree",
@@ -34,7 +64,22 @@ impl ProjectPlanning {
             &self.documents,
         )?;
         let mut drafts = BTreeMap::<DraftRevision, &ProjectDraft>::new();
-        let mut prior_draft_revision = None;
+        let replay_roots = self
+            .purge_baseline
+            .as_deref()
+            .map(PlanningPurgeBaseline::replay_roots)
+            .unwrap_or_default();
+        let mut archival_draft_revisions = std::iter::once(None)
+            .chain(
+                replay_roots
+                    .iter()
+                    .map(PlanningPurgeBaseline::last_draft_revision),
+            )
+            .collect::<Vec<_>>();
+        let mut prior_draft_revision = self
+            .purge_baseline
+            .as_deref()
+            .and_then(PlanningPurgeBaseline::last_draft_revision);
         for entry in &self.draft_history {
             validate_draft_revision(
                 &entry.draft,
@@ -42,18 +87,37 @@ impl ProjectPlanning {
                 self.accepted_revision,
                 &self.limits,
             )?;
-            require_next_draft_revision(
-                prior_draft_revision,
-                entry.draft.revision,
-                "draft history",
-            )?;
-            prior_draft_revision = Some(entry.draft.revision);
+            if self.is_post_purge_draft(entry.draft.revision) {
+                require_next_draft_revision(
+                    prior_draft_revision,
+                    entry.draft.revision,
+                    "draft history",
+                )?;
+                prior_draft_revision = Some(entry.draft.revision);
+            } else {
+                let segment = replay_roots
+                    .iter()
+                    .rposition(|root| {
+                        root.last_draft_revision()
+                            .is_some_and(|cutoff| cutoff < entry.draft.revision)
+                    })
+                    .map_or(0, |index| index + 1);
+                require_next_draft_revision(
+                    archival_draft_revisions[segment],
+                    entry.draft.revision,
+                    "archival draft history",
+                )?;
+                archival_draft_revisions[segment] = Some(entry.draft.revision);
+            }
             if drafts.insert(entry.draft.revision, &entry.draft).is_some() {
                 return Err(corrupt("draft history contains a duplicate revision"));
             }
         }
         if let Some(draft) = &self.draft {
             validate_draft_revision(draft, self.project, self.accepted_revision, &self.limits)?;
+            if !self.is_post_purge_draft(draft.revision) {
+                return Err(corrupt("current draft predates its purge baseline"));
+            }
             require_next_draft_revision(prior_draft_revision, draft.revision, "current draft")?;
             prior_draft_revision = Some(draft.revision);
             if drafts.insert(draft.revision, draft).is_some() {
@@ -77,53 +141,81 @@ impl ProjectPlanning {
         for entry in &self.history {
             validate_candidate(entry.candidate(), &self.documents, &self.limits)?;
         }
-        let mut expected_revision = 1u32;
-        let mut confirmed_revision = None;
-        let mut last_confirmed = None::<&PlanningCandidate>;
-        let mut reachable_documents = BTreeSet::new();
-        for (index, entry) in self.history.iter().enumerate() {
-            let candidate = entry.candidate();
-            if candidate.reference.revision().get() != expected_revision
-                || candidate.basis != confirmed_revision
-            {
-                return Err(corrupt(
-                    "candidate history is not generation-ordered from its accepted basis",
-                ));
-            }
-            expected_revision = expected_revision
-                .checked_add(1)
-                .ok_or_else(|| corrupt("candidate revision range overflowed"))?;
-            reachable_documents.extend(candidate.selection.values().copied());
-            if let CandidateDisposition::Superseded(supersession) = entry.disposition {
-                let by = supersession.by();
-                let actual_successor = self
-                    .history
-                    .get(index + 1)
-                    .map(CandidateHistory::reference)
-                    .or_else(|| self.candidate.as_ref().map(PlanningCandidate::reference));
-                if actual_successor != Some(by)
-                    || by.project() != self.project
-                    || candidate.reference.revision().checked_next() != Some(by.revision())
-                {
-                    return Err(corrupt(
-                        "superseded candidate does not identify its exact successor",
-                    ));
-                }
-            }
-            if entry.disposition == CandidateDisposition::Confirmed {
-                if candidate
-                    .latest_review()
-                    .map(PlanningReviewEvidence::verdict)
-                    != Some(ReviewVerdict::Accepted)
-                {
-                    return Err(corrupt(
-                        "confirmed candidate lacks current accepted review evidence",
-                    ));
-                }
-                confirmed_revision = Some(candidate.reference.revision());
-                last_confirmed = Some(candidate);
-            }
+        let mut archival_history = vec![Vec::new(); replay_roots.len() + 1];
+        for entry in self
+            .history
+            .iter()
+            .filter(|entry| !self.is_post_purge_candidate(entry.reference()))
+        {
+            let segment = replay_roots
+                .iter()
+                .rposition(|root| {
+                    root.last_project_revision()
+                        .is_some_and(|cutoff| cutoff < entry.reference().revision())
+                })
+                .map_or(0, |index| index + 1);
+            archival_history[segment].push(entry);
         }
+        let suffix_history = self
+            .history
+            .iter()
+            .filter(|entry| self.is_post_purge_candidate(entry.reference()))
+            .collect::<Vec<_>>();
+        let mut reachable_documents = self
+            .purge_baseline
+            .iter()
+            .flat_map(|baseline| {
+                baseline
+                    .replay_roots()
+                    .iter()
+                    .chain(std::iter::once(baseline.as_ref()))
+            })
+            .flat_map(|baseline| {
+                baseline
+                    .selection()
+                    .iter()
+                    .map(|(_, revision)| *revision)
+                    .chain(
+                        baseline
+                            .lineage()
+                            .iter()
+                            .flat_map(|edge| [edge.source(), edge.target()]),
+                    )
+            })
+            .collect::<BTreeSet<_>>();
+        for (index, entries) in archival_history.iter().enumerate() {
+            let root = index.checked_sub(1).map(|index| &replay_roots[index]);
+            let expected = root
+                .and_then(|root| root.last_project_revision())
+                .map_or(1, |revision| revision.get().saturating_add(1));
+            let confirmed = root.and_then(|root| root.accepted_revision());
+            let _ = validate_candidate_history_segment(
+                entries,
+                None,
+                expected,
+                confirmed,
+                self.project,
+                &mut reachable_documents,
+            )?;
+        }
+        let expected_revision = self
+            .purge_baseline
+            .as_deref()
+            .and_then(PlanningPurgeBaseline::last_project_revision)
+            .map_or(1, |revision| revision.get().saturating_add(1));
+        let confirmed_revision = self
+            .purge_baseline
+            .as_deref()
+            .and_then(PlanningPurgeBaseline::accepted_revision);
+        let (mut expected_revision, confirmed_revision, last_confirmed) =
+            validate_candidate_history_segment(
+                &suffix_history,
+                self.candidate.as_ref(),
+                expected_revision,
+                confirmed_revision,
+                self.project,
+                &mut reachable_documents,
+            )?;
         if let Some(candidate) = &self.candidate {
             if candidate.reference.revision().get() != expected_revision
                 || candidate.basis != confirmed_revision
@@ -160,13 +252,25 @@ impl ProjectPlanning {
                 "project revision cursors do not match reachable candidate history",
             ));
         }
-        match (self.accepted_revision, last_confirmed) {
-            (None, None) => {}
-            (Some(_), Some(candidate))
+        match (
+            self.accepted_revision,
+            last_confirmed,
+            self.purge_baseline.as_ref(),
+        ) {
+            (None, None, None) => {}
+            (Some(_), Some(candidate), _)
                 if candidate.selection == self.accepted
                     && candidate.dependencies == self.accepted_dependencies
                     && candidate.references == self.accepted_references
                     && candidate.lineage == self.lineage => {}
+            (accepted, None, Some(baseline))
+                if accepted == baseline.accepted_revision()
+                    && baseline
+                        .selection()
+                        .iter()
+                        .copied()
+                        .collect::<BTreeMap<_, _>>()
+                        == self.accepted => {}
             _ => {
                 return Err(corrupt(
                     "accepted selection does not match the latest confirmed candidate",
@@ -175,6 +279,17 @@ impl ProjectPlanning {
         }
         for draft in drafts.values() {
             if let Some(base) = draft.base
+                && self
+                    .purge_baseline
+                    .as_deref()
+                    .into_iter()
+                    .flat_map(|baseline| {
+                        baseline
+                            .replay_roots()
+                            .iter()
+                            .chain(std::iter::once(baseline))
+                    })
+                    .all(|baseline| baseline.accepted_revision() != Some(base))
                 && !self.history.iter().any(|entry| {
                     entry.disposition == CandidateDisposition::Confirmed
                         && entry.reference().revision() == base
@@ -188,7 +303,12 @@ impl ProjectPlanning {
                 return Err(corrupt("accepted selection key and revision path disagree"));
             }
         }
-        let mut exact_path_maxima = BTreeMap::<PlanningPath, PathVersion>::new();
+        let mut exact_path_maxima = self
+            .purge_baseline
+            .as_deref()
+            .into_iter()
+            .flat_map(PlanningPurgeBaseline::path_versions)
+            .collect::<BTreeMap<_, _>>();
         for (revision, document) in &self.documents {
             if revision.path().project() != self.project {
                 return Err(corrupt("immutable document crosses project boundaries"));
@@ -230,67 +350,91 @@ impl ProjectPlanning {
         &self,
         drafts: &BTreeMap<DraftRevision, &ProjectDraft>,
     ) -> Result<()> {
-        let mut replay = Self {
-            project: self.project,
-            limits: self.limits.clone(),
-            accepted_revision: None,
-            accepted: BTreeMap::new(),
-            accepted_dependencies: BTreeSet::new(),
-            accepted_references: empty_references().map_err(as_corrupt)?,
-            lineage: BTreeSet::new(),
-            documents: BTreeMap::new(),
-            last_project_revision: None,
-            last_draft_revision: None,
-            last_path_versions: BTreeMap::new(),
-            draft: None,
-            draft_history: Vec::new(),
-            candidate: None,
-            history: Vec::new(),
-            locked_prefixes: BTreeSet::new(),
-            archived: false,
-            ever_published: false,
+        let empty_replay = || -> Result<Self> {
+            Ok(Self {
+                project: self.project,
+                limits: self.limits.clone(),
+                accepted_revision: None,
+                accepted: BTreeMap::new(),
+                accepted_dependencies: BTreeSet::new(),
+                accepted_references: empty_references().map_err(as_corrupt)?,
+                lineage: BTreeSet::new(),
+                documents: BTreeMap::new(),
+                last_project_revision: None,
+                last_draft_revision: None,
+                last_path_versions: BTreeMap::new(),
+                draft: None,
+                draft_history: Vec::new(),
+                candidate: None,
+                history: Vec::new(),
+                locked_prefixes: BTreeSet::new(),
+                archived: false,
+                ever_published: false,
+                purge_baseline: None,
+            })
         };
+        let replay_roots = self
+            .purge_baseline
+            .as_deref()
+            .map(PlanningPurgeBaseline::replay_roots)
+            .unwrap_or_default();
+        let mut archival_segments = vec![Vec::new(); replay_roots.len() + 1];
+        for entry in self
+            .history
+            .iter()
+            .filter(|entry| !self.is_post_purge_candidate(entry.reference()))
+        {
+            let segment = replay_roots
+                .iter()
+                .rposition(|root| {
+                    root.last_project_revision()
+                        .is_some_and(|cutoff| cutoff < entry.reference().revision())
+                })
+                .map_or(0, |index| index + 1);
+            archival_segments[segment].push(entry);
+        }
+        for (index, entries) in archival_segments.iter().enumerate() {
+            if entries.is_empty() {
+                continue;
+            }
+            let mut archival_replay = empty_replay()?;
+            if let Some(root) = index.checked_sub(1).map(|index| &replay_roots[index]) {
+                install_replay_root(&mut archival_replay, root, &self.documents)?;
+            }
+            for entry in entries {
+                replay_candidate_history_entry(&mut archival_replay, entry, drafts)?;
+            }
+        }
 
-        for entry in &self.history {
-            let actual = entry.candidate();
-            let source = drafts
-                .get(&actual.source_draft_revision)
-                .copied()
-                .ok_or_else(|| corrupt("candidate source draft revision is not retained"))?;
-            replay.draft = Some(source.clone());
-            let expected = replay
-                .prepare_candidate(
-                    actual.source_draft_revision,
-                    actual.basis,
-                    actual.package.active_conflicts(),
-                    actual.before_source_basis().clone(),
-                    actual.source_basis().clone(),
-                )
-                .map_err(as_corrupt)?;
-            if !same_frozen_candidate(&expected, actual) {
-                return Err(corrupt(
-                    "persisted candidate is not the canonical transition from its basis and source draft",
-                ));
+        let mut replay = empty_replay()?;
+        if let Some(baseline) = &self.purge_baseline {
+            install_replay_root(&mut replay, baseline, &self.documents)?;
+        }
+        for revision in archival_segments
+            .iter()
+            .flatten()
+            .flat_map(|entry| entry.candidate().selection().map(|(_, revision)| revision))
+        {
+            let document = self
+                .documents
+                .get(&revision)
+                .cloned()
+                .ok_or_else(|| corrupt("archival candidate document is missing"))?;
+            if replay
+                .documents
+                .insert(revision, document.clone())
+                .is_some_and(|existing| existing != document)
+            {
+                return Err(corrupt("archival and purge-baseline documents disagree"));
             }
-            let expected = expected
-                .with_reviews(actual.reviews.clone())
-                .map_err(as_corrupt)?;
-            replay.install_candidate(expected);
-            let candidate = replay
-                .candidate
-                .take()
-                .expect("candidate replay just installed a candidate");
-            if entry.disposition == CandidateDisposition::Confirmed {
-                replay.accepted_revision = Some(candidate.reference.revision());
-                replay.accepted = candidate.selection.clone();
-                replay.accepted_dependencies = candidate.dependencies.clone();
-                replay.accepted_references = candidate.references.clone();
-                replay.lineage = candidate.lineage.clone();
-            }
-            replay.history.push(CandidateHistory {
-                candidate,
-                disposition: entry.disposition,
-            });
+        }
+
+        for entry in self
+            .history
+            .iter()
+            .filter(|entry| self.is_post_purge_candidate(entry.reference()))
+        {
+            replay_candidate_history_entry(&mut replay, entry, drafts)?;
         }
 
         if let Some(actual) = &self.candidate {
@@ -335,6 +479,143 @@ impl ProjectPlanning {
         }
         Ok(())
     }
+}
+
+fn install_replay_root(
+    replay: &mut ProjectPlanning,
+    baseline: &PlanningPurgeBaseline,
+    documents: &BTreeMap<RevisionPath, PlanningDocument>,
+) -> Result<()> {
+    replay.accepted_revision = baseline.accepted_revision();
+    replay.accepted = baseline.selection().iter().copied().collect();
+    replay.accepted_dependencies = baseline.dependencies().iter().copied().collect();
+    replay.accepted_references = baseline.references().clone();
+    replay.lineage = baseline.lineage().iter().copied().collect();
+    replay.documents = baseline
+        .selection()
+        .iter()
+        .map(|(_, revision)| *revision)
+        .chain(
+            baseline
+                .lineage()
+                .iter()
+                .flat_map(|edge| [edge.source(), edge.target()]),
+        )
+        .map(|revision| {
+            documents
+                .get(&revision)
+                .cloned()
+                .map(|document| (revision, document))
+                .ok_or_else(|| corrupt("purge replay-root document is missing"))
+        })
+        .collect::<Result<_>>()?;
+    replay.last_project_revision = baseline.last_project_revision();
+    replay.last_draft_revision = baseline.last_draft_revision();
+    replay.last_path_versions = baseline.path_versions().collect();
+    replay.ever_published = replay.last_project_revision.is_some();
+    replay.purge_baseline = Some(Box::new(baseline.flattened()));
+    Ok(())
+}
+
+fn replay_candidate_history_entry(
+    replay: &mut ProjectPlanning,
+    entry: &CandidateHistory,
+    drafts: &BTreeMap<DraftRevision, &ProjectDraft>,
+) -> Result<()> {
+    let actual = entry.candidate();
+    let source = drafts
+        .get(&actual.source_draft_revision)
+        .copied()
+        .ok_or_else(|| corrupt("candidate source draft revision is not retained"))?;
+    replay.draft = Some(source.clone());
+    let expected = replay
+        .prepare_candidate(
+            actual.source_draft_revision,
+            actual.basis,
+            actual.package.active_conflicts(),
+            actual.before_source_basis().clone(),
+            actual.source_basis().clone(),
+        )
+        .map_err(as_corrupt)?;
+    if !same_frozen_candidate(&expected, actual) {
+        return Err(corrupt(
+            "persisted candidate is not the canonical transition from its basis and source draft",
+        ));
+    }
+    let expected = expected
+        .with_reviews(actual.reviews.clone())
+        .map_err(as_corrupt)?;
+    replay.install_candidate(expected);
+    let candidate = replay
+        .candidate
+        .take()
+        .expect("candidate replay just installed a candidate");
+    if entry.disposition == CandidateDisposition::Confirmed {
+        replay.accepted_revision = Some(candidate.reference.revision());
+        replay.accepted = candidate.selection.clone();
+        replay.accepted_dependencies = candidate.dependencies.clone();
+        replay.accepted_references = candidate.references.clone();
+        replay.lineage = candidate.lineage.clone();
+    }
+    replay.history.push(CandidateHistory {
+        candidate,
+        disposition: entry.disposition,
+    });
+    Ok(())
+}
+
+fn validate_candidate_history_segment<'a>(
+    entries: &[&'a CandidateHistory],
+    successor: Option<&PlanningCandidate>,
+    mut expected_revision: u32,
+    mut confirmed_revision: Option<ProjectRevision>,
+    project: ProjectPath,
+    reachable_documents: &mut BTreeSet<RevisionPath>,
+) -> Result<(u32, Option<ProjectRevision>, Option<&'a PlanningCandidate>)> {
+    let mut last_confirmed = None;
+    for (index, entry) in entries.iter().enumerate() {
+        let candidate = entry.candidate();
+        if candidate.reference.revision().get() != expected_revision
+            || candidate.basis != confirmed_revision
+        {
+            return Err(corrupt(
+                "candidate history is not generation-ordered from its accepted basis",
+            ));
+        }
+        expected_revision = expected_revision
+            .checked_add(1)
+            .ok_or_else(|| corrupt("candidate revision range overflowed"))?;
+        reachable_documents.extend(candidate.selection.values().copied());
+        if let CandidateDisposition::Superseded(supersession) = entry.disposition {
+            let by = supersession.by();
+            let actual_successor = entries
+                .get(index + 1)
+                .map(|entry| entry.reference())
+                .or_else(|| successor.map(PlanningCandidate::reference));
+            if actual_successor != Some(by)
+                || by.project() != project
+                || candidate.reference.revision().checked_next() != Some(by.revision())
+            {
+                return Err(corrupt(
+                    "superseded candidate does not identify its exact successor",
+                ));
+            }
+        }
+        if entry.disposition == CandidateDisposition::Confirmed {
+            if candidate
+                .latest_review()
+                .map(PlanningReviewEvidence::verdict)
+                != Some(ReviewVerdict::Accepted)
+            {
+                return Err(corrupt(
+                    "confirmed candidate lacks current accepted review evidence",
+                ));
+            }
+            confirmed_revision = Some(candidate.reference.revision());
+            last_confirmed = Some(candidate);
+        }
+    }
+    Ok((expected_revision, confirmed_revision, last_confirmed))
 }
 
 pub(in crate::planning) fn validate_resolved_snapshot(

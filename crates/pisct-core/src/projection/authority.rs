@@ -1,9 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{
-    ProjectKey, ProjectPlanning, Result,
+    EffectCheckout, ProjectKey, ProjectPlanning, RepositoryKey, Result, RoleAttemptPath,
     lifecycle::LifecycleState,
     persistence::{Persistence, StateMutation},
+    repository::RepositoryLedger,
     state::{DomainState, referenced_documents_in_facts},
 };
 
@@ -17,17 +18,49 @@ pub(crate) struct PreparedAuthorityProjection {
     mutation: StateMutation,
     projects: BTreeMap<ProjectKey, ProjectPlanning>,
     lifecycles: BTreeMap<ProjectKey, LifecycleState>,
+    repositories: Option<BTreeMap<RepositoryKey, RepositoryLedger>>,
+}
+
+pub(crate) struct PreparedAuthorityParts {
+    pub(crate) mutation: StateMutation,
+    pub(crate) projects: BTreeMap<ProjectKey, ProjectPlanning>,
+    pub(crate) lifecycles: BTreeMap<ProjectKey, LifecycleState>,
+    pub(crate) repositories: Option<BTreeMap<RepositoryKey, RepositoryLedger>>,
 }
 
 impl PreparedAuthorityProjection {
-    pub(crate) fn into_parts(
-        self,
-    ) -> (
-        StateMutation,
-        BTreeMap<ProjectKey, ProjectPlanning>,
-        BTreeMap<ProjectKey, LifecycleState>,
-    ) {
-        (self.mutation, self.projects, self.lifecycles)
+    pub(crate) fn purge_blast_radius(
+        &self,
+        domain: &DomainState,
+        project: &ProjectKey,
+    ) -> Result<(u64, u64)> {
+        self.mutation.purge_blast_radius(domain, project)
+    }
+
+    pub(crate) fn into_parts(self) -> PreparedAuthorityParts {
+        PreparedAuthorityParts {
+            mutation: self.mutation,
+            projects: self.projects,
+            lifecycles: self.lifecycles,
+            repositories: self.repositories,
+        }
+    }
+
+    pub(crate) fn retire_repository_owners(
+        &mut self,
+        domain: &DomainState,
+        removed_roles: &BTreeSet<RoleAttemptPath>,
+        removed_effects: &BTreeSet<EffectCheckout>,
+    ) -> Result<()> {
+        let prepared = super::repository::prepare_repository_owner_purge(
+            domain,
+            removed_roles,
+            removed_effects,
+        )?;
+        let (mutation, repositories) = prepared.into_parts();
+        self.mutation.merge(mutation)?;
+        self.repositories = Some(repositories);
+        Ok(())
     }
 }
 
@@ -38,6 +71,35 @@ pub(crate) fn prepare_authority_project(
     key: &ProjectKey,
     planning: Option<&ProjectPlanning>,
     lifecycle: Option<&LifecycleState>,
+) -> Result<PreparedAuthorityProjection> {
+    prepare_authority_project_with_transition(persistence, domain, key, planning, lifecycle, None)
+}
+
+pub(crate) fn prepare_authority_project_for_purge(
+    persistence: &Persistence,
+    domain: &DomainState,
+    key: &ProjectKey,
+    planning: Option<&ProjectPlanning>,
+    lifecycle: Option<&LifecycleState>,
+    target: crate::PlanningPath,
+) -> Result<PreparedAuthorityProjection> {
+    prepare_authority_project_with_transition(
+        persistence,
+        domain,
+        key,
+        planning,
+        lifecycle,
+        Some(target),
+    )
+}
+
+fn prepare_authority_project_with_transition(
+    persistence: &Persistence,
+    domain: &DomainState,
+    key: &ProjectKey,
+    planning: Option<&ProjectPlanning>,
+    lifecycle: Option<&LifecycleState>,
+    purge_target: Option<crate::PlanningPath>,
 ) -> Result<PreparedAuthorityProjection> {
     if planning.is_some() != lifecycle.is_some() {
         return Err(conflict(
@@ -64,6 +126,7 @@ pub(crate) fn prepare_authority_project(
             key,
             planning.expect("planning and lifecycle presence checked above"),
             lifecycle,
+            purge_target,
         )?;
         desired_facts.extend(lifecycle_facts);
         documents.extend(lifecycle_documents);
@@ -124,5 +187,6 @@ pub(crate) fn prepare_authority_project(
         mutation,
         projects: expected_projects,
         lifecycles: expected_lifecycles,
+        repositories: None,
     })
 }

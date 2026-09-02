@@ -16,6 +16,7 @@ impl ProjectPlanning {
             candidate_history: self.history.clone(),
             locked_prefixes: BTreeSet::new(),
             archived: self.archived,
+            purge_baseline: self.purge_baseline.clone(),
         })
     }
 
@@ -28,7 +29,7 @@ impl ProjectPlanning {
                 "planning projection cannot persist lifecycle-derived identity locks",
             ));
         }
-        let last_project_revision = projection
+        let retained_project_revision = projection
             .candidate
             .as_ref()
             .map(PlanningCandidate::reference)
@@ -39,7 +40,12 @@ impl ProjectPlanning {
                     .map(CandidateHistory::reference)
             })
             .map(CandidateReference::revision);
-        let last_draft_revision = projection
+        let baseline_project_revision = projection
+            .purge_baseline
+            .as_deref()
+            .and_then(PlanningPurgeBaseline::last_project_revision);
+        let last_project_revision = retained_project_revision.max(baseline_project_revision);
+        let retained_draft_revision = projection
             .draft
             .as_ref()
             .map(ProjectDraft::revision)
@@ -49,7 +55,17 @@ impl ProjectPlanning {
                     .last()
                     .map(|entry| entry.draft.revision)
             });
-        let mut last_path_versions = BTreeMap::new();
+        let baseline_draft_revision = projection
+            .purge_baseline
+            .as_deref()
+            .and_then(PlanningPurgeBaseline::last_draft_revision);
+        let last_draft_revision = retained_draft_revision.max(baseline_draft_revision);
+        let mut last_path_versions = projection
+            .purge_baseline
+            .as_deref()
+            .into_iter()
+            .flat_map(PlanningPurgeBaseline::path_versions)
+            .collect::<BTreeMap<_, _>>();
         for revision in projection.documents.keys() {
             last_path_versions
                 .entry(revision.path())
@@ -76,6 +92,7 @@ impl ProjectPlanning {
             history: projection.candidate_history,
             locked_prefixes: BTreeSet::new(),
             archived: projection.archived,
+            purge_baseline: projection.purge_baseline,
             ever_published: last_project_revision.is_some(),
         };
         planning.validate_authoritative_state()?;

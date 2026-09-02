@@ -3,6 +3,24 @@ use super::*;
 impl CoreOwner {
     pub(super) async fn execute_query(&mut self, query: Query) -> Result<QueryResult> {
         match query {
+            Query::WorkspaceNames(request) => {
+                let mut workspaces = self
+                    .domain
+                    .workspace_names()
+                    .filter(|workspace| request.after().is_none_or(|after| *workspace > after))
+                    .take(request.limit().get() + 1)
+                    .cloned()
+                    .collect::<Vec<_>>();
+                let has_more = workspaces.len() > request.limit().get();
+                if has_more {
+                    workspaces.pop();
+                }
+                let next =
+                    has_more.then(|| workspaces.last().expect("nonempty bounded page").clone());
+                Ok(QueryResult::WorkspaceNames(WorkspaceNamesPage::new(
+                    workspaces, next,
+                )?))
+            }
             Query::WorkspaceProjects(request) => {
                 let mut keys = self
                     .projects
@@ -377,6 +395,40 @@ impl CoreOwner {
                 self.finding_resolution(request.project(), request.finding())?
                     .ok_or_else(|| not_found("finding resolution was not found"))?,
             )),
+            Query::PlanningPurgePreview(request) => {
+                Ok(QueryResult::PlanningPurgePreview(Box::new(
+                    self.prepare_planning_purge(request.project(), request.target())?
+                        .preview(
+                            request.project().clone(),
+                            request.target(),
+                            request.after(),
+                            request.limit(),
+                            self.domain.limits().max_review_package_bytes(),
+                        )?,
+                )))
+            }
+            Query::WorkspaceQuiescence(request) => {
+                let owners = self.workspace_live_owners(request.workspace())?;
+                let view = WorkspaceQuiescence::new(
+                    request.workspace().clone(),
+                    self.workspace_epoch(request.workspace())?,
+                    owners,
+                )?;
+                let bytes = serde_json::to_vec(&view).map_err(|error| {
+                    CoreError::with_source(
+                        ErrorKind::InvalidInput,
+                        Phase::Normalize,
+                        "failed to bound workspace quiescence view",
+                        error,
+                    )
+                })?;
+                if bytes.len() > self.domain.limits().max_review_package_bytes() {
+                    return Err(resource_limit(
+                        "workspace quiescence view exceeds its configured bound",
+                    ));
+                }
+                Ok(QueryResult::WorkspaceQuiescence(view))
+            }
         }
     }
 

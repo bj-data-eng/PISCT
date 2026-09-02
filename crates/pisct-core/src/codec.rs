@@ -6,7 +6,7 @@ use serde::{Serialize, de::DeserializeOwned};
 
 use crate::error::{CoreError, ErrorKind, Phase};
 
-const RELATION_PREFIX: &str = "pisct.core.v1.";
+const RELATION_PREFIX: &str = "pisct.core.v2.";
 
 /// Every authoritative relation owned by this version of the core.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -34,11 +34,14 @@ pub(crate) enum Relation {
     Adjudication,
     FindingResolution,
     GitBasis,
+    GitBasisOwner,
+    GitBasisRetired,
     VersionDecision,
+    PurgeBaseline,
 }
 
 impl Relation {
-    pub(crate) const ALL: [Self; 24] = [
+    pub(crate) const ALL: [Self; 27] = [
         Self::StorageContract,
         Self::WorkspaceEpoch,
         Self::RepositoryAttachment,
@@ -62,7 +65,10 @@ impl Relation {
         Self::Adjudication,
         Self::FindingResolution,
         Self::GitBasis,
+        Self::GitBasisOwner,
+        Self::GitBasisRetired,
         Self::VersionDecision,
+        Self::PurgeBaseline,
     ];
 
     pub(crate) const fn suffix(self) -> &'static str {
@@ -90,7 +96,10 @@ impl Relation {
             Self::Adjudication => "adjudication",
             Self::FindingResolution => "finding_resolution",
             Self::GitBasis => "git_basis",
+            Self::GitBasisOwner => "git_basis_owner",
+            Self::GitBasisRetired => "git_basis_retired",
             Self::VersionDecision => "version_decision",
+            Self::PurgeBaseline => "purge_baseline",
         }
     }
 

@@ -318,9 +318,9 @@ impl ProjectPlanning {
         draft.plan.validate(&self.limits)?;
 
         let mut before_scopes = self
-            .accepted_candidate()
+            .accepted_git_scopes_map()
             .into_iter()
-            .flat_map(PlanningCandidate::git_scopes)
+            .flat_map(|scopes| scopes.values().flat_map(|values| values.iter()))
             .cloned()
             .collect::<Vec<_>>();
         let mut current_scopes = draft.plan.git_scopes().cloned().collect::<Vec<_>>();
@@ -416,8 +416,8 @@ impl ProjectPlanning {
         };
         let empty_before_scopes = BTreeMap::new();
         let before_git_scopes = self
-            .accepted_candidate()
-            .map_or(&empty_before_scopes, |candidate| &candidate.git_scopes);
+            .accepted_git_scopes_map()
+            .unwrap_or(&empty_before_scopes);
         let package = build_review_package(ReviewPackageInput {
             candidate: reference,
             basis: expected_accepted,
@@ -478,9 +478,9 @@ impl ProjectPlanning {
     }
 
     pub(in crate::planning) fn accepted_as_draft(&self) -> Result<DraftPlan> {
-        let accepted_candidate = self
-            .accepted_candidate()
-            .ok_or_else(|| corrupt("accepted planning lacks its confirmed candidate"))?;
+        let accepted_scopes = self
+            .accepted_git_scopes_map()
+            .ok_or_else(|| corrupt("accepted planning lacks its Git-scope authority"))?;
         let entities = self
             .accepted
             .iter()
@@ -490,8 +490,9 @@ impl ProjectPlanning {
                     .get(revision)
                     .cloned()
                     .ok_or_else(|| corrupt("accepted planning document is missing"))?;
-                let scopes = accepted_candidate
-                    .git_scopes_for(*path)
+                let scopes = accepted_scopes
+                    .get(path)
+                    .map(AsRef::as_ref)
                     .ok_or_else(|| corrupt("accepted planning Git scopes are missing"))?;
                 DraftEntity::scoped(*path, document, scopes.to_vec()).map_err(as_corrupt)
             })

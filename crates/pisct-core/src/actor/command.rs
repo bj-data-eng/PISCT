@@ -829,6 +829,60 @@ impl CoreOwner {
                     request.archived(),
                 )))
             }
+            Command::PurgePlanningPath(request) => {
+                let guard = request.guard();
+                let current_project = self.project_epoch(request.project())?;
+                let current_workspace = self.workspace_epoch(request.project().workspace())?;
+                if current_project != Some(guard.project_epoch())
+                    || current_workspace != Some(guard.workspace_epoch())
+                {
+                    if let Some(recovered) = self.recovered_planning_purge(&request)? {
+                        return Ok(CommandResult::PlanningPathPurged(recovered));
+                    }
+                    return Err(stale("planning purge revision guard changed"));
+                }
+                let live_owners = self.workspace_live_owners(request.project().workspace())?;
+                if !live_owners.is_empty() {
+                    return Err(conflict(
+                        "workspace-wide role and effect ownership must be quiescent before purge",
+                    ));
+                }
+                let prepared = self.prepare_planning_purge(request.project(), request.target())?;
+                if prepared.guard() != guard {
+                    return Err(stale("planning purge preview changed"));
+                }
+                let marker = crate::state::PlanningPurgeMarker::new(
+                    request.project().project(),
+                    request.target(),
+                    guard.project_epoch().get(),
+                    guard.workspace_epoch().get(),
+                );
+                let project_root =
+                    request.target() == crate::PlanningPath::from(request.project().project());
+                Box::pin(self.persist_planning_purge(
+                    request.project().clone(),
+                    prepared.projection,
+                    marker,
+                    project_root,
+                ))
+                .await?;
+                let project_epoch = self.project_epoch(request.project())?;
+                if project_root != project_epoch.is_none() {
+                    return Err(corrupt(
+                        "planning purge produced an inconsistent project epoch",
+                    ));
+                }
+                let workspace_epoch = self
+                    .workspace_epoch(request.project().workspace())?
+                    .ok_or_else(|| corrupt("purge removed its workspace epoch"))?;
+                Ok(CommandResult::PlanningPathPurged(PlanningPathPurged::new(
+                    request.project().clone(),
+                    request.target(),
+                    guard,
+                    project_epoch,
+                    workspace_epoch,
+                )?))
+            }
         }
     }
 }

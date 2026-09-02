@@ -1,19 +1,19 @@
 use super::*;
 
-const DRAFT_PLAN_TYPE: &str = "pisct.core.v1.draft_plan";
-const DOCUMENT_TYPE: &str = "pisct.core.v1.planning_document";
-const SECTION_TYPE: &str = "pisct.core.v1.document_section";
-const FROZEN_CANDIDATE_TYPE: &str = "pisct.core.v1.frozen_planning_candidate";
-const CANDIDATE_REFERENCE_TYPE: &str = "pisct.core.v1.candidate_reference";
-const CANDIDATE_DELTA_TYPE: &str = "pisct.core.v1.candidate_delta";
-const REVIEW_PACKAGE_TYPE: &str = "pisct.core.v1.planning_review_package";
-const EXPANDED_REFERENCE_TYPE: &str = "pisct.core.v1.expanded_reference";
-const DEPENDENCY_TYPE: &str = "pisct.core.v1.dependency";
-const DRAFT_DEPENDENCY_TYPE: &str = "pisct.core.v1.draft_dependency";
-const NAMED_REFERENCE_TYPE: &str = "pisct.core.v1.named_reference";
-const DRAFT_REFERENCE_TYPE: &str = "pisct.core.v1.draft_reference";
-const LINEAGE_TYPE: &str = "pisct.core.v1.lineage";
-const DRAFT_LINEAGE_TYPE: &str = "pisct.core.v1.draft_lineage";
+const DRAFT_PLAN_TYPE: &str = "pisct.core.v2.draft_plan";
+const DOCUMENT_TYPE: &str = "pisct.core.v2.planning_document";
+const SECTION_TYPE: &str = "pisct.core.v2.document_section";
+const FROZEN_CANDIDATE_TYPE: &str = "pisct.core.v2.frozen_planning_candidate";
+const CANDIDATE_REFERENCE_TYPE: &str = "pisct.core.v2.candidate_reference";
+const CANDIDATE_DELTA_TYPE: &str = "pisct.core.v2.candidate_delta";
+const REVIEW_PACKAGE_TYPE: &str = "pisct.core.v2.planning_review_package";
+const EXPANDED_REFERENCE_TYPE: &str = "pisct.core.v2.expanded_reference";
+const DEPENDENCY_TYPE: &str = "pisct.core.v2.dependency";
+const DRAFT_DEPENDENCY_TYPE: &str = "pisct.core.v2.draft_dependency";
+const NAMED_REFERENCE_TYPE: &str = "pisct.core.v2.named_reference";
+const DRAFT_REFERENCE_TYPE: &str = "pisct.core.v2.draft_reference";
+const LINEAGE_TYPE: &str = "pisct.core.v2.lineage";
+const DRAFT_LINEAGE_TYPE: &str = "pisct.core.v2.draft_lineage";
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -840,7 +840,7 @@ fn encode_lineage_kind(kind: LineageKind) -> Value {
         LineageKind::MergedFrom => 4,
     };
     Value::Enum {
-        type_name: "pisct.core.v1.lineage_kind".into(),
+        type_name: "pisct.core.v2.lineage_kind".into(),
         variant,
     }
 }
@@ -849,7 +849,7 @@ fn decode_lineage_kind(value: &Value) -> Result<LineageKind> {
     let Value::Enum { type_name, variant } = value else {
         return Err(corrupt("lineage kind must be a canonical enum"));
     };
-    if type_name != "pisct.core.v1.lineage_kind" {
+    if type_name != "pisct.core.v2.lineage_kind" {
         return Err(corrupt("lineage kind has an unknown type"));
     }
     match variant {

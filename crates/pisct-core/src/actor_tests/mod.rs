@@ -433,6 +433,7 @@ mod generated;
 mod lifecycle;
 mod machine;
 mod planning;
+mod purge;
 mod rebuild_harness;
 mod repository;
 mod runtime;

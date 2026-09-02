@@ -32,6 +32,31 @@ impl<'de> Deserialize<'de> for InspectionPageSize {
     }
 }
 
+/// Reads a bounded lexical page of workspace names known to core authority.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkspaceNamesQuery {
+    after: Option<WorkspaceName>,
+    limit: InspectionPageSize,
+}
+
+impl WorkspaceNamesQuery {
+    #[must_use]
+    pub const fn new(after: Option<WorkspaceName>, limit: InspectionPageSize) -> Self {
+        Self { after, limit }
+    }
+
+    #[must_use]
+    pub const fn after(&self) -> Option<&WorkspaceName> {
+        self.after.as_ref()
+    }
+
+    #[must_use]
+    pub const fn limit(&self) -> InspectionPageSize {
+        self.limit
+    }
+}
+
 /// Reads a bounded canonical page of projects in one workspace.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]

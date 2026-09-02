@@ -94,7 +94,7 @@ impl CoreOwner {
         planning: ProjectPlanning,
     ) -> Result<ProjectEpoch> {
         let lifecycle = LifecycleState::new(key.project());
-        self.persist_project(key.clone(), Some(planning), Some(lifecycle), true, &[])
+        Box::pin(self.persist_project(key.clone(), Some(planning), Some(lifecycle), true, &[]))
             .await?;
         self.current_epoch(&key)
     }
@@ -109,7 +109,7 @@ impl CoreOwner {
             .get(&key)
             .cloned()
             .ok_or_else(|| corrupt("project planning exists without lifecycle authority"))?;
-        self.persist_project(key.clone(), Some(planning), Some(lifecycle), false, &[])
+        Box::pin(self.persist_project(key.clone(), Some(planning), Some(lifecycle), false, &[]))
             .await?;
         self.current_epoch(&key)
     }
@@ -124,7 +124,7 @@ impl CoreOwner {
             .get(&key)
             .cloned()
             .ok_or_else(|| corrupt("project planning exists without lifecycle authority"))?;
-        self.persist_project(key.clone(), Some(planning), Some(lifecycle), true, &[])
+        Box::pin(self.persist_project(key.clone(), Some(planning), Some(lifecycle), true, &[]))
             .await?;
         self.current_epoch(&key)
     }
@@ -135,7 +135,7 @@ impl CoreOwner {
         lifecycle: LifecycleState,
     ) -> Result<ProjectEpoch> {
         let planning = self.project(&key)?.clone();
-        self.persist_project(key.clone(), Some(planning), Some(lifecycle), false, &[])
+        Box::pin(self.persist_project(key.clone(), Some(planning), Some(lifecycle), false, &[]))
             .await?;
         self.current_epoch(&key)
     }
@@ -146,7 +146,7 @@ impl CoreOwner {
         lifecycle: LifecycleState,
     ) -> Result<ProjectEpoch> {
         let planning = self.project(&key)?.clone();
-        self.persist_project(key.clone(), Some(planning), Some(lifecycle), true, &[])
+        Box::pin(self.persist_project(key.clone(), Some(planning), Some(lifecycle), true, &[]))
             .await?;
         self.current_epoch(&key)
     }
@@ -157,7 +157,7 @@ impl CoreOwner {
         planning: ProjectPlanning,
         lifecycle: LifecycleState,
     ) -> Result<ProjectEpoch> {
-        self.persist_project(key.clone(), Some(planning), Some(lifecycle), true, &[])
+        Box::pin(self.persist_project(key.clone(), Some(planning), Some(lifecycle), true, &[]))
             .await?;
         self.current_epoch(&key)
     }
@@ -169,13 +169,13 @@ impl CoreOwner {
         repository_updates: &[RepositoryBasis],
     ) -> Result<ProjectEpoch> {
         let planning = self.project(&key)?.clone();
-        self.persist_project(
+        Box::pin(self.persist_project(
             key.clone(),
             Some(planning),
             Some(lifecycle),
             true,
             repository_updates,
-        )
+        ))
         .await?;
         self.current_epoch(&key)
     }
@@ -190,8 +190,7 @@ impl CoreOwner {
                 "a project with lifecycle authority cannot be semantically deleted",
             ));
         }
-        self.persist_project(key.clone(), None, None, true, &[])
-            .await
+        Box::pin(self.persist_project(key.clone(), None, None, true, &[])).await
     }
 
     pub(super) async fn persist_project(
@@ -201,6 +200,43 @@ impl CoreOwner {
         lifecycle: Option<LifecycleState>,
         touch_workspace: bool,
         repository_updates: &[RepositoryBasis],
+    ) -> Result<()> {
+        Box::pin(self.persist_project_with_purge_marker(
+            key,
+            planning,
+            lifecycle,
+            touch_workspace,
+            repository_updates,
+            None,
+        ))
+        .await
+    }
+
+    pub(super) async fn persist_planning_purge(
+        &mut self,
+        key: ProjectKey,
+        prepared: Box<crate::projection::PreparedAuthorityProjection>,
+        marker: crate::state::PlanningPurgeMarker,
+        project_root: bool,
+    ) -> Result<()> {
+        Box::pin(self.persist_authority_projection(
+            key,
+            *prepared,
+            true,
+            &[],
+            Some((marker, project_root)),
+        ))
+        .await
+    }
+
+    async fn persist_project_with_purge_marker(
+        &mut self,
+        key: ProjectKey,
+        planning: Option<ProjectPlanning>,
+        lifecycle: Option<LifecycleState>,
+        touch_workspace: bool,
+        repository_updates: &[RepositoryBasis],
+        purge_marker: Option<(crate::state::PlanningPurgeMarker, bool)>,
     ) -> Result<()> {
         let planning = match (planning, lifecycle.as_ref()) {
             (Some(planning), Some(lifecycle)) => {
@@ -215,10 +251,38 @@ impl CoreOwner {
             planning.as_ref(),
             lifecycle.as_ref(),
         )?;
-        let (mut mutation, expected, expected_lifecycles) = prepared.into_parts();
+        Box::pin(self.persist_authority_projection(
+            key,
+            prepared,
+            touch_workspace,
+            repository_updates,
+            purge_marker,
+        ))
+        .await
+    }
+
+    async fn persist_authority_projection(
+        &mut self,
+        key: ProjectKey,
+        prepared: crate::projection::PreparedAuthorityProjection,
+        touch_workspace: bool,
+        repository_updates: &[RepositoryBasis],
+        purge_marker: Option<(crate::state::PlanningPurgeMarker, bool)>,
+    ) -> Result<()> {
+        let crate::projection::PreparedAuthorityParts {
+            mut mutation,
+            projects: expected,
+            lifecycles: expected_lifecycles,
+            repositories: purged_repositories,
+        } = prepared.into_parts();
         let expected_repositories = if repository_updates.is_empty() {
-            self.repositories.clone()
+            purged_repositories.unwrap_or_else(|| self.repositories.clone())
         } else {
+            if purged_repositories.is_some() {
+                return Err(corrupt(
+                    "one transition cannot purge repository owners and adopt source",
+                ));
+            }
             if repository_updates
                 .iter()
                 .any(|basis| basis.repository().workspace() != key.workspace())
@@ -265,10 +329,18 @@ impl CoreOwner {
                 "incremental coordination state differs from a complete rebuild",
             ));
         }
-        if touch_workspace {
+        if let Some((marker, true)) = purge_marker {
+            mutation.mark_workspace_purge(key.workspace().clone(), marker);
+        } else if touch_workspace {
             mutation.touch_workspace(key.workspace().clone());
         }
-        mutation.touch_project(key);
+        if let Some((marker, false)) = purge_marker {
+            mutation.mark_project_purge(key.clone(), marker);
+        } else if purge_marker.is_some() {
+            mutation.remove_project_for_purge(key.clone())?;
+        } else {
+            mutation.touch_project(key);
+        }
         let committed = self.persistence.commit(&self.domain, mutation).await?;
         let disposition = committed.disposition();
         let domain = committed.into_state();

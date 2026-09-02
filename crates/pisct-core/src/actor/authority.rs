@@ -86,6 +86,25 @@ impl CoreOwner {
             .transpose()
     }
 
+    pub(super) fn workspace_live_owners(
+        &self,
+        workspace: &crate::WorkspaceName,
+    ) -> Result<Vec<crate::WorkspaceLiveOwner>> {
+        let mut owners = self
+            .lifecycles
+            .iter()
+            .filter(|(key, _)| key.workspace() == workspace)
+            .flat_map(|(key, lifecycle)| {
+                lifecycle
+                    .live_owners()
+                    .into_iter()
+                    .map(move |owner| crate::WorkspaceLiveOwner::new(key.project(), owner))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        owners.sort_unstable();
+        Ok(owners)
+    }
+
     pub(super) fn guard_epoch(&self, key: &ProjectKey, expected: ProjectEpoch) -> Result<()> {
         if self.current_epoch(key)? == expected {
             Ok(())

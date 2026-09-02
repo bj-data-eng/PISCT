@@ -103,9 +103,9 @@ pub use target::{ActionTarget, ReturnContract};
 pub(crate) use assignment::{PreparedEffectAssignment, PreparedRoleAssignment};
 #[allow(unused_imports)]
 pub(crate) use state::{
-    LifecycleMachineFacts, LifecycleState, effect_submission_semantically_accepted,
-    machine_planning_revision_key, machine_selected_path_key, machine_source_scope_key,
-    role_submission_semantically_accepted,
+    LifecycleMachineFacts, LifecyclePurgeChange, LifecycleState,
+    effect_submission_semantically_accepted, machine_planning_revision_key,
+    machine_selected_path_key, machine_source_scope_key, role_submission_semantically_accepted,
 };
 pub(in crate::lifecycle) use state::{validate_role_submission, validate_target};
 

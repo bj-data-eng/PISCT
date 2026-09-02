@@ -24,6 +24,11 @@ impl LifecycleState {
         self.effects.values()
     }
 
+    #[must_use]
+    pub(crate) fn resolutions(&self) -> impl ExactSizeIterator<Item = &FindingResolution> {
+        self.resolutions.values()
+    }
+
     pub(crate) fn from_projection(
         projection: &LifecycleProjection,
         limits: &CoreLimits,
@@ -249,6 +254,130 @@ impl LifecycleState {
             .collect::<Vec<_>>();
         owners.sort_unstable();
         owners
+    }
+
+    pub(crate) fn purge_subtree(
+        &self,
+        root: PlanningPath,
+        retained_candidates: &BTreeSet<CandidateReference>,
+    ) -> LifecyclePurgeChange {
+        let in_subtree = |path: PlanningPath| crate::api::in_subtree(path, root);
+        let mut removed = self
+            .role_attempts
+            .iter()
+            .filter_map(|(attempt, record)| match record.assignment().target() {
+                ActionTarget::Candidate(candidate) if !retained_candidates.contains(&candidate) => {
+                    Some(*attempt)
+                }
+                ActionTarget::Candidate(_) => None,
+                ActionTarget::Revision(revision) if in_subtree(revision.path()) => Some(*attempt),
+                ActionTarget::Finding(finding)
+                    if in_subtree(finding.review().revision().path()) =>
+                {
+                    Some(*attempt)
+                }
+                ActionTarget::Finding(_) | ActionTarget::Revision(_) => None,
+            })
+            .collect::<BTreeSet<_>>();
+        let mut removed_effects = self
+            .effects
+            .keys()
+            .copied()
+            .filter(|checkout| in_subtree(checkout.target().path()))
+            .collect::<BTreeSet<_>>();
+        let mut removed_resolutions = self
+            .resolutions
+            .iter()
+            .filter(|(finding, resolution)| {
+                removed.contains(&finding.review())
+                    || resolution
+                        .targets()
+                        .iter()
+                        .any(|target| in_subtree(target.path()))
+            })
+            .map(|(finding, _)| *finding)
+            .collect::<BTreeSet<_>>();
+        loop {
+            let before = (
+                removed.len(),
+                removed_effects.len(),
+                removed_resolutions.len(),
+            );
+            for finding in self.resolutions.keys() {
+                if removed.contains(&finding.review()) {
+                    removed_resolutions.insert(*finding);
+                }
+            }
+            for (attempt, record) in &self.role_attempts {
+                if let ActionTarget::Finding(finding) = record.assignment().target()
+                    && removed.contains(&finding.review())
+                {
+                    removed.insert(*attempt);
+                    continue;
+                }
+                if evidence_references_removed_owner(
+                    record.assignment().evidence(),
+                    &removed,
+                    &removed_effects,
+                ) || evidence_references_removed_resolution(
+                    record.assignment().evidence(),
+                    &removed_resolutions,
+                ) {
+                    removed.insert(*attempt);
+                }
+            }
+            for (checkout, record) in &self.effects {
+                if evidence_basis_references_removed_owner(
+                    record.assignment().evidence(),
+                    &removed,
+                    &removed_effects,
+                ) || record
+                    .assignment()
+                    .evidence()
+                    .rework_findings()
+                    .iter()
+                    .any(|finding| removed_resolutions.contains(finding))
+                {
+                    removed_effects.insert(*checkout);
+                }
+            }
+            if before
+                == (
+                    removed.len(),
+                    removed_effects.len(),
+                    removed_resolutions.len(),
+                )
+            {
+                break;
+            }
+        }
+        LifecyclePurgeChange {
+            lifecycle: LifecycleState {
+                project: self.project,
+                basis: self.basis.clone(),
+                role_attempts: self
+                    .role_attempts
+                    .iter()
+                    .filter(|(attempt, _)| !removed.contains(attempt))
+                    .map(|(attempt, record)| (*attempt, record.clone()))
+                    .collect(),
+                effects: self
+                    .effects
+                    .iter()
+                    .filter(|(checkout, _)| !removed_effects.contains(checkout))
+                    .map(|(checkout, record)| (*checkout, record.clone()))
+                    .collect(),
+                resolutions: self
+                    .resolutions
+                    .iter()
+                    .filter(|(finding, _)| !removed_resolutions.contains(finding))
+                    .map(|(finding, resolution)| (*finding, resolution.clone()))
+                    .collect(),
+            },
+            removed_role_attempts: removed.into_iter().collect(),
+            removed_effects: removed_effects.into_iter().collect(),
+            removed_resolutions: removed_resolutions.into_iter().collect(),
+        }
     }
 
     pub(crate) fn has_live_candidate_owner(&self, candidate: CandidateReference) -> bool {
@@ -774,6 +903,74 @@ impl LifecycleState {
         }
         findings
     }
+}
+
+fn prerequisite_owner_removed(
+    prerequisite: PrerequisiteEvidence,
+    roles: &BTreeSet<RoleAttemptPath>,
+    effects: &BTreeSet<EffectCheckout>,
+) -> bool {
+    prerequisite
+        .role_attempt()
+        .is_some_and(|attempt| roles.contains(&attempt))
+        || prerequisite
+            .effect_checkout()
+            .is_some_and(|checkout| effects.contains(&checkout))
+}
+
+fn evidence_basis_references_removed_owner(
+    evidence: &EvidencePackage,
+    roles: &BTreeSet<RoleAttemptPath>,
+    effects: &BTreeSet<EffectCheckout>,
+) -> bool {
+    evidence
+        .prerequisites()
+        .iter()
+        .chain(evidence.provenance())
+        .copied()
+        .any(|owner| prerequisite_owner_removed(owner, roles, effects))
+        || evidence
+            .rework_findings()
+            .iter()
+            .any(|finding| roles.contains(&finding.review()))
+        || evidence
+            .reviewed_spans()
+            .iter()
+            .any(|span| roles.contains(&span.attempt()))
+}
+
+fn evidence_references_removed_owner(
+    evidence: &AssignmentEvidence,
+    roles: &BTreeSet<RoleAttemptPath>,
+    effects: &BTreeSet<EffectCheckout>,
+) -> bool {
+    match evidence {
+        AssignmentEvidence::Candidate(candidate) => candidate
+            .rework_findings()
+            .iter()
+            .any(|finding| roles.contains(&finding.review())),
+        AssignmentEvidence::Lifecycle(evidence) => {
+            evidence_basis_references_removed_owner(evidence, roles, effects)
+        }
+        AssignmentEvidence::SourceReview(evidence) => {
+            prerequisite_owner_removed(evidence.source(), roles, effects)
+                || roles.contains(&evidence.finding_reference().review())
+                || evidence_references_removed_owner(evidence.frozen(), roles, effects)
+        }
+    }
+}
+
+fn evidence_references_removed_resolution(
+    evidence: &AssignmentEvidence,
+    resolutions: &BTreeSet<FindingReference>,
+) -> bool {
+    evidence
+        .rework_findings()
+        .iter()
+        .any(|finding| resolutions.contains(finding))
+        || evidence.source_review().is_some_and(|source| {
+            evidence_references_removed_resolution(source.frozen(), resolutions)
+        })
 }
 
 pub(in crate::lifecycle) fn collect_authority_source_bases<'a>(

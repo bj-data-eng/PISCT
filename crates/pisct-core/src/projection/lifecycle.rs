@@ -7,7 +7,7 @@ use crate::{
     ActionKind, AdjudicationDecision, AssignmentEvidence, CandidateReference, CoreError,
     EffectAssignment, EffectAttemptNumber, EffectCheckout, EffectRecord, EffectResult,
     EffectSubmission, ErrorKind, FindingNumber, FindingResolution, LifecycleProjection, Phase,
-    ProjectEpoch, ProjectKey, ProjectPlanning, RepositoryKey, Result, RoleAssignment,
+    PlanningPath, ProjectEpoch, ProjectKey, ProjectPlanning, RepositoryKey, Result, RoleAssignment,
     RoleAttemptPath, RoleAttemptRecord, RoleSubmission, VersionDecision,
     codec::Relation,
     lifecycle::{BasisObservation, LifecycleBasisAuthority, LifecycleBasisState, LifecycleState},
@@ -22,12 +22,12 @@ use super::common::{
     workspace_value,
 };
 
-const LIFECYCLE_BASIS_DOCUMENT: &str = "pisct.core.v1.lifecycle_basis";
-const ROLE_ASSIGNMENT_DOCUMENT: &str = "pisct.core.v1.role_assignment";
-const ROLE_SUBMISSION_DOCUMENT: &str = "pisct.core.v1.role_submission";
-const EFFECT_ASSIGNMENT_DOCUMENT: &str = "pisct.core.v1.effect_assignment";
-const EFFECT_SUBMISSION_DOCUMENT: &str = "pisct.core.v1.effect_submission";
-const FINDING_RESOLUTION_DOCUMENT: &str = "pisct.core.v1.finding_resolution";
+const LIFECYCLE_BASIS_DOCUMENT: &str = "pisct.core.v2.lifecycle_basis";
+const ROLE_ASSIGNMENT_DOCUMENT: &str = "pisct.core.v2.role_assignment";
+const ROLE_SUBMISSION_DOCUMENT: &str = "pisct.core.v2.role_submission";
+const EFFECT_ASSIGNMENT_DOCUMENT: &str = "pisct.core.v2.effect_assignment";
+const EFFECT_SUBMISSION_DOCUMENT: &str = "pisct.core.v2.effect_submission";
+const FINDING_RESOLUTION_DOCUMENT: &str = "pisct.core.v2.finding_resolution";
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum LifecycleBasisProducer {
@@ -35,6 +35,14 @@ pub(super) enum LifecycleBasisProducer {
     Role(RoleAttemptPath),
     Effect(EffectCheckout),
     Planning(CandidateReference),
+    /// A destructive-rewrite checkpoint preserving basis history after the
+    /// exact role, effect, or planning producer was purged. It deliberately
+    /// carries no planning identity, so a released path can be reused.
+    Checkpoint {
+        project_revision: crate::ProjectRevision,
+        draft_revision: crate::DraftRevision,
+        previous: Box<LifecycleBasisAuthority>,
+    },
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -212,6 +220,35 @@ pub(super) fn validate_planning_reconciliations(
                 .map(|((_, revision), (candidate, authority))| (*revision, *candidate, authority)),
             &confirmed,
         )?;
+    }
+    let mut seen_checkpoints = BTreeSet::new();
+    for ((key, _), (state, producer, _, _, _)) in &rows.basis_history {
+        let LifecycleBasisProducer::Checkpoint {
+            project_revision,
+            draft_revision,
+            ..
+        } = producer
+        else {
+            continue;
+        };
+        let LifecycleBasisState::Current(authority) = state else {
+            return Err(corrupt("purge checkpoint has no current authority"));
+        };
+        let planning = projects
+            .get(key)
+            .ok_or_else(|| corrupt("purge checkpoint has no planning project"))?;
+        let exact = planning
+            .purge_checkpoints()
+            .any(|(project, draft, source)| {
+                project == *project_revision
+                    && draft == *draft_revision
+                    && source == authority.implementation_source()
+            });
+        if !exact || !seen_checkpoints.insert((key.clone(), *project_revision, *draft_revision)) {
+            return Err(corrupt(
+                "lifecycle purge checkpoint does not match one retained planning checkpoint",
+            ));
+        }
     }
     Ok(())
 }
@@ -476,7 +513,10 @@ pub(super) fn decode_lifecycle_rows(domain: &DomainState) -> Result<DecodedLifec
             | Relation::NamedReference
             | Relation::Dependency
             | Relation::Lineage
-            | Relation::GitBasis => {}
+            | Relation::PurgeBaseline
+            | Relation::GitBasis
+            | Relation::GitBasisOwner
+            | Relation::GitBasisRetired => {}
         }
     }
 
@@ -491,12 +531,22 @@ pub(super) fn decode_lifecycle_rows(domain: &DomainState) -> Result<DecodedLifec
             .keys()
             .filter_map(|(candidate, revision)| (candidate == key).then_some(*revision))
             .collect::<Vec<_>>();
-        let expected_len = u64::try_from(revisions.len())
-            .map_err(|_| corrupt("lifecycle basis revision count exceeds u64"))?;
-        if revisions.iter().copied().ne(1..=expected_len) {
-            return Err(corrupt(
-                "lifecycle basis revision history is not contiguous",
-            ));
+        let mut prior = None;
+        for revision in &revisions {
+            let producer = &rows
+                .basis_history
+                .get(&(key.clone(), *revision))
+                .expect("collected lifecycle basis revision exists")
+                .1;
+            if prior.is_none_or(|prior| *revision != prior + 1)
+                && !(*revision == 1 && matches!(producer, LifecycleBasisProducer::Initial))
+                && !matches!(producer, LifecycleBasisProducer::Checkpoint { .. })
+            {
+                return Err(corrupt(
+                    "lifecycle basis revision gap is not closed by a purge checkpoint",
+                ));
+            }
+            prior = Some(*revision);
         }
         if revisions.last().copied() != Some(*current) {
             return Err(corrupt(
@@ -674,62 +724,97 @@ pub(super) fn validate_basis_history(
         let mut prior_revision = 1;
         let mut prior_state = LifecycleBasisState::Current(initial.clone());
         for (revision, state, producer, epoch) in history.iter().skip(1) {
-            if *revision != prior_revision + 1 {
-                return Err(corrupt("lifecycle basis revisions are not contiguous"));
+            if *revision != prior_revision + 1
+                && !matches!(producer, LifecycleBasisProducer::Checkpoint { .. })
+            {
+                return Err(corrupt(
+                    "lifecycle basis revision gap lacks a later purge checkpoint",
+                ));
             }
             if *epoch <= prior_epoch {
                 return Err(corrupt(
                     "lifecycle basis revision epochs are not strictly increasing",
                 ));
             }
-            if let LifecycleBasisProducer::Planning(candidate) = producer {
-                let (LifecycleBasisState::Current(before), LifecycleBasisState::Current(after)) =
-                    (&prior_state, state)
-                else {
-                    return Err(corrupt(
-                        "planning confirmation cannot produce unknown lifecycle authority",
-                    ));
-                };
-                if candidate.project() != key.project()
-                    || before.check_policy() != after.check_policy()
-                    || before.toolchain() != after.toolchain()
-                    || before.configuration() != after.configuration()
-                    || before.implementation_source() == after.implementation_source()
-                    || after.finalization_source().is_some()
-                    || observations.contains_key(&(key.clone(), *epoch))
-                {
+            match producer {
+                LifecycleBasisProducer::Planning(candidate) => {
+                    let (LifecycleBasisState::Current(before), LifecycleBasisState::Current(after)) =
+                        (&prior_state, state)
+                    else {
+                        return Err(corrupt(
+                            "planning confirmation cannot produce unknown lifecycle authority",
+                        ));
+                    };
+                    if candidate.project() != key.project()
+                        || before.check_policy() != after.check_policy()
+                        || before.toolchain() != after.toolchain()
+                        || before.configuration() != after.configuration()
+                        || before.implementation_source() == after.implementation_source()
+                        || after.finalization_source().is_some()
+                        || observations.contains_key(&(key.clone(), *epoch))
+                    {
+                        return Err(corrupt(format!(
+                            "lifecycle basis revision {revision} has invalid planning-confirmation provenance"
+                        )));
+                    }
+                    if planning_reconciliations
+                        .insert((key.clone(), *revision), (*candidate, after.clone()))
+                        .is_some()
+                    {
+                        return Err(corrupt(
+                            "duplicate planning lifecycle reconciliation revision",
+                        ));
+                    }
+                }
+                LifecycleBasisProducer::Checkpoint { previous, .. } => {
+                    let LifecycleBasisState::Current(after) = state else {
+                        return Err(corrupt(
+                            "a purge checkpoint cannot produce unknown lifecycle authority",
+                        ));
+                    };
+                    if previous.check_policy() != after.check_policy()
+                        || previous.toolchain() != after.toolchain()
+                        || previous.configuration() != after.configuration()
+                        || !previous
+                            .implementation_source()
+                            .covers(after.implementation_source())
+                        || after.finalization_source().is_some()
+                        || (*revision == prior_revision + 1
+                            && LifecycleBasisState::Current((**previous).clone()) != prior_state)
+                        || observations.contains_key(&(key.clone(), *epoch))
+                    {
+                        return Err(corrupt(format!(
+                            "lifecycle basis revision {revision} has invalid purge-checkpoint provenance"
+                        )));
+                    }
+                }
+                LifecycleBasisProducer::Role(_) | LifecycleBasisProducer::Effect(_) => {
+                    let Some(observed) = observations.remove(&(key.clone(), *epoch)) else {
+                        return Err(corrupt(format!(
+                            "lifecycle basis revision {revision} has no matching producer"
+                        )));
+                    };
+                    if &observed.producer != producer {
+                        return Err(corrupt(
+                            "lifecycle basis revision names the wrong terminal owner",
+                        ));
+                    }
+                    if observed.must_preserve_basis || observed.state.is_none() {
+                        return Err(corrupt(
+                            "an unaccepted or unknown observation cannot produce a lifecycle basis revision",
+                        ));
+                    }
+                    if observed.state.as_ref() != Some(state) {
+                        return Err(corrupt(
+                            "lifecycle basis revision contradicts its producing observation",
+                        ));
+                    }
+                }
+                LifecycleBasisProducer::Initial => {
                     return Err(corrupt(format!(
-                        "lifecycle basis revision {revision} has invalid planning-confirmation provenance"
+                        "lifecycle basis revision {revision} repeats initial provenance"
                     )));
                 }
-                if planning_reconciliations
-                    .insert((key.clone(), *revision), (*candidate, after.clone()))
-                    .is_some()
-                {
-                    return Err(corrupt(
-                        "duplicate planning lifecycle reconciliation revision",
-                    ));
-                }
-            } else if let Some(observed) = observations.remove(&(key.clone(), *epoch)) {
-                if &observed.producer != producer {
-                    return Err(corrupt(
-                        "lifecycle basis revision names the wrong terminal owner",
-                    ));
-                }
-                if observed.must_preserve_basis || observed.state.is_none() {
-                    return Err(corrupt(
-                        "an unaccepted or unknown observation cannot produce a lifecycle basis revision",
-                    ));
-                }
-                if observed.state.as_ref() != Some(state) {
-                    return Err(corrupt(
-                        "lifecycle basis revision contradicts its producing observation",
-                    ));
-                }
-            } else {
-                return Err(corrupt(format!(
-                    "lifecycle basis revision {revision} has no matching producer"
-                )));
             }
             prior_revision = *revision;
             prior_epoch = *epoch;
@@ -958,6 +1043,7 @@ pub(super) fn desired_lifecycle(
     key: &ProjectKey,
     planning: &ProjectPlanning,
     lifecycle: &LifecycleState,
+    purge_target: Option<PlanningPath>,
 ) -> Result<(BTreeSet<AuthoritativeFact>, Vec<PreparedDocument>)> {
     if lifecycle.project() != key.project() {
         return Err(conflict("project key and lifecycle authority disagree"));
@@ -966,8 +1052,47 @@ pub(super) fn desired_lifecycle(
     let mut facts = BTreeSet::new();
     let mut prepared = Vec::new();
 
-    for ((basis_key, _), (_, _, _, _, fact)) in &rows.basis_history {
-        if basis_key == key {
+    let first_removed_basis_revision = purge_target.and_then(|_| {
+        rows.basis_history
+            .iter()
+            .filter(|((basis_key, _), _)| basis_key == key)
+            .find_map(|((_, revision), (state, producer, _, _, _))| {
+                let producer_survives = match producer {
+                    LifecycleBasisProducer::Initial => true,
+                    LifecycleBasisProducer::Checkpoint {
+                        project_revision,
+                        draft_revision,
+                        ..
+                    } => match state {
+                        LifecycleBasisState::Current(authority) => planning
+                            .purge_checkpoints()
+                            .any(|(project, draft, source)| {
+                                project == *project_revision
+                                    && draft == *draft_revision
+                                    && source == authority.implementation_source()
+                            }),
+                        LifecycleBasisState::Unestablished | LifecycleBasisState::Unknown => false,
+                    },
+                    LifecycleBasisProducer::Role(attempt) => projection
+                        .role_attempts()
+                        .iter()
+                        .any(|record| record.assignment().attempt() == *attempt),
+                    LifecycleBasisProducer::Effect(checkout) => projection
+                        .effects()
+                        .iter()
+                        .any(|record| record.assignment().checkout() == *checkout),
+                    LifecycleBasisProducer::Planning(candidate) => planning
+                        .history()
+                        .iter()
+                        .any(|entry| entry.reference() == *candidate),
+                };
+                (!producer_survives).then_some(*revision)
+            })
+    });
+    for ((basis_key, revision), (_, _, _, _, fact)) in &rows.basis_history {
+        if basis_key == key
+            && first_removed_basis_revision.is_none_or(|removed| *revision < removed)
+        {
             facts.insert(fact.clone());
         }
     }
@@ -980,7 +1105,7 @@ pub(super) fn desired_lifecycle(
                 .basis_history
                 .get(&(key.clone(), *current))
                 .ok_or_else(|| corrupt("current lifecycle basis revision is missing"))?;
-            if stored == projection.basis() {
+            if stored == projection.basis() && first_removed_basis_revision.is_none() {
                 facts.insert(current_fact.clone());
             } else {
                 let revision = current.checked_add(1).ok_or_else(|| {
@@ -990,8 +1115,14 @@ pub(super) fn desired_lifecycle(
                         "lifecycle basis revision is exhausted",
                     )
                 })?;
-                let producer =
-                    lifecycle_basis_producer(planning, &projection, rows, key, projection.basis())?;
+                let producer = lifecycle_basis_producer(
+                    planning,
+                    &projection,
+                    rows,
+                    key,
+                    projection.basis(),
+                    purge_target,
+                )?;
                 let document = persistence.prepare_document(crate::codec::canonical_json(
                     LIFECYCLE_BASIS_DOCUMENT,
                     &PersistedLifecycleBasisRevision {
@@ -1256,6 +1387,7 @@ pub(super) fn lifecycle_basis_producer(
     rows: &DecodedLifecycleRows,
     key: &ProjectKey,
     state: &LifecycleBasisState,
+    purge_target: Option<PlanningPath>,
 ) -> Result<LifecycleBasisProducer> {
     let mut producers = Vec::new();
     for record in projection.role_attempts() {
@@ -1289,6 +1421,35 @@ pub(super) fn lifecycle_basis_producer(
     let LifecycleBasisState::Current(authority) = state else {
         return Err(conflict("lifecycle basis transition has no terminal owner"));
     };
+    if let Some(target) = purge_target {
+        if target.project() != key.project()
+            || target == PlanningPath::from(key.project())
+            || planning.accepted_source_basis() != Some(authority.implementation_source())
+            || authority.finalization_source().is_some()
+        {
+            return Err(conflict(
+                "purge lifecycle reconciliation does not match surviving planning authority",
+            ));
+        }
+        let (project_revision, draft_revision, _) = planning
+            .purge_checkpoints()
+            .last()
+            .ok_or_else(|| conflict("purge lifecycle checkpoint lacks a planning checkpoint"))?;
+        let previous = rows
+            .basis_current
+            .get(key)
+            .and_then(|(revision, _, _)| rows.basis_history.get(&(key.clone(), *revision)))
+            .and_then(|(state, _, _, _, _)| match state {
+                LifecycleBasisState::Current(authority) => Some(authority.clone()),
+                LifecycleBasisState::Unestablished | LifecycleBasisState::Unknown => None,
+            })
+            .ok_or_else(|| conflict("purge lifecycle checkpoint lacks prior current authority"))?;
+        return Ok(LifecycleBasisProducer::Checkpoint {
+            project_revision,
+            draft_revision,
+            previous: Box::new(previous),
+        });
+    }
     let revision = planning.accepted_revision().ok_or_else(|| {
         conflict("planning reconciliation requires an accepted candidate generation")
     })?;
@@ -1443,7 +1604,10 @@ pub(super) fn lifecycle_fact_belongs_to_project(
         | Relation::NamedReference
         | Relation::Dependency
         | Relation::Lineage
-        | Relation::GitBasis => Ok(false),
+        | Relation::PurgeBaseline
+        | Relation::GitBasis
+        | Relation::GitBasisOwner
+        | Relation::GitBasisRetired => Ok(false),
     }
 }
 

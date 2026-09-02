@@ -1432,6 +1432,112 @@ async fn equivalent_reattachment_blocks_a_live_physical_worker_owner() {
 }
 
 #[tokio::test]
+async fn effect_owned_git_basis_retires_and_reopens_without_the_purged_identity() {
+    let (database_directory, mut owner) = owner().await;
+    let repository_directory = repository();
+    let repository_path = repository_path(&repository_directory);
+    let key = repository_key();
+    let attach = owner
+        .preview_repository(&key, &repository_path)
+        .await
+        .expect("attachment preview");
+    owner
+        .confirm_repository(attach, &repository_path)
+        .await
+        .expect("attach repository");
+
+    std::fs::write(repository_directory.path().join("tracked.txt"), b"effect\n")
+        .expect("write effect change");
+    commit_all(repository_directory.path(), "effect-owned change");
+    let observation = owner
+        .git
+        .inspect_worktree(&repository_path)
+        .await
+        .expect("changed observation");
+    let checkout = crate::EffectCheckout::new(
+        "P01/V01".parse().expect("project revision"),
+        crate::ActionKind::ProjectFinalization,
+        crate::EffectAttemptNumber::INITIAL,
+    )
+    .expect("effect checkout identity");
+    let adopted = RepositoryBasis::new(RepositoryBasisParts {
+        repository: key.clone(),
+        revision: RepositoryRevision::INITIAL
+            .checked_next()
+            .expect("next revision"),
+        predecessor: Some(RepositoryRevision::INITIAL),
+        established_workspace_epoch: WorkspaceEpoch::INITIAL
+            .checked_next()
+            .expect("next workspace epoch"),
+        kind: RepositoryChangeKind::Adopt,
+        observation,
+        impact: RepositoryImpact::Paths(
+            crate::RepositoryPaths::new(vec![
+                RepoPath::parse("tracked.txt").expect("tracked path"),
+            ])
+            .expect("path impact"),
+        ),
+        provenance: Some(RepositoryChangeProvenance::Effect(checkout)),
+    })
+    .expect("effect-owned basis");
+    let prepared =
+        crate::projection::prepare_repository_update(&owner.persistence, &owner.domain, &adopted)
+            .expect("prepare effect-owned basis");
+    let (mutation, expected) = prepared.into_parts();
+    let committed = owner
+        .persistence
+        .commit(&owner.domain, mutation)
+        .await
+        .expect("commit effect-owned basis");
+    owner.domain = committed.into_state();
+    owner.repositories =
+        crate::projection::rebuild_repositories(&owner.domain).expect("rebuild effect-owned basis");
+    assert_eq!(owner.repositories, expected);
+
+    let prepared = crate::projection::prepare_repository_owner_purge(
+        &owner.domain,
+        &BTreeSet::new(),
+        &BTreeSet::from([checkout]),
+    )
+    .expect("prepare effect-owner retirement");
+    let (mutation, expected) = prepared.into_parts();
+    let committed = owner
+        .persistence
+        .commit(&owner.domain, mutation)
+        .await
+        .expect("commit effect-owner retirement");
+    owner.domain = committed.into_state();
+    owner.repositories = crate::projection::rebuild_repositories(&owner.domain)
+        .expect("rebuild retired effect owner");
+    assert_eq!(owner.repositories, expected);
+    let retired = owner
+        .repository(&key)
+        .expect("repository ledger")
+        .basis(adopted.revision())
+        .expect("retired basis");
+    assert!(retired.owner_retired());
+    assert_eq!(retired.provenance(), None);
+
+    owner.git.shutdown().await.expect("Git shutdown");
+    drop(owner);
+    let database = Database::open(database_directory.path().join("core.db"))
+        .await
+        .expect("reopen database");
+    let git = GitRuntime::new(GitLimits::default()).expect("reopen Git runtime");
+    let reopened = CoreOwner::open(database, git, CoreConfig::default())
+        .await
+        .expect("cold reopen retired effect owner");
+    let retired = reopened
+        .repository(&key)
+        .expect("reopened repository ledger")
+        .basis(adopted.revision())
+        .expect("reopened retired basis");
+    assert!(retired.owner_retired());
+    assert_eq!(retired.provenance(), None);
+    reopened.git.shutdown().await.expect("Git shutdown");
+}
+
+#[tokio::test]
 async fn empty_commit_span_cannot_fabricate_repository_impact() {
     let (_database_directory, owner) = owner().await;
     let repository_directory = repository();

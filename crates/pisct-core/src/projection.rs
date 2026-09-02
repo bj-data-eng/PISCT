@@ -11,7 +11,10 @@ mod planning;
 mod repository;
 
 #[allow(unused_imports)]
-pub(crate) use authority::{PreparedAuthorityProjection, prepare_authority_project};
+pub(crate) use authority::{
+    PreparedAuthorityParts, PreparedAuthorityProjection, prepare_authority_project,
+    prepare_authority_project_for_purge,
+};
 #[allow(unused_imports)]
 pub(crate) use lifecycle::{
     DecodedLifecycleRows, effect_checkout_epoch, effect_outcome_epoch,
@@ -26,8 +29,8 @@ pub(crate) use planning::{
 };
 #[allow(unused_imports)]
 pub(crate) use repository::{
-    PreparedRepositoryProjection, prepare_repository_update, prepare_repository_updates,
-    rebuild_repositories,
+    PreparedRepositoryProjection, prepare_repository_owner_purge, prepare_repository_update,
+    prepare_repository_updates, rebuild_repositories,
 };
 
 #[cfg(test)]

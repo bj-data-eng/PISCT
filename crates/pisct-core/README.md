@@ -12,6 +12,15 @@ interfaces, retain a one-way `CoreShutdown`, and run the non-cloneable owner on
 their Tokio runtime. One bounded FIFO mailbox serializes reads and mutations.
 Once admitted, a request finishes even if its caller stops waiting; shutdown
 closes admission, drains accepted work, and shuts down passive Git observation.
+The `run` future owns those resources inline. Cancelling it closes admission
+and drops the owner; the crate never detaches an authority-owning task.
+
+Mutation calls require a non-serializable `HostExecutionContext`. Coordinators
+own planning, repository reconciliation, checkout, finding resolution, purge,
+and administration. A role or effect context binds one workspace-scoped
+project to its exact frozen `Wnn`/`Rnn` attempt or effect checkout and may
+submit or return only that assignment; coordinators cannot submit on its
+behalf.
 
 ## Dependency and ownership boundaries
 
@@ -41,6 +50,12 @@ Published documents use unnumbered H1 titles and permanent ISO 2145 clause
 locators for H2 and deeper sections. Named references resolve at publication
 to exact immutable clauses, so a planning reviewer receives their content in
 the frozen package rather than performing repository lookups.
+
+Inspection is deliberately bounded: callers page workspace/project names,
+planning outlines, and current actions, then request exact documents, clauses,
+owners, or purge previews. `PatchDraft` applies document/subtree, dependency,
+reference, lineage, and Git-scope edits atomically, validates the complete
+result once, and advances the draft revision once.
 
 The lifecycle is one compile-time declaration in
 [`workflow.rs`](src/workflow.rs). Generic state-machine rules derive action
@@ -90,6 +105,15 @@ acknowledgements trigger authoritative reload and semantic reconciliation;
 equal retries recover the existing result, while divergent meaning fails
 closed. The exact `CoreLimits` value is a persisted storage contract, so a
 different limit set cannot silently reinterpret an existing database.
+
+The standalone core currently uses the fresh `pisct.core.v2` storage family.
+It rejects v1 data and provides no migration or compatibility aliases.
+Coordinator-only semantic purge removes one P/I/S/C/T path and its descendants
+after an exact bounded preview and workspace-wide quiescence check. It retracts
+dangling cross-relations, retains independently replayable pre-target history,
+leaves immutable database documents unreachable, and makes only the purged
+identities reusable from `V01`. An exact immediate lost-ack retry is retained
+in the containing epoch until the next mutation.
 
 Repository-confirmation retry identity uses the canonical worktree root. A
 missing canonical root can still recover its immutable historical result. If

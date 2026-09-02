@@ -1,5 +1,57 @@
 use super::*;
 
+/// One bounded lexical page of workspace names known to core authority.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkspaceNamesPage {
+    workspaces: Box<[WorkspaceName]>,
+    next: Option<WorkspaceName>,
+}
+
+impl WorkspaceNamesPage {
+    pub(crate) fn new(
+        workspaces: impl Into<Box<[WorkspaceName]>>,
+        next: Option<WorkspaceName>,
+    ) -> crate::Result<Self> {
+        let workspaces = workspaces.into();
+        if workspaces.windows(2).any(|pair| pair[0] >= pair[1])
+            || next
+                .as_ref()
+                .is_some_and(|cursor| workspaces.last() != Some(cursor))
+        {
+            return Err(invalid("workspace-name page is not canonical"));
+        }
+        Ok(Self { workspaces, next })
+    }
+
+    #[must_use]
+    pub fn workspaces(&self) -> &[WorkspaceName] {
+        &self.workspaces
+    }
+
+    #[must_use]
+    pub const fn next(&self) -> Option<&WorkspaceName> {
+        self.next.as_ref()
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WorkspaceNamesPageWire {
+    workspaces: Box<[WorkspaceName]>,
+    next: Option<WorkspaceName>,
+}
+
+impl<'de> Deserialize<'de> for WorkspaceNamesPage {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let wire = WorkspaceNamesPageWire::deserialize(deserializer)?;
+        Self::new(wire.workspaces, wire.next).map_err(serde::de::Error::custom)
+    }
+}
+
 /// One bounded canonical page of workspace-local projects.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct WorkspaceProjectsPage {

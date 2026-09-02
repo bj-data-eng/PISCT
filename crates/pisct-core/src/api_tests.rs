@@ -319,3 +319,74 @@ fn accepted_planning_rejects_cyclic_or_future_relations_on_construction_and_wire
     wire["lineage"][0]["established_in"] = serde_json::json!(2);
     assert!(serde_json::from_value::<AcceptedPlanning>(wire).is_err());
 }
+
+#[test]
+fn workspace_live_owner_wire_rejects_cross_project_role_and_effect() {
+    let first: ProjectPath = "P01".parse().expect("first project");
+    let second: ProjectPath = "P02".parse().expect("second project");
+    let role: RoleAttemptPath = "P02/I01/S01/C01/T01/V01/R01".parse().expect("role attempt");
+    let effect = EffectCheckout::new(
+        "P02/I01/S01/C01/V01".parse().expect("cycle revision"),
+        ActionKind::CycleVerification,
+        EffectAttemptNumber::INITIAL,
+    )
+    .expect("effect checkout");
+
+    for owner in [
+        crate::LiveLifecycleOwner::Role(role),
+        crate::LiveLifecycleOwner::Effect(effect),
+    ] {
+        let valid = WorkspaceLiveOwner::new(second, owner).expect("valid live owner");
+        let mut wire = serde_json::to_value(valid).expect("live-owner wire");
+        wire["project"] = serde_json::to_value(first).expect("project wire");
+        assert!(serde_json::from_value::<WorkspaceLiveOwner>(wire).is_err());
+    }
+}
+
+#[test]
+fn planning_purge_preview_query_defaults_omitted_page_fields() {
+    let query: crate::PlanningPurgePreviewQuery = serde_json::from_value(serde_json::json!({
+        "project": {
+            "workspace": "workspace",
+            "project": "P01"
+        },
+        "target": "P01/I01"
+    }))
+    .expect("minimal purge-preview query");
+    assert_eq!(query.limit().get(), 64);
+    assert_eq!(query.after(), None);
+}
+
+#[test]
+fn purge_resolution_impact_and_totals_have_strict_canonical_wires() {
+    let review: RoleAttemptPath = "P01/I01/V01/R01".parse().expect("review attempt");
+    let finding = crate::FindingReference::new(review, crate::FindingNumber::INITIAL)
+        .expect("finding reference");
+    let item = crate::PlanningPurgeImpactItem::FindingResolution(finding);
+    let item_wire = serde_json::to_value(&item).expect("serialize resolution impact");
+    assert_eq!(
+        serde_json::from_value::<crate::PlanningPurgeImpactItem>(item_wire)
+            .expect("deserialize resolution impact"),
+        item
+    );
+
+    let totals =
+        crate::PlanningPurgeImpactTotals::new([1, 2, 3, 4, 5, 6, 7, 8]).expect("impact totals");
+    assert_eq!(totals.finding_resolutions(), 5);
+    assert_eq!(totals.total(), 36);
+    let wire = serde_json::to_value(totals).expect("serialize totals");
+    assert_eq!(
+        serde_json::from_value::<crate::PlanningPurgeImpactTotals>(wire.clone())
+            .expect("deserialize totals"),
+        totals
+    );
+    let mut missing = wire.clone();
+    missing
+        .as_object_mut()
+        .expect("totals object")
+        .remove("finding_resolutions");
+    assert!(serde_json::from_value::<crate::PlanningPurgeImpactTotals>(missing).is_err());
+    let mut inconsistent = wire;
+    inconsistent["total"] = serde_json::json!(37);
+    assert!(serde_json::from_value::<crate::PlanningPurgeImpactTotals>(inconsistent).is_err());
+}
