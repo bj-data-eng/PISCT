@@ -1,0 +1,846 @@
+use super::*;
+use super::{facts::*, helpers::*, keys::*, project::*};
+use crate::lifecycle::context::{assignment_scope_matches_context, revision_scope_matches};
+
+impl LifecycleState {
+    pub(crate) fn machine_facts(
+        &self,
+        project: &crate::ProjectKey,
+        context: &LifecycleContext,
+    ) -> Result<LifecycleMachineFacts> {
+        self.build_machine_facts(project, context)
+    }
+
+    pub(in crate::lifecycle) fn build_machine_facts(
+        &self,
+        project: &crate::ProjectKey,
+        context: &LifecycleContext,
+    ) -> Result<LifecycleMachineFacts> {
+        use crate::program::coordination as c;
+
+        self.validate_context(context)?;
+        if project.project() != self.project {
+            return Err(invalid(
+                Phase::Derive,
+                "machine namespace belongs to a different lifecycle project",
+            ));
+        }
+        let mut facts = LifecycleMachineFacts::empty();
+        let project_key = c::ProjectKey(format!("{}/{}", project.workspace(), project.project()));
+
+        for revision in context.selected() {
+            facts.selected_revision.insert(c::selected_revision::Row {
+                path: machine_revision_key(project, *revision, false),
+                revision: u64::from(revision.version().get()),
+            });
+        }
+        for (path, generation) in context.impact_generations() {
+            facts.selected_revision.insert(c::selected_revision::Row {
+                path: machine_impact_key(project, *path),
+                revision: u64::from(generation.get()),
+            });
+        }
+        if let Some(project_revision) = context
+            .selected()
+            .iter()
+            .find(|revision| revision.path().kind() == EntityKind::Project)
+        {
+            facts.selected_revision.insert(c::selected_revision::Row {
+                path: machine_planning_revision_key(project),
+                revision: u64::from(project_revision.version().get()),
+            });
+        }
+        for (generation, _) in context.planning_reviews() {
+            let candidate = CandidateReference::new(context.project(), *generation);
+            facts.selected_revision.insert(c::selected_revision::Row {
+                path: machine_planning_review_basis_key(project, candidate),
+                revision: u64::from(generation.get()),
+            });
+        }
+        if let Some(candidate) = context.candidate() {
+            for revision in candidate.revisions() {
+                facts.selected_revision.insert(c::selected_revision::Row {
+                    path: machine_revision_key(project, *revision, true),
+                    revision: u64::from(revision.version().get()),
+                });
+            }
+        }
+        if let Some(basis) = self.basis() {
+            insert_selected_authority_basis(
+                &mut facts,
+                project,
+                basis,
+                context.current_source_basis(),
+            );
+        }
+
+        let findings = self.findings();
+        let mut current_targets = context
+            .selected()
+            .iter()
+            .copied()
+            .filter(|revision| revision.path().kind() != EntityKind::Sequence)
+            .map(ActionTarget::Revision)
+            .chain(findings.keys().copied().map(ActionTarget::Finding))
+            .collect::<BTreeSet<_>>();
+        if let Some(candidate) = context.candidate() {
+            current_targets.insert(ActionTarget::Candidate(candidate.candidate()));
+        }
+
+        let mut role_groups =
+            BTreeMap::<(ActionKind, ActionTarget), Vec<&RoleAttemptRecord>>::new();
+        for record in self.role_attempts.values() {
+            role_groups
+                .entry((record.assignment().action(), record.assignment().target()))
+                .or_default()
+                .push(record);
+        }
+        let mut effect_groups = BTreeMap::<(ActionKind, ActionTarget), Vec<&EffectRecord>>::new();
+        for record in self.effects.values() {
+            effect_groups
+                .entry((
+                    record.assignment().action(),
+                    ActionTarget::Revision(record.assignment().checkout().target()),
+                ))
+                .or_default()
+                .push(record);
+        }
+
+        let accepted_rework = self
+            .role_attempts
+            .values()
+            .filter(|record| role_submission_semantically_accepted(record.submission()))
+            .flat_map(|record| record.assignment().evidence().rework_findings())
+            .chain(
+                self.effects
+                    .values()
+                    .filter(|record| effect_submission_semantically_accepted(record.submission()))
+                    .flat_map(|record| record.assignment().evidence().rework_findings()),
+            )
+            .copied()
+            .collect::<BTreeSet<_>>();
+        let mut forced_rework =
+            BTreeMap::<(ActionKind, ActionTarget), Vec<FindingReference>>::new();
+        let mut candidate_rework =
+            BTreeMap::<(ActionKind, ActionTarget), Vec<FindingReference>>::new();
+        for resolution in self
+            .resolutions
+            .values()
+            .filter(|resolution| resolution.kind() == ResolutionKind::SameVersionRetry)
+        {
+            if accepted_rework.contains(&resolution.finding()) {
+                continue;
+            }
+            let finding = findings.get(&resolution.finding()).ok_or_else(|| {
+                corrupt("same-version resolution references missing finding evidence")
+            })?;
+            let origin = self
+                .role_attempts
+                .get(&resolution.finding().review())
+                .ok_or_else(|| corrupt("same-version resolution origin is missing"))?;
+            if let ActionTarget::Candidate(candidate) = origin.assignment().target() {
+                if context
+                    .candidate()
+                    .is_some_and(|current| current.candidate() == candidate)
+                {
+                    candidate_rework
+                        .entry((
+                            candidate_package_action(),
+                            ActionTarget::Candidate(candidate),
+                        ))
+                        .or_default()
+                        .push(resolution.finding());
+                }
+                continue;
+            }
+            let Ok(action) =
+                declaration_rework_entry(origin.assignment().action(), finding.subject())
+            else {
+                // A retained finding may outlive the action route which issued
+                // it. Its history and project blocker remain authoritative,
+                // but a removed route cannot grant a new checkout.
+                continue;
+            };
+            forced_rework
+                .entry((action, ActionTarget::Revision(finding.subject())))
+                .or_default()
+                .push(resolution.finding());
+        }
+        for references in forced_rework.values_mut() {
+            references.sort_unstable();
+            references.dedup();
+        }
+        for references in candidate_rework.values_mut() {
+            references.sort_unstable();
+            references.dedup();
+        }
+
+        let mut review_blockers =
+            BTreeMap::<(ActionKind, ActionTarget), Vec<FindingReference>>::new();
+        for ((review_action, target), records) in &role_groups {
+            if !current_targets.contains(target) {
+                continue;
+            }
+            let Some(record) = records.last() else {
+                continue;
+            };
+            let Some(RoleSubmission::Review(decision)) = record.submission() else {
+                continue;
+            };
+            if decision.verdict() != ReviewVerdict::ChangesRequested {
+                continue;
+            }
+            let references = decision
+                .findings()
+                .iter()
+                .filter(|finding| finding.severity() == crate::FindingSeverity::Blocking)
+                .map(|finding| FindingReference::new(decision.attempt(), finding.number()))
+                .collect::<Result<Vec<_>>>()?;
+            review_blockers
+                .entry((*review_action, *target))
+                .or_default()
+                .extend(references);
+        }
+
+        let active_pairs = current_targets
+            .iter()
+            .flat_map(|target| {
+                declaration()
+                    .filter(move |spec| target_matches_spec(spec.target(), *target))
+                    .map(move |spec| (spec.action(), *target))
+            })
+            .collect::<BTreeSet<_>>();
+
+        let mut current_instances = BTreeMap::<(ActionKind, ActionTarget), c::InstanceKey>::new();
+        let mut pending_pairs = BTreeSet::<(ActionKind, ActionTarget)>::new();
+        for (action, target) in &active_pairs {
+            let role_records = role_groups.get(&(*action, *target));
+            let effect_records = effect_groups.get(&(*action, *target));
+            if role_records.is_some() && effect_records.is_some() {
+                return Err(corrupt("one action target mixes role and effect records"));
+            }
+            let count = role_records.map_or(0, Vec::len) + effect_records.map_or(0, Vec::len);
+            let latest_live = role_records
+                .and_then(|records| records.last())
+                .is_some_and(|record| record.is_live())
+                || effect_records
+                    .and_then(|records| records.last())
+                    .is_some_and(|record| record.is_live());
+            let latest_accepted = role_records
+                .and_then(|records| records.last())
+                .is_some_and(|record| role_submission_semantically_accepted(record.submission()))
+                || effect_records
+                    .and_then(|records| records.last())
+                    .is_some_and(|record| {
+                        effect_submission_semantically_accepted(record.submission())
+                    });
+            let needs_new = count == 0
+                || (!latest_live
+                    && (!latest_accepted || forced_rework.contains_key(&(*action, *target))));
+            if needs_new {
+                pending_pairs.insert((*action, *target));
+            }
+            let generation = if count == 0 {
+                1
+            } else if needs_new {
+                u32::try_from(count)
+                    .ok()
+                    .and_then(|count| count.checked_add(1))
+                    .ok_or_else(|| {
+                        CoreError::message(
+                            ErrorKind::ResourceLimit,
+                            Phase::Derive,
+                            "action-instance generation is exhausted",
+                        )
+                    })?
+            } else {
+                u32::try_from(count).map_err(|_| {
+                    CoreError::message(
+                        ErrorKind::ResourceLimit,
+                        Phase::Derive,
+                        "action-instance generation is exhausted",
+                    )
+                })?
+            };
+            current_instances.insert(
+                (*action, *target),
+                machine_instance_key(project, *action, *target, generation),
+            );
+        }
+
+        // Accepted actions are immutable history, but their current instance is
+        // replaced whenever their exact frozen prerequisite chain no longer
+        // matches the newest declaration-derived chain. Iterate to a fixed
+        // point so a lower-path rework propagates through every downstream
+        // action without a stage-specific branch.
+        let mut provisional_role_instances = BTreeMap::new();
+        let mut provisional_effect_instances = BTreeMap::new();
+        let mut provisional_owner_instances = BTreeMap::new();
+        for ((action, target), records) in &role_groups {
+            for (offset, record) in records.iter().enumerate() {
+                let generation = u32::try_from(offset + 1).map_err(|_| {
+                    CoreError::message(
+                        ErrorKind::ResourceLimit,
+                        Phase::Derive,
+                        "role action-instance generation is exhausted",
+                    )
+                })?;
+                let instance = machine_instance_key(project, *action, *target, generation);
+                provisional_role_instances.insert(record.assignment().attempt(), instance.clone());
+                if role_submission_semantically_accepted(record.submission()) {
+                    let owner = match target {
+                        ActionTarget::Candidate(candidate) => {
+                            PrerequisiteEvidence::planning_review(
+                                *candidate,
+                                record.assignment().attempt(),
+                            )?
+                        }
+                        ActionTarget::Revision(_) | ActionTarget::Finding(_) => {
+                            PrerequisiteEvidence::role(
+                                *action,
+                                *target,
+                                record.assignment().attempt(),
+                            )?
+                        }
+                    };
+                    provisional_owner_instances.insert(owner, instance);
+                }
+            }
+        }
+        for ((action, target), records) in &effect_groups {
+            for (offset, record) in records.iter().enumerate() {
+                let generation = u32::try_from(offset + 1).map_err(|_| {
+                    CoreError::message(
+                        ErrorKind::ResourceLimit,
+                        Phase::Derive,
+                        "effect action-instance generation is exhausted",
+                    )
+                })?;
+                let instance = machine_instance_key(project, *action, *target, generation);
+                provisional_effect_instances
+                    .insert(record.assignment().checkout(), instance.clone());
+                if effect_submission_semantically_accepted(record.submission()) {
+                    let ActionTarget::Revision(revision) = target else {
+                        return Err(corrupt("effect record has a non-revision target"));
+                    };
+                    let owner = PrerequisiteEvidence::effect(
+                        *action,
+                        *revision,
+                        record.assignment().checkout(),
+                    )?;
+                    provisional_owner_instances.insert(owner, instance);
+                }
+            }
+        }
+        let mut consumed_instances = BTreeSet::new();
+        let lifecycle_source_is_current = self.basis().is_none_or(|authority| {
+            lifecycle_source_matches_current(authority, context.current_source_basis())
+        });
+        loop {
+            consumed_instances.clear();
+            for (pair, records) in &role_groups {
+                for record in records.iter().copied().filter(|record| {
+                    action_spec(record.assignment().action()).is_some()
+                        && (record.is_live()
+                            || role_submission_semantically_accepted(record.submission()))
+                        && provisional_role_instances
+                            .get(&record.assignment().attempt())
+                            .is_some_and(|instance| {
+                                action_instance_is_current(&current_instances, pair, instance)
+                            })
+                }) {
+                    for prerequisite in record.assignment().evidence().prerequisites() {
+                        consumed_instances.insert(
+                            provisional_owner_instances
+                                .get(prerequisite)
+                                .cloned()
+                                .ok_or_else(|| {
+                                    corrupt("current role has an unknown frozen prerequisite owner")
+                                })?,
+                        );
+                    }
+                }
+            }
+            for (pair, records) in &effect_groups {
+                for record in records.iter().copied().filter(|record| {
+                    action_spec(record.assignment().action()).is_some()
+                        && (record.is_live()
+                            || effect_submission_semantically_accepted(record.submission()))
+                        && provisional_effect_instances
+                            .get(&record.assignment().checkout())
+                            .is_some_and(|instance| {
+                                action_instance_is_current(&current_instances, pair, instance)
+                            })
+                }) {
+                    for prerequisite in record.assignment().evidence().prerequisites() {
+                        consumed_instances.insert(
+                            provisional_owner_instances
+                                .get(prerequisite)
+                                .cloned()
+                                .ok_or_else(|| {
+                                    corrupt(
+                                        "current effect has an unknown frozen prerequisite owner",
+                                    )
+                                })?,
+                        );
+                    }
+                }
+            }
+            let mut newly_pending = Vec::new();
+            for pair in &active_pairs {
+                if pending_pairs.contains(pair) {
+                    continue;
+                }
+                let role_latest = role_groups.get(pair).and_then(|records| records.last());
+                let effect_latest = effect_groups.get(pair).and_then(|records| records.last());
+                if role_latest.is_some_and(|record| record.is_live())
+                    || effect_latest.is_some_and(|record| record.is_live())
+                {
+                    continue;
+                }
+                let exact = if let Some(record) = role_latest {
+                    if !role_submission_semantically_accepted(record.submission()) {
+                        true
+                    } else {
+                        current_prerequisites_and_revisions(
+                            self,
+                            context,
+                            &current_instances,
+                            &provisional_role_instances,
+                            pair.0,
+                            pair.1,
+                        )
+                        .and_then(|(expected, required_revisions)| {
+                            let frozen = frozen_predecessor_instances(
+                                record.assignment().evidence(),
+                                &provisional_owner_instances,
+                            )?;
+                            let instance = current_instances.get(pair).ok_or_else(|| {
+                                corrupt("accepted role has no current action instance")
+                            })?;
+                            let source_is_current =
+                                !source_currentness_required(
+                                    lifecycle_source_is_current,
+                                    &consumed_instances,
+                                    instance,
+                                ) || role_record_basis(record).is_none_or(|basis| {
+                                    self.basis().is_some_and(|authority| {
+                                        evidence_source_matches_current(
+                                            authority,
+                                            context.current_source_basis(),
+                                            basis,
+                                        )
+                                    })
+                                });
+                            Ok(frozen == expected
+                                && assignment_scope_matches_context(
+                                    record.assignment().evidence(),
+                                    pair.1,
+                                    &required_revisions,
+                                    context,
+                                )
+                                && source_is_current)
+                        })
+                        .unwrap_or(false)
+                    }
+                } else if let Some(record) = effect_latest {
+                    if !effect_submission_semantically_accepted(record.submission()) {
+                        true
+                    } else {
+                        current_prerequisites_and_revisions(
+                            self,
+                            context,
+                            &current_instances,
+                            &provisional_role_instances,
+                            pair.0,
+                            pair.1,
+                        )
+                        .and_then(|(expected, required_revisions)| {
+                            let frozen = frozen_predecessor_instances(
+                                &AssignmentEvidence::Lifecycle(
+                                    record.assignment().evidence().clone(),
+                                ),
+                                &provisional_owner_instances,
+                            )?;
+                            let instance = current_instances.get(pair).ok_or_else(|| {
+                                corrupt("accepted effect has no current action instance")
+                            })?;
+                            let source_is_current = !source_currentness_required(
+                                lifecycle_source_is_current,
+                                &consumed_instances,
+                                instance,
+                            ) || self.basis().is_some_and(|authority| {
+                                evidence_source_matches_current(
+                                    authority,
+                                    context.current_source_basis(),
+                                    effect_record_basis(record),
+                                )
+                            });
+                            Ok(frozen == expected
+                                && revision_scope_matches(
+                                    record.assignment().evidence().basis().revisions(),
+                                    &required_revisions,
+                                )
+                                && context.selected_revision(pair.1.revision().path())
+                                    == Some(pair.1.revision())
+                                && context.impact_generation(pair.1.revision().path())
+                                    == Some(
+                                        record
+                                            .assignment()
+                                            .evidence()
+                                            .basis()
+                                            .target_impact_generation(),
+                                    )
+                                && source_is_current)
+                        })
+                        .unwrap_or(false)
+                    }
+                } else {
+                    true
+                };
+                if !exact {
+                    newly_pending.push(*pair);
+                }
+            }
+            if newly_pending.is_empty() {
+                break;
+            }
+            for pair in newly_pending {
+                pending_pairs.insert(pair);
+                let count = role_groups.get(&pair).map_or(0, Vec::len)
+                    + effect_groups.get(&pair).map_or(0, Vec::len);
+                let generation = u32::try_from(count)
+                    .ok()
+                    .and_then(|count| count.checked_add(1))
+                    .ok_or_else(|| {
+                        CoreError::message(
+                            ErrorKind::ResourceLimit,
+                            Phase::Derive,
+                            "action-instance generation is exhausted",
+                        )
+                    })?;
+                current_instances.insert(
+                    pair,
+                    machine_instance_key(project, pair.0, pair.1, generation),
+                );
+            }
+        }
+        facts.current_instances = current_instances.clone();
+        for (pair, findings) in &candidate_rework {
+            let instance = current_instances.get(pair).ok_or_else(|| {
+                corrupt("candidate retry has no current planning-review instance")
+            })?;
+            facts
+                .rework_findings
+                .insert(instance.clone(), findings.clone().into_boxed_slice());
+        }
+
+        let mut record_instances = BTreeSet::<c::InstanceKey>::new();
+        let mut owner_instances = BTreeMap::<PrerequisiteEvidence, c::InstanceKey>::new();
+        for ((action, target), records) in &role_groups {
+            for (offset, record) in records.iter().enumerate() {
+                let generation = u32::try_from(offset + 1).map_err(|_| {
+                    CoreError::message(
+                        ErrorKind::ResourceLimit,
+                        Phase::Derive,
+                        "role action-instance generation is exhausted",
+                    )
+                })?;
+                let instance = machine_instance_key(project, *action, *target, generation);
+                record_instances.insert(instance.clone());
+                facts
+                    .role_instances
+                    .insert(record.assignment().attempt(), instance.clone());
+                insert_action_instance(&mut facts, project, *action, *target, &instance);
+                match record.assignment().evidence() {
+                    AssignmentEvidence::SourceReview(_) => {
+                        let ActionTarget::Finding(finding) = target else {
+                            return Err(corrupt(
+                                "source-review assignment has a non-finding target",
+                            ));
+                        };
+                        insert_source_review_action_basis(&mut facts, project, &instance, *finding);
+                    }
+                    AssignmentEvidence::Candidate(_) => {
+                        insert_candidate_action_basis(
+                            &mut facts, project, context, &instance, *target,
+                        )?;
+                    }
+                    AssignmentEvidence::Lifecycle(package) => {
+                        let include_source = source_currentness_required(
+                            lifecycle_source_is_current,
+                            &consumed_instances,
+                            &instance,
+                        );
+                        insert_action_basis(
+                            &mut facts,
+                            project,
+                            &instance,
+                            *target,
+                            role_record_basis(record).unwrap_or_else(|| package.basis()),
+                            include_source,
+                        );
+                    }
+                }
+                if record.is_live() {
+                    facts.action_checked_out.insert(c::action_checked_out::Row {
+                        instance: instance.clone(),
+                    });
+                    let attempt =
+                        c::AttemptKey(machine_attempt_key(project, record.assignment().attempt()));
+                    facts.live_attempt.insert(c::live_attempt::Row {
+                        attempt: attempt.clone(),
+                        path: machine_revision_key(
+                            project,
+                            record.assignment().attempt().revision(),
+                            matches!(target, ActionTarget::Candidate(_)),
+                        ),
+                    });
+                    match record.assignment().evidence() {
+                        AssignmentEvidence::SourceReview(_) => {
+                            let ActionTarget::Finding(finding) = target else {
+                                return Err(corrupt(
+                                    "source-review assignment has a non-finding target",
+                                ));
+                            };
+                            insert_source_review_attempt_basis(
+                                &mut facts, project, &attempt, *finding,
+                            );
+                        }
+                        AssignmentEvidence::Candidate(_) => {
+                            insert_candidate_attempt_basis(
+                                &mut facts, project, context, &attempt, *target,
+                            )?;
+                        }
+                        AssignmentEvidence::Lifecycle(package) => {
+                            insert_attempt_basis(
+                                &mut facts,
+                                project,
+                                &attempt,
+                                *target,
+                                package.basis(),
+                            );
+                        }
+                    }
+                    if action_spec(*action).is_none() {
+                        facts.action_return_only.insert(c::action_return_only::Row {
+                            instance: instance.clone(),
+                        });
+                    }
+                }
+                if role_submission_semantically_accepted(record.submission()) {
+                    facts.action_accepted.insert(c::action_accepted::Row {
+                        instance: instance.clone(),
+                    });
+                    let owner = match target {
+                        ActionTarget::Candidate(candidate) => {
+                            PrerequisiteEvidence::planning_review(
+                                *candidate,
+                                record.assignment().attempt(),
+                            )?
+                        }
+                        ActionTarget::Revision(_) | ActionTarget::Finding(_) => {
+                            PrerequisiteEvidence::role(
+                                *action,
+                                *target,
+                                record.assignment().attempt(),
+                            )?
+                        }
+                    };
+                    facts.owners.insert(instance.clone(), owner);
+                    owner_instances.insert(owner, instance);
+                }
+            }
+        }
+        for ((action, target), records) in &effect_groups {
+            for (offset, record) in records.iter().enumerate() {
+                let generation = u32::try_from(offset + 1).map_err(|_| {
+                    CoreError::message(
+                        ErrorKind::ResourceLimit,
+                        Phase::Derive,
+                        "effect action-instance generation is exhausted",
+                    )
+                })?;
+                let instance = machine_instance_key(project, *action, *target, generation);
+                record_instances.insert(instance.clone());
+                facts
+                    .effect_instances
+                    .insert(record.assignment().checkout(), instance.clone());
+                insert_action_instance(&mut facts, project, *action, *target, &instance);
+                insert_action_basis(
+                    &mut facts,
+                    project,
+                    &instance,
+                    *target,
+                    effect_record_basis(record),
+                    source_currentness_required(
+                        lifecycle_source_is_current,
+                        &consumed_instances,
+                        &instance,
+                    ),
+                );
+                if record.is_live() {
+                    facts.action_checked_out.insert(c::action_checked_out::Row {
+                        instance: instance.clone(),
+                    });
+                    facts.live_effect.insert(c::live_effect::Row {
+                        instance: instance.clone(),
+                        path: machine_revision_key(
+                            project,
+                            record.assignment().checkout().target(),
+                            false,
+                        ),
+                    });
+                    if action_spec(*action).is_none() {
+                        facts.action_return_only.insert(c::action_return_only::Row {
+                            instance: instance.clone(),
+                        });
+                    }
+                }
+                if effect_submission_semantically_accepted(record.submission()) {
+                    facts.action_accepted.insert(c::action_accepted::Row {
+                        instance: instance.clone(),
+                    });
+                    let ActionTarget::Revision(revision) = target else {
+                        return Err(corrupt("effect record has a non-revision target"));
+                    };
+                    let owner = PrerequisiteEvidence::effect(
+                        *action,
+                        *revision,
+                        record.assignment().checkout(),
+                    )?;
+                    facts.owners.insert(instance.clone(), owner);
+                    owner_instances.insert(owner, instance);
+                }
+            }
+        }
+
+        for ((action, target), instance) in &current_instances {
+            insert_action_instance(&mut facts, project, *action, *target, instance);
+            let spec = action_spec(*action).ok_or_else(|| {
+                corrupt("current action instance is absent from the active declaration")
+            })?;
+            if !spec.optional() {
+                facts
+                    .target_required_action
+                    .insert(c::target_required_action::Row {
+                        target: machine_target_key(project, *target),
+                        instance: instance.clone(),
+                    });
+            }
+            if spec.requires_resolved_findings() {
+                facts.action_requires_resolved_findings.insert(
+                    c::action_requires_resolved_findings::Row {
+                        instance: instance.clone(),
+                        project: project_key.clone(),
+                    },
+                );
+            }
+            if let ActionTarget::Revision(revision) = target
+                && !target_is_nonvacuous(context, *revision)
+            {
+                facts.action_blocked.insert(c::action_blocked::Row {
+                    instance: instance.clone(),
+                    blocker: c::BlockerKey("sparse-descendants".to_owned()),
+                });
+            }
+            if let ActionTarget::Finding(finding) = target
+                && self.resolutions.contains_key(finding)
+            {
+                facts.action_blocked.insert(c::action_blocked::Row {
+                    instance: instance.clone(),
+                    blocker: c::BlockerKey("finding-already-resolved".to_owned()),
+                });
+            }
+            if let ActionTarget::Candidate(candidate) = target {
+                facts.candidate_review.insert(c::candidate_review::Row {
+                    candidate: machine_candidate_key(project, *candidate),
+                    instance: instance.clone(),
+                });
+            }
+            let resolved = current_prerequisites_and_revisions(
+                self,
+                context,
+                &current_instances,
+                &facts.role_instances,
+                *action,
+                *target,
+            );
+            match resolved {
+                Ok((predecessors, required_revisions)) => {
+                    facts.required_revisions.insert(
+                        instance.clone(),
+                        required_revisions.clone().into_boxed_slice(),
+                    );
+                    if !record_instances.contains(instance) {
+                        for predecessor in predecessors {
+                            facts
+                                .action_prerequisite
+                                .insert(c::action_prerequisite::Row {
+                                    instance: instance.clone(),
+                                    predecessor,
+                                });
+                        }
+                        insert_pending_action_basis(
+                            self, &mut facts, project, context, instance, *action, *target,
+                        )?;
+                    }
+                }
+                Err(_) => {
+                    facts.action_blocked.insert(c::action_blocked::Row {
+                        instance: instance.clone(),
+                        blocker: c::BlockerKey("incomplete-declaration-context".to_owned()),
+                    });
+                    if record_instances.contains(instance) {
+                        facts.action_prerequisite_mismatch.insert(
+                            c::action_prerequisite_mismatch::Row {
+                                instance: instance.clone(),
+                            },
+                        );
+                    }
+                }
+            }
+        }
+
+        let role_instance_map = facts.role_instances.clone();
+        let effect_instance_map = facts.effect_instances.clone();
+        project_historical_prerequisites(
+            self,
+            context,
+            &current_instances,
+            &role_instance_map,
+            &effect_instance_map,
+            &owner_instances,
+            &mut facts,
+        )?;
+        project_current_targets(
+            self,
+            project,
+            context,
+            &current_targets,
+            &project_key,
+            &mut facts,
+        );
+        let mut prior_counts = BTreeMap::new();
+        for (pair, records) in &role_groups {
+            prior_counts.insert(*pair, records.len());
+        }
+        for (pair, records) in &effect_groups {
+            *prior_counts.entry(*pair).or_insert(0) += records.len();
+        }
+        project_current_rework_findings(
+            self,
+            project,
+            context,
+            CurrentReworkProjection {
+                forced: &forced_rework,
+                review_blockers: &review_blockers,
+                current: &current_instances,
+                prior_counts: &prior_counts,
+            },
+            &mut facts,
+        )?;
+        project_resolutions(self, project, context, &findings, &mut facts)?;
+        Ok(facts)
+    }
+}

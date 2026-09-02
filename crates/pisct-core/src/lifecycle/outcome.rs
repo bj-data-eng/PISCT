@@ -1,0 +1,1181 @@
+use super::assignment::validate_repository_span_contract;
+use super::*;
+
+/// Why a role attempt returned without an action result.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReturnReason {
+    Returned,
+    Interrupted,
+    Blocked,
+    ActionRemoved,
+}
+
+/// Terminal worker disposition.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ImplementationStatus {
+    Completed,
+    Blocked,
+}
+
+/// Successful verification evidence established outside the core.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct VerificationEvidence {
+    profile: VerificationProfile,
+    basis: EvidenceBasis,
+    identity: EvidenceIdentity,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct VerificationEvidenceWire {
+    profile: VerificationProfile,
+    basis: EvidenceBasis,
+    identity: EvidenceIdentity,
+}
+
+impl<'de> Deserialize<'de> for VerificationEvidence {
+    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let wire = VerificationEvidenceWire::deserialize(deserializer)?;
+        Self::new(wire.profile, wire.basis, wire.identity).map_err(de::Error::custom)
+    }
+}
+
+impl VerificationEvidence {
+    pub fn new(
+        profile: VerificationProfile,
+        basis: EvidenceBasis,
+        identity: EvidenceIdentity,
+    ) -> Result<Self> {
+        if profile == VerificationProfile::None {
+            return Err(invalid(
+                Phase::Normalize,
+                "verification evidence requires a concrete gate profile",
+            ));
+        }
+        Ok(Self {
+            profile,
+            basis,
+            identity,
+        })
+    }
+
+    #[must_use]
+    pub const fn profile(&self) -> VerificationProfile {
+        self.profile
+    }
+
+    #[must_use]
+    pub const fn basis(&self) -> &EvidenceBasis {
+        &self.basis
+    }
+
+    #[must_use]
+    pub const fn identity(&self) -> &EvidenceIdentity {
+        &self.identity
+    }
+}
+
+/// Terminal implementation result for one worker attempt.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ImplementationOutcome {
+    attempt: RoleAttemptPath,
+    status: ImplementationStatus,
+    verification: Option<VerificationEvidence>,
+    #[serde(skip_serializing)]
+    repository_spans: Box<[RepositorySpanEvidence]>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ImplementationOutcomeWire {
+    attempt: RoleAttemptPath,
+    status: ImplementationStatus,
+    verification: Option<VerificationEvidence>,
+}
+
+impl<'de> Deserialize<'de> for ImplementationOutcome {
+    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let wire = ImplementationOutcomeWire::deserialize(deserializer)?;
+        Self::with_repository_spans(wire.attempt, wire.status, wire.verification, Vec::new())
+            .map_err(de::Error::custom)
+    }
+}
+
+impl ImplementationOutcome {
+    pub fn new(
+        attempt: RoleAttemptPath,
+        status: ImplementationStatus,
+        verification: Option<VerificationEvidence>,
+    ) -> Result<Self> {
+        Self::with_repository_spans(attempt, status, verification, Vec::new())
+    }
+
+    pub(crate) fn with_repository_spans(
+        attempt: RoleAttemptPath,
+        status: ImplementationStatus,
+        verification: Option<VerificationEvidence>,
+        repository_spans: Vec<RepositorySpanEvidence>,
+    ) -> Result<Self> {
+        if attempt.role() != RoleKind::Worker {
+            return Err(invalid(
+                Phase::Normalize,
+                "an implementation outcome requires a worker attempt",
+            ));
+        }
+        match (status, verification.as_ref()) {
+            (ImplementationStatus::Completed, Some(evidence))
+                if evidence.profile() == VerificationProfile::Task => {}
+            (ImplementationStatus::Completed, _) => {
+                return Err(invalid(
+                    Phase::Normalize,
+                    "completed implementation requires task verification evidence",
+                ));
+            }
+            (ImplementationStatus::Blocked, None) => {}
+            (ImplementationStatus::Blocked, Some(_)) => {
+                return Err(invalid(
+                    Phase::Normalize,
+                    "blocked implementation cannot claim successful verification",
+                ));
+            }
+        }
+        if repository_spans
+            .windows(2)
+            .any(|pair| pair[0].repository() >= pair[1].repository())
+        {
+            return Err(invalid(
+                Phase::Normalize,
+                "repository span evidence must be strictly repository-sorted and unique",
+            ));
+        }
+        Ok(Self {
+            attempt,
+            status,
+            verification,
+            repository_spans: repository_spans.into_boxed_slice(),
+        })
+    }
+
+    #[must_use]
+    pub const fn attempt(&self) -> RoleAttemptPath {
+        self.attempt
+    }
+
+    #[must_use]
+    pub const fn status(&self) -> ImplementationStatus {
+        self.status
+    }
+
+    #[must_use]
+    pub const fn verification(&self) -> Option<&VerificationEvidence> {
+        self.verification.as_ref()
+    }
+
+    #[must_use]
+    pub(crate) fn repository_spans(&self) -> &[RepositorySpanEvidence] {
+        &self.repository_spans
+    }
+}
+
+/// Terminal return of one role assignment.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum RoleSubmission {
+    Implementation(ImplementationOutcome),
+    Review(ReviewDecision),
+    ArchitecturalReview(ArchitecturalReviewDecision),
+    Adjudication(AdjudicationDecision),
+    Returned(ReturnedRole),
+}
+
+/// Private-field payload for a role that returned without a typed outcome.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReturnedRole {
+    attempt: RoleAttemptPath,
+    reason: ReturnReason,
+}
+
+impl RoleSubmission {
+    #[must_use]
+    pub const fn returned(attempt: RoleAttemptPath, reason: ReturnReason) -> Self {
+        Self::Returned(ReturnedRole { attempt, reason })
+    }
+
+    #[must_use]
+    pub const fn attempt(&self) -> RoleAttemptPath {
+        match self {
+            Self::Implementation(outcome) => outcome.attempt(),
+            Self::Review(decision) => decision.attempt(),
+            Self::ArchitecturalReview(decision) => decision.attempt(),
+            Self::Adjudication(decision) => decision.attempt(),
+            Self::Returned(value) => value.attempt,
+        }
+    }
+
+    #[must_use]
+    pub(crate) fn repository_spans(&self) -> &[RepositorySpanEvidence] {
+        match self {
+            Self::Implementation(outcome) => outcome.repository_spans(),
+            Self::Review(_)
+            | Self::ArchitecturalReview(_)
+            | Self::Adjudication(_)
+            | Self::Returned(_) => &[],
+        }
+    }
+
+    pub(crate) fn with_repository_spans(
+        self,
+        repository_spans: Vec<RepositorySpanEvidence>,
+    ) -> Result<Self> {
+        match self {
+            Self::Implementation(outcome) => Ok(Self::Implementation(
+                ImplementationOutcome::with_repository_spans(
+                    outcome.attempt(),
+                    outcome.status(),
+                    outcome.verification().cloned(),
+                    repository_spans,
+                )?,
+            )),
+            submission if repository_spans.is_empty() => Ok(submission),
+            Self::Review(_)
+            | Self::ArchitecturalReview(_)
+            | Self::Adjudication(_)
+            | Self::Returned(_) => Err(invalid(
+                Phase::Normalize,
+                "only implementation outcomes may carry operational repository spans",
+            )),
+        }
+    }
+}
+
+impl ReturnedRole {
+    #[must_use]
+    pub const fn attempt(&self) -> RoleAttemptPath {
+        self.attempt
+    }
+
+    #[must_use]
+    pub const fn reason(&self) -> ReturnReason {
+        self.reason
+    }
+}
+
+/// Exact successful publication and remote-readback evidence.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct PublicationEvidence {
+    basis: EvidenceBasis,
+    artifact: ArtifactIdentity,
+    readback: ReadbackIdentity,
+}
+
+impl PublicationEvidence {
+    #[must_use]
+    pub const fn new(
+        basis: EvidenceBasis,
+        artifact: ArtifactIdentity,
+        readback: ReadbackIdentity,
+    ) -> Self {
+        Self {
+            basis,
+            artifact,
+            readback,
+        }
+    }
+
+    #[must_use]
+    pub const fn basis(&self) -> &EvidenceBasis {
+        &self.basis
+    }
+
+    #[must_use]
+    pub const fn artifact(&self) -> &ArtifactIdentity {
+        &self.artifact
+    }
+
+    #[must_use]
+    pub const fn readback(&self) -> &ReadbackIdentity {
+        &self.readback
+    }
+}
+
+/// Exact successful post-publication process and workspace cleanup evidence.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct CleanupEvidence {
+    basis: EvidenceBasis,
+    publication: ArtifactIdentity,
+    process_cleanup: ProcessCleanupIdentity,
+    cargo_clean: WorkspaceCleanupIdentity,
+}
+
+impl CleanupEvidence {
+    #[must_use]
+    pub const fn new(
+        basis: EvidenceBasis,
+        publication: ArtifactIdentity,
+        process_cleanup: ProcessCleanupIdentity,
+        cargo_clean: WorkspaceCleanupIdentity,
+    ) -> Self {
+        Self {
+            basis,
+            publication,
+            process_cleanup,
+            cargo_clean,
+        }
+    }
+
+    #[must_use]
+    pub const fn basis(&self) -> &EvidenceBasis {
+        &self.basis
+    }
+
+    #[must_use]
+    pub const fn publication(&self) -> &ArtifactIdentity {
+        &self.publication
+    }
+
+    #[must_use]
+    pub const fn process_cleanup(&self) -> &ProcessCleanupIdentity {
+        &self.process_cleanup
+    }
+
+    #[must_use]
+    pub const fn cargo_clean(&self) -> &WorkspaceCleanupIdentity {
+        &self.cargo_clean
+    }
+}
+
+/// A compile-checked semantic version value.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SemanticVersion {
+    major: u64,
+    minor: u64,
+    patch: u64,
+}
+
+impl SemanticVersion {
+    #[must_use]
+    pub const fn new(major: u64, minor: u64, patch: u64) -> Self {
+        Self {
+            major,
+            minor,
+            patch,
+        }
+    }
+
+    #[must_use]
+    pub const fn major(self) -> u64 {
+        self.major
+    }
+
+    #[must_use]
+    pub const fn minor(self) -> u64 {
+        self.minor
+    }
+
+    #[must_use]
+    pub const fn patch(self) -> u64 {
+        self.patch
+    }
+}
+
+/// One authoritative project-finalization SemVer decision.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VersionDecision {
+    /// Source-backed decision that no source version transition applies.
+    None(VersionNoChange),
+    /// Exact monotonic transition applied once at project scope.
+    Transition(VersionTransition),
+}
+
+/// Private-field payload for a source-backed no-change SemVer decision.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct VersionNoChange {
+    current: Option<SemanticVersion>,
+    source_basis: SourceBasis,
+}
+
+/// Private-field payload for one exact monotonic SemVer transition.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct VersionTransition {
+    from: Option<SemanticVersion>,
+    to: SemanticVersion,
+    source_basis: SourceBasis,
+}
+
+impl VersionNoChange {
+    #[must_use]
+    pub const fn current(&self) -> Option<SemanticVersion> {
+        self.current
+    }
+
+    #[must_use]
+    pub const fn source_basis(&self) -> &SourceBasis {
+        &self.source_basis
+    }
+}
+
+impl VersionTransition {
+    #[must_use]
+    pub const fn from(&self) -> Option<SemanticVersion> {
+        self.from
+    }
+
+    #[must_use]
+    pub const fn to(&self) -> SemanticVersion {
+        self.to
+    }
+
+    #[must_use]
+    pub const fn source_basis(&self) -> &SourceBasis {
+        &self.source_basis
+    }
+}
+
+impl VersionDecision {
+    pub fn transition(
+        from: Option<SemanticVersion>,
+        to: SemanticVersion,
+        source_basis: SourceBasis,
+    ) -> Result<Self> {
+        if from.is_some_and(|from| to <= from) {
+            return Err(invalid(
+                Phase::Normalize,
+                "a semantic version transition must increase the version",
+            ));
+        }
+        Ok(Self::Transition(VersionTransition {
+            from,
+            to,
+            source_basis,
+        }))
+    }
+
+    #[must_use]
+    pub const fn none(current: Option<SemanticVersion>, source_basis: SourceBasis) -> Self {
+        Self::None(VersionNoChange {
+            current,
+            source_basis,
+        })
+    }
+
+    #[must_use]
+    pub const fn source_basis(&self) -> &SourceBasis {
+        match self {
+            Self::None(value) => &value.source_basis,
+            Self::Transition(value) => &value.source_basis,
+        }
+    }
+
+    #[must_use]
+    pub const fn is_none(&self) -> bool {
+        matches!(self, Self::None(_))
+    }
+
+    #[must_use]
+    pub const fn anchor_version(&self) -> Option<SemanticVersion> {
+        match self {
+            Self::None(value) => value.current,
+            Self::Transition(value) => value.from,
+        }
+    }
+
+    #[must_use]
+    pub const fn resulting_version(&self) -> Option<SemanticVersion> {
+        match self {
+            Self::None(value) => value.current,
+            Self::Transition(value) => Some(value.to),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+enum VersionDecisionWire {
+    None {
+        current: Option<SemanticVersion>,
+        source_basis: SourceBasis,
+    },
+    Transition {
+        from: Option<SemanticVersion>,
+        to: SemanticVersion,
+        source_basis: SourceBasis,
+    },
+}
+
+impl<'de> Deserialize<'de> for VersionDecision {
+    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        match VersionDecisionWire::deserialize(deserializer)? {
+            VersionDecisionWire::None {
+                current,
+                source_basis,
+            } => Ok(Self::none(current, source_basis)),
+            VersionDecisionWire::Transition {
+                from,
+                to,
+                source_basis,
+            } => Self::transition(from, to, source_basis),
+        }
+        .map_err(de::Error::custom)
+    }
+}
+
+/// Successful project-finalization result, including its sole version choice.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct FinalizationEvidence {
+    verification: VerificationEvidence,
+    version: VersionDecision,
+    manifests: ManifestBasis,
+}
+
+/// Caller-authored semantic proposal for project finalization.
+///
+/// Its verification basis is the exact frozen pre-effect basis. The proposal
+/// deliberately has no post-finalization source field; the core derives that
+/// authority from passive Git evidence before persisting a
+/// [`FinalizationEvidence`].
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct FinalizationProposal {
+    verification: VerificationEvidence,
+    version: VersionDecision,
+    manifests: ManifestBasis,
+}
+
+impl FinalizationProposal {
+    pub fn new(
+        verification: VerificationEvidence,
+        version: VersionDecision,
+        manifests: ManifestBasis,
+    ) -> Result<Self> {
+        if verification.profile() != VerificationProfile::Project {
+            return Err(invalid(
+                Phase::Normalize,
+                "project finalization proposal requires project verification evidence",
+            ));
+        }
+        let effective_source = verification
+            .basis()
+            .finalization_source()
+            .unwrap_or_else(|| verification.basis().implementation_source());
+        if version.source_basis() != effective_source {
+            return Err(invalid(
+                Phase::Normalize,
+                "SemVer proposal must use the exact frozen effective source basis",
+            ));
+        }
+        Ok(Self {
+            verification,
+            version,
+            manifests,
+        })
+    }
+
+    #[must_use]
+    pub const fn verification(&self) -> &VerificationEvidence {
+        &self.verification
+    }
+
+    #[must_use]
+    pub const fn version(&self) -> &VersionDecision {
+        &self.version
+    }
+
+    #[must_use]
+    pub const fn manifests(&self) -> &ManifestBasis {
+        &self.manifests
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FinalizationProposalWire {
+    verification: VerificationEvidence,
+    version: VersionDecision,
+    manifests: ManifestBasis,
+}
+
+impl<'de> Deserialize<'de> for FinalizationProposal {
+    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let wire = FinalizationProposalWire::deserialize(deserializer)?;
+        Self::new(wire.verification, wire.version, wire.manifests).map_err(de::Error::custom)
+    }
+}
+
+impl FinalizationEvidence {
+    pub fn new(
+        verification: VerificationEvidence,
+        version: VersionDecision,
+        manifests: ManifestBasis,
+    ) -> Result<Self> {
+        if verification.profile() != VerificationProfile::Project {
+            return Err(invalid(
+                Phase::Normalize,
+                "project finalization requires project verification evidence",
+            ));
+        }
+        let after = verification
+            .basis()
+            .finalization_source()
+            .unwrap_or_else(|| verification.basis().implementation_source());
+        match version.is_none() {
+            true if version.source_basis() == after => {}
+            true => {
+                return Err(invalid(
+                    Phase::Normalize,
+                    "SemVer none must preserve the exact frozen effective source",
+                ));
+            }
+            false if verification.basis().finalization_source().is_none() => {
+                return Err(invalid(
+                    Phase::Normalize,
+                    "a SemVer transition requires a post-finalization source basis",
+                ));
+            }
+            false
+                if version.source_basis() == after
+                    || !after.contains_scopes(version.source_basis()) =>
+            {
+                return Err(invalid(
+                    Phase::Normalize,
+                    "a SemVer transition must advance the exact prior source scopes",
+                ));
+            }
+            false => {}
+        }
+        Ok(Self {
+            verification,
+            version,
+            manifests,
+        })
+    }
+
+    #[must_use]
+    pub const fn verification(&self) -> &VerificationEvidence {
+        &self.verification
+    }
+
+    #[must_use]
+    pub const fn version(&self) -> &VersionDecision {
+        &self.version
+    }
+
+    #[must_use]
+    pub const fn manifests(&self) -> &ManifestBasis {
+        &self.manifests
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FinalizationEvidenceWire {
+    verification: VerificationEvidence,
+    version: VersionDecision,
+    manifests: ManifestBasis,
+}
+
+impl<'de> Deserialize<'de> for FinalizationEvidence {
+    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let wire = FinalizationEvidenceWire::deserialize(deserializer)?;
+        Self::new(wire.verification, wire.version, wire.manifests).map_err(de::Error::custom)
+    }
+}
+
+/// Successful deterministic plan-generation evidence.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct GenerationEvidence {
+    basis: EvidenceBasis,
+    snapshot: ArtifactIdentity,
+}
+
+/// Caller-authored deterministic-generation proposal at the exact frozen
+/// pre-effect source basis.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct GenerationProposal {
+    basis: EvidenceBasis,
+    snapshot: ArtifactIdentity,
+}
+
+impl GenerationProposal {
+    #[must_use]
+    pub const fn new(basis: EvidenceBasis, snapshot: ArtifactIdentity) -> Self {
+        Self { basis, snapshot }
+    }
+
+    #[must_use]
+    pub const fn basis(&self) -> &EvidenceBasis {
+        &self.basis
+    }
+
+    #[must_use]
+    pub const fn snapshot(&self) -> &ArtifactIdentity {
+        &self.snapshot
+    }
+}
+
+/// Provisional return for a declaration-owned source-mutating effect.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SourceEffectProposal {
+    Finalization(FinalizationProposal),
+    Generation(GenerationProposal),
+}
+
+impl SourceEffectProposal {
+    pub(crate) const fn basis(&self) -> &EvidenceBasis {
+        match self {
+            Self::Finalization(value) => value.verification().basis(),
+            Self::Generation(value) => value.basis(),
+        }
+    }
+}
+
+impl GenerationEvidence {
+    #[must_use]
+    pub const fn new(basis: EvidenceBasis, snapshot: ArtifactIdentity) -> Self {
+        Self { basis, snapshot }
+    }
+
+    #[must_use]
+    pub const fn basis(&self) -> &EvidenceBasis {
+        &self.basis
+    }
+
+    #[must_use]
+    pub const fn snapshot(&self) -> &ArtifactIdentity {
+        &self.snapshot
+    }
+}
+
+/// Typed successful payload for an external effect.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EffectResult {
+    Verification(VerificationEvidence),
+    Publication(PublicationEvidence),
+    Cleanup(CleanupEvidence),
+    Finalization(FinalizationEvidence),
+    Generation(GenerationEvidence),
+}
+
+impl EffectResult {
+    pub(crate) fn basis(&self) -> &EvidenceBasis {
+        match self {
+            Self::Verification(value) => value.basis(),
+            Self::Publication(value) => value.basis(),
+            Self::Cleanup(value) => value.basis(),
+            Self::Finalization(value) => value.verification().basis(),
+            Self::Generation(value) => value.basis(),
+        }
+    }
+}
+
+/// Terminal submission for an exact effect checkout.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct EffectSubmission {
+    outcome: EffectOutcome,
+    result: Option<EffectResult>,
+    proposal: Option<SourceEffectProposal>,
+    #[serde(skip_serializing)]
+    repository_spans: Box<[RepositorySpanEvidence]>,
+}
+
+impl EffectSubmission {
+    pub fn new(outcome: EffectOutcome, result: Option<EffectResult>) -> Result<Self> {
+        Self::from_parts(outcome, result, None, Vec::new())
+    }
+
+    pub fn propose(outcome: EffectOutcome, proposal: SourceEffectProposal) -> Result<Self> {
+        Self::from_parts(outcome, None, Some(proposal), Vec::new())
+    }
+
+    pub(crate) fn with_repository_spans(
+        outcome: EffectOutcome,
+        result: Option<EffectResult>,
+        repository_spans: Vec<RepositorySpanEvidence>,
+    ) -> Result<Self> {
+        Self::from_parts(outcome, result, None, repository_spans)
+    }
+
+    pub(in crate::lifecycle) fn from_parts(
+        outcome: EffectOutcome,
+        result: Option<EffectResult>,
+        proposal: Option<SourceEffectProposal>,
+        repository_spans: Vec<RepositorySpanEvidence>,
+    ) -> Result<Self> {
+        match (outcome.status(), result.as_ref(), proposal.as_ref()) {
+            (EffectStatus::Succeeded, Some(result), None) => {
+                validate_effect_result(outcome.checkout().action(), result)?;
+            }
+            (EffectStatus::Succeeded, None, Some(proposal)) => {
+                validate_source_effect_proposal(outcome.checkout().action(), proposal)?;
+            }
+            (EffectStatus::Succeeded, None, None) => {
+                return Err(invalid(
+                    Phase::Normalize,
+                    "a successful external effect requires typed evidence or a source proposal",
+                ));
+            }
+            (EffectStatus::Succeeded, Some(_), Some(_)) => {
+                return Err(invalid(
+                    Phase::Normalize,
+                    "an external effect cannot contain both derived evidence and a proposal",
+                ));
+            }
+            (
+                EffectStatus::Failed | EffectStatus::Blocked | EffectStatus::Interrupted,
+                Some(_) | None,
+                Some(_),
+            )
+            | (
+                EffectStatus::Failed | EffectStatus::Blocked | EffectStatus::Interrupted,
+                Some(_),
+                None,
+            ) => {
+                return Err(invalid(
+                    Phase::Normalize,
+                    "an unsuccessful external effect cannot claim evidence or a proposal",
+                ));
+            }
+            (
+                EffectStatus::Failed | EffectStatus::Blocked | EffectStatus::Interrupted,
+                None,
+                None,
+            ) => {}
+        }
+        if repository_spans
+            .windows(2)
+            .any(|pair| pair[0].repository() >= pair[1].repository())
+        {
+            return Err(invalid(
+                Phase::Normalize,
+                "effect repository span evidence must be strictly repository-sorted and unique",
+            ));
+        }
+        if outcome.status() != EffectStatus::Succeeded && !repository_spans.is_empty() {
+            return Err(invalid(
+                Phase::Normalize,
+                "an unsuccessful effect cannot claim repository span evidence",
+            ));
+        }
+        Ok(Self {
+            outcome,
+            result,
+            proposal,
+            repository_spans: repository_spans.into_boxed_slice(),
+        })
+    }
+
+    #[must_use]
+    pub const fn outcome(&self) -> EffectOutcome {
+        self.outcome
+    }
+
+    #[must_use]
+    pub const fn result(&self) -> Option<&EffectResult> {
+        self.result.as_ref()
+    }
+
+    #[must_use]
+    pub const fn proposal(&self) -> Option<&SourceEffectProposal> {
+        self.proposal.as_ref()
+    }
+
+    #[must_use]
+    pub(crate) fn repository_spans(&self) -> &[RepositorySpanEvidence] {
+        &self.repository_spans
+    }
+
+    pub(crate) fn restore_repository_spans(
+        self,
+        repository_spans: Vec<RepositorySpanEvidence>,
+    ) -> Result<Self> {
+        Self::from_parts(self.outcome, self.result, self.proposal, repository_spans)
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EffectSubmissionWire {
+    outcome: EffectOutcome,
+    result: Option<EffectResult>,
+    proposal: Option<SourceEffectProposal>,
+}
+
+impl<'de> Deserialize<'de> for EffectSubmission {
+    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let wire = EffectSubmissionWire::deserialize(deserializer)?;
+        Self::from_parts(wire.outcome, wire.result, wire.proposal, Vec::new())
+            .map_err(de::Error::custom)
+    }
+}
+
+/// Frozen external-effect checkout contract.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct EffectAssignment {
+    checkout: EffectCheckout,
+    action: ActionKind,
+    evidence: EvidencePackage,
+    outcome: EffectOutcomeKind,
+}
+
+impl EffectAssignment {
+    pub fn new(checkout: EffectCheckout, evidence: EvidencePackage) -> Result<Self> {
+        let action = checkout.action();
+        Self::from_frozen(checkout, action, evidence, true)
+    }
+
+    pub(in crate::lifecycle) fn from_frozen(
+        checkout: EffectCheckout,
+        action: ActionKind,
+        evidence: EvidencePackage,
+        require_active: bool,
+    ) -> Result<Self> {
+        if checkout.action() != action {
+            return Err(invalid(
+                Phase::Normalize,
+                "effect checkout and frozen action disagree",
+            ));
+        }
+        let Some(spec) = known_action_spec(action) else {
+            return Err(invalid_transition(
+                Phase::Effect,
+                "the requested effect is not known to the compiled workflow",
+            ));
+        };
+        if require_active && !spec.active() {
+            return Err(invalid_transition(
+                Phase::Effect,
+                "the requested effect is not active in the compiled workflow",
+            ));
+        }
+        if spec.executor() != crate::ExecutorKind::ExternalEffect {
+            return Err(invalid(
+                Phase::Normalize,
+                "the effect does not match an external-effect action",
+            ));
+        }
+        if !evidence.basis().revisions().contains(&checkout.target()) {
+            return Err(invalid(
+                Phase::Normalize,
+                "effect evidence must contain its exact target revision",
+            ));
+        }
+        if !evidence.provenance().is_empty() {
+            return Err(invalid(
+                Phase::Normalize,
+                "external effects cannot claim role-review provenance",
+            ));
+        }
+        validate_repository_span_contract(&evidence, spec.executor(), spec.basis_transition())?;
+        Ok(Self {
+            checkout,
+            action,
+            evidence,
+            outcome: EffectOutcomeKind::from_policy(spec.outcome()).ok_or_else(|| {
+                invalid(
+                    Phase::Normalize,
+                    "the declared action does not accept an external-effect outcome",
+                )
+            })?,
+        })
+    }
+
+    #[must_use]
+    pub const fn checkout(&self) -> EffectCheckout {
+        self.checkout
+    }
+
+    #[must_use]
+    pub const fn action(&self) -> ActionKind {
+        self.action
+    }
+
+    #[must_use]
+    pub const fn evidence(&self) -> &EvidencePackage {
+        &self.evidence
+    }
+
+    #[must_use]
+    pub const fn outcome(&self) -> EffectOutcomeKind {
+        self.outcome
+    }
+
+    /// Operational Git bases are stored in a private persistence sidecar and
+    /// deliberately omitted from the public assignment wire.
+    #[must_use]
+    pub(crate) fn repository_spans(&self) -> &[RepositorySpanBasis] {
+        self.evidence.repository_spans()
+    }
+
+    pub(crate) fn with_repository_spans(
+        self,
+        repository_spans: Vec<RepositorySpanBasis>,
+    ) -> Result<Self> {
+        Self::from_frozen(
+            self.checkout,
+            self.action,
+            self.evidence.with_repository_spans(repository_spans)?,
+            false,
+        )
+    }
+}
+
+/// Frozen effect result contract derived from the workflow declaration.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EffectOutcomeKind {
+    Verification,
+    Publication,
+    Cleanup,
+    Finalization,
+    Generation,
+}
+
+impl EffectOutcomeKind {
+    pub(in crate::lifecycle) fn from_policy(policy: OutcomePolicy) -> Option<Self> {
+        match policy {
+            OutcomePolicy::Verification => Some(Self::Verification),
+            OutcomePolicy::Publication => Some(Self::Publication),
+            OutcomePolicy::Cleanup => Some(Self::Cleanup),
+            OutcomePolicy::Finalization => Some(Self::Finalization),
+            OutcomePolicy::Generation => Some(Self::Generation),
+            OutcomePolicy::Implementation
+            | OutcomePolicy::Review
+            | OutcomePolicy::ArchitecturalReview
+            | OutcomePolicy::Adjudication => None,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EffectAssignmentWire {
+    checkout: EffectCheckout,
+    action: ActionKind,
+    evidence: EvidencePackage,
+    outcome: EffectOutcomeKind,
+}
+
+impl<'de> Deserialize<'de> for EffectAssignment {
+    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let wire = EffectAssignmentWire::deserialize(deserializer)?;
+        let value = Self::from_frozen(wire.checkout, wire.action, wire.evidence, false)
+            .map_err(de::Error::custom)?;
+        if value.action != wire.action || value.outcome != wire.outcome {
+            return Err(de::Error::custom("noncanonical external-effect contract"));
+        }
+        Ok(value)
+    }
+}
+
+pub(in crate::lifecycle) fn validate_effect_result(
+    action: ActionKind,
+    result: &EffectResult,
+) -> Result<()> {
+    let expected = crate::workflow::known_action_spec(action)
+        .and_then(|spec| EffectOutcomeKind::from_policy(spec.outcome()))
+        .ok_or_else(|| invalid(Phase::Normalize, "effect action is not declared"))?;
+    let actual = match result {
+        EffectResult::Verification(_) => EffectOutcomeKind::Verification,
+        EffectResult::Publication(_) => EffectOutcomeKind::Publication,
+        EffectResult::Cleanup(_) => EffectOutcomeKind::Cleanup,
+        EffectResult::Finalization(_) => EffectOutcomeKind::Finalization,
+        EffectResult::Generation(_) => EffectOutcomeKind::Generation,
+    };
+    if expected != actual {
+        return Err(invalid(
+            Phase::Normalize,
+            "effect evidence does not match the declared outcome contract",
+        ));
+    }
+    let verification = match result {
+        EffectResult::Verification(value) => Some(value),
+        EffectResult::Finalization(value) => Some(value.verification()),
+        EffectResult::Publication(_) | EffectResult::Cleanup(_) | EffectResult::Generation(_) => {
+            None
+        }
+    };
+    if let Some(verification) = verification {
+        let declared = crate::workflow::known_action_spec(action)
+            .expect("the action was resolved above")
+            .verification();
+        if verification.profile() != declared {
+            return Err(invalid(
+                Phase::Normalize,
+                "verification evidence uses the wrong declared gate profile",
+            ));
+        }
+    }
+    Ok(())
+}
+
+pub(in crate::lifecycle) fn validate_source_effect_proposal(
+    action: ActionKind,
+    proposal: &SourceEffectProposal,
+) -> Result<()> {
+    let spec = crate::workflow::known_action_spec(action)
+        .ok_or_else(|| invalid(Phase::Normalize, "effect action is not declared"))?;
+    if spec.basis_transition() != BasisTransitionPolicy::FinalizationSource {
+        return Err(invalid(
+            Phase::Normalize,
+            "read-only external effect cannot carry a source proposal",
+        ));
+    }
+    let expected = EffectOutcomeKind::from_policy(spec.outcome()).ok_or_else(|| {
+        invalid(
+            Phase::Normalize,
+            "source-mutating action lacks an effect outcome contract",
+        )
+    })?;
+    let actual = match proposal {
+        SourceEffectProposal::Finalization(value) => {
+            if value.verification().profile() != spec.verification() {
+                return Err(invalid(
+                    Phase::Normalize,
+                    "finalization proposal uses the wrong declared gate profile",
+                ));
+            }
+            EffectOutcomeKind::Finalization
+        }
+        SourceEffectProposal::Generation(_) => EffectOutcomeKind::Generation,
+    };
+    if actual != expected {
+        return Err(invalid(
+            Phase::Normalize,
+            "source proposal does not match the declared outcome contract",
+        ));
+    }
+    Ok(())
+}

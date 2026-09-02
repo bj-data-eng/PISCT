@@ -1,0 +1,528 @@
+use super::*;
+
+/// Frozen evidence package delivered with an assignment or checkout.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct EvidencePackage {
+    basis: EvidenceBasis,
+    prerequisites: Box<[PrerequisiteEvidence]>,
+    provenance: Box<[PrerequisiteEvidence]>,
+    rework_findings: Box<[FindingReference]>,
+    #[serde(skip_serializing)]
+    repository_spans: Box<[RepositorySpanBasis]>,
+    reviewed_spans: Box<[ImplementationSpanEvidence]>,
+}
+
+/// Frozen assignment evidence. Candidate planning review is bootstrapped from
+/// the exact core-owned review package and never fabricates lifecycle basis.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum AssignmentEvidence {
+    Candidate(CandidateAssignmentEvidence),
+    Lifecycle(EvidencePackage),
+    SourceReview(SourceReviewAssignmentEvidence),
+}
+
+/// Closed terminal review disposition frozen for adjudication provenance.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SourceReviewOutcome {
+    Review(ReviewVerdict),
+    ArchitecturalReview(ArchitecturalReviewVerdict),
+}
+
+/// Exact source review owner, disposition, finding, and frozen evidence.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct SourceReviewAssignmentEvidence {
+    source: PrerequisiteEvidence,
+    frozen: Box<AssignmentEvidence>,
+    source_outcome: SourceReviewOutcome,
+    finding_reference: FindingReference,
+    finding: Finding,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    architectural_change_kind: Option<ArchitecturalChangeKind>,
+}
+
+impl SourceReviewAssignmentEvidence {
+    pub fn new(
+        source: PrerequisiteEvidence,
+        frozen: AssignmentEvidence,
+        source_submission: RoleSubmission,
+        finding_reference: FindingReference,
+    ) -> Result<Self> {
+        let spec = known_action_spec(source.action()).ok_or_else(|| {
+            invalid(
+                Phase::Normalize,
+                "source-review evidence references an unknown action",
+            )
+        })?;
+        let source_attempt = source.role_attempt().ok_or_else(|| {
+            invalid(
+                Phase::Normalize,
+                "source-review evidence owner is not a role attempt",
+            )
+        })?;
+        let (source_outcome, finding, architectural_change_kind) = match &source_submission {
+            RoleSubmission::Review(decision) if decision.attempt() == source_attempt => {
+                let finding = decision
+                    .findings()
+                    .iter()
+                    .find(|finding| finding.number() == finding_reference.number())
+                    .cloned();
+                (
+                    SourceReviewOutcome::Review(decision.verdict()),
+                    finding,
+                    None,
+                )
+            }
+            RoleSubmission::ArchitecturalReview(decision)
+                if decision.attempt() == source_attempt =>
+            {
+                let finding = decision
+                    .findings()
+                    .iter()
+                    .find(|finding| finding.number() == finding_reference.number());
+                (
+                    SourceReviewOutcome::ArchitecturalReview(decision.verdict()),
+                    finding.map(|finding| finding.finding().clone()),
+                    finding.map(ArchitecturalFinding::change_kind),
+                )
+            }
+            RoleSubmission::Implementation(_)
+            | RoleSubmission::Review(_)
+            | RoleSubmission::ArchitecturalReview(_)
+            | RoleSubmission::Adjudication(_)
+            | RoleSubmission::Returned(_) => {
+                return Err(invalid(
+                    Phase::Normalize,
+                    "source-review evidence requires the exact terminal review submission",
+                ));
+            }
+        };
+        let finding = finding.ok_or_else(|| {
+            invalid(
+                Phase::Normalize,
+                "source-review evidence does not contain the disputed finding",
+            )
+        })?;
+        if finding_reference.review() != source_attempt
+            || spec.executor() != crate::ExecutorKind::Reviewer
+            || !matches!(
+                spec.outcome(),
+                OutcomePolicy::Review | OutcomePolicy::ArchitecturalReview
+            )
+            || matches!(frozen, AssignmentEvidence::SourceReview(_))
+        {
+            return Err(invalid(
+                Phase::Normalize,
+                "source-review evidence must freeze one exact review assignment",
+            ));
+        }
+        Ok(Self {
+            source,
+            frozen: Box::new(frozen),
+            source_outcome,
+            finding_reference,
+            finding,
+            architectural_change_kind,
+        })
+    }
+
+    #[must_use]
+    pub const fn source(&self) -> PrerequisiteEvidence {
+        self.source
+    }
+
+    #[must_use]
+    pub const fn frozen(&self) -> &AssignmentEvidence {
+        &self.frozen
+    }
+
+    #[must_use]
+    pub const fn source_outcome(&self) -> SourceReviewOutcome {
+        self.source_outcome
+    }
+
+    #[must_use]
+    pub const fn finding_reference(&self) -> FindingReference {
+        self.finding_reference
+    }
+
+    #[must_use]
+    pub const fn finding(&self) -> &Finding {
+        &self.finding
+    }
+
+    #[must_use]
+    pub const fn architectural_change_kind(&self) -> Option<ArchitecturalChangeKind> {
+        self.architectural_change_kind
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SourceReviewAssignmentEvidenceWire {
+    source: PrerequisiteEvidence,
+    frozen: Box<AssignmentEvidence>,
+    source_outcome: SourceReviewOutcome,
+    finding_reference: FindingReference,
+    finding: Finding,
+    architectural_change_kind: Option<ArchitecturalChangeKind>,
+}
+
+impl<'de> Deserialize<'de> for SourceReviewAssignmentEvidence {
+    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let wire = SourceReviewAssignmentEvidenceWire::deserialize(deserializer)?;
+        let value = Self::new(
+            wire.source,
+            *wire.frozen,
+            match wire.source_outcome {
+                SourceReviewOutcome::Review(verdict) => RoleSubmission::Review(
+                    ReviewDecision::new(
+                        wire.finding_reference.review(),
+                        verdict,
+                        vec![wire.finding.clone()],
+                        &CoreLimits::intrinsic_decode(),
+                    )
+                    .map_err(de::Error::custom)?,
+                ),
+                SourceReviewOutcome::ArchitecturalReview(verdict) => {
+                    let change_kind = wire.architectural_change_kind.ok_or_else(|| {
+                        de::Error::custom(
+                            "architectural-review source evidence requires a change kind",
+                        )
+                    })?;
+                    RoleSubmission::ArchitecturalReview(
+                        ArchitecturalReviewDecision::new(
+                            wire.finding_reference.review(),
+                            verdict,
+                            vec![ArchitecturalFinding::new(change_kind, wire.finding.clone())],
+                            &CoreLimits::intrinsic_decode(),
+                        )
+                        .map_err(de::Error::custom)?,
+                    )
+                }
+            },
+            wire.finding_reference,
+        )
+        .map_err(de::Error::custom)?;
+        if value.finding != wire.finding
+            || value.architectural_change_kind != wire.architectural_change_kind
+        {
+            return Err(de::Error::custom(
+                "source-review finding content is not canonical",
+            ));
+        }
+        Ok(value)
+    }
+}
+
+/// Exact immutable planning-review package and the finding bindings which
+/// authorize one retry of that same candidate.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct CandidateAssignmentEvidence {
+    package: Box<crate::PlanningReviewPackage>,
+    rework_findings: Box<[FindingReference]>,
+}
+
+impl CandidateAssignmentEvidence {
+    pub fn new(
+        package: crate::PlanningReviewPackage,
+        rework_findings: impl Into<Box<[FindingReference]>>,
+    ) -> Result<Self> {
+        let rework_findings = rework_findings.into();
+        if rework_findings.windows(2).any(|pair| pair[0] >= pair[1]) {
+            return Err(invalid(
+                Phase::Normalize,
+                "candidate rework findings must be strictly sorted and unique",
+            ));
+        }
+        let candidate_revision = RevisionPath::new(
+            PlanningPath::Project(package.candidate().project()),
+            PathVersion::new(package.candidate().revision().get())
+                .expect("candidate revisions are positive path versions"),
+        );
+        if rework_findings
+            .iter()
+            .any(|finding| finding.review().revision() != candidate_revision)
+        {
+            return Err(invalid(
+                Phase::Normalize,
+                "candidate rework findings must originate from the same candidate revision",
+            ));
+        }
+        Ok(Self {
+            package: Box::new(package),
+            rework_findings,
+        })
+    }
+
+    #[must_use]
+    pub const fn package(&self) -> &crate::PlanningReviewPackage {
+        &self.package
+    }
+
+    #[must_use]
+    pub const fn candidate(&self) -> CandidateReference {
+        self.package.candidate()
+    }
+
+    #[must_use]
+    pub fn rework_findings(&self) -> &[FindingReference] {
+        &self.rework_findings
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CandidateAssignmentEvidenceWire {
+    package: crate::PlanningReviewPackage,
+    rework_findings: Box<[FindingReference]>,
+}
+
+impl<'de> Deserialize<'de> for CandidateAssignmentEvidence {
+    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let wire = CandidateAssignmentEvidenceWire::deserialize(deserializer)?;
+        Self::new(wire.package, wire.rework_findings).map_err(de::Error::custom)
+    }
+}
+
+impl AssignmentEvidence {
+    #[must_use]
+    pub const fn basis(&self) -> Option<&EvidenceBasis> {
+        match self {
+            Self::Candidate(_) => None,
+            Self::Lifecycle(package) => Some(package.basis()),
+            Self::SourceReview(evidence) => evidence.frozen().basis(),
+        }
+    }
+
+    #[must_use]
+    pub fn prerequisites(&self) -> &[PrerequisiteEvidence] {
+        match self {
+            Self::Candidate(_) | Self::SourceReview(_) => &[],
+            Self::Lifecycle(package) => package.prerequisites(),
+        }
+    }
+
+    #[must_use]
+    pub const fn candidate(&self) -> Option<CandidateReference> {
+        match self {
+            Self::Candidate(evidence) => Some(evidence.candidate()),
+            Self::Lifecycle(_) => None,
+            Self::SourceReview(evidence) => evidence.frozen().candidate(),
+        }
+    }
+
+    #[must_use]
+    pub fn rework_findings(&self) -> &[FindingReference] {
+        match self {
+            Self::Candidate(evidence) => evidence.rework_findings(),
+            Self::Lifecycle(package) => package.rework_findings(),
+            Self::SourceReview(_) => &[],
+        }
+    }
+
+    #[must_use]
+    pub const fn source_review(&self) -> Option<&SourceReviewAssignmentEvidence> {
+        match self {
+            Self::SourceReview(evidence) => Some(evidence),
+            Self::Candidate(_) | Self::Lifecycle(_) => None,
+        }
+    }
+}
+
+impl EvidencePackage {
+    pub fn new(
+        basis: EvidenceBasis,
+        prerequisites: impl Into<Box<[PrerequisiteEvidence]>>,
+    ) -> Result<Self> {
+        Self::with_metadata(
+            basis,
+            prerequisites,
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        )
+    }
+
+    pub(in crate::lifecycle) fn with_metadata(
+        basis: EvidenceBasis,
+        prerequisites: impl Into<Box<[PrerequisiteEvidence]>>,
+        provenance: impl Into<Box<[PrerequisiteEvidence]>>,
+        rework_findings: impl Into<Box<[FindingReference]>>,
+        repository_spans: impl Into<Box<[RepositorySpanBasis]>>,
+        reviewed_spans: impl Into<Box<[ImplementationSpanEvidence]>>,
+    ) -> Result<Self> {
+        let prerequisites = prerequisites.into();
+        if prerequisites.windows(2).any(|pair| pair[0] >= pair[1]) {
+            return Err(invalid(
+                Phase::Normalize,
+                "prerequisite receipts must be strictly sorted and unique",
+            ));
+        }
+        let provenance = provenance.into();
+        if provenance.windows(2).any(|pair| pair[0] >= pair[1]) {
+            return Err(invalid(
+                Phase::Normalize,
+                "provenance owners must be strictly sorted and unique",
+            ));
+        }
+        let rework_findings = rework_findings.into();
+        if rework_findings.windows(2).any(|pair| pair[0] >= pair[1]) {
+            return Err(invalid(
+                Phase::Normalize,
+                "rework findings must be strictly sorted and unique",
+            ));
+        }
+        let repository_spans = repository_spans.into();
+        if repository_spans
+            .windows(2)
+            .any(|pair| pair[0].repository() >= pair[1].repository())
+        {
+            return Err(invalid(
+                Phase::Normalize,
+                "repository span bases must be strictly repository-sorted and unique",
+            ));
+        }
+        let reviewed_spans = reviewed_spans.into();
+        if reviewed_spans
+            .windows(2)
+            .any(|pair| pair[0].attempt() >= pair[1].attempt())
+        {
+            return Err(invalid(
+                Phase::Normalize,
+                "reviewed implementation spans must be strictly attempt-sorted and unique",
+            ));
+        }
+        Ok(Self {
+            basis,
+            prerequisites,
+            provenance,
+            rework_findings,
+            repository_spans,
+            reviewed_spans,
+        })
+    }
+
+    pub(in crate::lifecycle) fn validate_limits(&self, limits: &CoreLimits) -> Result<()> {
+        if self.prerequisites.len()
+            + self.provenance.len()
+            + self.repository_spans.len()
+            + self.reviewed_spans.len()
+            > limits.max_mutations_per_transition()
+            || self.rework_findings.len() > limits.max_findings_per_review()
+        {
+            return Err(CoreError::message(
+                ErrorKind::ResourceLimit,
+                Phase::Normalize,
+                "assignment evidence count exceeds its configured limit",
+            ));
+        }
+        let encoded = serde_json::to_vec(self).map_err(|error| {
+            CoreError::with_source(
+                ErrorKind::CorruptState,
+                Phase::Normalize,
+                "assignment evidence could not be canonically measured",
+                error,
+            )
+        })?;
+        if encoded.len() > limits.max_review_package_bytes() {
+            return Err(CoreError::message(
+                ErrorKind::ResourceLimit,
+                Phase::Normalize,
+                "assignment evidence exceeds the evidence-package byte limit",
+            ));
+        }
+        Ok(())
+    }
+
+    #[must_use]
+    pub const fn basis(&self) -> &EvidenceBasis {
+        &self.basis
+    }
+
+    #[must_use]
+    pub fn prerequisites(&self) -> &[PrerequisiteEvidence] {
+        &self.prerequisites
+    }
+
+    /// Immutable source owners supplied for read-only provenance only.
+    #[must_use]
+    pub fn provenance(&self) -> &[PrerequisiteEvidence] {
+        &self.provenance
+    }
+
+    /// Exact accepted resolution bindings which opened this rework instance.
+    #[must_use]
+    pub fn rework_findings(&self) -> &[FindingReference] {
+        &self.rework_findings
+    }
+
+    #[must_use]
+    pub(crate) fn repository_spans(&self) -> &[RepositorySpanBasis] {
+        &self.repository_spans
+    }
+
+    #[must_use]
+    pub fn reviewed_spans(&self) -> &[ImplementationSpanEvidence] {
+        &self.reviewed_spans
+    }
+
+    pub(crate) fn with_repository_spans(
+        mut self,
+        repository_spans: Vec<RepositorySpanBasis>,
+    ) -> Result<Self> {
+        if repository_spans
+            .windows(2)
+            .any(|pair| pair[0].repository() >= pair[1].repository())
+        {
+            return Err(invalid(
+                Phase::Normalize,
+                "repository span bases must be strictly repository-sorted and unique",
+            ));
+        }
+        let _ = SourceBasis::new(
+            repository_spans
+                .iter()
+                .flat_map(|span| span.source_basis().revisions().iter().cloned())
+                .collect(),
+        )?;
+        self.repository_spans = repository_spans.into_boxed_slice();
+        Ok(self)
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EvidencePackageWire {
+    basis: EvidenceBasis,
+    prerequisites: Box<[PrerequisiteEvidence]>,
+    provenance: Box<[PrerequisiteEvidence]>,
+    rework_findings: Box<[FindingReference]>,
+    reviewed_spans: Box<[ImplementationSpanEvidence]>,
+}
+
+impl<'de> Deserialize<'de> for EvidencePackage {
+    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let wire = EvidencePackageWire::deserialize(deserializer)?;
+        Self::with_metadata(
+            wire.basis,
+            wire.prerequisites,
+            wire.provenance,
+            wire.rework_findings,
+            Vec::new(),
+            wire.reviewed_spans,
+        )
+        .map_err(de::Error::custom)
+    }
+}

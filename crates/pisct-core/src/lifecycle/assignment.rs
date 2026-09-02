@@ -1,0 +1,436 @@
+use super::*;
+
+/// Frozen role assignment. The path alone never supplies the action contract.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct RoleAssignment {
+    attempt: RoleAttemptPath,
+    action: ActionKind,
+    target: ActionTarget,
+    profile: RoleProfile,
+    evidence: AssignmentEvidence,
+    return_contract: ReturnContract,
+}
+
+/// Transient machine-authorized assignment meaning before operational worker
+/// spans are captured. It cannot be serialized or persisted; final checkout
+/// reconstructs the strict public [`RoleAssignment`] with exact span bases.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct PreparedRoleAssignment {
+    pub(in crate::lifecycle) attempt: RoleAttemptPath,
+    pub(in crate::lifecycle) action: ActionKind,
+    pub(in crate::lifecycle) target: ActionTarget,
+    pub(in crate::lifecycle) evidence: AssignmentEvidence,
+}
+
+impl PreparedRoleAssignment {
+    #[must_use]
+    pub(crate) const fn attempt(&self) -> RoleAttemptPath {
+        self.attempt
+    }
+
+    #[must_use]
+    pub(crate) const fn action(&self) -> ActionKind {
+        self.action
+    }
+
+    #[must_use]
+    pub(crate) const fn target(&self) -> ActionTarget {
+        self.target
+    }
+
+    #[must_use]
+    pub(crate) const fn evidence(&self) -> &AssignmentEvidence {
+        &self.evidence
+    }
+}
+
+/// Transient machine-authorized external effect before physical source spans
+/// are captured. It cannot be serialized or persisted.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct PreparedEffectAssignment {
+    pub(in crate::lifecycle) checkout: EffectCheckout,
+    pub(in crate::lifecycle) action: ActionKind,
+    pub(in crate::lifecycle) evidence: EvidencePackage,
+}
+
+impl PreparedEffectAssignment {
+    #[must_use]
+    pub(crate) const fn action(&self) -> ActionKind {
+        self.action
+    }
+
+    #[must_use]
+    pub(crate) const fn target(&self) -> RevisionPath {
+        self.checkout.target()
+    }
+
+    #[must_use]
+    pub(crate) const fn evidence(&self) -> &EvidencePackage {
+        &self.evidence
+    }
+}
+
+impl RoleAssignment {
+    pub fn for_action(
+        attempt: RoleAttemptPath,
+        action: ActionKind,
+        target: ActionTarget,
+        evidence: AssignmentEvidence,
+    ) -> Result<Self> {
+        let spec = action_spec(action).ok_or_else(|| {
+            invalid_transition(
+                Phase::Attempt,
+                "the requested action is not active in the compiled workflow",
+            )
+        })?;
+        let role = spec.executor().role().ok_or_else(|| {
+            invalid(
+                Phase::Normalize,
+                "an external-effect action cannot be assigned to a role",
+            )
+        })?;
+        let profile = RoleProfile::new(ProfileName::new(spec.profile().canonical_name())?, role);
+        Self::new(attempt, action, target, profile, evidence)
+    }
+
+    pub fn new(
+        attempt: RoleAttemptPath,
+        action: ActionKind,
+        target: ActionTarget,
+        profile: RoleProfile,
+        evidence: AssignmentEvidence,
+    ) -> Result<Self> {
+        Self::from_frozen(attempt, action, target, profile, evidence, true)
+    }
+
+    pub(in crate::lifecycle) fn from_frozen(
+        attempt: RoleAttemptPath,
+        action: ActionKind,
+        target: ActionTarget,
+        profile: RoleProfile,
+        evidence: AssignmentEvidence,
+        require_active: bool,
+    ) -> Result<Self> {
+        let Some(spec) = known_action_spec(action) else {
+            return Err(invalid_transition(
+                Phase::Attempt,
+                "the requested action is not known to the compiled workflow",
+            ));
+        };
+        if require_active && !spec.active() {
+            return Err(invalid_transition(
+                Phase::Attempt,
+                "the requested action is not active in the compiled workflow",
+            ));
+        }
+        if attempt.revision() != target.revision() {
+            return Err(invalid(
+                Phase::Normalize,
+                "a role attempt must target its exact frozen revision",
+            ));
+        }
+        if attempt.role() != profile.role() || spec.executor().role() != Some(attempt.role()) {
+            return Err(invalid(
+                Phase::Normalize,
+                "the role attempt, profile, and declared executor disagree",
+            ));
+        }
+        if profile.name().as_str() != spec.profile().canonical_name() {
+            return Err(invalid(
+                Phase::Normalize,
+                "the role profile does not match the compiled action profile",
+            ));
+        }
+        validate_target(spec.target(), target)?;
+        let return_contract = ReturnContract::from_outcome(spec.outcome()).ok_or_else(|| {
+            invalid(
+                Phase::Normalize,
+                "an external-effect action cannot be assigned to a role",
+            )
+        })?;
+        match (spec.assignment_basis(), &evidence, target) {
+            (
+                AssignmentBasisMode::CandidatePackage,
+                AssignmentEvidence::Candidate(evidence),
+                ActionTarget::Candidate(candidate),
+            ) if evidence.candidate() == candidate => {}
+            (AssignmentBasisMode::Lifecycle, AssignmentEvidence::Lifecycle(package), _)
+                if package.basis().revisions().contains(&target.revision())
+                    && match target {
+                        ActionTarget::Candidate(_) | ActionTarget::Finding(_) => false,
+                        ActionTarget::Revision(_) => package.provenance().is_empty(),
+                    } => {}
+            (
+                AssignmentBasisMode::SourceReview,
+                AssignmentEvidence::SourceReview(evidence),
+                ActionTarget::Finding(finding),
+            ) if evidence.source().role_attempt() == Some(finding.review())
+                && evidence.finding_reference() == finding => {}
+            (AssignmentBasisMode::CandidatePackage, _, _) => {
+                return Err(invalid(
+                    Phase::Normalize,
+                    "candidate-package action requires its exact candidate evidence",
+                ));
+            }
+            (AssignmentBasisMode::Lifecycle, _, _) => {
+                return Err(invalid(
+                    Phase::Normalize,
+                    "lifecycle assignment evidence must contain its exact target revision",
+                ));
+            }
+            (AssignmentBasisMode::SourceReview, _, _) => {
+                return Err(invalid(
+                    Phase::Normalize,
+                    "source-review action requires its exact frozen review evidence",
+                ));
+            }
+        }
+        if let AssignmentEvidence::Lifecycle(package) = &evidence {
+            validate_repository_span_contract(package, spec.executor(), spec.basis_transition())?;
+        }
+        Ok(Self {
+            attempt,
+            action,
+            target,
+            profile,
+            evidence,
+            return_contract,
+        })
+    }
+
+    #[must_use]
+    pub const fn attempt(&self) -> RoleAttemptPath {
+        self.attempt
+    }
+
+    #[must_use]
+    pub const fn action(&self) -> ActionKind {
+        self.action
+    }
+
+    #[must_use]
+    pub const fn target(&self) -> ActionTarget {
+        self.target
+    }
+
+    #[must_use]
+    pub const fn profile(&self) -> &RoleProfile {
+        &self.profile
+    }
+
+    #[must_use]
+    pub const fn evidence(&self) -> &AssignmentEvidence {
+        &self.evidence
+    }
+
+    #[must_use]
+    pub const fn return_contract(&self) -> ReturnContract {
+        self.return_contract
+    }
+
+    /// Operational Git bases are stored in a private persistence sidecar and
+    /// deliberately omitted from the public assignment wire.
+    #[must_use]
+    pub(crate) fn repository_spans(&self) -> &[RepositorySpanBasis] {
+        match &self.evidence {
+            AssignmentEvidence::Lifecycle(package) => package.repository_spans(),
+            AssignmentEvidence::Candidate(_) | AssignmentEvidence::SourceReview(_) => &[],
+        }
+    }
+
+    pub(crate) fn with_repository_spans(
+        self,
+        repository_spans: Vec<RepositorySpanBasis>,
+    ) -> Result<Self> {
+        let evidence = match self.evidence {
+            AssignmentEvidence::Lifecycle(package) => {
+                AssignmentEvidence::Lifecycle(package.with_repository_spans(repository_spans)?)
+            }
+            evidence @ (AssignmentEvidence::Candidate(_) | AssignmentEvidence::SourceReview(_))
+                if repository_spans.is_empty() =>
+            {
+                evidence
+            }
+            AssignmentEvidence::Candidate(_) | AssignmentEvidence::SourceReview(_) => {
+                return Err(invalid(
+                    Phase::Normalize,
+                    "only lifecycle assignments may carry operational repository spans",
+                ));
+            }
+        };
+        Self::from_frozen(
+            self.attempt,
+            self.action,
+            self.target,
+            self.profile,
+            evidence,
+            false,
+        )
+    }
+}
+
+pub(in crate::lifecycle) fn validate_repository_span_contract(
+    package: &EvidencePackage,
+    executor: crate::ExecutorKind,
+    transition: BasisTransitionPolicy,
+) -> Result<()> {
+    let owns_source = matches!(
+        (executor, transition),
+        (
+            crate::ExecutorKind::Worker,
+            BasisTransitionPolicy::ImplementationSource
+        ) | (
+            crate::ExecutorKind::ExternalEffect,
+            BasisTransitionPolicy::FinalizationSource
+        )
+    );
+    if !owns_source {
+        if !package.repository_spans().is_empty() {
+            return Err(invalid(
+                Phase::Normalize,
+                "only a declared source-mutating assignment may carry physical span bases",
+            ));
+        }
+        return Ok(());
+    }
+    let required = match transition {
+        BasisTransitionPolicy::ImplementationSource => package.basis().implementation_source(),
+        BasisTransitionPolicy::FinalizationSource => package
+            .basis()
+            .finalization_source()
+            .unwrap_or_else(|| package.basis().implementation_source()),
+        BasisTransitionPolicy::ReadOnly => unreachable!("read-only was rejected above"),
+    };
+    if package.repository_spans().is_empty() {
+        return Ok(());
+    }
+    let workspace = package.repository_spans()[0].repository().workspace();
+    if package
+        .repository_spans()
+        .iter()
+        .any(|span| span.repository().workspace() != workspace)
+    {
+        return Err(invalid(
+            Phase::Normalize,
+            "source-mutation span bases cannot cross workspace boundaries",
+        ));
+    }
+    let combined = SourceBasis::new(
+        package
+            .repository_spans()
+            .iter()
+            .flat_map(|span| span.source_basis().revisions().iter().cloned())
+            .collect(),
+    )?;
+    if !required.contains_scopes(&combined)
+        || combined.revisions().iter().any(|revision| {
+            required.revision_for(revision.scope()) != Some(revision.repository_revision())
+        })
+    {
+        return Err(invalid(
+            Phase::Normalize,
+            "source-mutation span bases are not an exact subset of frozen logical authority",
+        ));
+    }
+    Ok(())
+}
+
+pub(in crate::lifecycle) fn validate_exact_assignment_spans(
+    context: &LifecycleContext,
+    target: RevisionPath,
+    action: ActionKind,
+    package: Option<&EvidencePackage>,
+    spans: &[RepositorySpanBasis],
+) -> Result<()> {
+    let spec = known_action_spec(action)
+        .ok_or_else(|| invalid_transition(Phase::Derive, "assignment action is not declared"))?;
+    let owns_source = matches!(
+        (spec.executor(), spec.basis_transition()),
+        (
+            crate::ExecutorKind::Worker,
+            BasisTransitionPolicy::ImplementationSource
+        ) | (
+            crate::ExecutorKind::ExternalEffect,
+            BasisTransitionPolicy::FinalizationSource
+        )
+    );
+    if !owns_source {
+        return if spans.is_empty() {
+            Ok(())
+        } else {
+            Err(invalid(
+                Phase::Normalize,
+                "read-only assignment cannot carry repository span bases",
+            ))
+        };
+    }
+    let package = package.ok_or_else(|| {
+        invalid(
+            Phase::Normalize,
+            "source-mutating assignment requires lifecycle evidence",
+        )
+    })?;
+    let target_scopes = context.git_scopes_for(target.path()).ok_or_else(|| {
+        invalid_transition(Phase::Derive, "target authored Git scopes are unavailable")
+    })?;
+    let source = match spec.basis_transition() {
+        BasisTransitionPolicy::ImplementationSource => package.basis().implementation_source(),
+        BasisTransitionPolicy::FinalizationSource => package
+            .basis()
+            .finalization_source()
+            .unwrap_or_else(|| package.basis().implementation_source()),
+        BasisTransitionPolicy::ReadOnly => unreachable!("read-only was rejected above"),
+    };
+    let expected = source.subset(target_scopes).map_err(|_| {
+        invalid_transition(
+            Phase::Derive,
+            "target source authority is incomplete for its authored Git scopes",
+        )
+    })?;
+    let actual = SourceBasis::new(
+        spans
+            .iter()
+            .flat_map(|span| span.source_basis().revisions().iter().cloned())
+            .collect(),
+    )?;
+    if actual != expected {
+        return Err(invalid(
+            Phase::Normalize,
+            "physical span bases must exactly cover only the target's authored Git scopes",
+        ));
+    }
+    Ok(())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RoleAssignmentWire {
+    attempt: RoleAttemptPath,
+    action: ActionKind,
+    target: ActionTarget,
+    profile: RoleProfile,
+    evidence: AssignmentEvidence,
+    return_contract: ReturnContract,
+}
+
+impl<'de> Deserialize<'de> for RoleAssignment {
+    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let wire = RoleAssignmentWire::deserialize(deserializer)?;
+        let value = Self::from_frozen(
+            wire.attempt,
+            wire.action,
+            wire.target,
+            wire.profile,
+            wire.evidence,
+            false,
+        )
+        .map_err(de::Error::custom)?;
+        if value.return_contract != wire.return_contract {
+            return Err(de::Error::custom("noncanonical role return contract"));
+        }
+        Ok(value)
+    }
+}

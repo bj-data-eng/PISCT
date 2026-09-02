@@ -1,0 +1,843 @@
+use super::dispatch::validate_submission_findings;
+use super::*;
+use crate::lifecycle::assignment::validate_exact_assignment_spans;
+
+impl LifecycleState {
+    #[must_use]
+    pub(crate) const fn new(project: ProjectPath) -> Self {
+        Self {
+            project,
+            basis: LifecycleBasisState::Unestablished,
+            role_attempts: BTreeMap::new(),
+            effects: BTreeMap::new(),
+            resolutions: BTreeMap::new(),
+        }
+    }
+
+    #[must_use]
+    pub(crate) fn role_attempts(&self) -> impl ExactSizeIterator<Item = &RoleAttemptRecord> {
+        self.role_attempts.values()
+    }
+
+    #[must_use]
+    pub(crate) fn effects(&self) -> impl ExactSizeIterator<Item = &EffectRecord> {
+        self.effects.values()
+    }
+
+    pub(crate) fn from_projection(
+        projection: &LifecycleProjection,
+        limits: &CoreLimits,
+    ) -> Result<Self> {
+        let state = Self::from_projection_unchecked(projection)?;
+        state.validate_history(limits)?;
+        if state.to_projection(limits)? != *projection {
+            return Err(corrupt("lifecycle projection is not canonical"));
+        }
+        Ok(state)
+    }
+
+    pub(in crate::lifecycle) fn from_projection_unchecked(
+        projection: &LifecycleProjection,
+    ) -> Result<Self> {
+        let role_attempts = projection
+            .role_attempts()
+            .iter()
+            .cloned()
+            .map(|record| (record.assignment().attempt(), record))
+            .collect();
+        let effects = projection
+            .effects()
+            .iter()
+            .cloned()
+            .map(|record| (record.assignment().checkout(), record))
+            .collect();
+        let resolutions = projection
+            .resolutions()
+            .iter()
+            .cloned()
+            .map(|resolution| (resolution.finding(), resolution))
+            .collect();
+        Ok(Self {
+            project: projection.project(),
+            basis: projection.basis().clone(),
+            role_attempts,
+            effects,
+            resolutions,
+        })
+    }
+
+    pub(crate) fn to_projection(&self, limits: &CoreLimits) -> Result<LifecycleProjection> {
+        LifecycleProjection::new(
+            self.project,
+            self.basis.clone(),
+            self.role_attempts.values().cloned().collect::<Vec<_>>(),
+            self.effects.values().cloned().collect::<Vec<_>>(),
+            self.resolutions.values().cloned().collect::<Vec<_>>(),
+            limits,
+        )
+    }
+
+    #[must_use]
+    pub(crate) const fn project(&self) -> ProjectPath {
+        self.project
+    }
+
+    #[must_use]
+    pub(crate) const fn basis(&self) -> Option<&LifecycleBasisAuthority> {
+        match &self.basis {
+            LifecycleBasisState::Current(basis) => Some(basis),
+            LifecycleBasisState::Unestablished | LifecycleBasisState::Unknown => None,
+        }
+    }
+
+    #[must_use]
+    pub(crate) const fn basis_state(&self) -> &LifecycleBasisState {
+        &self.basis
+    }
+
+    /// All source-revision-bearing fields retained by lifecycle authority.
+    /// Used only for cross-projection reload validation against repository
+    /// history; derived currentness remains outside persistence.
+    pub(crate) fn persisted_source_bases(&self) -> Vec<&SourceBasis> {
+        let mut bases = Vec::new();
+        if let LifecycleBasisState::Current(authority) = &self.basis {
+            collect_authority_source_bases(authority, &mut bases);
+        }
+        for record in self.role_attempts.values() {
+            collect_assignment_source_bases(record.assignment().evidence(), &mut bases);
+            if let Some(submission) = record.submission() {
+                collect_role_submission_source_bases(submission, &mut bases);
+            }
+            if let Some(BasisObservation::Known(authority)) = record.basis_after() {
+                collect_authority_source_bases(authority, &mut bases);
+            }
+        }
+        for record in self.effects.values() {
+            collect_evidence_basis_source_bases(record.assignment().evidence().basis(), &mut bases);
+            for span in record.assignment().repository_spans() {
+                bases.push(span.source_basis());
+            }
+            if let Some(submission) = record.submission() {
+                if let Some(result) = submission.result() {
+                    collect_effect_result_source_bases(result, &mut bases);
+                }
+                for span in submission.repository_spans() {
+                    bases.push(span.before_basis());
+                    bases.push(span.after_basis());
+                }
+            }
+            if let Some(BasisObservation::Known(authority)) = record.basis_after() {
+                collect_authority_source_bases(authority, &mut bases);
+            }
+        }
+        bases
+    }
+
+    pub(crate) fn establish_basis(
+        &mut self,
+        basis: LifecycleBasisAuthority,
+    ) -> Result<LifecycleBasisAuthority> {
+        if basis.finalization_source().is_some() {
+            return Err(invalid(
+                Phase::Normalize,
+                "initial lifecycle basis cannot contain finalization source authority",
+            ));
+        }
+        if !self.live_owners().is_empty() {
+            return Err(invalid_transition(
+                Phase::Derive,
+                "evidence basis cannot change while lifecycle work is checked out",
+            ));
+        }
+        match &self.basis {
+            LifecycleBasisState::Unestablished => {
+                self.basis = LifecycleBasisState::Current(basis.clone());
+            }
+            LifecycleBasisState::Current(current) if current == &basis => {}
+            LifecycleBasisState::Current(_) => {
+                return Err(conflict(
+                    Phase::Derive,
+                    "lifecycle basis is already established with different meaning",
+                ));
+            }
+            LifecycleBasisState::Unknown => {
+                return Err(invalid_transition(
+                    Phase::Derive,
+                    "unknown lifecycle basis requires explicit reconciliation",
+                ));
+            }
+        }
+        Ok(basis)
+    }
+
+    /// Reconciles source authority after an accepted planning candidate
+    /// replaces the project's exact authored Git-scope selection.
+    ///
+    /// Planning confirmation is not lifecycle work and therefore supplies no
+    /// terminal owner observation. Unestablished/unknown lifecycle state is
+    /// retained. For current authority, identical source selection is a
+    /// no-op; a changed selection installs the candidate's already-observed
+    /// source authority and invalidates the finalization source plane. Exact
+    /// unaffected scope revisions remain reusable through `covers` checks.
+    pub(crate) fn reconcile_confirmed_source(&mut self, source: SourceBasis) {
+        let LifecycleBasisState::Current(current) = &self.basis else {
+            return;
+        };
+        if current.implementation_source() == &source {
+            return;
+        }
+        self.basis = LifecycleBasisState::Current(LifecycleBasisAuthority::new(
+            current.check_policy().clone(),
+            current.toolchain().clone(),
+            current.configuration().clone(),
+            source,
+            None,
+        ));
+    }
+
+    pub(in crate::lifecycle) fn apply_terminal_observation(
+        &mut self,
+        observation: Option<BasisObservation>,
+    ) {
+        match observation {
+            Some(BasisObservation::Known(basis)) => {
+                self.basis = LifecycleBasisState::Current(basis);
+            }
+            Some(BasisObservation::Unknown) | None => {}
+        }
+    }
+
+    pub(in crate::lifecycle) fn validate_recovery_observation(
+        &self,
+        observation: Option<&BasisObservation>,
+    ) -> Result<()> {
+        let exact = match (&self.basis, observation) {
+            (LifecycleBasisState::Current(current), Some(BasisObservation::Known(observed))) => {
+                current == observed
+            }
+            (LifecycleBasisState::Unknown, Some(BasisObservation::Unknown)) => true,
+            (LifecycleBasisState::Current(_), Some(BasisObservation::Unknown)) => true,
+            (
+                LifecycleBasisState::Unestablished
+                | LifecycleBasisState::Current(_)
+                | LifecycleBasisState::Unknown,
+                _,
+            ) => false,
+        };
+        if exact {
+            Ok(())
+        } else {
+            Err(stale(
+                Phase::Derive,
+                "return-only recovery must preserve known authority or explicitly mark it unknown",
+            ))
+        }
+    }
+
+    pub(crate) fn live_owners(&self) -> Vec<LiveLifecycleOwner> {
+        let mut owners = self
+            .role_attempts
+            .values()
+            .filter(|record| record.is_live())
+            .map(|record| LiveLifecycleOwner::Role(record.assignment().attempt()))
+            .chain(
+                self.effects
+                    .values()
+                    .filter(|record| record.is_live())
+                    .map(|record| LiveLifecycleOwner::Effect(record.assignment().checkout())),
+            )
+            .collect::<Vec<_>>();
+        owners.sort_unstable();
+        owners
+    }
+
+    pub(crate) fn has_live_candidate_owner(&self, candidate: CandidateReference) -> bool {
+        self.role_attempts.values().any(|record| {
+            record.is_live() && record.assignment().evidence().candidate() == Some(candidate)
+        })
+    }
+
+    pub(crate) fn locked_prefixes(&self) -> BTreeSet<PlanningPath> {
+        let mut locked = BTreeSet::new();
+        for attempt in self.role_attempts.keys() {
+            let mut path = Some(attempt.revision().path());
+            while let Some(current) = path {
+                locked.insert(current);
+                path = current.parent();
+            }
+        }
+        locked
+    }
+
+    pub(in crate::lifecycle) fn validate_history(&self, limits: &CoreLimits) -> Result<()> {
+        if self.role_attempts.len() + self.effects.len() + self.resolutions.len()
+            > max_lifecycle_records(limits)
+        {
+            return Err(CoreError::message(
+                ErrorKind::ResourceLimit,
+                Phase::Decode,
+                "lifecycle history exceeds its persisted bound",
+            ));
+        }
+        for record in self.role_attempts.values() {
+            RoleAttemptRecord::new(
+                record.assignment().clone(),
+                record.submission().cloned(),
+                record.basis_after().cloned(),
+            )?;
+        }
+        for record in self.effects.values() {
+            EffectRecord::new(
+                record.assignment().clone(),
+                record.submission().cloned(),
+                record.basis_after().cloned(),
+            )?;
+        }
+        let mut version_anchors =
+            BTreeMap::<RevisionPath, (Option<SemanticVersion>, &SourceBasis)>::new();
+        for (target, decision) in self.effects.values().filter_map(|record| {
+            record
+                .submission()
+                .and_then(EffectSubmission::result)
+                .and_then(|result| match result {
+                    EffectResult::Finalization(evidence) => {
+                        Some((record.assignment().checkout().target(), evidence.version()))
+                    }
+                    EffectResult::Verification(_)
+                    | EffectResult::Publication(_)
+                    | EffectResult::Cleanup(_)
+                    | EffectResult::Generation(_) => None,
+                })
+        }) {
+            let candidate = (decision.anchor_version(), decision.source_basis());
+            if version_anchors
+                .get(&target)
+                .is_some_and(|anchor| *anchor != candidate)
+            {
+                return Err(corrupt(
+                    "same-revision project finalization rework changes its SemVer/source anchor",
+                ));
+            }
+            version_anchors.insert(target, candidate);
+        }
+        let findings = self.findings();
+        for record in self.role_attempts.values() {
+            match record.assignment().target() {
+                ActionTarget::Finding(finding) => {
+                    let Some(evidence) = record.assignment().evidence().source_review() else {
+                        return Err(corrupt(
+                            "adjudication assignment lacks its exact source-review provenance",
+                        ));
+                    };
+                    let source_owner = evidence.source();
+                    let source_attempt = source_owner.role_attempt().ok_or_else(|| {
+                        corrupt("adjudication source-review owner is not a role attempt")
+                    })?;
+                    let source = self.role_attempts.get(&source_attempt).ok_or_else(|| {
+                        corrupt("adjudication provenance references a missing role attempt")
+                    })?;
+                    let source_outcome = match source.submission() {
+                        Some(RoleSubmission::Review(decision)) => {
+                            Some(SourceReviewOutcome::Review(decision.verdict()))
+                        }
+                        Some(RoleSubmission::ArchitecturalReview(decision)) => {
+                            Some(SourceReviewOutcome::ArchitecturalReview(decision.verdict()))
+                        }
+                        Some(RoleSubmission::Implementation(_))
+                        | Some(RoleSubmission::Adjudication(_))
+                        | Some(RoleSubmission::Returned(_))
+                        | None => None,
+                    };
+                    if source_attempt != finding.review()
+                        || source_owner.action() != source.assignment().action()
+                        || source_owner.target() != source.assignment().target()
+                        || evidence.frozen() != source.assignment().evidence()
+                        || source_outcome != Some(evidence.source_outcome())
+                        || evidence.finding_reference() != finding
+                        || findings.get(&finding) != Some(evidence.finding())
+                    {
+                        return Err(corrupt(
+                            "adjudication provenance contradicts its exact finding source",
+                        ));
+                    }
+                }
+                ActionTarget::Candidate(_) | ActionTarget::Revision(_) => {
+                    if record.assignment().evidence().source_review().is_some()
+                        || matches!(record.assignment().evidence(), AssignmentEvidence::Lifecycle(package) if !package.provenance().is_empty())
+                    {
+                        return Err(corrupt(
+                            "non-adjudication assignment contains role-review provenance",
+                        ));
+                    }
+                }
+            }
+        }
+        for (action, target, evidence) in self
+            .role_attempts
+            .values()
+            .map(|record| {
+                (
+                    record.assignment().action(),
+                    record.assignment().target(),
+                    record.assignment().evidence().rework_findings(),
+                )
+            })
+            .chain(self.effects.values().map(|record| {
+                (
+                    record.assignment().action(),
+                    ActionTarget::Revision(record.assignment().checkout().target()),
+                    record.assignment().evidence().rework_findings(),
+                )
+            }))
+        {
+            for reference in evidence {
+                let resolution = self
+                    .resolutions
+                    .get(reference)
+                    .ok_or_else(|| corrupt("assignment consumes a missing rework resolution"))?;
+                let finding = findings
+                    .get(reference)
+                    .ok_or_else(|| corrupt("assignment consumes missing finding evidence"))?;
+                let exact_activation = match target {
+                    ActionTarget::Candidate(candidate) => self
+                        .role_attempts
+                        .get(&reference.review())
+                        .is_some_and(|origin| {
+                            known_action_spec(action).is_some_and(|spec| {
+                                spec.assignment_basis() == AssignmentBasisMode::CandidatePackage
+                            }) && origin.assignment().target() == ActionTarget::Candidate(candidate)
+                                && matches!(origin.submission(), Some(RoleSubmission::Review(
+                                    decision
+                                )) if decision.verdict() == ReviewVerdict::ChangesRequested)
+                        }),
+                    ActionTarget::Revision(revision) => {
+                        known_action_spec(action).is_some_and(|spec| {
+                            spec.assignment_basis() == AssignmentBasisMode::Lifecycle
+                                && spec.target().matches(revision.path().kind())
+                                && revision == finding.subject()
+                        })
+                    }
+                    ActionTarget::Finding(_) => false,
+                };
+                if resolution.kind() != ResolutionKind::SameVersionRetry || !exact_activation {
+                    return Err(corrupt(
+                        "assignment rework activation is not the exact finding binding",
+                    ));
+                }
+            }
+        }
+        for resolution in self.resolutions.values() {
+            let Some(finding) = findings.get(&resolution.finding()) else {
+                return Err(corrupt(
+                    "a lifecycle resolution references a missing finding",
+                ));
+            };
+            if finding.severity() != crate::FindingSeverity::Blocking {
+                return Err(corrupt(
+                    "an advisory finding cannot have a blocking resolution",
+                ));
+            }
+            if resolution.kind() == ResolutionKind::SameVersionRetry {
+                let origin = self
+                    .role_attempts
+                    .get(&resolution.finding().review())
+                    .ok_or_else(|| corrupt("same-version resolution origin is missing"))?;
+                let expected_target = match origin.assignment().target() {
+                    ActionTarget::Candidate(candidate) => ActionTarget::Candidate(candidate),
+                    ActionTarget::Revision(_) | ActionTarget::Finding(_) => {
+                        ActionTarget::Revision(finding.subject())
+                    }
+                };
+                let role_chain = self
+                    .role_attempts
+                    .values()
+                    .filter(|record| {
+                        record
+                            .assignment()
+                            .evidence()
+                            .rework_findings()
+                            .contains(&resolution.finding())
+                    })
+                    .map(|record| {
+                        (
+                            record.assignment().target(),
+                            role_submission_semantically_accepted(record.submission()),
+                        )
+                    })
+                    .collect::<Vec<_>>();
+                let effect_chain = self
+                    .effects
+                    .values()
+                    .filter(|record| {
+                        record
+                            .assignment()
+                            .evidence()
+                            .rework_findings()
+                            .contains(&resolution.finding())
+                    })
+                    .map(|record| {
+                        (
+                            ActionTarget::Revision(record.assignment().checkout().target()),
+                            effect_submission_semantically_accepted(record.submission()),
+                        )
+                    })
+                    .collect::<Vec<_>>();
+                if !role_chain.is_empty() && !effect_chain.is_empty() {
+                    return Err(corrupt(
+                        "same-version retry cannot change executor family in one binding",
+                    ));
+                }
+                for chain in [&role_chain, &effect_chain] {
+                    let mut accepted = false;
+                    for (target, terminal_accepted) in chain {
+                        if *target != expected_target {
+                            return Err(corrupt(
+                                "same-version retry carrier targets the wrong frozen revision",
+                            ));
+                        }
+                        if accepted {
+                            return Err(corrupt(
+                                "same-version finding is reused after an accepted retry",
+                            ));
+                        }
+                        accepted = *terminal_accepted;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Cross-validates normalized lifecycle history against the complete
+    /// authoritative planning context and every immutable candidate package.
+    /// This is required after projection rebuild; local record decoding alone
+    /// cannot prove package equality or cross-record artifact lineage.
+    pub(crate) fn validate_against_context(
+        &self,
+        project: &crate::ProjectKey,
+        context: &LifecycleContext,
+        candidate_packages: &BTreeMap<CandidateReference, crate::PlanningReviewPackage>,
+        immutable_revisions: &BTreeSet<RevisionPath>,
+        limits: &CoreLimits,
+    ) -> Result<()> {
+        self.validate_history(limits)?;
+        self.validate_context(context)?;
+        let require_revision = |revision: RevisionPath| {
+            if immutable_revisions.contains(&revision) {
+                Ok(())
+            } else {
+                Err(corrupt(
+                    "lifecycle history references a missing immutable planning document",
+                ))
+            }
+        };
+        for record in self.role_attempts.values() {
+            require_revision(record.assignment().attempt().revision())?;
+            match record.assignment().evidence() {
+                AssignmentEvidence::Candidate(evidence) => {
+                    let expected =
+                        candidate_packages
+                            .get(&evidence.candidate())
+                            .ok_or_else(|| {
+                                corrupt(
+                                    "candidate assignment lacks its authoritative planning package",
+                                )
+                            })?;
+                    if evidence.package() != expected {
+                        return Err(corrupt(
+                            "candidate assignment package differs from authoritative planning",
+                        ));
+                    }
+                }
+                AssignmentEvidence::Lifecycle(package) => {
+                    package.validate_limits(limits)?;
+                    validate_exact_assignment_spans(
+                        context,
+                        record.assignment().target().revision(),
+                        record.assignment().action(),
+                        Some(package),
+                        package.repository_spans(),
+                    )?;
+                    self.validate_reviewed_spans(package, limits)?;
+                    for revision in package.basis().revisions() {
+                        require_revision(*revision)?;
+                    }
+                    for owner in package.prerequisites().iter().chain(package.provenance()) {
+                        require_revision(owner.target().revision())?;
+                    }
+                }
+                AssignmentEvidence::SourceReview(evidence) => match evidence.frozen() {
+                    AssignmentEvidence::Candidate(candidate) => {
+                        let expected = candidate_packages.get(&candidate.candidate()).ok_or_else(
+                            || {
+                                corrupt(
+                                    "adjudication source lacks its authoritative candidate package",
+                                )
+                            },
+                        )?;
+                        if candidate.package() != expected {
+                            return Err(corrupt(
+                                "adjudication source candidate package differs from authoritative planning",
+                            ));
+                        }
+                    }
+                    AssignmentEvidence::Lifecycle(package) => {
+                        package.validate_limits(limits)?;
+                        self.validate_reviewed_spans(package, limits)?;
+                        for revision in package.basis().revisions() {
+                            require_revision(*revision)?;
+                        }
+                        for owner in package.prerequisites().iter().chain(package.provenance()) {
+                            require_revision(owner.target().revision())?;
+                        }
+                    }
+                    AssignmentEvidence::SourceReview(_) => {
+                        return Err(corrupt("source-review evidence cannot nest"));
+                    }
+                },
+            }
+            if let Some(submission) = record.submission() {
+                validate_role_submission(record.assignment(), submission)?;
+                validate_submission_findings(submission, record.assignment(), context, limits)?;
+            }
+        }
+        for record in self.effects.values() {
+            require_revision(record.assignment().checkout().target())?;
+            record.assignment().evidence().validate_limits(limits)?;
+            validate_exact_assignment_spans(
+                context,
+                record.assignment().checkout().target(),
+                record.assignment().action(),
+                Some(record.assignment().evidence()),
+                record.assignment().evidence().repository_spans(),
+            )?;
+            self.validate_reviewed_spans(record.assignment().evidence(), limits)?;
+            for revision in record.assignment().evidence().basis().revisions() {
+                require_revision(*revision)?;
+            }
+            for owner in record
+                .assignment()
+                .evidence()
+                .prerequisites()
+                .iter()
+                .chain(record.assignment().evidence().provenance())
+            {
+                require_revision(owner.target().revision())?;
+            }
+            if let Some(submission) = record.submission() {
+                self.validate_effect_artifact_chain(record.assignment(), submission)?;
+            }
+        }
+        for finding in self.findings().values() {
+            require_revision(finding.subject())?;
+        }
+        for resolution in self.resolutions.values() {
+            for target in resolution.targets() {
+                require_revision(*target)?;
+            }
+        }
+        self.machine_facts(project, context)?.machine()?;
+        Ok(())
+    }
+
+    pub(in crate::lifecycle) fn validate_reviewed_spans(
+        &self,
+        package: &EvidencePackage,
+        limits: &CoreLimits,
+    ) -> Result<()> {
+        let expected = self.implementation_attempt_closure(package.prerequisites(), limits)?;
+        if expected.as_slice() != package.reviewed_spans() {
+            return Err(corrupt(
+                "assignment package does not freeze the exact implementation-attempt closure",
+            ));
+        }
+        Ok(())
+    }
+
+    pub(in crate::lifecycle) fn implementation_attempt_closure(
+        &self,
+        roots: &[PrerequisiteEvidence],
+        limits: &CoreLimits,
+    ) -> Result<Vec<ImplementationSpanEvidence>> {
+        let mut pending = roots.iter().copied().collect::<BTreeSet<_>>();
+        let limit = limits.max_mutations_per_transition();
+        if pending.len() > limit {
+            return Err(CoreError::message(
+                ErrorKind::ResourceLimit,
+                Phase::Normalize,
+                "transitive prerequisite owner closure exceeds its configured limit",
+            ));
+        }
+        let mut visited = BTreeSet::new();
+        let mut implementations = BTreeSet::new();
+        while let Some(owner) = pending.pop_first() {
+            if !visited.insert(owner) {
+                continue;
+            }
+            if visited.len() > limit {
+                return Err(CoreError::message(
+                    ErrorKind::ResourceLimit,
+                    Phase::Normalize,
+                    "transitive prerequisite owner closure exceeds its configured limit",
+                ));
+            }
+            if let Some(attempt) = owner.role_attempt() {
+                let record = self.role_attempts.get(&attempt).ok_or_else(|| {
+                    corrupt("implementation closure references a missing role attempt")
+                })?;
+                if !role_submission_semantically_accepted(record.submission()) {
+                    return Err(corrupt(
+                        "implementation closure crosses a nonaccepted role outcome",
+                    ));
+                }
+                if matches!(
+                    record.submission(),
+                    Some(RoleSubmission::Implementation(outcome))
+                        if outcome.status() == ImplementationStatus::Completed
+                ) {
+                    implementations.insert(ImplementationSpanEvidence::new(attempt)?);
+                }
+                for prerequisite in record.assignment().evidence().prerequisites() {
+                    if !visited.contains(prerequisite)
+                        && pending.insert(*prerequisite)
+                        && visited.len() + pending.len() > limit
+                    {
+                        return Err(CoreError::message(
+                            ErrorKind::ResourceLimit,
+                            Phase::Normalize,
+                            "transitive prerequisite owner closure exceeds its configured limit",
+                        ));
+                    }
+                }
+            } else if let Some(checkout) = owner.effect_checkout() {
+                let record = self.effects.get(&checkout).ok_or_else(|| {
+                    corrupt("implementation closure references a missing external effect")
+                })?;
+                if !effect_submission_semantically_accepted(record.submission()) {
+                    return Err(corrupt(
+                        "implementation closure crosses a nonaccepted external effect",
+                    ));
+                }
+                for prerequisite in record.assignment().evidence().prerequisites() {
+                    if !visited.contains(prerequisite)
+                        && pending.insert(*prerequisite)
+                        && visited.len() + pending.len() > limit
+                    {
+                        return Err(CoreError::message(
+                            ErrorKind::ResourceLimit,
+                            Phase::Normalize,
+                            "transitive prerequisite owner closure exceeds its configured limit",
+                        ));
+                    }
+                }
+            } else {
+                return Err(corrupt(
+                    "implementation closure contains an ownerless prerequisite receipt",
+                ));
+            }
+        }
+        if implementations.len() > limit {
+            return Err(CoreError::message(
+                ErrorKind::ResourceLimit,
+                Phase::Normalize,
+                "implementation-attempt closure exceeds its configured limit",
+            ));
+        }
+        Ok(implementations.into_iter().collect())
+    }
+
+    pub(in crate::lifecycle) fn findings(&self) -> BTreeMap<FindingReference, Finding> {
+        let mut findings = BTreeMap::new();
+        for record in self.role_attempts.values() {
+            let Some(submission) = record.submission() else {
+                continue;
+            };
+            match submission {
+                RoleSubmission::Review(decision) => {
+                    for finding in decision.findings() {
+                        let reference = FindingReference::new(decision.attempt(), finding.number())
+                            .expect("review decisions always use reviewer attempts");
+                        findings.insert(reference, finding.clone());
+                    }
+                }
+                RoleSubmission::ArchitecturalReview(decision) => {
+                    for finding in decision.findings() {
+                        let reference = FindingReference::new(decision.attempt(), finding.number())
+                            .expect("review decisions always use reviewer attempts");
+                        findings.insert(reference, finding.finding().clone());
+                    }
+                }
+                RoleSubmission::Implementation(_)
+                | RoleSubmission::Adjudication(_)
+                | RoleSubmission::Returned(_) => {}
+            }
+        }
+        findings
+    }
+}
+
+pub(in crate::lifecycle) fn collect_authority_source_bases<'a>(
+    authority: &'a LifecycleBasisAuthority,
+    bases: &mut Vec<&'a SourceBasis>,
+) {
+    bases.push(authority.implementation_source());
+    if let Some(source) = authority.finalization_source() {
+        bases.push(source);
+    }
+}
+
+pub(in crate::lifecycle) fn collect_evidence_basis_source_bases<'a>(
+    basis: &'a EvidenceBasis,
+    bases: &mut Vec<&'a SourceBasis>,
+) {
+    bases.push(basis.implementation_source());
+    if let Some(source) = basis.finalization_source() {
+        bases.push(source);
+    }
+}
+
+pub(in crate::lifecycle) fn collect_assignment_source_bases<'a>(
+    evidence: &'a AssignmentEvidence,
+    bases: &mut Vec<&'a SourceBasis>,
+) {
+    match evidence {
+        AssignmentEvidence::Candidate(candidate) => {
+            bases.push(candidate.package().before_source_basis());
+            bases.push(candidate.package().source_basis());
+        }
+        AssignmentEvidence::Lifecycle(package) => {
+            collect_evidence_basis_source_bases(package.basis(), bases);
+            for span in package.repository_spans() {
+                bases.push(span.source_basis());
+            }
+        }
+        AssignmentEvidence::SourceReview(source) => {
+            collect_assignment_source_bases(source.frozen(), bases);
+        }
+    }
+}
+
+pub(in crate::lifecycle) fn collect_role_submission_source_bases<'a>(
+    submission: &'a RoleSubmission,
+    bases: &mut Vec<&'a SourceBasis>,
+) {
+    if let RoleSubmission::Implementation(outcome) = submission {
+        if let Some(verification) = outcome.verification() {
+            collect_evidence_basis_source_bases(verification.basis(), bases);
+        }
+        for span in outcome.repository_spans() {
+            bases.push(span.before_basis());
+            bases.push(span.after_basis());
+        }
+    }
+}
+
+pub(in crate::lifecycle) fn collect_effect_result_source_bases<'a>(
+    result: &'a EffectResult,
+    bases: &mut Vec<&'a SourceBasis>,
+) {
+    collect_evidence_basis_source_bases(result.basis(), bases);
+    if let EffectResult::Finalization(finalization) = result {
+        bases.push(finalization.version().source_basis());
+    }
+}
