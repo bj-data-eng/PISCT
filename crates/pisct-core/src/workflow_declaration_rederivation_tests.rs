@@ -6,6 +6,11 @@ const CLEANUP_AFTER_REVIEW: &[PrerequisiteSpec] = &[prerequisite(
     ActionKind::CycleReview,
     PrerequisiteScope::SameTarget,
 )];
+const STANDARD_FINDING_GUARD: &[ResolutionGuard] = &[ResolutionGuard::new(
+    FindingDisposition::Standard,
+    ResolutionGuardMode::Admission,
+    ResolutionBlocker::Finding,
+)];
 
 #[derive(Clone, Copy)]
 struct PersistedLifecycle {
@@ -160,6 +165,58 @@ fn actions_in_declaration_order(
         .collect::<Vec<_>>();
     ordered.sort_unstable_by_key(|(precedence, _)| *precedence);
     ordered.into_iter().map(|(_, action)| action).collect()
+}
+
+fn derive_project_resolution_blockers(
+    declaration: &[ActionSpec],
+) -> Vec<coordination::action_blocker::Row> {
+    let project = coordination::ProjectKey("P01".to_owned());
+    let target = coordination::TargetKey("P01/V01".to_owned());
+    let mut snapshot = coordination::Snapshot::new(SourceBasis::from_bytes(b"guard-projection"));
+
+    for action in [ActionKind::ProjectFinalization, ActionKind::ProjectReview] {
+        let spec = action_spec_in(declaration, action).expect("active project action");
+        let instance = instance("current", action);
+        snapshot.insert::<coordination::action_instance::Relation>(
+            coordination::action_instance::Row {
+                instance: instance.clone(),
+                target: target.clone(),
+                action: coordination::ActionKey(action.canonical_name().to_owned()),
+            },
+        );
+        snapshot.insert::<coordination::action_basis_complete::Relation>(
+            coordination::action_basis_complete::Row {
+                instance: instance.clone(),
+            },
+        );
+        for guard in spec.resolution_guards() {
+            snapshot.insert::<coordination::action_resolution_guard::Relation>(
+                coordination::action_resolution_guard::Row {
+                    instance: instance.clone(),
+                    project: project.clone(),
+                    disposition: coordination::FindingDispositionKey(
+                        guard.disposition().canonical_name().to_owned(),
+                    ),
+                    mode: coordination::ResolutionModeKey(guard.mode().canonical_name().to_owned()),
+                    blocker: coordination::BlockerKey(guard.blocker().canonical_name().to_owned()),
+                },
+            );
+        }
+    }
+    snapshot.insert::<coordination::project_finding::Relation>(
+        coordination::project_finding::Row {
+            finding: coordination::FindingKey("standard-finding".to_owned()),
+            project,
+            disposition: coordination::FindingDispositionKey("standard".to_owned()),
+        },
+    );
+
+    coordination::Machine::from_snapshot(snapshot)
+        .expect("derive resolution guards")
+        .query::<coordination::action_blocker::Relation>(
+            &coordination::action_blocker::Pattern::default(),
+        )
+        .expect("query projected blockers")
 }
 
 #[test]
@@ -341,5 +398,39 @@ fn declaration_reordering_changes_generic_consumer_order() {
             ActionKind::PlanningReview,
             ActionKind::ProjectPublication,
         ]
+    );
+}
+
+#[test]
+fn declaration_guard_relocation_moves_the_exact_project_blocker() {
+    let baseline = ACTIONS.to_vec();
+    assert_eq!(validate_declaration(&baseline), Ok(()));
+    assert_eq!(
+        derive_project_resolution_blockers(&baseline),
+        vec![coordination::action_blocker::Row {
+            instance: instance("current", ActionKind::ProjectFinalization),
+            blocker: coordination::BlockerKey("unresolved_finding".to_owned()),
+        }]
+    );
+
+    let mut relocated = ACTIONS.to_vec();
+    let finalization = relocated
+        .iter_mut()
+        .find(|spec| spec.action() == ActionKind::ProjectFinalization)
+        .expect("project finalization");
+    finalization.resolution_guards = &finalization.resolution_guards()[1..];
+    relocated
+        .iter_mut()
+        .find(|spec| spec.action() == ActionKind::ProjectReview)
+        .expect("project review")
+        .resolution_guards = STANDARD_FINDING_GUARD;
+
+    assert_eq!(validate_declaration(&relocated), Ok(()));
+    assert_eq!(
+        derive_project_resolution_blockers(&relocated),
+        vec![coordination::action_blocker::Row {
+            instance: instance("current", ActionKind::ProjectReview),
+            blocker: coordination::BlockerKey("unresolved_finding".to_owned()),
+        }]
     );
 }

@@ -258,50 +258,65 @@ fn active_attestation_contracts_freeze_exact_guidance_questions_and_observation(
     let expected = [
         (
             ActionKind::CycleVerification,
+            CompletionContractId::CycleVerificationAttestation,
+            CompletionContractId::ManagedCycleVerification,
             GuidanceId::Workflow,
             AttestationObservationPolicy::RequireUnchanged,
             "Have the affected unit tests and necessary focused integration tests completed successfully?",
         ),
         (
             ActionKind::CyclePublication,
+            CompletionContractId::CyclePublicationAttestation,
+            CompletionContractId::ManagedCyclePublication,
             GuidanceId::Workflow,
             AttestationObservationPolicy::RequireUnchanged,
             "Has the cycle been published and its remote state read back successfully?",
         ),
         (
             ActionKind::CycleCleanup,
+            CompletionContractId::CycleCleanupAttestation,
+            CompletionContractId::ManagedCycleCleanup,
             GuidanceId::Workflow,
             AttestationObservationPolicy::RequireUnchanged,
             "Have role-owned processes been closed and applicable cargo clean completed successfully?",
         ),
         (
             ActionKind::InitiativeVerification,
+            CompletionContractId::InitiativeVerificationAttestation,
+            CompletionContractId::ManagedInitiativeVerification,
             GuidanceId::Workflow,
             AttestationObservationPolicy::RequireUnchanged,
             "Has the complete repository gate completed successfully for this initiative?",
         ),
         (
             ActionKind::ProjectFinalization,
+            CompletionContractId::ProjectFinalizationAttestation,
+            CompletionContractId::ManagedProjectFinalization,
             GuidanceId::Versioning,
             AttestationObservationPolicy::ReconcileDeclaredScopes,
             "Have project finalization and the source-backed SemVer decision been completed?",
         ),
         (
             ActionKind::PlanGeneration,
+            CompletionContractId::PlanGenerationAttestation,
+            CompletionContractId::ManagedPlanGeneration,
             GuidanceId::Workflow,
             AttestationObservationPolicy::ReconcileDeclaredScopes,
             "Has the accepted project plan been generated and checked successfully?",
         ),
         (
             ActionKind::ProjectPublication,
+            CompletionContractId::ProjectPublicationAttestation,
+            CompletionContractId::ManagedProjectPublication,
             GuidanceId::Workflow,
             AttestationObservationPolicy::RequireUnchanged,
             "Has the project been published and its remote state read back successfully?",
         ),
     ];
 
-    for (action, guidance, observation, question) in expected {
+    for (action, attestation, _, guidance, observation, question) in expected {
         let spec = action_spec(action).expect("active action");
+        assert_eq!(spec.completion_contract().id(), attestation);
         let definition = spec
             .completion_contract()
             .resolve()
@@ -340,6 +355,40 @@ fn active_attestation_contracts_freeze_exact_guidance_questions_and_observation(
             Some(crate::HostCapabilityId::Attestation)
         );
     }
+
+    let mut managed = ACTIONS.to_vec();
+    for (action, attestation, managed_effect, _, _, _) in expected {
+        let index = managed
+            .iter()
+            .position(|spec| spec.action() == action)
+            .expect("active attestation action");
+        let original = managed[index];
+        assert_eq!(original.completion_contract().id(), attestation);
+
+        managed[index].completion = managed_effect;
+        let substituted = managed[index];
+        assert_eq!(substituted.action(), original.action());
+        assert_eq!(substituted.target(), original.target());
+        assert_eq!(substituted.prerequisites(), original.prerequisites());
+        assert_eq!(substituted.executor(), ExecutorKind::ExternalEffect);
+        let contract = substituted
+            .completion_contract()
+            .resolve()
+            .expect("dormant managed-effect contract");
+        assert!(contract.attestation().is_none());
+        assert_eq!(contract.host_capability(), None);
+    }
+    assert_eq!(validate_declaration(&managed), Ok(()));
+
+    for (action, attestation, _, _, _, _) in expected {
+        managed
+            .iter_mut()
+            .find(|spec| spec.action() == action)
+            .expect("substituted action")
+            .completion = attestation;
+    }
+    assert_eq!(managed, ACTIONS);
+    assert_eq!(validate_declaration(&managed), Ok(()));
 }
 
 #[test]
