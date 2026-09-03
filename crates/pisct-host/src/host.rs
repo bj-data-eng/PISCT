@@ -18,7 +18,7 @@ use crate::{
     ErrorKind, HostConfig, HostError, Phase, Result,
     mutation::MutationOwner,
     supervision::OwnerSupervision,
-    tools::{PisctCatalog, ToolHost},
+    tools::{PisctCatalog, ToolHost, validate_registries},
 };
 
 type SupervisorTask = JoinHandle<Result<()>>;
@@ -47,6 +47,14 @@ impl HostFactory for PisctFactory {
                 "leader authority does not match the configured state path",
             ));
         }
+
+        validate_registries().map_err(|message| {
+            HostError::message(
+                ErrorKind::InvalidConfiguration,
+                Phase::Construction,
+                message,
+            )
+        })?;
 
         let database = Database::open(self.config.state()).await.map_err(|error| {
             HostError::with_source(

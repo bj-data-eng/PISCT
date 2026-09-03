@@ -11,14 +11,16 @@ The initial catalog contains exactly six tools:
 - `inspect` reads bounded core, repository, and ledger projections, including
   one merged workspace page with independent core/ledger cursors;
 - `plan` performs coordinator-owned planning transitions;
-- `role` checks out, submits, or returns one exact role attempt;
+- `action` checks out, submits, or returns one exact role attempt and records
+  one coordinator-owned yes/no attestation;
 - `ledger` creates a typed ledger or applies one atomic batch;
 - `repository` previews or confirms passive repository attachment changes;
 - `purge` confirms an exact planning or ledger purge after a separate preview.
 
 The host exposes no raw database access, universal core command/query escape
-hatch, script-specific import API, or placeholder `verify`/`effect` tools.
-Large tabular inventories use the ordinary typed ledger batch operation.
+hatch, script-specific import API, target-repository executor, or managed-effect
+tool. It never invokes guidance or runs a target-repository command. Large
+tabular inventories use the ordinary typed ledger batch operation.
 
 The merged workspace page reports whether each name is present in planning,
 ledger state, or both. Its continuation cursor carries independent
@@ -41,12 +43,14 @@ invariants and persistence formats. The host owns only composition, tool
 routing, trusted execution-context construction, and serialization of
 cross-domain mutations.
 
-Discovery exposes closed tagged action and success unions, object-root
-request/result values, and a canonical role-attempt authority string. Exact
-per-action domain fields are not mirrored in this crate because core and ledger
-own those evolving DTOs. A later schema-export seam from those owners can
-replace the object payload schemas without duplicating domain models in the
-host.
+Discovery exposes closed tagged action and success unions and a canonical
+role-attempt authority string. Role and attestation operations, action
+authority, and provider-neutral execution/completion inspection use exact typed
+host adapters. Other initial planning, repository, purge, and ledger routes
+retain their object adapters until their owning domains expose schema seams.
+Attestation prompts translate their stable logical guidance identity through
+one host registry; only the displayed skill spelling changes when that mapping
+is renamed. A recorded yes is described as attested, never verified.
 
 All mutating tools pass through one host-owned FIFO mailbox. Session
 cancellation drops the MCP invocation future; an admitted mutation continues

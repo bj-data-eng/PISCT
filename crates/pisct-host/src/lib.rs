@@ -5,6 +5,7 @@
 
 mod config;
 mod error;
+mod guidance;
 mod host;
 mod mutation;
 mod supervision;

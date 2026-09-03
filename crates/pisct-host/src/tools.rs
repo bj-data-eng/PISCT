@@ -1,9 +1,15 @@
 use std::{borrow::Cow, collections::BTreeMap};
 
 use pisct_core::{
-    Command as CoreCommand, CoreHandle, ErrorKind as CoreErrorKind, HostExecutionContext,
-    InspectionPageSize, Query as CoreQuery, QueryResult as CoreQueryResult, RoleAttemptPath,
-    RoleSubmission, WorkspaceName as CoreWorkspaceName, WorkspaceNamesQuery,
+    ACTIVE_HOST_CAPABILITY_IDS, ActionAuthority, ActionAuthorityQuery, ActionKind, ActionTarget,
+    AdjudicationDecision, ArchitecturalReviewDecision, AttestationPrompt, AttestationReceipt,
+    AttestationSubmitted, BasisObservation, CheckoutRole, Command as CoreCommand,
+    CommandResult as CoreCommandResult, CompletionInspection, CompletionQuery, CoreHandle,
+    ErrorKind as CoreErrorKind, ExecutionInspection, ExecutionQuery, HostCapabilityId,
+    HostExecutionContext, ImplementationOutcome, InspectionPageSize, LifecycleBlocker,
+    ProjectEpoch, ProjectKey, Query as CoreQuery, QueryResult as CoreQueryResult, ReturnedRole,
+    ReviewDecision, RoleAttemptPath, RoleCheckedOut, RoleSubmission, RoleSubmitted,
+    SubmitAttestation, SubmitRole, WorkspaceName as CoreWorkspaceName, WorkspaceNamesQuery,
 };
 use pisct_ledger::{
     Command as LedgerCommand, ErrorKind as LedgerErrorKind, LedgerHandle, PurgeLedger,
@@ -15,7 +21,10 @@ use schemars::{JsonSchema, Schema, SchemaGenerator};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
-use crate::mutation::{MutationFailure, MutationHandle};
+use crate::{
+    guidance,
+    mutation::{MutationFailure, MutationHandle},
+};
 
 #[derive(Clone)]
 pub(crate) struct ToolHost {
@@ -53,8 +62,9 @@ enum InspectAction {
     PublishedClause,
     AcceptedPlanning,
     ActionAuthority,
+    Execution,
+    Completion,
     RoleAttempt,
-    Effect,
     FindingResolution,
     Repository,
     RepositoryFileReference,
@@ -81,9 +91,8 @@ impl InspectAction {
             Self::ConfirmationPreview => Some("confirmation_preview"),
             Self::PublishedClause => Some("published_clause"),
             Self::AcceptedPlanning => Some("accepted_planning"),
-            Self::ActionAuthority => Some("action_authority"),
+            Self::ActionAuthority | Self::Execution | Self::Completion => None,
             Self::RoleAttempt => Some("role_attempt"),
-            Self::Effect => Some("effect"),
             Self::FindingResolution => Some("finding_resolution"),
             Self::Repository => Some("repository"),
             Self::RepositoryFileReference => Some("repository_file_reference"),
@@ -152,32 +161,140 @@ macro_rules! closed_actions {
     };
 }
 
-closed_actions! {
-    InspectInput, InspectSuccess, InspectAction {
-        Workspaces,
-        WorkspaceProjects,
-        PlanningOutline,
-        Project,
-        DraftDocument,
-        DraftClause,
-        ProjectInspection,
-        PlanningReviewPackage,
-        ConfirmationPreview,
-        PublishedClause,
-        AcceptedPlanning,
-        ActionAuthority,
-        RoleAttempt,
-        Effect,
-        FindingResolution,
-        Repository,
-        RepositoryFileReference,
-        RepositoryBlob,
-        LedgerWorkspace,
-        Ledger,
-        Defect,
-        LedgerTable,
-        PlanningPurgePreview,
-        LedgerPurgePreview,
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(
+    deny_unknown_fields,
+    tag = "action",
+    content = "request",
+    rename_all = "snake_case"
+)]
+enum InspectInput {
+    Workspaces(ObjectPayload),
+    WorkspaceProjects(ObjectPayload),
+    PlanningOutline(ObjectPayload),
+    Project(ObjectPayload),
+    DraftDocument(ObjectPayload),
+    DraftClause(ObjectPayload),
+    ProjectInspection(ObjectPayload),
+    PlanningReviewPackage(ObjectPayload),
+    ConfirmationPreview(ObjectPayload),
+    PublishedClause(ObjectPayload),
+    AcceptedPlanning(ObjectPayload),
+    ActionAuthority(ActionAuthorityQuery),
+    Execution(ExecutionQuery),
+    Completion(CompletionQuery),
+    RoleAttempt(ObjectPayload),
+    FindingResolution(ObjectPayload),
+    Repository(ObjectPayload),
+    RepositoryFileReference(ObjectPayload),
+    RepositoryBlob(ObjectPayload),
+    LedgerWorkspace(ObjectPayload),
+    Ledger(ObjectPayload),
+    Defect(ObjectPayload),
+    LedgerTable(ObjectPayload),
+    PlanningPurgePreview(ObjectPayload),
+    LedgerPurgePreview(ObjectPayload),
+}
+
+#[derive(Debug, JsonSchema, Serialize)]
+#[serde(
+    deny_unknown_fields,
+    tag = "action",
+    content = "value",
+    rename_all = "snake_case"
+)]
+enum InspectSuccess {
+    Workspaces(ObjectResult),
+    WorkspaceProjects(ObjectResult),
+    PlanningOutline(ObjectResult),
+    Project(ObjectResult),
+    DraftDocument(ObjectResult),
+    DraftClause(ObjectResult),
+    ProjectInspection(ObjectResult),
+    PlanningReviewPackage(ObjectResult),
+    ConfirmationPreview(ObjectResult),
+    PublishedClause(ObjectResult),
+    AcceptedPlanning(ObjectResult),
+    ActionAuthority(ActionAuthorityView),
+    Execution(ExecutionInspection),
+    Completion(CompletionInspection),
+    RoleAttempt(ObjectResult),
+    FindingResolution(ObjectResult),
+    Repository(ObjectResult),
+    RepositoryFileReference(ObjectResult),
+    RepositoryBlob(ObjectResult),
+    LedgerWorkspace(ObjectResult),
+    Ledger(ObjectResult),
+    Defect(ObjectResult),
+    LedgerTable(ObjectResult),
+    PlanningPurgePreview(ObjectResult),
+    LedgerPurgePreview(ObjectResult),
+}
+
+impl InspectInput {
+    fn into_opaque(self) -> Option<(InspectAction, ObjectPayload)> {
+        Some(match self {
+            Self::Workspaces(value) => (InspectAction::Workspaces, value),
+            Self::WorkspaceProjects(value) => (InspectAction::WorkspaceProjects, value),
+            Self::PlanningOutline(value) => (InspectAction::PlanningOutline, value),
+            Self::Project(value) => (InspectAction::Project, value),
+            Self::DraftDocument(value) => (InspectAction::DraftDocument, value),
+            Self::DraftClause(value) => (InspectAction::DraftClause, value),
+            Self::ProjectInspection(value) => (InspectAction::ProjectInspection, value),
+            Self::PlanningReviewPackage(value) => (InspectAction::PlanningReviewPackage, value),
+            Self::ConfirmationPreview(value) => (InspectAction::ConfirmationPreview, value),
+            Self::PublishedClause(value) => (InspectAction::PublishedClause, value),
+            Self::AcceptedPlanning(value) => (InspectAction::AcceptedPlanning, value),
+            Self::RoleAttempt(value) => (InspectAction::RoleAttempt, value),
+            Self::FindingResolution(value) => (InspectAction::FindingResolution, value),
+            Self::Repository(value) => (InspectAction::Repository, value),
+            Self::RepositoryFileReference(value) => (InspectAction::RepositoryFileReference, value),
+            Self::RepositoryBlob(value) => (InspectAction::RepositoryBlob, value),
+            Self::LedgerWorkspace(value) => (InspectAction::LedgerWorkspace, value),
+            Self::Ledger(value) => (InspectAction::Ledger, value),
+            Self::Defect(value) => (InspectAction::Defect, value),
+            Self::LedgerTable(value) => (InspectAction::LedgerTable, value),
+            Self::PlanningPurgePreview(value) => (InspectAction::PlanningPurgePreview, value),
+            Self::LedgerPurgePreview(value) => (InspectAction::LedgerPurgePreview, value),
+            Self::ActionAuthority(_) | Self::Execution(_) | Self::Completion(_) => return None,
+        })
+    }
+}
+
+impl InspectSuccess {
+    fn opaque(action: InspectAction, value: impl Serialize) -> Result<Self, ToolFailure> {
+        let value = ObjectResult::from_serializable(value)?;
+        Ok(match action {
+            InspectAction::Workspaces => Self::Workspaces(value),
+            InspectAction::WorkspaceProjects => Self::WorkspaceProjects(value),
+            InspectAction::PlanningOutline => Self::PlanningOutline(value),
+            InspectAction::Project => Self::Project(value),
+            InspectAction::DraftDocument => Self::DraftDocument(value),
+            InspectAction::DraftClause => Self::DraftClause(value),
+            InspectAction::ProjectInspection => Self::ProjectInspection(value),
+            InspectAction::PlanningReviewPackage => Self::PlanningReviewPackage(value),
+            InspectAction::ConfirmationPreview => Self::ConfirmationPreview(value),
+            InspectAction::PublishedClause => Self::PublishedClause(value),
+            InspectAction::AcceptedPlanning => Self::AcceptedPlanning(value),
+            InspectAction::RoleAttempt => Self::RoleAttempt(value),
+            InspectAction::FindingResolution => Self::FindingResolution(value),
+            InspectAction::Repository => Self::Repository(value),
+            InspectAction::RepositoryFileReference => Self::RepositoryFileReference(value),
+            InspectAction::RepositoryBlob => Self::RepositoryBlob(value),
+            InspectAction::LedgerWorkspace => Self::LedgerWorkspace(value),
+            InspectAction::Ledger => Self::Ledger(value),
+            InspectAction::Defect => Self::Defect(value),
+            InspectAction::LedgerTable => Self::LedgerTable(value),
+            InspectAction::PlanningPurgePreview => Self::PlanningPurgePreview(value),
+            InspectAction::LedgerPurgePreview => Self::LedgerPurgePreview(value),
+            InspectAction::ActionAuthority
+            | InspectAction::Execution
+            | InspectAction::Completion => {
+                return Err(ToolFailure::internal(
+                    "typed core inspection used the opaque result adapter",
+                ));
+            }
+        })
     }
 }
 
@@ -231,52 +348,472 @@ closed_actions! {
     }
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, JsonSchema, Serialize)]
-#[serde(rename_all = "snake_case")]
-enum RoleAction {
-    Checkout,
-    Submit,
-    Return,
+#[derive(Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+enum SubmittedRoleOutcome {
+    Implementation(ImplementationOutcome),
+    Review(ReviewDecision),
+    ArchitecturalReview(ArchitecturalReviewDecision),
+    Adjudication(AdjudicationDecision),
+}
+
+impl From<SubmittedRoleOutcome> for RoleSubmission {
+    fn from(value: SubmittedRoleOutcome) -> Self {
+        match value {
+            SubmittedRoleOutcome::Implementation(value) => Self::Implementation(value),
+            SubmittedRoleOutcome::Review(value) => Self::Review(value),
+            SubmittedRoleOutcome::ArchitecturalReview(value) => Self::ArchitecturalReview(value),
+            SubmittedRoleOutcome::Adjudication(value) => Self::Adjudication(value),
+        }
+    }
+}
+
+impl TryFrom<RoleSubmission> for SubmittedRoleOutcome {
+    type Error = ToolFailure;
+
+    fn try_from(value: RoleSubmission) -> Result<Self, Self::Error> {
+        match value {
+            RoleSubmission::Implementation(value) => Ok(Self::Implementation(value)),
+            RoleSubmission::Review(value) => Ok(Self::Review(value)),
+            RoleSubmission::ArchitecturalReview(value) => Ok(Self::ArchitecturalReview(value)),
+            RoleSubmission::Adjudication(value) => Ok(Self::Adjudication(value)),
+            RoleSubmission::Returned(_) => Err(ToolFailure::internal(
+                "core returned a role-return result for submit_role",
+            )),
+        }
+    }
+}
+
+#[derive(Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+enum ReturnedRoleOutcome {
+    Returned(ReturnedRole),
+}
+
+impl From<ReturnedRoleOutcome> for RoleSubmission {
+    fn from(value: ReturnedRoleOutcome) -> Self {
+        match value {
+            ReturnedRoleOutcome::Returned(value) => Self::returned(value.attempt(), value.reason()),
+        }
+    }
+}
+
+impl TryFrom<RoleSubmission> for ReturnedRoleOutcome {
+    type Error = ToolFailure;
+
+    fn try_from(value: RoleSubmission) -> Result<Self, Self::Error> {
+        match value {
+            RoleSubmission::Returned(value) => Ok(Self::Returned(value)),
+            _ => Err(ToolFailure::internal(
+                "core returned a submitted role outcome for return_role",
+            )),
+        }
+    }
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields, tag = "action", rename_all = "snake_case")]
-enum RoleInput {
-    Checkout {
-        request: ObjectPayload,
-    },
-    Submit {
-        request: ObjectPayload,
-        #[schemars(with = "String")]
-        authority: RoleAttemptPath,
-    },
-    Return {
-        request: ObjectPayload,
-        #[schemars(with = "String")]
-        authority: RoleAttemptPath,
-    },
+#[serde(deny_unknown_fields)]
+struct SubmitRoleInput {
+    project: ProjectKey,
+    epoch: ProjectEpoch,
+    submission: SubmittedRoleOutcome,
+    authority: RoleAttemptPath,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ReturnRoleInput {
+    project: ProjectKey,
+    epoch: ProjectEpoch,
+    submission: ReturnedRoleOutcome,
+    authority: RoleAttemptPath,
 }
 
 #[derive(Debug, JsonSchema, Serialize)]
-#[serde(
-    deny_unknown_fields,
-    tag = "action",
-    content = "value",
-    rename_all = "snake_case"
-)]
-enum RoleSuccess {
-    Checkout(ObjectResult),
-    Submit(ObjectResult),
-    Return(ObjectResult),
+#[serde(deny_unknown_fields)]
+struct SubmitRoleResult {
+    epoch: ProjectEpoch,
+    submission: SubmittedRoleOutcome,
+    basis_after: Option<BasisObservation>,
 }
 
-impl RoleSuccess {
-    fn new(action: RoleAction, value: impl Serialize) -> Result<Self, ToolFailure> {
-        let value = ObjectResult::from_serializable(value)?;
-        Ok(match action {
-            RoleAction::Checkout => Self::Checkout(value),
-            RoleAction::Submit => Self::Submit(value),
-            RoleAction::Return => Self::Return(value),
+impl TryFrom<RoleSubmitted> for SubmitRoleResult {
+    type Error = ToolFailure;
+
+    fn try_from(value: RoleSubmitted) -> Result<Self, Self::Error> {
+        Ok(Self {
+            epoch: value.epoch(),
+            submission: value.submission().clone().try_into()?,
+            basis_after: value.basis_after().cloned(),
+        })
+    }
+}
+
+#[derive(Debug, JsonSchema, Serialize)]
+#[serde(deny_unknown_fields)]
+struct ReturnRoleResult {
+    epoch: ProjectEpoch,
+    submission: ReturnedRoleOutcome,
+    basis_after: Option<BasisObservation>,
+}
+
+impl TryFrom<RoleSubmitted> for ReturnRoleResult {
+    type Error = ToolFailure;
+
+    fn try_from(value: RoleSubmitted) -> Result<Self, Self::Error> {
+        Ok(Self {
+            epoch: value.epoch(),
+            submission: value.submission().clone().try_into()?,
+            basis_after: value.basis_after().cloned(),
+        })
+    }
+}
+
+#[derive(Clone, Copy)]
+struct ActionOperationSpec {
+    name: &'static str,
+    capability: HostCapabilityId,
+}
+
+macro_rules! action_operations {
+    (
+        $(
+            $variant:ident => $wire:literal ($input:ty) -> $output:ty {
+                capability: $capability:ident,
+                handler: $handler:ident,
+            }
+        ),+ $(,)?
+    ) => {
+        #[derive(Debug, Deserialize, JsonSchema)]
+        #[serde(
+            deny_unknown_fields,
+            tag = "action",
+            content = "request",
+        )]
+        enum ActionInput {
+            $(#[serde(rename = $wire)] $variant($input)),+
+        }
+
+        #[derive(Debug, JsonSchema, Serialize)]
+        #[serde(
+            deny_unknown_fields,
+            tag = "action",
+            content = "value",
+        )]
+        enum ActionSuccess {
+            $(#[serde(rename = $wire)] $variant($output)),+
+        }
+
+        impl ActionInput {
+            async fn invoke(self, host: &ToolHost) -> Result<ActionSuccess, ToolFailure> {
+                match self {
+                    $(Self::$variant(input) => Ok(ActionSuccess::$variant($handler(host, input).await?))),+
+                }
+            }
+        }
+
+        const ACTION_OPERATIONS: &[ActionOperationSpec] = &[
+            $(ActionOperationSpec {
+                name: $wire,
+                capability: HostCapabilityId::$capability,
+            }),+
+        ];
+    };
+}
+
+action_operations! {
+    CheckoutRole => "checkout_role" (CheckoutRole) -> RoleCheckedOut {
+        capability: Role,
+        handler: checkout_role,
+    },
+    SubmitRole => "submit_role" (SubmitRoleInput) -> SubmitRoleResult {
+        capability: Role,
+        handler: submit_role,
+    },
+    ReturnRole => "return_role" (ReturnRoleInput) -> ReturnRoleResult {
+        capability: Role,
+        handler: return_role,
+    },
+    AnswerAttestation => "answer_attestation" (SubmitAttestation) -> AttestationSubmittedView {
+        capability: Attestation,
+        handler: answer_attestation,
+    },
+}
+
+const fn same_registry_name(left: &str, right: &str) -> bool {
+    let left = left.as_bytes();
+    let right = right.as_bytes();
+    if left.len() != right.len() {
+        return false;
+    }
+    let mut index = 0;
+    while index < left.len() {
+        if left[index] != right[index] {
+            return false;
+        }
+        index += 1;
+    }
+    true
+}
+
+const fn canonical_operation_name(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    if bytes.is_empty() || bytes[0] == b'_' || bytes[bytes.len() - 1] == b'_' {
+        return false;
+    }
+    let mut index = 0;
+    let mut prior_underscore = false;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        let valid = byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_';
+        if !valid || (byte == b'_' && prior_underscore) {
+            return false;
+        }
+        prior_underscore = byte == b'_';
+        index += 1;
+    }
+    true
+}
+
+const fn action_registry_is_closed() -> bool {
+    let mut operation = 0;
+    while operation < ACTION_OPERATIONS.len() {
+        let registered = ACTION_OPERATIONS[operation];
+        if !canonical_operation_name(registered.name) {
+            return false;
+        }
+        let mut prior = 0;
+        while prior < operation {
+            if same_registry_name(ACTION_OPERATIONS[prior].name, registered.name) {
+                return false;
+            }
+            prior += 1;
+        }
+        let capability = registered.capability;
+        let mut active = 0;
+        let mut found = false;
+        while active < ACTIVE_HOST_CAPABILITY_IDS.len() {
+            if ACTIVE_HOST_CAPABILITY_IDS[active] as u8 == capability as u8 {
+                found = true;
+                break;
+            }
+            active += 1;
+        }
+        if !found {
+            return false;
+        }
+        operation += 1;
+    }
+
+    let mut active = 0;
+    while active < ACTIVE_HOST_CAPABILITY_IDS.len() {
+        let capability = ACTIVE_HOST_CAPABILITY_IDS[active];
+        let mut found = false;
+        operation = 0;
+        while operation < ACTION_OPERATIONS.len() {
+            if ACTION_OPERATIONS[operation].capability as u8 == capability as u8 {
+                found = true;
+                break;
+            }
+            operation += 1;
+        }
+        if !found {
+            return false;
+        }
+        active += 1;
+    }
+    true
+}
+
+const _: () = assert!(action_registry_is_closed());
+
+pub(crate) fn validate_registries() -> Result<(), &'static str> {
+    if !action_registry_is_closed() {
+        return Err("host action registry does not exactly cover active core capabilities");
+    }
+    guidance::validate()
+}
+
+async fn checkout_role(
+    host: &ToolHost,
+    input: CheckoutRole,
+) -> Result<RoleCheckedOut, ToolFailure> {
+    let result = host
+        .mutations
+        .core(
+            HostExecutionContext::Coordinator,
+            CoreCommand::CheckoutRole(input),
+        )
+        .await
+        .map_err(ToolFailure::mutation)?;
+    let CoreCommandResult::RoleCheckedOut(result) = result else {
+        return Err(ToolFailure::internal(
+            "core returned the wrong role-checkout result",
+        ));
+    };
+    Ok(result)
+}
+
+async fn submit_role(
+    host: &ToolHost,
+    input: SubmitRoleInput,
+) -> Result<SubmitRoleResult, ToolFailure> {
+    let SubmitRoleInput {
+        project,
+        epoch,
+        submission,
+        authority,
+    } = input;
+    let submission = RoleSubmission::from(submission);
+    complete_role(host, project, epoch, submission, authority)
+        .await?
+        .try_into()
+}
+
+async fn return_role(
+    host: &ToolHost,
+    input: ReturnRoleInput,
+) -> Result<ReturnRoleResult, ToolFailure> {
+    let ReturnRoleInput {
+        project,
+        epoch,
+        submission,
+        authority,
+    } = input;
+    let submission = RoleSubmission::from(submission);
+    complete_role(host, project, epoch, submission, authority)
+        .await?
+        .try_into()
+}
+
+async fn complete_role(
+    host: &ToolHost,
+    project: ProjectKey,
+    epoch: ProjectEpoch,
+    submission: RoleSubmission,
+    authority: RoleAttemptPath,
+) -> Result<RoleSubmitted, ToolFailure> {
+    if submission.attempt() != authority {
+        return Err(ToolFailure::invalid(
+            "role completion authority must equal the submitted attempt",
+        ));
+    }
+    let request = SubmitRole::new(project.clone(), epoch, submission).map_err(ToolFailure::core)?;
+    let context = HostExecutionContext::role(project, authority).map_err(ToolFailure::core)?;
+    let result = host
+        .mutations
+        .core(context, CoreCommand::SubmitRole(request))
+        .await
+        .map_err(ToolFailure::mutation)?;
+    let CoreCommandResult::RoleSubmitted(result) = result else {
+        return Err(ToolFailure::internal(
+            "core returned the wrong role-completion result",
+        ));
+    };
+    Ok(result)
+}
+
+async fn answer_attestation(
+    host: &ToolHost,
+    input: SubmitAttestation,
+) -> Result<AttestationSubmittedView, ToolFailure> {
+    let result = host
+        .mutations
+        .core(
+            HostExecutionContext::Coordinator,
+            CoreCommand::SubmitAttestation(input),
+        )
+        .await
+        .map_err(ToolFailure::mutation)?;
+    let CoreCommandResult::AttestationSubmitted(result) = result else {
+        return Err(ToolFailure::internal(
+            "core returned the wrong attestation result",
+        ));
+    };
+    AttestationSubmittedView::new(result)
+}
+
+#[derive(Debug, JsonSchema, Serialize)]
+#[serde(deny_unknown_fields)]
+struct AttestationPromptView {
+    #[serde(flatten)]
+    prompt: AttestationPrompt,
+    skill: &'static str,
+}
+
+impl AttestationPromptView {
+    fn new(prompt: &AttestationPrompt) -> Result<Self, ToolFailure> {
+        let skill = guidance::skill_name(prompt.guidance()).ok_or_else(|| {
+            ToolFailure::internal("attestation guidance is not registered by the host")
+        })?;
+        Ok(Self {
+            prompt: prompt.clone(),
+            skill,
+        })
+    }
+}
+
+#[derive(Debug, JsonSchema, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum AttestationSubmittedView {
+    Accepted(AttestationReceipt),
+    Pending(AttestationPromptView),
+}
+
+impl AttestationSubmittedView {
+    fn new(value: AttestationSubmitted) -> Result<Self, ToolFailure> {
+        match value {
+            AttestationSubmitted::Accepted(receipt) => Ok(Self::Accepted(receipt)),
+            AttestationSubmitted::Pending(prompt) => {
+                Ok(Self::Pending(AttestationPromptView::new(&prompt)?))
+            }
+        }
+    }
+}
+
+#[derive(Debug, JsonSchema, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum ActionInteractionView {
+    Role,
+    Attestation { prompt: AttestationPromptView },
+}
+
+#[derive(Debug, JsonSchema, Serialize)]
+#[serde(deny_unknown_fields)]
+struct ActionAuthorityView {
+    action: ActionKind,
+    target: ActionTarget,
+    blockers: Box<[LifecycleBlocker]>,
+    ready: bool,
+    capability: Option<HostCapabilityId>,
+    interaction: Option<ActionInteractionView>,
+}
+
+impl ActionAuthorityView {
+    fn new(authority: ActionAuthority) -> Result<Self, ToolFailure> {
+        let ready = authority.is_ready();
+        let capability = authority.host_capability();
+        let interaction = match (ready, capability, authority.attestation_prompt()) {
+            (true, Some(HostCapabilityId::Role), None) => Some(ActionInteractionView::Role),
+            (true, Some(HostCapabilityId::Attestation), Some(prompt)) => {
+                Some(ActionInteractionView::Attestation {
+                    prompt: AttestationPromptView::new(prompt)?,
+                })
+            }
+            (false, _, None) => None,
+            _ => {
+                return Err(ToolFailure::internal(
+                    "core returned a contradictory action interaction",
+                ));
+            }
+        };
+        Ok(Self {
+            action: authority.action(),
+            target: authority.target(),
+            blockers: authority.blockers().into(),
+            ready,
+            capability,
+            interaction,
         })
     }
 }
@@ -534,7 +1071,7 @@ impl ToolFailure {
             MutationFailure::NotQuiescent => Self {
                 domain: FailureDomain::Core,
                 kind: FailureKind::InvalidTransition,
-                message: "workspace has live role attempts or checked-out effects".to_owned(),
+                message: "workspace has live lifecycle executions".to_owned(),
                 retryable: false,
             },
             MutationFailure::MalformedQuiescence => Self {
@@ -561,7 +1098,7 @@ impl ToolFailure {
 
 struct Inspect;
 struct Plan;
-struct Role;
+struct Action;
 struct Ledger;
 struct Repository;
 struct Purge;
@@ -569,7 +1106,7 @@ struct Purge;
 impl Tool<ToolHost> for Inspect {
     const NAME: &'static str = "inspect";
     const DESCRIPTION: &'static str =
-        "Read one bounded PISCT planning, role, repository, or ledger projection";
+        "Read one bounded PISCT planning, action, repository, or ledger projection";
     const POLICY: ToolPolicy = ToolPolicy::READ_ONLY.open_world();
     type Input = ObjectInput<InspectInput>;
     type Success = InspectSuccess;
@@ -580,24 +1117,49 @@ impl Tool<ToolHost> for Inspect {
         input: Self::Input,
         _context: ToolContext,
     ) -> Result<Self::Success, Self::Failure> {
-        let (action, request) = input.0.into_parts();
-        if action == InspectAction::Workspaces {
-            let result = inspect_workspaces(host, request).await?;
-            InspectSuccess::new(action, result)
-        } else if let Some(tag) = action.core_tag() {
-            let query = core_query(tag, request)?;
-            let result = host.core.query(query).await.map_err(ToolFailure::core)?;
-            InspectSuccess::new(action, result)
-        } else if let Some(tag) = action.ledger_tag() {
-            let query = ledger_query(tag, request)?;
-            let result = host
-                .ledger
-                .query(query)
-                .await
-                .map_err(ToolFailure::ledger)?;
-            InspectSuccess::new(action, result)
-        } else {
-            Err(ToolFailure::invalid("unsupported inspect action"))
+        match input.0 {
+            InspectInput::ActionAuthority(request) => {
+                let result = host
+                    .core
+                    .query(CoreQuery::ActionAuthority(request))
+                    .await
+                    .map_err(ToolFailure::core)?;
+                let CoreQueryResult::ActionAuthority(authority) = result else {
+                    return Err(ToolFailure::internal(
+                        "core returned the wrong action-authority projection",
+                    ));
+                };
+                Ok(InspectSuccess::ActionAuthority(ActionAuthorityView::new(
+                    authority,
+                )?))
+            }
+            InspectInput::Execution(request) => {
+                let result = host
+                    .core
+                    .query(CoreQuery::Execution(request))
+                    .await
+                    .map_err(ToolFailure::core)?;
+                let CoreQueryResult::Execution(execution) = result else {
+                    return Err(ToolFailure::internal(
+                        "core returned the wrong execution projection",
+                    ));
+                };
+                Ok(InspectSuccess::Execution(execution))
+            }
+            InspectInput::Completion(request) => {
+                let result = host
+                    .core
+                    .query(CoreQuery::Completion(request))
+                    .await
+                    .map_err(ToolFailure::core)?;
+                let CoreQueryResult::Completion(completion) = result else {
+                    return Err(ToolFailure::internal(
+                        "core returned the wrong completion projection",
+                    ));
+                };
+                Ok(InspectSuccess::Completion(completion))
+            }
+            input => inspect_opaque(host, input).await,
         }
     }
 }
@@ -627,13 +1189,13 @@ impl Tool<ToolHost> for Plan {
     }
 }
 
-impl Tool<ToolHost> for Role {
-    const NAME: &'static str = "role";
+impl Tool<ToolHost> for Action {
+    const NAME: &'static str = "action";
     const DESCRIPTION: &'static str =
-        "Check out, submit, or return one exact worker or reviewer attempt";
+        "Check out or complete one exact role action, or answer one attestation";
     const POLICY: ToolPolicy = ToolPolicy::MUTATING.non_destructive().closed_world();
-    type Input = ObjectInput<RoleInput>;
-    type Success = RoleSuccess;
+    type Input = ObjectInput<ActionInput>;
+    type Success = ActionSuccess;
     type Failure = ToolFailure;
 
     async fn invoke(
@@ -641,13 +1203,7 @@ impl Tool<ToolHost> for Role {
         input: Self::Input,
         _context: ToolContext,
     ) -> Result<Self::Success, Self::Failure> {
-        let (action, context, command) = role_command(input.0)?;
-        let result = host
-            .mutations
-            .core(context, command)
-            .await
-            .map_err(ToolFailure::mutation)?;
-        RoleSuccess::new(action, result)
+        input.0.invoke(host).await
     }
 }
 
@@ -755,6 +1311,33 @@ impl Tool<ToolHost> for Purge {
             }
         }
     }
+}
+
+async fn inspect_opaque(
+    host: &ToolHost,
+    input: InspectInput,
+) -> Result<InspectSuccess, ToolFailure> {
+    let (action, request) = input
+        .into_opaque()
+        .ok_or_else(|| ToolFailure::internal("typed inspection reached the opaque adapter"))?;
+    if action == InspectAction::Workspaces {
+        return InspectSuccess::opaque(action, inspect_workspaces(host, request).await?);
+    }
+    if let Some(tag) = action.core_tag() {
+        let query = core_query(tag, request)?;
+        let result = host.core.query(query).await.map_err(ToolFailure::core)?;
+        return InspectSuccess::opaque(action, result);
+    }
+    if let Some(tag) = action.ledger_tag() {
+        let query = ledger_query(tag, request)?;
+        let result = host
+            .ledger
+            .query(query)
+            .await
+            .map_err(ToolFailure::ledger)?;
+        return InspectSuccess::opaque(action, result);
+    }
+    Err(ToolFailure::invalid("unsupported inspect action"))
 }
 
 async fn inspect_workspaces(
@@ -887,52 +1470,6 @@ fn merge_workspace_pages(
     }
 }
 
-fn role_command(
-    input: RoleInput,
-) -> Result<(RoleAction, HostExecutionContext, CoreCommand), ToolFailure> {
-    match input {
-        RoleInput::Checkout { request } => {
-            let request = decode(request)?;
-            Ok((
-                RoleAction::Checkout,
-                HostExecutionContext::Coordinator,
-                CoreCommand::CheckoutRole(request),
-            ))
-        }
-        RoleInput::Submit { request, authority } => {
-            let request: pisct_core::SubmitRole = decode(request)?;
-            let returned = matches!(request.submission(), RoleSubmission::Returned(_));
-            if returned {
-                return Err(ToolFailure::invalid(
-                    "returned attempts must use the return action",
-                ));
-            }
-            let context = HostExecutionContext::role(request.project().clone(), authority)
-                .map_err(ToolFailure::core)?;
-            Ok((
-                RoleAction::Submit,
-                context,
-                CoreCommand::SubmitRole(request),
-            ))
-        }
-        RoleInput::Return { request, authority } => {
-            let request: pisct_core::SubmitRole = decode(request)?;
-            if !matches!(request.submission(), RoleSubmission::Returned(_)) {
-                return Err(ToolFailure::invalid(
-                    "the return action requires a returned role submission",
-                ));
-            }
-            let context = HostExecutionContext::role(request.project().clone(), authority)
-                .map_err(ToolFailure::core)?;
-            Ok((
-                RoleAction::Return,
-                context,
-                CoreCommand::SubmitRole(request),
-            ))
-        }
-    }
-}
-
 fn core_command(tag: &str, request: ObjectPayload) -> Result<CoreCommand, ToolFailure> {
     decode(json!({ "command": tag, "request": request.into_value() }))
 }
@@ -979,9 +1516,9 @@ impl IntoDecodeValue for ObjectPayload {
 
 pisct_mcp::tool_catalog! {
     pub(crate) catalog PisctCatalog for ToolHost {
+        Action,
         Inspect,
         Plan,
-        Role,
         Ledger,
         Repository,
         Purge,
@@ -991,6 +1528,10 @@ pisct_mcp::tool_catalog! {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pisct_core::{
+        ProjectEpoch, ProjectKey, ProjectPath, ReturnReason, RoleSubmission, SubmitRole,
+        WorkspaceName as CoreWorkspaceName,
+    };
     use pisct_ledger::{
         ApplyLedgerBatch, Cell, CellValue, ColumnKey, DefectMutation, DefectRow, LedgerCode,
         LedgerPath, LedgerRevisionPath, LogicalRevision, WorkspaceGuard, WorkspaceName,
@@ -1002,7 +1543,7 @@ mod tests {
         let names = [
             <Inspect as Tool<ToolHost>>::NAME,
             <Plan as Tool<ToolHost>>::NAME,
-            <Role as Tool<ToolHost>>::NAME,
+            <Action as Tool<ToolHost>>::NAME,
             <Ledger as Tool<ToolHost>>::NAME,
             <Repository as Tool<ToolHost>>::NAME,
             <Purge as Tool<ToolHost>>::NAME,
@@ -1010,8 +1551,10 @@ mod tests {
 
         assert_eq!(
             names,
-            ["inspect", "plan", "role", "ledger", "repository", "purge"]
+            ["inspect", "plan", "action", "ledger", "repository", "purge"]
         );
+        assert!(!names.contains(&"role"));
+        assert!(!names.contains(&"attest"));
         assert!(!names.contains(&"verify"));
         assert!(!names.contains(&"effect"));
     }
@@ -1092,53 +1635,145 @@ mod tests {
     }
 
     #[test]
-    fn role_authority_is_structurally_required_and_canonical() {
-        let missing = serde_json::from_value::<RoleInput>(json!({
-            "action": "submit",
-            "request": {}
+    fn role_completion_authority_is_structurally_required_and_canonical() {
+        let attempt =
+            RoleAttemptPath::parse("P01/I01/S01/C01/T01/V01/W01").expect("canonical attempt");
+        let project = ProjectKey::new(
+            CoreWorkspaceName::new("alpha").expect("workspace"),
+            "P01".parse::<ProjectPath>().expect("project"),
+        );
+        let returned = SubmitRole::new(
+            project.clone(),
+            ProjectEpoch::INITIAL,
+            RoleSubmission::returned(attempt, ReturnReason::Returned),
+        )
+        .expect("returned submission");
+        let request = serde_json::to_value(returned).expect("submission JSON");
+        let request = request
+            .get("submission")
+            .cloned()
+            .map(|submission| {
+                json!({
+                    "project": project,
+                    "epoch": ProjectEpoch::INITIAL,
+                    "submission": submission,
+                })
+            })
+            .expect("submission field");
+        let missing = serde_json::from_value::<ActionInput>(json!({
+            "action": "return_role",
+            "request": request.clone()
         }));
-        let malformed = serde_json::from_value::<RoleInput>(json!({
-            "action": "submit",
-            "request": {},
-            "authority": "not-an-attempt"
+        let mut malformed_request = request.clone();
+        malformed_request
+            .as_object_mut()
+            .expect("return request")
+            .insert("authority".to_owned(), "not-an-attempt".into());
+        let malformed = serde_json::from_value::<ActionInput>(json!({
+            "action": "return_role",
+            "request": malformed_request
         }));
-        let checkout_with_authority = serde_json::from_value::<RoleInput>(json!({
-            "action": "checkout",
-            "request": {},
-            "authority": "P01/I01/S01/C01/T01/V01/W01"
+        let checkout_with_authority = serde_json::from_value::<ActionInput>(json!({
+            "action": "checkout_role",
+            "request": {"authority": attempt.to_string()}
         }));
-        let return_missing = serde_json::from_value::<RoleInput>(json!({
-            "action": "return",
-            "request": {}
-        }));
-        let canonical = serde_json::from_value::<RoleInput>(json!({
-            "action": "submit",
-            "request": {},
-            "authority": "P01/I01/S01/C01/T01/V01/W01"
-        }));
-        let canonical_return = serde_json::from_value::<RoleInput>(json!({
-            "action": "return",
-            "request": {},
-            "authority": "P01/I01/S01/C01/T01/V01/W01"
+        let mut canonical_request = request;
+        canonical_request
+            .as_object_mut()
+            .expect("return request")
+            .insert("authority".to_owned(), attempt.to_string().into());
+        let canonical_return = serde_json::from_value::<ActionInput>(json!({
+            "action": "return_role",
+            "request": canonical_request
         }));
 
         assert!(missing.is_err());
         assert!(malformed.is_err());
         assert!(checkout_with_authority.is_err());
-        assert!(return_missing.is_err());
-        assert!(canonical.is_ok());
         assert!(canonical_return.is_ok());
     }
 
     #[test]
     fn success_union_preserves_the_exact_action_variant() {
-        let success = InspectSuccess::new(InspectAction::Project, json!({"project": "P01"}))
+        let success = InspectSuccess::opaque(InspectAction::Project, json!({"project": "P01"}))
             .expect("object result");
         let encoded = serde_json::to_value(success).expect("success JSON");
 
         assert_eq!(
             encoded,
             json!({"action": "project", "value": {"project": "P01"}})
+        );
+    }
+
+    #[test]
+    fn action_registry_exactly_covers_active_core_capabilities() {
+        validate_registries().expect("closed host registries");
+        assert_eq!(
+            ACTION_OPERATIONS
+                .iter()
+                .map(|operation| operation.name)
+                .collect::<Vec<_>>(),
+            [
+                "checkout_role",
+                "submit_role",
+                "return_role",
+                "answer_attestation",
+            ]
+        );
+        assert_eq!(
+            ACTIVE_HOST_CAPABILITY_IDS,
+            &[HostCapabilityId::Role, HostCapabilityId::Attestation]
+        );
+    }
+
+    #[test]
+    fn role_submit_and_return_schemas_are_distinct_and_closed() {
+        fn variants(schema: &Value, definition: &str) -> Vec<String> {
+            schema["$defs"][definition]["oneOf"]
+                .as_array()
+                .expect("closed enum alternatives")
+                .iter()
+                .map(|alternative| {
+                    alternative["properties"]
+                        .as_object()
+                        .expect("enum object properties")
+                        .keys()
+                        .next()
+                        .expect("one enum variant")
+                        .clone()
+                })
+                .collect()
+        }
+
+        let input = serde_json::to_value(schemars::schema_for!(ActionInput)).expect("input schema");
+        assert_eq!(
+            variants(&input, "SubmittedRoleOutcome"),
+            [
+                "implementation",
+                "review",
+                "architectural_review",
+                "adjudication",
+            ]
+        );
+        assert_eq!(variants(&input, "ReturnedRoleOutcome"), ["returned"]);
+        assert_eq!(
+            input["$defs"]["SubmitRoleInput"]["properties"]["submission"]["$ref"],
+            "#/$defs/SubmittedRoleOutcome"
+        );
+        assert_eq!(
+            input["$defs"]["ReturnRoleInput"]["properties"]["submission"]["$ref"],
+            "#/$defs/ReturnedRoleOutcome"
+        );
+
+        let output =
+            serde_json::to_value(schemars::schema_for!(ActionSuccess)).expect("output schema");
+        assert_eq!(
+            output["$defs"]["SubmitRoleResult"]["properties"]["submission"]["$ref"],
+            "#/$defs/SubmittedRoleOutcome"
+        );
+        assert_eq!(
+            output["$defs"]["ReturnRoleResult"]["properties"]["submission"]["$ref"],
+            "#/$defs/ReturnedRoleOutcome"
         );
     }
 

@@ -8,7 +8,7 @@ use pisct_core::{
     ProjectKey, ProjectPath, PublishDraft, PurgePlanningPath, Query, QueryResult, ReturnReason,
     ReviewDecision, ReviewVerdict, RoleSubmission, StartDraft, SubmitRole, WorkspaceName,
 };
-use serde_json::{Value, json};
+use serde_json::json;
 
 use support::{HostProcess, command_request, domain_value, query_request, structured_error};
 
@@ -65,21 +65,31 @@ fn call_plan(host: &mut HostProcess, action: &str, command: &Command) -> Command
     serde_json::from_value(domain_value(&response)).expect("core command result")
 }
 
-fn call_role(
+fn call_action(
     host: &mut HostProcess,
     action: &str,
     command: &Command,
     authority: Option<String>,
 ) -> CommandResult {
-    let mut arguments = json!({"action": action, "request": command_request(command)});
+    let mut request = command_request(command);
     if let Some(authority) = authority {
-        arguments
+        request
             .as_object_mut()
-            .expect("role arguments")
-            .insert("authority".to_owned(), Value::String(authority));
+            .expect("role request")
+            .insert("authority".to_owned(), authority.into());
     }
-    let response = host.call("role", arguments);
-    serde_json::from_value(domain_value(&response)).expect("core role result")
+    let arguments = json!({"action": action, "request": request});
+    let response = host.call("action", arguments);
+    let value = domain_value(&response);
+    match action {
+        "checkout_role" => CommandResult::RoleCheckedOut(
+            serde_json::from_value(value).expect("role checkout result"),
+        ),
+        "submit_role" | "return_role" => CommandResult::RoleSubmitted(
+            serde_json::from_value(value).expect("role completion result"),
+        ),
+        _ => panic!("unexpected action operation"),
+    }
 }
 
 fn inspect(host: &mut HostProcess, action: &str, query: &Query) -> QueryResult {
@@ -120,7 +130,8 @@ fn publish_accept(
         )
         .expect("review checkout"),
     );
-    let CommandResult::RoleCheckedOut(checked_out) = call_role(host, "checkout", &checkout, None)
+    let CommandResult::RoleCheckedOut(checked_out) =
+        call_action(host, "checkout_role", &checkout, None)
     else {
         panic!("unexpected checkout result");
     };
@@ -141,7 +152,7 @@ fn publish_accept(
         .expect("review submission"),
     );
     let CommandResult::RoleSubmitted(submitted) =
-        call_role(host, "submit", &submission, Some(attempt.to_string()))
+        call_action(host, "submit_role", &submission, Some(attempt.to_string()))
     else {
         panic!("unexpected submission result");
     };
@@ -240,7 +251,7 @@ fn planning_review_return_quiescence_purge_restart_and_v01_reuse() {
         .expect("second review checkout"),
     );
     let CommandResult::RoleCheckedOut(checked_out) =
-        call_role(&mut host, "checkout", &checkout, None)
+        call_action(&mut host, "checkout_role", &checkout, None)
     else {
         panic!("unexpected second checkout");
     };
@@ -273,7 +284,12 @@ fn planning_review_return_quiescence_purge_restart_and_v01_reuse() {
         .expect("role return"),
     );
     assert!(matches!(
-        call_role(&mut host, "return", &returned, Some(attempt.to_string())),
+        call_action(
+            &mut host,
+            "return_role",
+            &returned,
+            Some(attempt.to_string()),
+        ),
         CommandResult::RoleSubmitted(_)
     ));
 

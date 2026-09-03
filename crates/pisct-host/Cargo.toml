@@ -16,7 +16,7 @@ name = "pisct-host"
 path = "src/main.rs"
 
 [dependencies]
-pisct-core = { path = "../pisct-core", version = "=0.1.0" }
+pisct-core = { path = "../pisct-core", version = "=0.1.0", features = ["json-schema"] }
 pisct-db = { path = "../pisct-db", version = "=0.1.0" }
 pisct-git = { path = "../pisct-git", version = "=0.1.0" }
 pisct-ledger = { path = "../pisct-ledger", version = "=0.1.0" }

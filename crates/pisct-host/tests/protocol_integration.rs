@@ -34,7 +34,7 @@ fn real_stdio_discovery_lists_exactly_six_typed_tools_and_closes_cleanly() {
         .collect::<Vec<_>>();
     assert_eq!(
         names,
-        ["inspect", "ledger", "plan", "purge", "repository", "role"]
+        ["action", "inspect", "ledger", "plan", "purge", "repository"]
     );
     assert!(
         tools
