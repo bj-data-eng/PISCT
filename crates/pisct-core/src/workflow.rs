@@ -4,6 +4,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::model::{ExecutorKind, VerificationProfile};
 
+mod completion;
+
+pub(crate) use completion::CompletionContractId;
+use completion::completion_contract;
+pub(crate) use completion::{AssignmentBasisMode, BasisTransitionPolicy, OutcomePolicy, ProfileId};
+
 const MAX_DECLARED_ACTIONS: usize = u64::BITS as usize;
 
 /// The kind of domain object on which an action operates.
@@ -27,62 +33,6 @@ impl TargetKind {
                 | (Self::Project, crate::EntityKind::Project)
         )
     }
-}
-
-/// The closed role profile selected by an action declaration.
-#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-pub(crate) enum ProfileId {
-    None,
-    Worker,
-    PlanningReviewer,
-    TaskReviewer,
-    HolisticReviewer,
-    ArchitecturalReviewer,
-    Adjudicator,
-}
-
-impl ProfileId {
-    pub(crate) const fn canonical_name(self) -> &'static str {
-        match self {
-            Self::None => "none",
-            Self::Worker => "pisct-worker",
-            Self::PlanningReviewer => "pisct-planning-reviewer",
-            Self::TaskReviewer => "pisct-task-reviewer",
-            Self::HolisticReviewer => "pisct-holistic-reviewer",
-            Self::ArchitecturalReviewer => "pisct-architectural-reviewer",
-            Self::Adjudicator => "pisct-adjudicator",
-        }
-    }
-}
-
-/// The shape of the result accepted for an action.
-#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-pub(crate) enum OutcomePolicy {
-    Implementation,
-    Review,
-    Verification,
-    Publication,
-    Cleanup,
-    Finalization,
-    Generation,
-    ArchitecturalReview,
-    Adjudication,
-}
-
-/// Which authoritative source component a successful action may advance.
-#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-pub(crate) enum BasisTransitionPolicy {
-    ReadOnly,
-    ImplementationSource,
-    FinalizationSource,
-}
-
-/// Which frozen evidence family is assigned to an action.
-#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-pub(crate) enum AssignmentBasisMode {
-    CandidatePackage,
-    Lifecycle,
-    SourceReview,
 }
 
 /// How a prerequisite instance is resolved from the current action instance.
@@ -137,17 +87,12 @@ impl PrerequisiteSpec {
 pub(crate) struct ActionSpec {
     action: ActionKind,
     target: TargetKind,
-    executor: ExecutorKind,
-    outcome: OutcomePolicy,
-    verification: VerificationProfile,
-    profile: ProfileId,
+    completion: CompletionContractId,
     precedence: u16,
     active: bool,
     optional: bool,
     terminal: bool,
     rework_routes: &'static [ReworkRoute],
-    basis_transition: BasisTransitionPolicy,
-    assignment_basis: AssignmentBasisMode,
     requires_resolved_findings: bool,
     prerequisites: &'static [PrerequisiteSpec],
 }
@@ -162,19 +107,19 @@ impl ActionSpec {
     }
 
     pub(crate) const fn executor(self) -> ExecutorKind {
-        self.executor
+        completion_contract(self.completion).executor()
     }
 
     pub(crate) const fn outcome(self) -> OutcomePolicy {
-        self.outcome
+        completion_contract(self.completion).outcome()
     }
 
     pub(crate) const fn verification(self) -> VerificationProfile {
-        self.verification
+        completion_contract(self.completion).verification()
     }
 
     pub(crate) const fn profile(self) -> ProfileId {
-        self.profile
+        completion_contract(self.completion).profile()
     }
 
     pub(crate) const fn precedence(self) -> u16 {
@@ -205,11 +150,11 @@ impl ActionSpec {
     }
 
     pub(crate) const fn basis_transition(self) -> BasisTransitionPolicy {
-        self.basis_transition
+        completion_contract(self.completion).basis_transition()
     }
 
     pub(crate) const fn assignment_basis(self) -> AssignmentBasisMode {
-        self.assignment_basis
+        completion_contract(self.completion).assignment_basis()
     }
 
     pub(crate) const fn requires_resolved_findings(self) -> bool {
@@ -234,16 +179,11 @@ macro_rules! declare_workflow {
         $(
             $action:ident => $wire_name:literal {
                 target: $target:ident,
-                executor: $executor:ident,
-                outcome: $outcome:ident,
-                verification: $verification:ident,
-                profile: $profile:ident,
+                completion: $completion:ident,
                 active: $active:literal,
                 optional: $optional:literal,
                 terminal: $terminal:literal,
                 rework: [$(($rework_subject:ident, $rework_action:ident)),* $(,)?],
-                basis_transition: $basis_transition:ident,
-                assignment_basis: $assignment_basis:ident,
                 requires_resolved_findings: $requires_resolved_findings:literal,
                 prerequisites: [$(($required:ident, $scope:expr)),* $(,)?],
             }
@@ -293,10 +233,7 @@ macro_rules! declare_workflow {
                 ActionSpec {
                     action: ActionKind::$action,
                     target: TargetKind::$target,
-                    executor: ExecutorKind::$executor,
-                    outcome: OutcomePolicy::$outcome,
-                    verification: VerificationProfile::$verification,
-                    profile: ProfileId::$profile,
+                    completion: CompletionContractId::$completion,
                     precedence: (ActionKind::$action as u16 + 1) * 10,
                     active: $active,
                     optional: $optional,
@@ -304,8 +241,6 @@ macro_rules! declare_workflow {
                     rework_routes: &[
                         $(rework(crate::EntityKind::$rework_subject, ActionKind::$rework_action),)*
                     ],
-                    basis_transition: BasisTransitionPolicy::$basis_transition,
-                    assignment_basis: AssignmentBasisMode::$assignment_basis,
                     requires_resolved_findings: $requires_resolved_findings,
                     prerequisites: &[
                         $(prerequisite(ActionKind::$required, $scope),)*
@@ -327,10 +262,7 @@ macro_rules! reject_author_action {
 declare_workflow! {
     PlanningReview => "planning_review" {
         target: Candidate,
-        executor: Reviewer,
-        outcome: Review,
-        verification: None,
-        profile: PlanningReviewer,
+        completion: PlanningReview,
         active: true,
         optional: false,
         terminal: false,
@@ -341,23 +273,16 @@ declare_workflow! {
             (Cycle, PlanningReview),
             (Task, PlanningReview),
         ],
-        basis_transition: ReadOnly,
-        assignment_basis: CandidatePackage,
         requires_resolved_findings: false,
         prerequisites: [],
     },
     TaskImplementation => "task_implementation" {
         target: Task,
-        executor: Worker,
-        outcome: Implementation,
-        verification: Task,
-        profile: Worker,
+        completion: TaskImplementation,
         active: true,
         optional: false,
         terminal: false,
         rework: [],
-        basis_transition: ImplementationSource,
-        assignment_basis: Lifecycle,
         requires_resolved_findings: false,
         prerequisites: [
             (PlanningReview, PrerequisiteScope::SelectedPlanning),
@@ -367,40 +292,27 @@ declare_workflow! {
     },
     TaskReview => "task_review" {
         target: Task,
-        executor: Reviewer,
-        outcome: Review,
-        verification: Task,
-        profile: TaskReviewer,
+        completion: TaskReview,
         active: true,
         optional: false,
         terminal: false,
         rework: [(Task, TaskImplementation)],
-        basis_transition: ReadOnly,
-        assignment_basis: Lifecycle,
         requires_resolved_findings: false,
         prerequisites: [(TaskImplementation, PrerequisiteScope::SameTarget)],
     },
     CycleVerification => "cycle_verification" {
         target: Cycle,
-        executor: ExternalEffect,
-        outcome: Verification,
-        verification: Cycle,
-        profile: None,
+        completion: CycleVerification,
         active: true,
         optional: false,
         terminal: false,
         rework: [],
-        basis_transition: ReadOnly,
-        assignment_basis: Lifecycle,
         requires_resolved_findings: false,
         prerequisites: [(TaskReview, PrerequisiteScope::Descendants(TargetKind::Task))],
     },
     CycleReview => "cycle_review" {
         target: Cycle,
-        executor: Reviewer,
-        outcome: Review,
-        verification: Cycle,
-        profile: HolisticReviewer,
+        completion: CycleReview,
         active: true,
         optional: false,
         terminal: false,
@@ -408,62 +320,42 @@ declare_workflow! {
             (Task, TaskImplementation),
             (Cycle, CycleVerification),
         ],
-        basis_transition: ReadOnly,
-        assignment_basis: Lifecycle,
         requires_resolved_findings: false,
         prerequisites: [(CycleVerification, PrerequisiteScope::SameTarget)],
     },
     CyclePublication => "cycle_publication" {
         target: Cycle,
-        executor: ExternalEffect,
-        outcome: Publication,
-        verification: Cycle,
-        profile: None,
+        completion: CyclePublication,
         active: true,
         optional: false,
         terminal: false,
         rework: [],
-        basis_transition: ReadOnly,
-        assignment_basis: Lifecycle,
         requires_resolved_findings: false,
         prerequisites: [(CycleReview, PrerequisiteScope::SameTarget)],
     },
     CycleCleanup => "cycle_cleanup" {
         target: Cycle,
-        executor: ExternalEffect,
-        outcome: Cleanup,
-        verification: Cycle,
-        profile: None,
+        completion: CycleCleanup,
         active: true,
         optional: false,
         terminal: false,
         rework: [],
-        basis_transition: ReadOnly,
-        assignment_basis: Lifecycle,
         requires_resolved_findings: false,
         prerequisites: [(CyclePublication, PrerequisiteScope::SameTarget)],
     },
     InitiativeVerification => "initiative_verification" {
         target: Initiative,
-        executor: ExternalEffect,
-        outcome: Verification,
-        verification: Initiative,
-        profile: None,
+        completion: InitiativeVerification,
         active: true,
         optional: false,
         terminal: false,
         rework: [],
-        basis_transition: ReadOnly,
-        assignment_basis: Lifecycle,
         requires_resolved_findings: false,
         prerequisites: [(CycleCleanup, PrerequisiteScope::Descendants(TargetKind::Cycle))],
     },
     InitiativeReview => "initiative_review" {
         target: Initiative,
-        executor: Reviewer,
-        outcome: Review,
-        verification: Initiative,
-        profile: HolisticReviewer,
+        completion: InitiativeReview,
         active: true,
         optional: false,
         terminal: false,
@@ -472,17 +364,12 @@ declare_workflow! {
             (Cycle, CycleVerification),
             (Initiative, InitiativeVerification),
         ],
-        basis_transition: ReadOnly,
-        assignment_basis: Lifecycle,
         requires_resolved_findings: false,
         prerequisites: [(InitiativeVerification, PrerequisiteScope::SameTarget)],
     },
     ArchitecturalReview => "architectural_review" {
         target: Initiative,
-        executor: Reviewer,
-        outcome: ArchitecturalReview,
-        verification: None,
-        profile: ArchitecturalReviewer,
+        completion: ArchitecturalReview,
         active: true,
         optional: false,
         terminal: false,
@@ -491,32 +378,22 @@ declare_workflow! {
             (Cycle, CycleVerification),
             (Initiative, InitiativeVerification),
         ],
-        basis_transition: ReadOnly,
-        assignment_basis: Lifecycle,
         requires_resolved_findings: false,
         prerequisites: [(InitiativeReview, PrerequisiteScope::SameTarget)],
     },
     ProjectFinalization => "project_finalization" {
         target: Project,
-        executor: ExternalEffect,
-        outcome: Finalization,
-        verification: Project,
-        profile: None,
+        completion: ProjectFinalization,
         active: true,
         optional: false,
         terminal: false,
         rework: [],
-        basis_transition: FinalizationSource,
-        assignment_basis: Lifecycle,
         requires_resolved_findings: true,
         prerequisites: [(ArchitecturalReview, PrerequisiteScope::Descendants(TargetKind::Initiative))],
     },
     ProjectReview => "project_review" {
         target: Project,
-        executor: Reviewer,
-        outcome: Review,
-        verification: Project,
-        profile: HolisticReviewer,
+        completion: ProjectReview,
         active: true,
         optional: false,
         terminal: false,
@@ -526,53 +403,36 @@ declare_workflow! {
             (Initiative, InitiativeVerification),
             (Project, ProjectFinalization),
         ],
-        basis_transition: ReadOnly,
-        assignment_basis: Lifecycle,
         requires_resolved_findings: false,
         prerequisites: [(ProjectFinalization, PrerequisiteScope::SameTarget)],
     },
     PlanGeneration => "plan_generation" {
         target: Project,
-        executor: ExternalEffect,
-        outcome: Generation,
-        verification: Project,
-        profile: None,
+        completion: PlanGeneration,
         active: true,
         optional: false,
         terminal: false,
         rework: [],
-        basis_transition: FinalizationSource,
-        assignment_basis: Lifecycle,
         requires_resolved_findings: false,
         prerequisites: [(ProjectReview, PrerequisiteScope::SameTarget)],
     },
     ProjectPublication => "project_publication" {
         target: Project,
-        executor: ExternalEffect,
-        outcome: Publication,
-        verification: Project,
-        profile: None,
+        completion: ProjectPublication,
         active: true,
         optional: false,
         terminal: true,
         rework: [],
-        basis_transition: ReadOnly,
-        assignment_basis: Lifecycle,
         requires_resolved_findings: false,
         prerequisites: [(PlanGeneration, PrerequisiteScope::SameTarget)],
     },
     Adjudication => "adjudication" {
         target: Finding,
-        executor: Reviewer,
-        outcome: Adjudication,
-        verification: None,
-        profile: Adjudicator,
+        completion: Adjudication,
         active: true,
         optional: true,
         terminal: false,
         rework: [],
-        basis_transition: ReadOnly,
-        assignment_basis: SourceReview,
         requires_resolved_findings: false,
         prerequisites: [],
     },
@@ -589,10 +449,6 @@ pub(crate) enum DeclarationError {
     DuplicatePrecedence,
     NonMonotonicPrecedence,
     DanglingPrerequisite,
-    InvalidExecutorPolicy,
-    InvalidProfilePolicy,
-    InvalidVerificationPolicy,
-    InvalidBasisTransition,
     InvalidAssignmentBasis,
     InvalidResolutionPolicy,
     InvalidTerminalPolicy,
@@ -618,8 +474,8 @@ pub(crate) fn action_precedence_in(actions: &[ActionSpec], action: ActionKind) -
 /// The uniquely declared candidate-package review action.
 pub(crate) fn candidate_package_action() -> ActionKind {
     declaration()
-        .find(|spec| spec.assignment_basis == AssignmentBasisMode::CandidatePackage)
-        .map(|spec| spec.action)
+        .find(|spec| spec.assignment_basis() == AssignmentBasisMode::CandidatePackage)
+        .map(|spec| spec.action())
         .expect("compile-time validation requires one candidate-package action")
 }
 
@@ -665,113 +521,11 @@ const fn action_position(actions: &[ActionSpec], action: ActionKind) -> Option<u
     None
 }
 
-const fn is_profile_valid(action: ActionSpec) -> bool {
-    match action.profile {
-        ProfileId::None => matches!(action.executor, ExecutorKind::ExternalEffect),
-        ProfileId::Worker => {
-            matches!(action.executor, ExecutorKind::Worker)
-                && matches!(action.outcome, OutcomePolicy::Implementation)
-                && matches!(action.verification, VerificationProfile::Task)
-        }
-        ProfileId::PlanningReviewer => {
-            matches!(action.executor, ExecutorKind::Reviewer)
-                && matches!(action.outcome, OutcomePolicy::Review)
-                && matches!(action.verification, VerificationProfile::None)
-        }
-        ProfileId::TaskReviewer => {
-            matches!(action.executor, ExecutorKind::Reviewer)
-                && matches!(action.outcome, OutcomePolicy::Review)
-                && matches!(action.verification, VerificationProfile::Task)
-        }
-        ProfileId::HolisticReviewer => {
-            matches!(action.executor, ExecutorKind::Reviewer)
-                && matches!(action.outcome, OutcomePolicy::Review)
-                && !matches!(
-                    action.verification,
-                    VerificationProfile::None | VerificationProfile::Task
-                )
-        }
-        ProfileId::ArchitecturalReviewer => {
-            matches!(action.executor, ExecutorKind::Reviewer)
-                && matches!(action.outcome, OutcomePolicy::ArchitecturalReview)
-                && matches!(action.verification, VerificationProfile::None)
-        }
-        ProfileId::Adjudicator => {
-            matches!(action.executor, ExecutorKind::Reviewer)
-                && matches!(action.outcome, OutcomePolicy::Adjudication)
-                && matches!(action.verification, VerificationProfile::None)
-        }
-    }
-}
-
-const fn is_executor_valid(action: ActionSpec) -> bool {
-    match action.executor {
-        ExecutorKind::Worker => matches!(action.outcome, OutcomePolicy::Implementation),
-        ExecutorKind::Reviewer => matches!(
-            action.outcome,
-            OutcomePolicy::Review
-                | OutcomePolicy::ArchitecturalReview
-                | OutcomePolicy::Adjudication
-        ),
-        ExecutorKind::ExternalEffect => matches!(
-            action.outcome,
-            OutcomePolicy::Verification
-                | OutcomePolicy::Publication
-                | OutcomePolicy::Cleanup
-                | OutcomePolicy::Finalization
-                | OutcomePolicy::Generation
-        ),
-        ExecutorKind::Coordinator => false,
-    }
-}
-
-const fn is_verification_valid(action: ActionSpec) -> bool {
-    match action.outcome {
-        OutcomePolicy::Implementation => matches!(action.verification, VerificationProfile::Task),
-        OutcomePolicy::Review => true,
-        OutcomePolicy::ArchitecturalReview | OutcomePolicy::Adjudication => {
-            matches!(action.verification, VerificationProfile::None)
-        }
-        OutcomePolicy::Verification
-        | OutcomePolicy::Publication
-        | OutcomePolicy::Cleanup
-        | OutcomePolicy::Finalization
-        | OutcomePolicy::Generation => !matches!(action.verification, VerificationProfile::None),
-    }
-}
-
-const fn is_assignment_basis_valid(action: ActionSpec) -> bool {
-    match action.assignment_basis {
-        AssignmentBasisMode::CandidatePackage => {
-            matches!(action.target, TargetKind::Candidate)
-                && matches!(action.executor, ExecutorKind::Reviewer)
-                && matches!(action.outcome, OutcomePolicy::Review)
-        }
+const fn is_assignment_target_valid(action: ActionSpec) -> bool {
+    match action.assignment_basis() {
+        AssignmentBasisMode::CandidatePackage => matches!(action.target, TargetKind::Candidate),
         AssignmentBasisMode::Lifecycle => !matches!(action.target, TargetKind::Candidate),
-        AssignmentBasisMode::SourceReview => {
-            matches!(action.target, TargetKind::Finding)
-                && matches!(action.executor, ExecutorKind::Reviewer)
-                && matches!(action.outcome, OutcomePolicy::Adjudication)
-        }
-    }
-}
-
-const fn is_basis_transition_valid(action: ActionSpec) -> bool {
-    match action.basis_transition {
-        BasisTransitionPolicy::ReadOnly => !matches!(
-            action.outcome,
-            OutcomePolicy::Implementation | OutcomePolicy::Finalization | OutcomePolicy::Generation
-        ),
-        BasisTransitionPolicy::ImplementationSource => {
-            matches!(action.outcome, OutcomePolicy::Implementation)
-                && matches!(action.executor, ExecutorKind::Worker)
-        }
-        BasisTransitionPolicy::FinalizationSource => {
-            matches!(
-                action.outcome,
-                OutcomePolicy::Finalization | OutcomePolicy::Generation
-            ) && matches!(action.executor, ExecutorKind::ExternalEffect)
-        }
+        AssignmentBasisMode::SourceReview => matches!(action.target, TargetKind::Finding),
     }
 }
 
@@ -779,8 +533,8 @@ const fn is_terminal_valid(action: ActionSpec) -> bool {
     !action.terminal
         || (!action.optional
             && matches!(action.target, TargetKind::Project)
-            && matches!(action.executor, ExecutorKind::ExternalEffect)
-            && matches!(action.outcome, OutcomePolicy::Publication))
+            && matches!(action.executor(), ExecutorKind::ExternalEffect)
+            && matches!(action.outcome(), OutcomePolicy::Publication))
 }
 
 const fn strings_equal(left: &str, right: &str) -> bool {
@@ -853,24 +607,12 @@ pub(crate) const fn validate_declaration(actions: &[ActionSpec]) -> Result<(), D
             terminal = Some(index);
         }
 
-        if !is_executor_valid(action) {
-            return Err(DeclarationError::InvalidExecutorPolicy);
-        }
-        if !is_profile_valid(action) {
-            return Err(DeclarationError::InvalidProfilePolicy);
-        }
-        if !is_verification_valid(action) {
-            return Err(DeclarationError::InvalidVerificationPolicy);
-        }
-        if !is_basis_transition_valid(action) {
-            return Err(DeclarationError::InvalidBasisTransition);
-        }
-        if !is_assignment_basis_valid(action) {
+        if !is_assignment_target_valid(action) {
             return Err(DeclarationError::InvalidAssignmentBasis);
         }
         if action.active
             && matches!(
-                action.assignment_basis,
+                action.assignment_basis(),
                 AssignmentBasisMode::CandidatePackage
             )
         {
@@ -879,14 +621,14 @@ pub(crate) const fn validate_declaration(actions: &[ActionSpec]) -> Result<(), D
         if action.requires_resolved_findings {
             if !action.active
                 || !matches!(action.target, TargetKind::Project)
-                || !matches!(action.outcome, OutcomePolicy::Finalization)
+                || !matches!(action.outcome(), OutcomePolicy::Finalization)
             {
                 return Err(DeclarationError::InvalidResolutionPolicy);
             }
             resolution_guard_actions += 1;
         }
         if matches!(
-            action.outcome,
+            action.outcome(),
             OutcomePolicy::Review | OutcomePolicy::ArchitecturalReview
         ) != !action.rework_routes.is_empty()
         {
@@ -942,16 +684,18 @@ pub(crate) const fn validate_declaration(actions: &[ActionSpec]) -> Result<(), D
                 return Err(DeclarationError::DanglingPrerequisite);
             }
             let candidate_retry = matches!(
-                actions[index].assignment_basis,
+                actions[index].assignment_basis(),
                 AssignmentBasisMode::CandidatePackage
             ) && matches!(
-                rework_spec.assignment_basis,
+                rework_spec.assignment_basis(),
                 AssignmentBasisMode::CandidatePackage
             ) && actions[index].action.identity()
                 == rework_spec.action.identity();
             if (!candidate_retry
-                && (!matches!(rework_spec.assignment_basis, AssignmentBasisMode::Lifecycle)
-                    || !rework_spec.target.matches(route.subject())))
+                && (!matches!(
+                    rework_spec.assignment_basis(),
+                    AssignmentBasisMode::Lifecycle
+                ) || !rework_spec.target.matches(route.subject())))
                 || rework_spec.precedence > actions[index].precedence
             {
                 return Err(DeclarationError::InvalidResolutionPolicy);
@@ -1021,18 +765,6 @@ const _: () = match validate_declaration(ACTIONS) {
     }
     Err(DeclarationError::DanglingPrerequisite) => {
         panic!("workflow prerequisite identity is dangling")
-    }
-    Err(DeclarationError::InvalidExecutorPolicy) => {
-        panic!("workflow executor and outcome policies contradict")
-    }
-    Err(DeclarationError::InvalidProfilePolicy) => {
-        panic!("workflow executor and profile policies contradict")
-    }
-    Err(DeclarationError::InvalidVerificationPolicy) => {
-        panic!("workflow outcome and verification policies contradict")
-    }
-    Err(DeclarationError::InvalidBasisTransition) => {
-        panic!("workflow outcome and basis-transition policies contradict")
     }
     Err(DeclarationError::InvalidAssignmentBasis) => {
         panic!("workflow assignment basis contradicts its target or executor")

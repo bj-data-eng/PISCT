@@ -1,3 +1,4 @@
+use super::completion::{CompletionContractError, contract_for_test, validate_completion_contract};
 use super::*;
 
 #[test]
@@ -53,36 +54,68 @@ fn duplicate_identity_precedence_and_dangling_links_are_rejected() {
 
 #[test]
 fn policy_contradictions_are_rejected() {
-    let mut executor = ACTIONS.to_vec();
-    executor[1].executor = ExecutorKind::Coordinator;
     assert_eq!(
-        validate_declaration(&executor),
-        Err(DeclarationError::InvalidExecutorPolicy)
+        validate_completion_contract(contract_for_test(
+            ExecutorKind::Worker,
+            OutcomePolicy::Review,
+            VerificationProfile::Task,
+            ProfileId::Worker,
+            BasisTransitionPolicy::ImplementationSource,
+            AssignmentBasisMode::Lifecycle,
+        )),
+        Err(CompletionContractError::Executor)
     );
 
-    let mut profile = ACTIONS.to_vec();
-    profile[1].profile = ProfileId::PlanningReviewer;
     assert_eq!(
-        validate_declaration(&profile),
-        Err(DeclarationError::InvalidProfilePolicy)
+        validate_completion_contract(contract_for_test(
+            ExecutorKind::Worker,
+            OutcomePolicy::Implementation,
+            VerificationProfile::Task,
+            ProfileId::PlanningReviewer,
+            BasisTransitionPolicy::ImplementationSource,
+            AssignmentBasisMode::Lifecycle,
+        )),
+        Err(CompletionContractError::Profile)
     );
 
-    let mut verification = ACTIONS.to_vec();
-    verification[3].verification = VerificationProfile::None;
     assert_eq!(
-        validate_declaration(&verification),
-        Err(DeclarationError::InvalidVerificationPolicy)
+        validate_completion_contract(contract_for_test(
+            ExecutorKind::ExternalEffect,
+            OutcomePolicy::Verification,
+            VerificationProfile::None,
+            ProfileId::None,
+            BasisTransitionPolicy::ReadOnly,
+            AssignmentBasisMode::Lifecycle,
+        )),
+        Err(CompletionContractError::Verification)
     );
 
-    let mut basis = ACTIONS.to_vec();
-    basis[1].basis_transition = BasisTransitionPolicy::ReadOnly;
     assert_eq!(
-        validate_declaration(&basis),
-        Err(DeclarationError::InvalidBasisTransition)
+        validate_completion_contract(contract_for_test(
+            ExecutorKind::Worker,
+            OutcomePolicy::Implementation,
+            VerificationProfile::Task,
+            ProfileId::Worker,
+            BasisTransitionPolicy::ReadOnly,
+            AssignmentBasisMode::Lifecycle,
+        )),
+        Err(CompletionContractError::BasisTransition)
+    );
+
+    assert_eq!(
+        validate_completion_contract(contract_for_test(
+            ExecutorKind::Reviewer,
+            OutcomePolicy::Review,
+            VerificationProfile::None,
+            ProfileId::PlanningReviewer,
+            BasisTransitionPolicy::ReadOnly,
+            AssignmentBasisMode::SourceReview,
+        )),
+        Err(CompletionContractError::AssignmentBasis)
     );
 
     let mut assignment = ACTIONS.to_vec();
-    assignment[1].assignment_basis = AssignmentBasisMode::CandidatePackage;
+    assignment[1].completion = completion::CompletionContractId::PlanningReview;
     assert_eq!(
         validate_declaration(&assignment),
         Err(DeclarationError::InvalidAssignmentBasis)
