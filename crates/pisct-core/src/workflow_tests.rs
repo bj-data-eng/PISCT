@@ -1,5 +1,6 @@
 use super::completion::{
     CompletionContractError, CompletionContractId, CompletionContractReference, contract_for_test,
+    contract_with_claim_metadata_for_test, contract_with_effect_metadata_for_test,
     validate_completion_contract,
 };
 use super::*;
@@ -67,6 +68,161 @@ fn completion_contract_revisions_and_identities_fail_closed() {
         }))
         .is_err()
     );
+}
+
+#[test]
+fn completion_registry_owns_the_complete_claim_capability_matrix() {
+    use ArtifactClassification as Artifact;
+    use CompletionContractId as Contract;
+    use FindingCapability as Findings;
+
+    let expected = [
+        (
+            Contract::RetiredPlanningReview,
+            Findings::Review,
+            true,
+            Artifact::None,
+            false,
+        ),
+        (
+            Contract::PlanningReview,
+            Findings::Review,
+            true,
+            Artifact::None,
+            false,
+        ),
+        (
+            Contract::TaskImplementation,
+            Findings::None,
+            false,
+            Artifact::None,
+            false,
+        ),
+        (
+            Contract::TaskReview,
+            Findings::Review,
+            false,
+            Artifact::None,
+            false,
+        ),
+        (
+            Contract::ManagedCycleVerification,
+            Findings::None,
+            false,
+            Artifact::Verification,
+            false,
+        ),
+        (
+            Contract::CycleReview,
+            Findings::Review,
+            false,
+            Artifact::None,
+            false,
+        ),
+        (
+            Contract::ManagedCyclePublication,
+            Findings::None,
+            false,
+            Artifact::Publication,
+            false,
+        ),
+        (
+            Contract::ManagedCycleCleanup,
+            Findings::None,
+            false,
+            Artifact::Cleanup,
+            false,
+        ),
+        (
+            Contract::ManagedInitiativeVerification,
+            Findings::None,
+            false,
+            Artifact::Verification,
+            false,
+        ),
+        (
+            Contract::InitiativeReview,
+            Findings::Review,
+            false,
+            Artifact::None,
+            false,
+        ),
+        (
+            Contract::ArchitecturalReview,
+            Findings::ArchitecturalReview,
+            false,
+            Artifact::None,
+            false,
+        ),
+        (
+            Contract::ManagedProjectFinalization,
+            Findings::None,
+            false,
+            Artifact::Finalization,
+            true,
+        ),
+        (
+            Contract::ProjectReview,
+            Findings::Review,
+            false,
+            Artifact::None,
+            false,
+        ),
+        (
+            Contract::ManagedPlanGeneration,
+            Findings::None,
+            false,
+            Artifact::Generation,
+            false,
+        ),
+        (
+            Contract::ManagedProjectPublication,
+            Findings::None,
+            false,
+            Artifact::Publication,
+            false,
+        ),
+        (
+            Contract::Adjudication,
+            Findings::Adjudication,
+            false,
+            Artifact::None,
+            false,
+        ),
+    ];
+
+    for (id, findings, candidate_review, artifact, classifies_version) in expected {
+        let contract = CompletionContractReference::current(id)
+            .resolve()
+            .expect("current registered contract");
+        assert_eq!(contract.finding_capability(), findings);
+        assert_eq!(contract.candidate_review(), candidate_review);
+        assert_eq!(contract.artifact(), artifact);
+        assert_eq!(contract.classifies_version(), classifies_version);
+    }
+}
+
+#[test]
+fn declaration_accepts_resolution_guard_relocation_and_sequence_targets() {
+    assert!(TargetKind::Sequence.matches(crate::EntityKind::Sequence));
+    assert!(!TargetKind::Sequence.matches(crate::EntityKind::Cycle));
+
+    let mut changed = ACTIONS.to_vec();
+    let finalization = changed
+        .iter()
+        .position(|spec| spec.action() == ActionKind::ProjectFinalization)
+        .expect("project finalization");
+    let review = changed
+        .iter()
+        .position(|spec| spec.action() == ActionKind::ProjectReview)
+        .expect("project review");
+    let guards = changed[finalization].resolution_guards;
+    changed[finalization].resolution_guards = &[];
+    changed[review].resolution_guards = guards;
+
+    assert_eq!(validate_declaration(&changed), Ok(()));
+    assert!(changed[finalization].resolution_guards().is_empty());
+    assert_eq!(changed[review].resolution_guards(), guards);
 }
 
 #[test]
@@ -140,6 +296,18 @@ fn policy_contradictions_are_rejected() {
             BasisTransitionPolicy::ReadOnly,
             AssignmentBasisMode::Lifecycle,
         )),
+        Ok(())
+    );
+
+    assert_eq!(
+        validate_completion_contract(contract_for_test(
+            ExecutorKind::Worker,
+            OutcomePolicy::Implementation,
+            VerificationProfile::Task,
+            ProfileId::Worker,
+            BasisTransitionPolicy::ExternalSource,
+            AssignmentBasisMode::Lifecycle,
+        )),
         Err(CompletionContractError::BasisTransition)
     );
 
@@ -155,11 +323,113 @@ fn policy_contradictions_are_rejected() {
         Err(CompletionContractError::AssignmentBasis)
     );
 
+    let candidate = contract_for_test(
+        ExecutorKind::Reviewer,
+        OutcomePolicy::Review,
+        VerificationProfile::None,
+        ProfileId::PlanningReviewer,
+        BasisTransitionPolicy::ReadOnly,
+        AssignmentBasisMode::CandidatePackage,
+    );
+    assert_eq!(
+        validate_completion_contract(contract_with_claim_metadata_for_test(
+            candidate,
+            FindingCapability::Review,
+            false,
+            ArtifactClassification::None,
+            false,
+        )),
+        Err(CompletionContractError::CandidateReview)
+    );
+
+    let finalization = contract_for_test(
+        ExecutorKind::ExternalEffect,
+        OutcomePolicy::Finalization,
+        VerificationProfile::Project,
+        ProfileId::None,
+        BasisTransitionPolicy::ExternalSource,
+        AssignmentBasisMode::Lifecycle,
+    );
+    assert_eq!(
+        validate_completion_contract(contract_with_claim_metadata_for_test(
+            finalization,
+            FindingCapability::None,
+            false,
+            ArtifactClassification::Publication,
+            true,
+        )),
+        Err(CompletionContractError::SourcePayload)
+    );
+
     let mut assignment = ACTIONS.to_vec();
     assignment[1].completion = completion::CompletionContractId::PlanningReview;
     assert_eq!(
         validate_declaration(&assignment),
         Err(DeclarationError::InvalidAssignmentBasis)
+    );
+
+    let mut finding_assignment = ACTIONS.to_vec();
+    finding_assignment
+        .iter_mut()
+        .find(|spec| spec.action == ActionKind::Adjudication)
+        .expect("adjudication")
+        .completion = completion::CompletionContractId::TaskImplementation;
+    assert_eq!(
+        validate_declaration(&finding_assignment),
+        Err(DeclarationError::InvalidAssignmentBasis)
+    );
+
+    let mut wrong_review_target = ACTIONS.to_vec();
+    wrong_review_target
+        .iter_mut()
+        .find(|spec| spec.action == ActionKind::CycleReview)
+        .expect("cycle review")
+        .completion = CompletionContractId::ArchitecturalReview;
+    assert_eq!(
+        validate_declaration(&wrong_review_target),
+        Err(DeclarationError::InvalidAssignmentBasis)
+    );
+
+    let mut wrong_artifact_chain = ACTIONS.to_vec();
+    wrong_artifact_chain
+        .iter_mut()
+        .find(|spec| spec.action == ActionKind::CyclePublication)
+        .expect("cycle publication")
+        .completion = CompletionContractId::ManagedCycleCleanup;
+    assert_eq!(
+        validate_declaration(&wrong_artifact_chain),
+        Err(DeclarationError::InvalidPrerequisitePolicy)
+    );
+
+    let verification_provider = contract_for_test(
+        ExecutorKind::ExternalEffect,
+        OutcomePolicy::Verification,
+        VerificationProfile::Cycle,
+        ProfileId::None,
+        BasisTransitionPolicy::ReadOnly,
+        AssignmentBasisMode::Lifecycle,
+    );
+    assert_eq!(
+        validate_completion_contract(contract_with_effect_metadata_for_test(
+            verification_provider,
+            BasisTransitionPolicy::ExternalSource,
+            SourcePayloadCapability::Publication,
+            ArtifactClassification::Publication,
+            ArtifactRequirement::None,
+            false,
+        )),
+        Err(CompletionContractError::Artifact)
+    );
+    assert_eq!(
+        validate_completion_contract(contract_with_effect_metadata_for_test(
+            verification_provider,
+            BasisTransitionPolicy::ExternalSource,
+            SourcePayloadCapability::Verification,
+            ArtifactClassification::Verification,
+            ArtifactRequirement::None,
+            false,
+        )),
+        Ok(())
     );
 
     let mut terminal = ACTIONS.to_vec();
@@ -173,11 +443,15 @@ fn policy_contradictions_are_rejected() {
 #[test]
 fn cycles_and_unreachable_actions_are_rejected() {
     const CYCLE: &[PrerequisiteSpec] = &[prerequisite(
-        ActionKind::ProjectPublication,
+        ActionKind::TaskReview,
         PrerequisiteScope::SameTarget,
     )];
     let mut cyclic = ACTIONS.to_vec();
-    cyclic[0].prerequisites = CYCLE;
+    cyclic
+        .iter_mut()
+        .find(|spec| spec.action == ActionKind::TaskImplementation)
+        .expect("task implementation")
+        .prerequisites = CYCLE;
     assert_eq!(
         validate_declaration(&cyclic),
         Err(DeclarationError::PrecedenceCycle)
@@ -188,6 +462,143 @@ fn cycles_and_unreachable_actions_are_rejected() {
     assert_eq!(
         validate_declaration(&unreachable),
         Err(DeclarationError::UnreachableCompletion)
+    );
+}
+
+#[test]
+fn prerequisite_scopes_must_match_both_declared_target_kinds() {
+    const WRONG_SAME_TARGET: &[PrerequisiteSpec] = &[prerequisite(
+        ActionKind::TaskReview,
+        PrerequisiteScope::SameTarget,
+    )];
+    let mut wrong_same_target = ACTIONS.to_vec();
+    wrong_same_target
+        .iter_mut()
+        .find(|spec| spec.action == ActionKind::CycleVerification)
+        .expect("cycle verification")
+        .prerequisites = WRONG_SAME_TARGET;
+    assert_eq!(
+        validate_declaration(&wrong_same_target),
+        Err(DeclarationError::InvalidPrerequisitePolicy)
+    );
+
+    const WRONG_SELECTED_PLANNING: &[PrerequisiteSpec] = &[prerequisite(
+        ActionKind::TaskReview,
+        PrerequisiteScope::SelectedPlanning,
+    )];
+    let mut wrong_selected_planning = ACTIONS.to_vec();
+    wrong_selected_planning
+        .iter_mut()
+        .find(|spec| spec.action == ActionKind::TaskImplementation)
+        .expect("task implementation")
+        .prerequisites = WRONG_SELECTED_PLANNING;
+    assert_eq!(
+        validate_declaration(&wrong_selected_planning),
+        Err(DeclarationError::InvalidPrerequisitePolicy)
+    );
+
+    const WRONG_DESCENDANT: &[PrerequisiteSpec] = &[prerequisite(
+        ActionKind::CycleCleanup,
+        PrerequisiteScope::Descendants(TargetKind::Task),
+    )];
+    let mut wrong_descendant = ACTIONS.to_vec();
+    wrong_descendant
+        .iter_mut()
+        .find(|spec| spec.action == ActionKind::InitiativeVerification)
+        .expect("initiative verification")
+        .prerequisites = WRONG_DESCENDANT;
+    assert_eq!(
+        validate_declaration(&wrong_descendant),
+        Err(DeclarationError::InvalidPrerequisitePolicy)
+    );
+
+    const WRONG_DEPENDENCY: &[PrerequisiteSpec] = &[prerequisite(
+        ActionKind::TaskReview,
+        PrerequisiteScope::Dependencies(TargetKind::Cycle),
+    )];
+    let mut wrong_dependency = ACTIONS.to_vec();
+    wrong_dependency
+        .iter_mut()
+        .find(|spec| spec.action == ActionKind::TaskImplementation)
+        .expect("task implementation")
+        .prerequisites = WRONG_DEPENDENCY;
+    assert_eq!(
+        validate_declaration(&wrong_dependency),
+        Err(DeclarationError::InvalidPrerequisitePolicy)
+    );
+
+    const UNSUPPORTED_DEPENDENCY_KIND: &[PrerequisiteSpec] = &[prerequisite(
+        ActionKind::ProjectReview,
+        PrerequisiteScope::Dependencies(TargetKind::Project),
+    )];
+    let mut unsupported_dependency_kind = ACTIONS.to_vec();
+    unsupported_dependency_kind
+        .iter_mut()
+        .find(|spec| spec.action == ActionKind::PlanGeneration)
+        .expect("plan generation")
+        .prerequisites = UNSUPPORTED_DEPENDENCY_KIND;
+    assert_eq!(
+        validate_declaration(&unsupported_dependency_kind),
+        Err(DeclarationError::InvalidPrerequisitePolicy)
+    );
+}
+
+#[test]
+fn resolution_closure_routes_must_be_unique_and_hierarchically_possible() {
+    const DUPLICATE_SEQUENCE_ROUTES: &[ResolutionClosureRoute] = &[
+        ResolutionClosureRoute::new(
+            TargetKind::Sequence,
+            ResolutionClosure::Descendants(TargetKind::Cycle),
+        ),
+        ResolutionClosureRoute::new(
+            TargetKind::Sequence,
+            ResolutionClosure::Descendants(TargetKind::Cycle),
+        ),
+    ];
+    const INVALID_DESCENDANT: &[ResolutionClosureRoute] = &[ResolutionClosureRoute::new(
+        TargetKind::Sequence,
+        ResolutionClosure::Descendants(TargetKind::Initiative),
+    )];
+    const INVALID_SPECIAL_TARGET: &[ResolutionClosureRoute] = &[ResolutionClosureRoute::new(
+        TargetKind::Candidate,
+        ResolutionClosure::Target,
+    )];
+
+    for closure in [
+        ResolutionClosurePolicy::exact(DUPLICATE_SEQUENCE_ROUTES),
+        ResolutionClosurePolicy::exact(INVALID_DESCENDANT),
+        ResolutionClosurePolicy::exact(INVALID_SPECIAL_TARGET),
+        ResolutionClosurePolicy::through(TargetKind::Finding),
+    ] {
+        let mut changed = ACTIONS.to_vec();
+        changed
+            .iter_mut()
+            .find(|spec| spec.action == ActionKind::TaskReview)
+            .expect("task review")
+            .resolution = ResolutionPolicy::Findings {
+            disposition: FindingDisposition::Standard,
+            allow_same_version: true,
+            closure,
+        };
+        assert_eq!(
+            validate_declaration(&changed),
+            Err(DeclarationError::InvalidResolutionPolicy)
+        );
+    }
+
+    let mut unclosable_default = ACTIONS.to_vec();
+    unclosable_default
+        .iter_mut()
+        .find(|spec| spec.action == ActionKind::TaskReview)
+        .expect("task review")
+        .resolution = ResolutionPolicy::Findings {
+        disposition: FindingDisposition::Standard,
+        allow_same_version: true,
+        closure: ResolutionClosurePolicy::exact(&[]),
+    };
+    assert_eq!(
+        validate_declaration(&unclosable_default),
+        Err(DeclarationError::InvalidResolutionPolicy)
     );
 }
 

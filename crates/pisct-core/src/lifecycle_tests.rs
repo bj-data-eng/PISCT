@@ -49,6 +49,13 @@ impl LifecycleState {
     }
 }
 
+fn bound_resolution(resolution: FindingResolution, project_revision: u32) -> ResolutionRecord {
+    ResolutionRecord::bound(
+        resolution,
+        ProjectRevision::new(project_revision).expect("resolution project revision"),
+    )
+}
+
 fn source_basis(label: &str) -> SourceBasis {
     let suffix = label
         .bytes()
@@ -207,6 +214,17 @@ fn candidate_context() -> (
     CandidateReference,
     RevisionPath,
 ) {
+    let (key, context, candidate, subject, _) = candidate_context_with_planning();
+    (key, context, candidate, subject)
+}
+
+fn candidate_context_with_planning() -> (
+    crate::ProjectKey,
+    LifecycleContext,
+    CandidateReference,
+    RevisionPath,
+    ProjectPlanning,
+) {
     let (project, _, _) = paths();
     let document = PlanningDocument::new(
         Heading::new("Project").expect("title"),
@@ -266,7 +284,78 @@ fn candidate_context() -> (
         context,
         candidate,
         subject,
+        planning,
     )
+}
+
+#[test]
+fn lifecycle_relation_inventory_owns_the_complete_empty_frame() {
+    let facts = LifecycleMachineFacts::empty();
+    let mut frame = Vec::new();
+    facts.append_canonical_frame(&mut frame);
+
+    assert_eq!(
+        frame.len(),
+        LifecycleMachineFacts::relation_count_for_test() * 16,
+        "every empty relation contributes exactly its relation ID and row count"
+    );
+}
+
+#[test]
+fn sequence_targets_are_never_vacuously_closable() {
+    use crate::program::coordination as c;
+
+    let (project, task, _) = paths();
+    let PlanningPath::Task(task_path) = task.path() else {
+        panic!("test path must be a task");
+    };
+    let sequence = RevisionPath::new(
+        PlanningPath::Sequence(task_path.cycle().sequence()),
+        PathVersion::INITIAL,
+    );
+    let key = crate::ProjectKey::new(WorkspaceName::new("workspace").expect("workspace"), project);
+    let context = accepted_context(project);
+    let target = ActionTarget::Revision(sequence);
+    let target_key = state::machine::keys::machine_target_key(&key, target);
+    let project_key = c::ProjectKey(format!("{}/{}", key.workspace(), key.project()));
+    let targets = BTreeSet::from([target]);
+    let state = LifecycleState::new(project);
+    let mut facts = LifecycleMachineFacts::empty();
+
+    state::machine::project::project_current_targets(
+        &state,
+        &key,
+        &context,
+        &targets,
+        &project_key,
+        &mut facts,
+    );
+    assert!(
+        facts
+            .target_declared
+            .iter()
+            .any(|row| row.target == target_key)
+    );
+    assert!(facts.target_closable.is_empty());
+
+    facts
+        .target_required_action
+        .insert(c::target_required_action::Row {
+            target: target_key.clone(),
+            instance: c::InstanceKey("sequence-action".to_owned()),
+        });
+    state::machine::project::project_current_targets(
+        &state,
+        &key,
+        &context,
+        &targets,
+        &project_key,
+        &mut facts,
+    );
+    assert_eq!(
+        facts.target_closable,
+        BTreeSet::from([c::target_closable::Row { target: target_key }])
+    );
 }
 
 fn retry_history() -> (
@@ -347,8 +436,43 @@ fn retry_history() -> (
     state.role_attempts.insert(review, review_record);
     state.role_attempts.insert(blocked, blocked_record);
     state.role_attempts.insert(completed, completed_record);
-    state.resolutions.insert(reference, resolution);
+    state
+        .resolutions
+        .insert(reference, bound_resolution(resolution, 1));
     (state, reference, blocked, completed)
+}
+
+#[test]
+fn caller_submission_shape_is_rejected_before_provider_projection() {
+    let (project, task, _) = paths();
+    let key = crate::ProjectKey::new(WorkspaceName::new("workspace").expect("workspace"), project);
+    let review = RoleAttemptPath::new(task, RoleKind::Reviewer, AttemptNumber::INITIAL);
+    let mut state = LifecycleState::new(project);
+    state.basis = LifecycleBasisState::Current(authority("source-a"));
+    state.role_attempts.insert(
+        review,
+        RoleAttemptRecord::new(assignment(ActionKind::TaskReview, review, &[]), None, None)
+            .expect("live review record"),
+    );
+
+    let error = state
+        .submit_role(
+            &key,
+            &accepted_context(project),
+            RoleSubmission::Adjudication(
+                AdjudicationDecision::new(
+                    review,
+                    FindingReference::new(review, FindingNumber::INITIAL)
+                        .expect("disputed finding"),
+                    AdjudicationVerdict::Dismiss,
+                )
+                .expect("wrong-shape adjudication return"),
+            ),
+            Some(BasisObservation::Unknown),
+            &CoreLimits::default(),
+        )
+        .expect_err("a review assignment cannot accept an implementation return");
+    assert_eq!(error.kind(), ErrorKind::InvalidInput);
 }
 
 #[test]
@@ -381,7 +505,7 @@ fn same_version_retry_carries_until_one_attempt_is_accepted() {
             2,
         ),
     );
-    let findings = state.findings();
+    let findings = state.findings().expect("findings");
     project_resolutions(&state, &key, &context, &findings, &mut facts)
         .expect("resolution projection");
     assert_eq!(facts.resolution_retry_instance.len(), 2);
@@ -403,6 +527,268 @@ fn same_version_retry_carries_until_one_attempt_is_accepted() {
             .validate_history(&CoreLimits::default())
             .expect_err("reuse after acceptance")
             .kind(),
+        ErrorKind::CorruptState
+    );
+}
+
+#[test]
+fn sequence_remediation_uses_its_declaration_owned_cycle_closure() {
+    use crate::program::coordination as c;
+
+    let (mut state, finding, _, _) = retry_history();
+    let (project, task, _) = paths();
+    let PlanningPath::Task(task_path) = task.path() else {
+        panic!("test path must be a task");
+    };
+    let initiative = task_path.cycle().sequence().initiative();
+    let remediation_sequence =
+        SequencePath::new(initiative, PathCode::new(2).expect("remediation sequence"));
+    let remediation_cycle = CyclePath::new(
+        remediation_sequence,
+        PathCode::new(1).expect("remediation cycle"),
+    );
+    let remediation_task = TaskPath::new(
+        remediation_cycle,
+        PathCode::new(1).expect("remediation task"),
+    );
+    let sequence = RevisionPath::new(remediation_sequence.into(), PathVersion::INITIAL);
+    let cycle = RevisionPath::new(remediation_cycle.into(), PathVersion::INITIAL);
+    state.resolutions.clear();
+    state.resolutions.insert(
+        finding,
+        bound_resolution(
+            FindingResolution::new(
+                finding,
+                ResolutionKind::Remediation,
+                vec![sequence],
+                &CoreLimits::default(),
+            )
+            .expect("sequence remediation"),
+            1,
+        ),
+    );
+    let key = crate::ProjectKey::new(WorkspaceName::new("workspace").expect("workspace"), project);
+    let selected = [
+        PlanningPath::Project(project),
+        initiative.into(),
+        task_path.cycle().sequence().into(),
+        task_path.cycle().into(),
+        task_path.into(),
+        remediation_sequence.into(),
+        remediation_cycle.into(),
+        remediation_task.into(),
+    ]
+    .into_iter()
+    .map(|path| RevisionPath::new(path, PathVersion::INITIAL))
+    .collect::<Vec<_>>();
+    let impacts = selected
+        .iter()
+        .map(|revision| (revision.path(), ProjectRevision::INITIAL))
+        .collect::<Vec<_>>();
+    let context = LifecycleContext::new(
+        LifecyclePlanningContext::new(
+            project,
+            selected,
+            impacts,
+            Vec::new(),
+            Vec::new(),
+            vec![(
+                ProjectRevision::INITIAL,
+                RoleAttemptPath::new(
+                    RevisionPath::new(PlanningPath::Project(project), PathVersion::INITIAL),
+                    RoleKind::Reviewer,
+                    AttemptNumber::INITIAL,
+                ),
+            )],
+            None,
+        ),
+        Vec::new(),
+        &CoreLimits::default(),
+    )
+    .expect("context with sibling remediation sequence");
+    let findings = state.findings().expect("findings");
+    let mut facts = LifecycleMachineFacts::empty();
+    project_resolutions(&state, &key, &context, &findings, &mut facts)
+        .expect("resolution projection");
+
+    assert_eq!(
+        facts.resolution_target,
+        BTreeSet::from([c::resolution_target::Row {
+            finding: machine_finding_key(&key, finding),
+            target: state::machine::keys::machine_target_key(&key, ActionTarget::Revision(cycle)),
+        }])
+    );
+}
+
+#[test]
+fn remediation_target_revision_follows_accepted_lineage_before_closure() {
+    use crate::program::coordination as c;
+
+    let (mut state, finding, _, _) = retry_history();
+    let (project, origin_task, _) = paths();
+    let PlanningPath::Task(origin_task_path) = origin_task.path() else {
+        panic!("test path must be a task");
+    };
+    let initiative = origin_task_path.cycle().sequence().initiative();
+    let remediation_sequence =
+        SequencePath::new(initiative, PathCode::new(2).expect("remediation sequence"));
+    let remediation_cycle = CyclePath::new(
+        remediation_sequence,
+        PathCode::new(1).expect("remediation cycle"),
+    );
+    let remediation_task = TaskPath::new(
+        remediation_cycle,
+        PathCode::new(1).expect("remediation task"),
+    );
+    let frozen = RevisionPath::new(remediation_task.into(), PathVersion::INITIAL);
+    let current = RevisionPath::new(
+        remediation_task.into(),
+        PathVersion::new(2).expect("replacement version"),
+    );
+    state.resolutions.clear();
+    state.resolutions.insert(
+        finding,
+        bound_resolution(
+            FindingResolution::new(
+                finding,
+                ResolutionKind::Remediation,
+                vec![frozen],
+                &CoreLimits::default(),
+            )
+            .expect("frozen remediation target"),
+            1,
+        ),
+    );
+
+    let project_revision = ProjectRevision::new(2).expect("project revision");
+    let mut selected = [
+        RevisionPath::new(
+            PlanningPath::Project(project),
+            PathVersion::new(2).expect("project version"),
+        ),
+        RevisionPath::new(initiative.into(), PathVersion::INITIAL),
+        RevisionPath::new(
+            origin_task_path.cycle().sequence().into(),
+            PathVersion::INITIAL,
+        ),
+        RevisionPath::new(origin_task_path.cycle().into(), PathVersion::INITIAL),
+        origin_task,
+        RevisionPath::new(remediation_sequence.into(), PathVersion::INITIAL),
+        RevisionPath::new(remediation_cycle.into(), PathVersion::INITIAL),
+        current,
+    ]
+    .into_iter()
+    .collect::<Vec<_>>();
+    selected.sort_by_key(|revision| revision.path());
+    let impacts = selected
+        .iter()
+        .map(|revision| (revision.path(), project_revision))
+        .collect::<Vec<_>>();
+    let context = LifecycleContext::new(
+        LifecyclePlanningContext::new(
+            project,
+            selected,
+            impacts,
+            Vec::new(),
+            vec![
+                crate::Lineage::new(
+                    crate::LineageKind::Supersedes,
+                    frozen,
+                    current,
+                    project_revision,
+                )
+                .expect("replacement lineage"),
+            ],
+            vec![(
+                project_revision,
+                RoleAttemptPath::new(
+                    RevisionPath::new(
+                        PlanningPath::Project(project),
+                        PathVersion::new(2).expect("project version"),
+                    ),
+                    RoleKind::Reviewer,
+                    AttemptNumber::INITIAL,
+                ),
+            )],
+            None,
+        ),
+        Vec::new(),
+        &CoreLimits::default(),
+    )
+    .expect("replacement lifecycle context");
+    let key = crate::ProjectKey::new(WorkspaceName::new("workspace").expect("workspace"), project);
+    let findings = state.findings().expect("findings");
+    let mut facts = LifecycleMachineFacts::empty();
+    project_resolutions(&state, &key, &context, &findings, &mut facts)
+        .expect("resolution projection");
+
+    assert_eq!(
+        facts.resolution_target,
+        BTreeSet::from([c::resolution_target::Row {
+            finding: machine_finding_key(&key, finding),
+            target: state::machine::keys::machine_target_key(&key, ActionTarget::Revision(current),),
+        }])
+    );
+    let target = state::machine::keys::machine_target_key(&key, ActionTarget::Revision(current));
+    let completion = c::InstanceKey("replacement-task-review".to_owned());
+    facts.target_declared.insert(c::target_declared::Row {
+        target: target.clone(),
+        project: c::ProjectKey(format!("{}/{}", key.workspace(), key.project())),
+    });
+    facts.target_closable.insert(c::target_closable::Row {
+        target: target.clone(),
+    });
+    facts.target_nonvacuous.insert(c::target_nonvacuous::Row {
+        target: target.clone(),
+    });
+    facts
+        .target_required_action
+        .insert(c::target_required_action::Row {
+            target,
+            instance: completion.clone(),
+        });
+    facts
+        .action_basis_complete
+        .insert(c::action_basis_complete::Row {
+            instance: completion.clone(),
+        });
+    facts.action_accepted.insert(c::action_accepted::Row {
+        instance: completion,
+    });
+    assert_eq!(
+        facts
+            .machine()
+            .expect("machine")
+            .query::<c::finding_resolved::Relation>(&c::finding_resolved::Pattern::default())
+            .expect("resolved findings"),
+        vec![c::finding_resolved::Row {
+            finding: machine_finding_key(&key, finding),
+        }]
+    );
+
+    state.resolutions.insert(
+        finding,
+        bound_resolution(
+            FindingResolution::new(
+                finding,
+                ResolutionKind::Remediation,
+                vec![frozen],
+                &CoreLimits::default(),
+            )
+            .expect("pre-existing-lineage resolution"),
+            project_revision.get(),
+        ),
+    );
+    assert_eq!(
+        project_resolutions(
+            &state,
+            &key,
+            &context,
+            &findings,
+            &mut LifecycleMachineFacts::empty(),
+        )
+        .expect_err("lineage established before binding cannot retarget a resolution")
+        .kind(),
         ErrorKind::CorruptState
     );
 }
@@ -524,7 +910,9 @@ fn obsolete_accepted_retry_does_not_consume_current_contract_retry_after_reload(
         .role_attempts
         .insert(obsolete_attempt, obsolete_record);
     state.role_attempts.insert(current_attempt, current_record);
-    state.resolutions.insert(finding_reference, resolution);
+    state
+        .resolutions
+        .insert(finding_reference, bound_resolution(resolution, 1));
     state
         .validate_history(&CoreLimits::default())
         .expect("accepted retry is scoped to its frozen contract");
@@ -580,6 +968,87 @@ fn historical_retry_carrier_does_not_rebind_to_the_current_route() {
     state
         .validate_history(&CoreLimits::default())
         .expect("frozen retry carrier remains readable under the newer route");
+}
+
+#[test]
+fn retired_same_version_route_keeps_history_without_a_current_project_blocker() {
+    let (project, task, _) = paths();
+    let PlanningPath::Task(task_path) = task.path() else {
+        panic!("test path must be a task");
+    };
+    let initiative = RevisionPath::new(
+        task_path.cycle().sequence().initiative().into(),
+        PathVersion::INITIAL,
+    );
+    let sequence = RevisionPath::new(task_path.cycle().sequence().into(), PathVersion::INITIAL);
+    let review = RoleAttemptPath::new(initiative, RoleKind::Reviewer, AttemptNumber::INITIAL);
+    let finding = Finding::new(
+        FindingNumber::INITIAL,
+        FindingKind::Correctness,
+        FindingSeverity::Blocking,
+        sequence,
+        FindingText::new("A prior declaration routed sequence rework").expect("finding"),
+    );
+    let reference =
+        FindingReference::new(review, FindingNumber::INITIAL).expect("finding reference");
+    let mut state = LifecycleState::new(project);
+    state.role_attempts.insert(
+        review,
+        RoleAttemptRecord::new(
+            assignment(ActionKind::InitiativeReview, review, &[]),
+            Some(RoleSubmission::Review(
+                ReviewDecision::new(
+                    review,
+                    ReviewVerdict::ChangesRequested,
+                    vec![finding],
+                    &CoreLimits::default(),
+                )
+                .expect("historical review"),
+            )),
+            Some(BasisObservation::Unknown),
+        )
+        .expect("historical review record"),
+    );
+    state.resolutions.insert(
+        reference,
+        bound_resolution(
+            FindingResolution::new(
+                reference,
+                ResolutionKind::SameVersionRetry,
+                vec![sequence],
+                &CoreLimits::default(),
+            )
+            .expect("historical same-version resolution"),
+            1,
+        ),
+    );
+    let key = crate::ProjectKey::new(WorkspaceName::new("workspace").expect("workspace"), project);
+    let forced = BTreeMap::new();
+    let review_blockers = BTreeMap::new();
+    let current = BTreeMap::new();
+    let prior_counts = BTreeMap::new();
+    let mut facts = LifecycleMachineFacts::empty();
+    state::machine::project::project_current_rework_findings(
+        &state,
+        &key,
+        &accepted_context(project),
+        state::machine::project::CurrentReworkProjection {
+            forced: &forced,
+            review_blockers: &review_blockers,
+            current: &current,
+            prior_counts: &prior_counts,
+        },
+        &mut facts,
+    )
+    .expect("current finding projection");
+
+    assert!(facts.project_finding.is_empty());
+    assert!(
+        state
+            .findings()
+            .expect("historical findings")
+            .contains_key(&reference)
+    );
 }
 
 #[test]
@@ -737,6 +1206,56 @@ fn public_lifecycle_wires_hide_assignment_spans_and_preserve_outcome_spans() {
             .expect("outcome repository evidence is lossless"),
         outcome
     );
+
+    let task_verification = VerificationEvidence::new(
+        VerificationProfile::Task,
+        scope_free_basis(task),
+        EvidenceIdentity::new("task-green").expect("identity"),
+    )
+    .expect("task verification");
+    let completed = ImplementationOutcome::new(
+        attempt,
+        ImplementationStatus::Completed,
+        Some(task_verification),
+    )
+    .expect("completed public outcome");
+    let mut completed_wire = serde_json::to_value(completed).expect("completed outcome wire");
+    completed_wire["verification"]["profile"] = serde_json::json!("cycle");
+    assert!(serde_json::from_value::<ImplementationOutcome>(completed_wire).is_err());
+
+    let cycle_verification = VerificationEvidence::new(
+        VerificationProfile::Cycle,
+        scope_free_basis(task),
+        EvidenceIdentity::new("cycle-green").expect("identity"),
+    )
+    .expect("cycle verification");
+    assert!(
+        ImplementationOutcome::new(
+            attempt,
+            ImplementationStatus::Completed,
+            Some(cycle_verification.clone()),
+        )
+        .is_err()
+    );
+    let version = VersionDecision::none(
+        None,
+        cycle_verification.basis().implementation_source().clone(),
+    );
+    let manifests = ManifestBasis::new("manifests-v1").expect("manifests");
+    assert!(
+        FinalizationProposal::new(
+            cycle_verification.clone(),
+            version.clone(),
+            manifests.clone(),
+        )
+        .is_err()
+    );
+    assert!(FinalizationEvidence::new(cycle_verification, version, manifests).is_err());
+
+    for retired_variant in ["verification", "publication", "cleanup"] {
+        let wire = format!(r#"{{"{retired_variant}":{{}}}}"#);
+        assert!(serde_json::from_str::<SourceEffectProposal>(&wire).is_err());
+    }
 }
 
 #[test]
@@ -774,10 +1293,108 @@ fn architectural_change_direction_does_not_change_lifecycle_acceptance() {
             &CoreLimits::default(),
         )
         .expect("architectural-review decision");
-        assert!(role_submission_semantically_accepted(Some(
-            &RoleSubmission::ArchitecturalReview(decision)
-        )));
+        assert!(
+            role_submission_semantically_accepted(
+                CompletionContractReference::current(
+                    crate::workflow::CompletionContractId::ArchitecturalReview,
+                ),
+                Some(&RoleSubmission::ArchitecturalReview(decision)),
+            )
+            .expect("claims")
+        );
     }
+}
+
+#[test]
+fn frozen_providers_project_candidate_finding_disposition_and_artifact_claims() {
+    use crate::workflow::{CompletionContractId, CompletionContractReference};
+
+    let (_, task, _) = paths();
+    let review = RoleAttemptPath::new(task, RoleKind::Reviewer, AttemptNumber::INITIAL);
+    let finding = Finding::new(
+        FindingNumber::INITIAL,
+        FindingKind::Planning,
+        FindingSeverity::Blocking,
+        task,
+        FindingText::new("Revise the candidate.").expect("finding"),
+    );
+    let decision = ReviewDecision::new(
+        review,
+        ReviewVerdict::ChangesRequested,
+        vec![finding.clone()],
+        &CoreLimits::default(),
+    )
+    .expect("changes-requested decision");
+    let submission = RoleSubmission::Review(decision.clone());
+    let planning_claims = role_submission_claims(
+        CompletionContractReference::current(CompletionContractId::PlanningReview),
+        Some(&submission),
+    )
+    .expect("planning claims")
+    .expect("terminal planning completion");
+    assert!(!planning_claims.accepted());
+    assert_eq!(planning_claims.candidate_review(), Some(&decision));
+    assert_eq!(planning_claims.findings().len(), 1);
+
+    let ordinary_claims = role_submission_claims(
+        CompletionContractReference::current(CompletionContractId::TaskReview),
+        Some(&submission),
+    )
+    .expect("ordinary review claims")
+    .expect("terminal review completion");
+    assert!(!ordinary_claims.accepted());
+    assert!(ordinary_claims.candidate_review().is_none());
+    assert_eq!(ordinary_claims.findings()[0].finding(), &finding);
+
+    let disputed = FindingReference::new(review, FindingNumber::INITIAL).expect("reference");
+    let adjudicator = RoleAttemptPath::new(
+        task,
+        RoleKind::Reviewer,
+        AttemptNumber::new(2).expect("attempt"),
+    );
+    let adjudication = RoleSubmission::Adjudication(
+        AdjudicationDecision::new(adjudicator, disputed, AdjudicationVerdict::Dismiss)
+            .expect("adjudication"),
+    );
+    let adjudication_claims = role_submission_claims(
+        CompletionContractReference::current(CompletionContractId::Adjudication),
+        Some(&adjudication),
+    )
+    .expect("adjudication claims")
+    .expect("terminal adjudication");
+    assert_eq!(
+        adjudication_claims.finding_disposition(),
+        Some(CompletionFindingDisposition::Dismiss(disputed))
+    );
+
+    let project = RevisionPath::new(
+        PlanningPath::Project(task.path().project()),
+        PathVersion::INITIAL,
+    );
+    let checkout = EffectCheckout::new(
+        project,
+        ActionKind::ProjectFinalization,
+        EffectAttemptNumber::INITIAL,
+    )
+    .expect("finalization checkout");
+    let interrupted = EffectSubmission::new(
+        EffectOutcome::new(checkout, EffectStatus::Interrupted),
+        None,
+    )
+    .expect("interrupted finalization");
+    let finalization_claims = effect_submission_claims(
+        CompletionContractReference::current(CompletionContractId::ManagedProjectFinalization),
+        Some(&interrupted),
+    )
+    .expect("finalization claims")
+    .expect("terminal finalization completion");
+    assert!(!finalization_claims.accepted());
+    assert_eq!(finalization_claims.artifact(), ArtifactClassification::None);
+    assert!(!finalization_claims.classifies_version());
+    assert_eq!(
+        finalization_claims.source_transition(),
+        BasisTransitionPolicy::ReadOnly
+    );
 }
 
 #[test]
@@ -1662,6 +2279,183 @@ fn frozen_provider_substitution_replays_completion_references_and_is_return_only
             .kind(),
         ErrorKind::InvalidTransition
     );
+}
+
+#[test]
+fn frozen_target_kind_cannot_contradict_its_completion_contract() {
+    use crate::{
+        lifecycle::{ExecutionAssignment, ExecutionRecord, PersistedExecution},
+        workflow::{CompletionContractId, CompletionContractReference, TargetKind},
+    };
+
+    let (project, task, _) = paths();
+    let key = ProjectKey::new(WorkspaceName::new("workspace").expect("workspace"), project);
+    let review = RoleAttemptPath::new(task, RoleKind::Reviewer, AttemptNumber::INITIAL);
+    let assignment = assignment(ActionKind::TaskReview, review, &[]);
+    let mut assignment_wire = serde_json::to_value(&assignment).expect("serialize role assignment");
+    assignment_wire["target_kind"] = serde_json::json!("cycle");
+    assert!(serde_json::from_value::<RoleAssignment>(assignment_wire).is_err());
+
+    let contract = CompletionContractReference::current(CompletionContractId::TaskReview);
+    let execution = ExecutionRecord::new(
+        ExecutionReference::new(key, ProjectEpoch::INITIAL),
+        contract,
+        TargetKind::Task,
+        ExecutionAssignment::Role(assignment),
+    )
+    .expect("role execution");
+    let no_prerequisites = |_: PrerequisiteEvidence| -> Result<CompletionReference> {
+        panic!("test execution has no prerequisite")
+    };
+    let mut execution_wire = serde_json::to_value(
+        PersistedExecution::from_record(&execution, &no_prerequisites).expect("persist execution"),
+    )
+    .expect("serialize execution");
+    execution_wire["target_kind"] = serde_json::json!("cycle");
+    let tampered = serde_json::from_value::<PersistedExecution>(execution_wire)
+        .expect("persisted DTO is structurally decoded");
+    let no_completed_prerequisites =
+        |_: &CompletionReference| -> Result<(&ExecutionRecord, &CompletionRecord)> {
+            panic!("test execution has no prerequisite")
+        };
+    assert!(
+        tampered
+            .into_record(execution.reference().clone(), &no_completed_prerequisites,)
+            .is_err()
+    );
+
+    let authority = ActionAuthority::new(
+        ActionKind::TaskReview,
+        ActionTarget::Revision(task),
+        crate::ExecutorKind::Reviewer,
+        VerificationProfile::Task,
+        vec![LifecycleBlocker::MissingPrerequisite],
+    )
+    .expect("task review authority");
+    let mut authority_wire = serde_json::to_value(authority).expect("serialize authority");
+    authority_wire["target_kind"] = serde_json::json!("cycle");
+    assert!(serde_json::from_value::<ActionAuthority>(authority_wire).is_err());
+
+    let cycle = RevisionPath::new(
+        task.path().parent().expect("task has cycle"),
+        PathVersion::INITIAL,
+    );
+    let checkout = EffectCheckout::new(
+        cycle,
+        ActionKind::CycleVerification,
+        EffectAttemptNumber::INITIAL,
+    )
+    .expect("effect checkout");
+    let effect = EffectAssignment::new(
+        checkout,
+        EvidencePackage::new(scope_free_basis(cycle), Vec::new()).expect("effect evidence"),
+    )
+    .expect("effect assignment");
+    let mut effect_wire = serde_json::to_value(&effect).expect("serialize effect assignment");
+    effect_wire["target_kind"] = serde_json::json!("initiative");
+    assert!(serde_json::from_value::<EffectAssignment>(effect_wire).is_err());
+
+    let mut outcome_wire = serde_json::to_value(&effect).expect("serialize effect assignment");
+    outcome_wire["outcome"] = serde_json::json!("publication");
+    assert!(
+        serde_json::from_value::<EffectAssignment>(outcome_wire).is_err(),
+        "the assignment's advertised result family is fixed by the contract artifact"
+    );
+    assert!(
+        EffectSubmission::new(
+            EffectOutcome::new(checkout, EffectStatus::Succeeded),
+            Some(EffectResult::Publication(PublicationEvidence::new(
+                scope_free_basis(cycle),
+                ArtifactIdentity::new("wrong-artifact-kind").expect("artifact"),
+                ReadbackIdentity::new("wrong-readback-kind").expect("readback"),
+            ))),
+        )
+        .is_err(),
+        "verification contracts cannot accept publication payloads"
+    );
+}
+
+#[test]
+fn historical_accepted_provider_remains_a_frozen_prerequisite_owner() {
+    use crate::workflow::{CompletionContractId, CompletionContractReference, TargetKind};
+
+    let (project, task, _) = paths();
+    let key = ProjectKey::new(WorkspaceName::new("workspace").expect("workspace"), project);
+    let cycle = RevisionPath::new(
+        task.path().parent().expect("task has cycle"),
+        PathVersion::INITIAL,
+    );
+    let historical_contract =
+        CompletionContractReference::current(CompletionContractId::ManagedCyclePublication);
+    let historical_provider = historical_contract.resolve().expect("historical provider");
+    let checkout = EffectCheckout::from_frozen_contract(
+        cycle,
+        ActionKind::CycleVerification,
+        EffectAttemptNumber::INITIAL,
+        historical_contract,
+        TargetKind::Cycle,
+    )
+    .expect("historical checkout");
+    let historical_assignment = EffectAssignment::from_completion_contract(
+        checkout,
+        ActionKind::CycleVerification,
+        EvidencePackage::new(basis(cycle, "source-a"), Vec::new()).expect("historical evidence"),
+        historical_contract,
+        TargetKind::Cycle,
+    )
+    .expect("historical assignment");
+    let historical_submission = EffectSubmission::new(
+        EffectOutcome::new(checkout, EffectStatus::Succeeded),
+        Some(EffectResult::Publication(PublicationEvidence::new(
+            basis(cycle, "source-a"),
+            ArtifactIdentity::new("historical-artifact").expect("artifact"),
+            ReadbackIdentity::new("historical-readback").expect("readback"),
+        ))),
+    )
+    .expect("historical accepted completion");
+    let historical_record = EffectRecord::from_completion_contract(
+        historical_assignment.clone(),
+        Some(historical_submission),
+        Some(BasisObservation::Known(authority("source-a"))),
+        historical_provider,
+    )
+    .expect("historical accepted record");
+
+    let prerequisite = PrerequisiteEvidence::from_effect_assignment(&historical_assignment)
+        .expect("frozen historical prerequisite");
+    let review_attempt = RoleAttemptPath::new(cycle, RoleKind::Reviewer, AttemptNumber::INITIAL);
+    let review_assignment = RoleAssignment::for_action(
+        review_attempt,
+        ActionKind::CycleReview,
+        ActionTarget::Revision(cycle),
+        AssignmentEvidence::Lifecycle(
+            EvidencePackage::new(basis(cycle, "source-a"), vec![prerequisite])
+                .expect("dependent review evidence"),
+        ),
+    )
+    .expect("current downstream assignment");
+    let review_record = RoleAttemptRecord::new(
+        review_assignment,
+        Some(RoleSubmission::Review(
+            ReviewDecision::new(
+                review_attempt,
+                ReviewVerdict::Accepted,
+                Vec::new(),
+                &CoreLimits::default(),
+            )
+            .expect("accepted review"),
+        )),
+        Some(BasisObservation::Known(authority("source-a"))),
+    )
+    .expect("current downstream record");
+
+    let mut state = LifecycleState::new(project);
+    state.basis = LifecycleBasisState::Current(authority("source-a"));
+    state.effects.insert(checkout, historical_record);
+    state.role_attempts.insert(review_attempt, review_record);
+    state
+        .machine_facts(&key, &accepted_context(project))
+        .expect("historical accepted provider still resolves as prerequisite owner");
 }
 
 #[test]
@@ -2640,10 +3434,11 @@ fn v3_storage_rejects_resolution_time_travel() {
             ExecutionAssignment, ExecutionRecord, PersistedCompletion, PersistedExecution,
         },
         projection::{
-            completion_fact, encode_finding_resolution_document,
-            encode_initial_lifecycle_basis_document, execution_fact, finding_resolution_fact,
-            lifecycle_basis_pointer_fact, lifecycle_basis_revision_fact,
-            rebuild_lifecycle_state_for_test,
+            CandidateState, candidate_fact_for_test, completion_fact,
+            encode_finding_resolution_document, encode_initial_lifecycle_basis_document,
+            execution_fact, finding_resolution_fact, lifecycle_basis_pointer_fact,
+            lifecycle_basis_revision_fact, project_state_fact_for_test,
+            rebuild_lifecycle_state_for_test, validate_resolution_bindings_for_test,
         },
         state::{
             DocumentReference, DomainState, project_epoch_body, project_epoch_fact,
@@ -2655,6 +3450,66 @@ fn v3_storage_rejects_resolution_time_travel() {
 
     let (project, task, _) = paths();
     let key = ProjectKey::new(WorkspaceName::new("workspace").expect("workspace"), project);
+    let limits = CoreLimits::default();
+    let mut planning = ProjectPlanning::new(project, full_draft(project), limits.clone())
+        .expect("planning authority");
+    let candidate = planning
+        .publish(crate::DraftRevision::INITIAL, None, &[])
+        .expect("initial candidate");
+    let candidate_package = planning
+        .candidate()
+        .expect("pending candidate")
+        .review_package()
+        .clone();
+    let planning_contract =
+        CompletionContractReference::current(CompletionContractId::PlanningReview);
+    let planning_provider = planning_contract.resolve().expect("planning provider");
+    let planning_reviewer = RoleAttemptPath::new(
+        RevisionPath::new(PlanningPath::Project(project), PathVersion::INITIAL),
+        RoleKind::Reviewer,
+        AttemptNumber::INITIAL,
+    );
+    let planning_decision = ReviewDecision::new(
+        planning_reviewer,
+        ReviewVerdict::Accepted,
+        Vec::new(),
+        &limits,
+    )
+    .expect("accepted planning review");
+    let planning_assignment = RoleAssignment::from_completion_contract(
+        planning_reviewer,
+        ActionKind::PlanningReview,
+        ActionTarget::Candidate(candidate),
+        RoleProfile::new(
+            ProfileName::new(planning_provider.profile().canonical_name()).expect("profile"),
+            RoleKind::Reviewer,
+        ),
+        AssignmentEvidence::Candidate(
+            CandidateAssignmentEvidence::new(candidate_package, Vec::new())
+                .expect("candidate evidence"),
+        ),
+        planning_contract,
+        TargetKind::Candidate,
+    )
+    .expect("planning assignment");
+    let planning_reference = ExecutionReference::new(key.clone(), ProjectEpoch::INITIAL);
+    let planning_execution = ExecutionRecord::new(
+        planning_reference.clone(),
+        planning_contract,
+        TargetKind::Candidate,
+        ExecutionAssignment::Role(planning_assignment),
+    )
+    .expect("planning execution");
+    planning
+        .record_planning_review(
+            crate::PlanningReviewEvidence::new(candidate, planning_decision.clone())
+                .expect("planning review evidence"),
+        )
+        .expect("record planning review");
+    let preview = planning
+        .preview_confirmation(candidate, &[])
+        .expect("confirmation preview");
+    planning.confirm(&preview, &[]).expect("confirm planning");
     let review_contract = CompletionContractReference::current(CompletionContractId::TaskReview);
     let review_provider = review_contract.resolve().expect("review provider");
     let reviewer = RoleAttemptPath::new(task, RoleKind::Reviewer, AttemptNumber::INITIAL);
@@ -2693,7 +3548,7 @@ fn v3_storage_rejects_resolution_time_travel() {
     .expect("review assignment");
     let review_reference = ExecutionReference::new(
         key.clone(),
-        ProjectEpoch::new(2).expect("review execution epoch"),
+        ProjectEpoch::new(4).expect("review execution epoch"),
     );
     let review_execution = ExecutionRecord::new(
         review_reference.clone(),
@@ -2739,7 +3594,7 @@ fn v3_storage_rejects_resolution_time_travel() {
     .expect("worker retry assignment");
     let worker_reference = ExecutionReference::new(
         key.clone(),
-        ProjectEpoch::new(5).expect("worker execution epoch"),
+        ProjectEpoch::new(7).expect("worker execution epoch"),
     );
     let worker_execution = ExecutionRecord::new(
         worker_reference.clone(),
@@ -2762,21 +3617,42 @@ fn v3_storage_rejects_resolution_time_travel() {
     let review_completion_document = document(5);
     let resolution_document = document(6);
     let worker_execution_document = document(7);
-    let limits = CoreLimits::default();
+    let planning_execution_document = document(8);
+    let planning_completion_document = document(9);
     let no_prerequisites = |_: PrerequisiteEvidence| -> Result<CompletionReference> {
         panic!("test executions have no prerequisite owners")
     };
+    let canonical_confirmation_fact = candidate_fact_for_test(
+        &key,
+        ProjectRevision::INITIAL,
+        None,
+        crate::DraftRevision::INITIAL,
+        planning_execution_document,
+        CandidateState::Confirmed(ProjectEpoch::new(3).expect("confirmation epoch")),
+    )
+    .expect("confirmed candidate fact");
     let canonical_facts = BTreeSet::from([
         storage_contract_fact(contract_document),
-        project_epoch_fact(&key, 5, epoch_document),
+        project_epoch_fact(&key, 7, epoch_document),
+        project_state_fact_for_test(&key, Some(ProjectRevision::INITIAL), false)
+            .expect("project state fact"),
+        canonical_confirmation_fact.clone(),
         lifecycle_basis_pointer_fact(&key, 1, ProjectEpoch::INITIAL).expect("basis pointer fact"),
         lifecycle_basis_revision_fact(&key, 1, ProjectEpoch::INITIAL, basis_document)
             .expect("basis revision fact"),
+        execution_fact(&planning_reference, planning_execution_document)
+            .expect("planning execution fact"),
+        completion_fact(
+            &CompletionReference::new(planning_reference.clone()),
+            ProjectEpoch::new(2).expect("planning completion epoch"),
+            planning_completion_document,
+        )
+        .expect("planning completion fact"),
         execution_fact(&review_reference, review_execution_document)
             .expect("review execution fact"),
         completion_fact(
             &CompletionReference::new(review_reference.clone()),
-            ProjectEpoch::new(3).expect("review completion epoch"),
+            ProjectEpoch::new(5).expect("review completion epoch"),
             review_completion_document,
         )
         .expect("review completion fact"),
@@ -2784,7 +3660,7 @@ fn v3_storage_rejects_resolution_time_travel() {
             &key,
             &resolution,
             ProjectRevision::INITIAL,
-            ProjectEpoch::new(4).expect("resolution epoch"),
+            ProjectEpoch::new(6).expect("resolution epoch"),
             resolution_document,
         )
         .expect("resolution fact"),
@@ -2793,7 +3669,24 @@ fn v3_storage_rejects_resolution_time_travel() {
     ]);
     let canonical_documents = BTreeMap::from([
         (contract_document, storage_contract_body(&limits)),
-        (epoch_document, project_epoch_body(&key, 5)),
+        (epoch_document, project_epoch_body(&key, 7)),
+        (
+            planning_execution_document,
+            crate::codec::canonical_json(
+                "pisct.core.v3.execution",
+                &PersistedExecution::from_record(&planning_execution, &no_prerequisites)
+                    .expect("persist planning execution"),
+            )
+            .expect("planning execution document"),
+        ),
+        (
+            planning_completion_document,
+            crate::codec::canonical_json(
+                "pisct.core.v3.completion",
+                &PersistedCompletion::from_role(&RoleSubmission::Review(planning_decision), None),
+            )
+            .expect("planning completion document"),
+        ),
         (
             basis_document,
             encode_initial_lifecycle_basis_document(authority("source-a")).expect("basis document"),
@@ -2840,6 +3733,201 @@ fn v3_storage_rejects_resolution_time_travel() {
     )
     .expect("canonical resolution chronology storage");
     rebuild_lifecycle_state_for_test(&domain, &key).expect("canonical chronology rebuilds");
+    validate_resolution_bindings_for_test(
+        &domain,
+        &BTreeMap::from([(key.clone(), planning.clone())]),
+    )
+    .expect("canonical planning binding rebuilds");
+
+    let mut future_confirmation_facts = canonical_facts.clone();
+    assert!(future_confirmation_facts.remove(&canonical_confirmation_fact));
+    future_confirmation_facts.insert(
+        candidate_fact_for_test(
+            &key,
+            ProjectRevision::INITIAL,
+            None,
+            crate::DraftRevision::INITIAL,
+            planning_execution_document,
+            CandidateState::Confirmed(ProjectEpoch::new(7).expect("future confirmation epoch")),
+        )
+        .expect("future confirmation fact"),
+    );
+    let future_confirmation_domain = DomainState::from_parts(
+        limits.clone(),
+        future_confirmation_facts,
+        canonical_documents.clone(),
+    )
+    .expect("structurally valid future confirmation chronology");
+    assert_eq!(
+        validate_resolution_bindings_for_test(
+            &future_confirmation_domain,
+            &BTreeMap::from([(key.clone(), planning.clone())]),
+        )
+        .expect_err("a resolution cannot precede confirmation of its planning generation")
+        .kind(),
+        ErrorKind::CorruptState
+    );
+
+    let mut superseded_binding_facts = canonical_facts.clone();
+    superseded_binding_facts.insert(
+        candidate_fact_for_test(
+            &key,
+            ProjectRevision::new(2).expect("second candidate revision"),
+            Some(ProjectRevision::INITIAL),
+            crate::DraftRevision::new(2).expect("second source draft"),
+            planning_completion_document,
+            CandidateState::Confirmed(ProjectEpoch::new(5).expect("second confirmation epoch")),
+        )
+        .expect("second confirmed candidate fact"),
+    );
+    let superseded_binding_domain = DomainState::from_parts(
+        limits.clone(),
+        superseded_binding_facts,
+        canonical_documents.clone(),
+    )
+    .expect("structurally valid later selected generation");
+    assert_eq!(
+        validate_resolution_bindings_for_test(
+            &superseded_binding_domain,
+            &BTreeMap::from([(key.clone(), planning.clone())]),
+        )
+        .expect_err("a resolution cannot bind an older already-superseded planning generation")
+        .kind(),
+        ErrorKind::CorruptState
+    );
+
+    let canonical_resolution_fact = finding_resolution_fact(
+        &key,
+        &resolution,
+        ProjectRevision::INITIAL,
+        ProjectEpoch::new(6).expect("resolution epoch"),
+        resolution_document,
+    )
+    .expect("canonical resolution fact");
+    let future_revision = ProjectRevision::new(2).expect("future planning revision");
+    let mut mismatched_row_facts = canonical_facts.clone();
+    assert!(mismatched_row_facts.remove(&canonical_resolution_fact));
+    mismatched_row_facts.insert(
+        finding_resolution_fact(
+            &key,
+            &resolution,
+            future_revision,
+            ProjectEpoch::new(6).expect("resolution epoch"),
+            resolution_document,
+        )
+        .expect("future-bound row"),
+    );
+    let mismatched_row_domain = DomainState::from_parts(
+        limits.clone(),
+        mismatched_row_facts,
+        canonical_documents.clone(),
+    )
+    .expect("structurally valid row/document mismatch");
+    assert_eq!(
+        validate_resolution_bindings_for_test(
+            &mismatched_row_domain,
+            &BTreeMap::from([(key.clone(), planning.clone())]),
+        )
+        .expect_err("resolution row cannot change its planning fence")
+        .kind(),
+        ErrorKind::CorruptState
+    );
+
+    let mut mismatched_document_values = canonical_documents.clone();
+    mismatched_document_values.insert(
+        resolution_document,
+        encode_finding_resolution_document(resolution.clone(), future_revision)
+            .expect("future-bound resolution document"),
+    );
+    let mismatched_document_domain = DomainState::from_parts(
+        limits.clone(),
+        canonical_facts.clone(),
+        mismatched_document_values.clone(),
+    )
+    .expect("structurally valid document/row mismatch");
+    assert_eq!(
+        validate_resolution_bindings_for_test(
+            &mismatched_document_domain,
+            &BTreeMap::from([(key.clone(), planning.clone())]),
+        )
+        .expect_err("resolution document cannot change its planning fence")
+        .kind(),
+        ErrorKind::CorruptState
+    );
+
+    let future_bound_domain = DomainState::from_parts(
+        limits.clone(),
+        mismatched_row_domain.cloned_facts(),
+        mismatched_document_values,
+    )
+    .expect("structurally valid nonexistent planning binding");
+    assert_eq!(
+        validate_resolution_bindings_for_test(
+            &future_bound_domain,
+            &BTreeMap::from([(key.clone(), planning.clone())]),
+        )
+        .expect_err("resolution cannot bind to a nonexistent accepted generation")
+        .kind(),
+        ErrorKind::CorruptState
+    );
+
+    let future_source_basis = EvidenceBasis::new(
+        vec![task],
+        future_revision,
+        CheckPolicyBasis::new("checks-v1").expect("check policy"),
+        ToolchainBasis::new("toolchain-v1").expect("toolchain"),
+        ConfigurationBasis::new("configuration-v1").expect("configuration"),
+        source_basis("source-a"),
+        None,
+    )
+    .expect("future source basis");
+    let future_source_assignment = RoleAssignment::from_completion_contract(
+        reviewer,
+        ActionKind::TaskReview,
+        ActionTarget::Revision(task),
+        RoleProfile::new(
+            ProfileName::new(review_provider.profile().canonical_name()).expect("profile"),
+            RoleKind::Reviewer,
+        ),
+        AssignmentEvidence::Lifecycle(
+            EvidencePackage::new(future_source_basis, Vec::new()).expect("future review evidence"),
+        ),
+        review_contract,
+        TargetKind::Task,
+    )
+    .expect("future source assignment");
+    let future_source_execution = ExecutionRecord::new(
+        review_reference.clone(),
+        review_contract,
+        TargetKind::Task,
+        ExecutionAssignment::Role(future_source_assignment),
+    )
+    .expect("future source execution");
+    let mut lower_bound_documents = canonical_documents.clone();
+    lower_bound_documents.insert(
+        review_execution_document,
+        crate::codec::canonical_json(
+            "pisct.core.v3.execution",
+            &PersistedExecution::from_record(&future_source_execution, &no_prerequisites)
+                .expect("persist future source execution"),
+        )
+        .expect("future source execution document"),
+    );
+    let lower_bound_domain = DomainState::from_parts(
+        limits.clone(),
+        canonical_facts.clone(),
+        lower_bound_documents,
+    )
+    .expect("structurally valid lower planning binding");
+    assert_eq!(
+        validate_resolution_bindings_for_test(
+            &lower_bound_domain,
+            &BTreeMap::from([(key.clone(), planning.clone())]),
+        )
+        .expect_err("resolution cannot bind before its source planning generation")
+        .kind(),
+        ErrorKind::CorruptState
+    );
 
     let mut early_resolution_facts = canonical_facts.clone();
     assert!(
@@ -2848,7 +3936,7 @@ fn v3_storage_rejects_resolution_time_travel() {
                 &key,
                 &resolution,
                 ProjectRevision::INITIAL,
-                ProjectEpoch::new(4).expect("resolution epoch"),
+                ProjectEpoch::new(6).expect("resolution epoch"),
                 resolution_document,
             )
             .expect("resolution fact")
@@ -2859,7 +3947,7 @@ fn v3_storage_rejects_resolution_time_travel() {
             &key,
             &resolution,
             ProjectRevision::INITIAL,
-            ProjectEpoch::new(3).expect("early resolution epoch"),
+            ProjectEpoch::new(5).expect("early resolution epoch"),
             resolution_document,
         )
         .expect("early resolution fact"),
@@ -2886,7 +3974,7 @@ fn v3_storage_rejects_resolution_time_travel() {
     );
     let early_worker_reference = ExecutionReference::new(
         key.clone(),
-        ProjectEpoch::new(4).expect("early worker execution epoch"),
+        ProjectEpoch::new(6).expect("early worker execution epoch"),
     );
     early_retry_facts.insert(
         execution_fact(&early_worker_reference, worker_execution_document)
@@ -3396,7 +4484,7 @@ fn source_review_witness_preserves_aggregate_verdict_context() {
 }
 
 #[test]
-fn adjudication_assignment_uses_the_source_reviews_frozen_contract() {
+fn noncurrent_source_findings_remain_history_but_are_not_actionable() {
     use crate::workflow::{CompletionContractId, CompletionContractReference, TargetKind};
 
     let (project, task, _) = paths();
@@ -3449,7 +4537,18 @@ fn adjudication_assignment_uses_the_source_reviews_frozen_contract() {
         )
         .expect("historical source record"),
     );
-    let prepared = state
+    assert!(
+        state
+            .findings()
+            .expect("historical findings")
+            .contains_key(&finding)
+    );
+    assert!(
+        !state
+            .finding_is_actionable(finding)
+            .expect("finding currentness")
+    );
+    let error = state
         .prepare_role_assignment(
             &key,
             &context,
@@ -3458,60 +4557,85 @@ fn adjudication_assignment_uses_the_source_reviews_frozen_contract() {
             AttemptNumber::new(2).expect("adjudicator attempt"),
             &CoreLimits::default(),
         )
-        .expect("production adjudication preparation uses frozen source contract");
-    let assignment = state
-        .checkout_role_with_spans(&key, &context, prepared, Vec::new(), &CoreLimits::default())
-        .expect("adjudication assignment");
-    assert_eq!(
-        serde_json::from_slice::<RoleAssignment>(
-            &serde_json::to_vec(&assignment).expect("serialize adjudication assignment")
-        )
-        .expect("adjudication assignment remains readable"),
-        assignment
+        .expect_err("retired findings cannot authorize adjudication");
+    assert_eq!(error.kind(), ErrorKind::InvalidTransition);
+    let resolution = FindingResolution::new(
+        finding,
+        ResolutionKind::SameVersionRetry,
+        vec![task],
+        &CoreLimits::default(),
+    )
+    .expect("well-formed historical resolution");
+    let error = state
+        .resolve_finding(&key, &context, resolution, &CoreLimits::default())
+        .expect_err("retired findings cannot accept a current resolution");
+    assert_eq!(error.kind(), ErrorKind::InvalidTransition);
+
+    state.resolutions.insert(
+        finding,
+        bound_resolution(
+            FindingResolution::new(
+                finding,
+                ResolutionKind::SameVersionRetry,
+                vec![task],
+                &CoreLimits::default(),
+            )
+            .expect("historical resolution"),
+            1,
+        ),
     );
-
-    fn add_unrelated_source_finding(value: &mut serde_json::Value, task: RevisionPath) -> bool {
-        match value {
-            serde_json::Value::Array(values) => values
-                .iter_mut()
-                .any(|value| add_unrelated_source_finding(value, task)),
-            serde_json::Value::Object(fields) => {
-                if let Some(source_submission) = fields.get_mut("source_submission") {
-                    let findings = source_submission
-                        .get_mut("review")
-                        .and_then(|review| review.get_mut("findings"))
-                        .and_then(serde_json::Value::as_array_mut)
-                        .expect("source review findings");
-                    findings.push(
-                        serde_json::to_value(Finding::new(
-                            FindingNumber::new(2).expect("second finding"),
-                            FindingKind::Correctness,
-                            FindingSeverity::Advisory,
-                            task,
-                            FindingText::new("tampered unrelated finding").expect("finding"),
-                        ))
-                        .expect("serialize tampered finding"),
-                    );
-                    true
-                } else {
-                    fields
-                        .values_mut()
-                        .any(|value| add_unrelated_source_finding(value, task))
-                }
-            }
-            serde_json::Value::Null
-            | serde_json::Value::Bool(_)
-            | serde_json::Value::Number(_)
-            | serde_json::Value::String(_) => false,
-        }
-    }
-
-    let projection = state
-        .to_projection(&CoreLimits::default())
-        .expect("adjudication projection");
-    let mut wire = serde_json::to_value(projection).expect("serialize adjudication projection");
-    assert!(add_unrelated_source_finding(&mut wire, task));
-    assert!(serde_json::from_value::<LifecycleProjection>(wire).is_err());
+    let worker_contract =
+        CompletionContractReference::current(CompletionContractId::TaskImplementation);
+    let worker_provider = worker_contract.resolve().expect("worker provider");
+    let worker_attempt = RoleAttemptPath::new(task, RoleKind::Worker, AttemptNumber::INITIAL);
+    let retry = RoleAssignment::from_completion_contract(
+        worker_attempt,
+        ActionKind::TaskImplementation,
+        ActionTarget::Revision(task),
+        RoleProfile::new(
+            ProfileName::new(worker_provider.profile().canonical_name()).expect("worker profile"),
+            RoleKind::Worker,
+        ),
+        AssignmentEvidence::Lifecycle(
+            EvidencePackage::with_metadata(
+                basis(task, "source-a"),
+                Vec::new(),
+                Vec::new(),
+                vec![finding],
+                Vec::new(),
+                Vec::new(),
+            )
+            .expect("historical retry evidence"),
+        ),
+        worker_contract,
+        TargetKind::Task,
+    )
+    .expect("historical retry assignment");
+    assert!(
+        !state
+            .role_assignment_is_actionable(&retry)
+            .expect("retry actionability")
+    );
+    state.role_attempts.insert(
+        worker_attempt,
+        RoleAttemptRecord::from_completion_contract(retry, None, None, worker_provider)
+            .expect("live historical retry"),
+    );
+    let return_only = state
+        .authorities(&key, &context)
+        .expect("derive historical return-only authority")
+        .into_iter()
+        .find(|authority| {
+            authority.action() == ActionKind::TaskImplementation
+                && authority.target() == ActionTarget::Revision(task)
+        })
+        .expect("historical retry authority");
+    assert!(
+        return_only
+            .blockers()
+            .contains(&LifecycleBlocker::StaleEvidence)
+    );
+    assert!(!return_only.is_ready());
 }
 
 #[test]
@@ -3674,6 +4798,210 @@ fn candidate_retry_carries_prior_findings_until_an_accepted_review() {
         resolved
             .iter()
             .any(|row| { row.finding == machine_finding_key(&key, second_reference) })
+    );
+}
+
+#[test]
+fn pending_candidate_uses_only_the_current_planning_review_provider() {
+    use crate::workflow::{CompletionContractId, CompletionContractReference, TargetKind};
+
+    let (key, context, candidate, _, mut planning) = candidate_context_with_planning();
+    let package = context
+        .candidate()
+        .expect("candidate context")
+        .package()
+        .clone();
+    let evidence = || {
+        AssignmentEvidence::Candidate(
+            CandidateAssignmentEvidence::new(package.clone(), Vec::new())
+                .expect("candidate assignment evidence"),
+        )
+    };
+    let make_record = |contract_id, attempt_number, opened, completed| {
+        let contract = CompletionContractReference::current(contract_id);
+        let provider = contract.resolve().expect("registered planning provider");
+        let attempt = RoleAttemptPath::new(
+            RevisionPath::new(
+                PlanningPath::Project(candidate.project()),
+                PathVersion::new(candidate.revision().get()).expect("candidate path version"),
+            ),
+            RoleKind::Reviewer,
+            AttemptNumber::new(attempt_number).expect("attempt number"),
+        );
+        let assignment = RoleAssignment::from_completion_contract(
+            attempt,
+            ActionKind::PlanningReview,
+            ActionTarget::Candidate(candidate),
+            RoleProfile::new(
+                ProfileName::new(provider.profile().canonical_name()).expect("profile"),
+                RoleKind::Reviewer,
+            ),
+            evidence(),
+            contract,
+            TargetKind::Candidate,
+        )
+        .expect("frozen planning assignment");
+        let reference = ExecutionReference::new(
+            key.clone(),
+            ProjectEpoch::new(opened).expect("execution epoch"),
+        );
+        let execution = ExecutionRecord::new(
+            reference.clone(),
+            contract,
+            TargetKind::Candidate,
+            ExecutionAssignment::Role(assignment),
+        )
+        .expect("planning execution");
+        let decision = ReviewDecision::new(
+            attempt,
+            ReviewVerdict::Accepted,
+            Vec::new(),
+            &CoreLimits::default(),
+        )
+        .expect("accepted planning review");
+        let completion = CompletionRecord::new(
+            CompletionReference::new(reference),
+            ProjectEpoch::new(completed).expect("completion epoch"),
+            CompletionPayload::Role(RoleSubmission::Review(decision)),
+            None,
+            &execution,
+        )
+        .expect("planning completion");
+        (execution, Some(completion))
+    };
+    let retired = make_record(CompletionContractId::RetiredPlanningReview, 1, 1, 2);
+    let current = make_record(CompletionContractId::PlanningReview, 2, 3, 4);
+
+    let retired_only = crate::projection::rebuild_planning_reviews_for_test(
+        std::slice::from_ref(&retired),
+        &key,
+        candidate,
+        true,
+    )
+    .expect("rebuild pending candidate reviews");
+    assert!(retired_only.is_empty());
+    let history = crate::projection::rebuild_planning_reviews_for_test(
+        &[retired.clone(), current.clone()],
+        &key,
+        candidate,
+        false,
+    )
+    .expect("rebuild immutable candidate history");
+    assert_eq!(history.len(), 2);
+    let applicable = crate::projection::rebuild_planning_reviews_for_test(
+        &[retired, current],
+        &key,
+        candidate,
+        true,
+    )
+    .expect("rebuild current pending review chain");
+    assert_eq!(applicable.len(), 1);
+    assert_eq!(applicable[0].decision().attempt().attempt().get(), 2);
+    planning
+        .record_planning_review(applicable[0].clone())
+        .expect("current provider review is applicable to the pending candidate");
+    let preview = planning
+        .preview_confirmation(candidate, &[])
+        .expect("current provider acceptance permits confirmation");
+    assert_eq!(
+        planning
+            .confirm(&preview, &[])
+            .expect("confirm reviewed candidate"),
+        candidate.revision()
+    );
+}
+
+#[test]
+fn resolution_targets_include_every_selected_post_binding_lineage_branch() {
+    use crate::lifecycle::state::dispatch::selected_resolution_targets;
+
+    let (project, source, _) = paths();
+    let PlanningPath::Task(source_path) = source.path() else {
+        panic!("fixture source is a task");
+    };
+    let cycle = source_path.cycle();
+    let left = RevisionPath::new(
+        TaskPath::new(cycle, PathCode::new(2).expect("left task")).into(),
+        PathVersion::INITIAL,
+    );
+    let right = RevisionPath::new(
+        TaskPath::new(cycle, PathCode::new(3).expect("right task")).into(),
+        PathVersion::INITIAL,
+    );
+    let merged = RevisionPath::new(
+        TaskPath::new(cycle, PathCode::new(4).expect("merged task")).into(),
+        PathVersion::INITIAL,
+    );
+    let current = ProjectRevision::new(3).expect("current project revision");
+    let mut selected = vec![
+        RevisionPath::new(
+            PlanningPath::Project(project),
+            PathVersion::new(3).expect("project V3"),
+        ),
+        RevisionPath::new(
+            source_path.cycle().sequence().initiative().into(),
+            PathVersion::INITIAL,
+        ),
+        RevisionPath::new(source_path.cycle().sequence().into(), PathVersion::INITIAL),
+        RevisionPath::new(cycle.into(), PathVersion::INITIAL),
+        source,
+        left,
+        right,
+        merged,
+    ];
+    selected.sort_by_key(|revision| revision.path());
+    let impacts = selected
+        .iter()
+        .map(|revision| (revision.path(), current))
+        .collect::<Vec<_>>();
+    let mut lineage = vec![
+        crate::Lineage::new(
+            crate::LineageKind::SplitFrom,
+            source,
+            left,
+            ProjectRevision::new(2).expect("split revision"),
+        )
+        .expect("left split"),
+        crate::Lineage::new(
+            crate::LineageKind::SplitFrom,
+            source,
+            right,
+            ProjectRevision::new(2).expect("split revision"),
+        )
+        .expect("right split"),
+        crate::Lineage::new(crate::LineageKind::MergedFrom, left, merged, current)
+            .expect("left merge"),
+        crate::Lineage::new(crate::LineageKind::MergedFrom, right, merged, current)
+            .expect("right merge"),
+    ];
+    lineage.sort();
+    let planning_review = RoleAttemptPath::new(
+        RevisionPath::new(
+            PlanningPath::Project(project),
+            PathVersion::new(3).expect("project V3"),
+        ),
+        RoleKind::Reviewer,
+        AttemptNumber::INITIAL,
+    );
+    let context = LifecycleContext::new(
+        LifecyclePlanningContext::new(
+            project,
+            selected,
+            impacts,
+            Vec::new(),
+            lineage,
+            vec![(current, planning_review)],
+            None,
+        ),
+        Vec::new(),
+        &CoreLimits::default(),
+    )
+    .expect("branched lineage context");
+
+    assert_eq!(
+        selected_resolution_targets(&context, source, ProjectRevision::INITIAL)
+            .expect("all selected successors remain reachable"),
+        vec![source, left, right, merged]
     );
 }
 

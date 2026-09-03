@@ -184,6 +184,30 @@ async fn planning_review_uses_one_frozen_role_assignment_and_recovers_after_rest
     };
     assert_eq!(package.package(), published.package());
 
+    let wrong_shape = crate::RoleSubmission::Adjudication(
+        crate::AdjudicationDecision::new(
+            checked_out.assignment().attempt(),
+            crate::FindingReference::new(
+                checked_out.assignment().attempt(),
+                crate::FindingNumber::INITIAL,
+            )
+            .expect("synthetic disputed finding"),
+            crate::AdjudicationVerdict::Dismiss,
+        )
+        .expect("synthetic wrong-shape adjudication"),
+    );
+    assert_eq!(
+        handle
+            .command(Command::SubmitRole(
+                crate::SubmitRole::new(project.clone(), checked_out.epoch(), wrong_shape)
+                    .expect("wrong-shape submission request"),
+            ))
+            .await
+            .expect_err("actor must reject a provider-mismatched caller submission")
+            .kind(),
+        ErrorKind::InvalidInput
+    );
+
     let decision = crate::ReviewDecision::new(
         checked_out.assignment().attempt(),
         crate::ReviewVerdict::Accepted,

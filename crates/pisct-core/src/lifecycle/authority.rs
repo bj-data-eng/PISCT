@@ -93,6 +93,12 @@ impl ActionAuthority {
                 "derived authority completion contract is not registered",
             )
         })?;
+        if contract.target() != target_kind {
+            return Err(invalid(
+                Phase::Derive,
+                "derived authority target kind contradicts its completion contract",
+            ));
+        }
         validate_target(target_kind, target)?;
         if executor != contract.executor() || verification != contract.verification() {
             return Err(invalid(

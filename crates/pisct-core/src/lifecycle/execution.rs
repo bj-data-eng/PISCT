@@ -93,6 +93,11 @@ impl ExecutionRecord {
         let resolved = contract.resolve().ok_or_else(|| {
             corrupt("execution names an unsupported completion contract revision")
         })?;
+        if resolved.target() != target_kind {
+            return Err(corrupt(
+                "execution target kind contradicts its completion contract",
+            ));
+        }
         if assignment.target().project() != reference.project().project() {
             return Err(corrupt("execution assignment crosses project boundaries"));
         }

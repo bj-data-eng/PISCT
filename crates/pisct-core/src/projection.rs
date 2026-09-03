@@ -28,12 +28,17 @@ pub(crate) use lifecycle::{
     completion_fact, encode_finding_resolution_document, encode_initial_lifecycle_basis_document,
     encode_role_outcome_document, execution_fact, finding_resolution_fact,
     lifecycle_basis_pointer_fact, lifecycle_basis_revision_fact, rebuild_lifecycle_state_for_test,
-    validate_evidence_execution_for_test,
+    validate_evidence_execution_for_test, validate_resolution_bindings_for_test,
 };
 #[allow(unused_imports)]
 pub(crate) use planning::{
     CandidateRow, CandidateState, DecodedRows, DraftRow, DraftState, PlanningDocumentRow,
     ProjectStateRow, decode_rows, rebuild,
+};
+#[cfg(test)]
+pub(crate) use planning::{
+    candidate_fact_for_test, encode_purge_baseline_document_for_test, project_state_fact_for_test,
+    rebuild_planning_reviews_for_test,
 };
 #[allow(unused_imports)]
 pub(crate) use repository::{

@@ -74,14 +74,22 @@ impl LifecycleState {
             );
         }
 
-        let findings = self.findings();
+        let findings = self.findings()?;
+        let actionable_findings = self.actionable_findings()?;
         let mut current_targets = context
             .selected()
             .iter()
             .copied()
-            .filter(|revision| revision.path().kind() != EntityKind::Sequence)
+            .filter(|revision| {
+                declaration().any(|spec| spec.target().matches(revision.path().kind()))
+            })
             .map(ActionTarget::Revision)
-            .chain(findings.keys().copied().map(ActionTarget::Finding))
+            .chain(
+                actionable_findings
+                    .keys()
+                    .copied()
+                    .map(ActionTarget::Finding),
+            )
             .collect::<BTreeSet<_>>();
         if let Some(candidate) = context.candidate() {
             current_targets.insert(ActionTarget::Candidate(candidate.candidate()));
@@ -105,6 +113,46 @@ impl LifecycleState {
                 .or_default()
                 .push(record);
         }
+        let role_acceptance = self
+            .role_attempts
+            .values()
+            .map(|record| {
+                Ok((
+                    record.assignment().attempt(),
+                    role_record_claims(record)?.is_some_and(|claims| claims.accepted()),
+                ))
+            })
+            .collect::<Result<BTreeMap<_, _>>>()?;
+        let role_current = self
+            .role_attempts
+            .values()
+            .map(|record| {
+                Ok((
+                    record.assignment().attempt(),
+                    self.role_assignment_is_actionable(record.assignment())?,
+                ))
+            })
+            .collect::<Result<BTreeMap<_, _>>>()?;
+        let effect_acceptance = self
+            .effects
+            .values()
+            .map(|record| {
+                Ok((
+                    record.assignment().checkout(),
+                    effect_record_claims(record)?.is_some_and(|claims| claims.accepted()),
+                ))
+            })
+            .collect::<Result<BTreeMap<_, _>>>()?;
+        let effect_current = self
+            .effects
+            .values()
+            .map(|record| {
+                Ok((
+                    record.assignment().checkout(),
+                    self.effect_assignment_is_actionable(record.assignment())?,
+                ))
+            })
+            .collect::<Result<BTreeMap<_, _>>>()?;
         let (role_generations, effect_generations) =
             completion_provider_generations(self, &role_groups, &effect_groups)?;
 
@@ -112,19 +160,20 @@ impl LifecycleState {
             .role_attempts
             .values()
             .filter(|record| {
-                record.assignment().contract_is_current()
-                    && role_submission_semantically_accepted(record.submission())
+                role_current[&record.assignment().attempt()]
+                    && role_acceptance[&record.assignment().attempt()]
             })
             .flat_map(|record| record.assignment().evidence().rework_findings())
             .chain(
                 self.effects
                     .values()
                     .filter(|record| {
-                        record.assignment().contract_is_current()
-                            && effect_submission_semantically_accepted(record.submission())
+                        effect_current[&record.assignment().checkout()]
+                            && effect_acceptance[&record.assignment().checkout()]
                     })
                     .flat_map(|record| record.assignment().evidence().rework_findings()),
             )
+            .filter(|finding| actionable_findings.contains_key(finding))
             .copied()
             .collect::<BTreeSet<_>>();
         let mut forced_rework =
@@ -136,6 +185,9 @@ impl LifecycleState {
             .values()
             .filter(|resolution| resolution.kind() == ResolutionKind::SameVersionRetry)
         {
+            if !actionable_findings.contains_key(&resolution.finding()) {
+                continue;
+            }
             if accepted_rework.contains(&resolution.finding()) {
                 continue;
             }
@@ -159,6 +211,9 @@ impl LifecycleState {
                         .or_default()
                         .push(resolution.finding());
                 }
+                continue;
+            }
+            if !current_targets.contains(&ActionTarget::Revision(finding.subject())) {
                 continue;
             }
             let Ok(action) =
@@ -192,21 +247,30 @@ impl LifecycleState {
             let Some(record) = records.last() else {
                 continue;
             };
-            if !record.assignment().contract_is_current() {
+            if !role_current[&record.assignment().attempt()] {
                 continue;
             }
-            let Some(RoleSubmission::Review(decision)) = record.submission() else {
+            let Some(claims) = role_record_claims(record)? else {
                 continue;
             };
-            if decision.verdict() != ReviewVerdict::ChangesRequested {
+            let allow_same_version = known_action_spec(*review_action).is_some_and(|spec| {
+                matches!(
+                    spec.resolution(),
+                    ResolutionPolicy::Findings {
+                        allow_same_version: true,
+                        ..
+                    }
+                )
+            });
+            if !allow_same_version || claims.accepted() {
                 continue;
             }
-            let references = decision
+            let references = claims
                 .findings()
                 .iter()
-                .filter(|finding| finding.severity() == crate::FindingSeverity::Blocking)
-                .map(|finding| FindingReference::new(decision.attempt(), finding.number()))
-                .collect::<Result<Vec<_>>>()?;
+                .filter(|claim| claim.finding().severity() == crate::FindingSeverity::Blocking)
+                .map(|claim| claim.reference())
+                .collect::<Vec<_>>();
             review_blockers
                 .entry((*review_action, *target))
                 .or_default()
@@ -241,17 +305,17 @@ impl LifecycleState {
                     .is_some_and(|records| records.iter().any(|record| record.is_live()));
             let latest_accepted = role_records.is_some_and(|records| {
                 records.iter().any(|record| {
-                    record.assignment().contract_is_current()
+                    role_current[&record.assignment().attempt()]
                         && role_generations.get(&record.assignment().attempt())
                             == Some(&latest_generation)
-                        && role_submission_semantically_accepted(record.submission())
+                        && role_acceptance[&record.assignment().attempt()]
                 })
             }) || effect_records.is_some_and(|records| {
                 records.iter().any(|record| {
-                    record.assignment().contract_is_current()
+                    effect_current[&record.assignment().checkout()]
                         && effect_generations.get(&record.assignment().checkout())
                             == Some(&latest_generation)
-                        && effect_submission_semantically_accepted(record.submission())
+                        && effect_acceptance[&record.assignment().checkout()]
                 })
             });
             let needs_new = count == 0
@@ -298,24 +362,8 @@ impl LifecycleState {
                     .ok_or_else(|| corrupt("role history lacks its execution generation"))?;
                 let instance = machine_instance_key(project, *action, *target, generation);
                 provisional_role_instances.insert(record.assignment().attempt(), instance.clone());
-                if record.assignment().contract_is_current()
-                    && role_submission_semantically_accepted(record.submission())
-                {
-                    let owner = match target {
-                        ActionTarget::Candidate(candidate) => {
-                            PrerequisiteEvidence::planning_review(
-                                *candidate,
-                                record.assignment().attempt(),
-                            )?
-                        }
-                        ActionTarget::Revision(_) | ActionTarget::Finding(_) => {
-                            PrerequisiteEvidence::role(
-                                *action,
-                                *target,
-                                record.assignment().attempt(),
-                            )?
-                        }
-                    };
+                if role_acceptance[&record.assignment().attempt()] {
+                    let owner = PrerequisiteEvidence::from_role_assignment(record.assignment())?;
                     provisional_owner_instances.insert(owner, instance);
                 }
             }
@@ -329,17 +377,8 @@ impl LifecycleState {
                 let instance = machine_instance_key(project, *action, *target, generation);
                 provisional_effect_instances
                     .insert(record.assignment().checkout(), instance.clone());
-                if record.assignment().contract_is_current()
-                    && effect_submission_semantically_accepted(record.submission())
-                {
-                    let ActionTarget::Revision(revision) = target else {
-                        return Err(corrupt("effect record has a non-revision target"));
-                    };
-                    let owner = PrerequisiteEvidence::effect(
-                        *action,
-                        *revision,
-                        record.assignment().checkout(),
-                    )?;
+                if effect_acceptance[&record.assignment().checkout()] {
+                    let owner = PrerequisiteEvidence::from_effect_assignment(record.assignment())?;
                     provisional_owner_instances.insert(owner, instance);
                 }
             }
@@ -352,9 +391,8 @@ impl LifecycleState {
             consumed_instances.clear();
             for (pair, records) in &role_groups {
                 for record in records.iter().copied().filter(|record| {
-                    record.assignment().contract_is_current()
-                        && (record.is_live()
-                            || role_submission_semantically_accepted(record.submission()))
+                    role_current[&record.assignment().attempt()]
+                        && (record.is_live() || role_acceptance[&record.assignment().attempt()])
                         && provisional_role_instances
                             .get(&record.assignment().attempt())
                             .is_some_and(|instance| {
@@ -375,9 +413,8 @@ impl LifecycleState {
             }
             for (pair, records) in &effect_groups {
                 for record in records.iter().copied().filter(|record| {
-                    record.assignment().contract_is_current()
-                        && (record.is_live()
-                            || effect_submission_semantically_accepted(record.submission()))
+                    effect_current[&record.assignment().checkout()]
+                        && (record.is_live() || effect_acceptance[&record.assignment().checkout()])
                         && provisional_effect_instances
                             .get(&record.assignment().checkout())
                             .is_some_and(|instance| {
@@ -411,104 +448,111 @@ impl LifecycleState {
                 {
                     continue;
                 }
-                let role_latest = latest_current_role(role_records.map(Vec::as_slice));
-                let effect_latest = latest_current_effect(effect_records.map(Vec::as_slice));
+                let role_latest =
+                    latest_current_role(role_records.map(Vec::as_slice), &role_current);
+                let effect_latest =
+                    latest_current_effect(effect_records.map(Vec::as_slice), &effect_current);
                 let exact = if let Some(record) = role_latest {
-                    if !role_submission_semantically_accepted(record.submission()) {
+                    if !role_acceptance[&record.assignment().attempt()] {
                         true
                     } else {
-                        current_prerequisites_and_revisions(
+                        match current_prerequisites_and_revisions(
                             self,
                             context,
                             &current_instances,
                             &provisional_role_instances,
                             pair.0,
                             pair.1,
-                        )
-                        .and_then(|(expected, required_revisions)| {
-                            let frozen = frozen_predecessor_instances(
-                                record.assignment().evidence(),
-                                &provisional_owner_instances,
-                            )?;
-                            let instance = current_instances.get(pair).ok_or_else(|| {
-                                corrupt("accepted role has no current action instance")
-                            })?;
-                            let source_is_current =
-                                !source_currentness_required(
-                                    lifecycle_source_is_current,
-                                    &consumed_instances,
-                                    instance,
-                                ) || role_record_basis(record).is_none_or(|basis| {
-                                    self.basis().is_some_and(|authority| {
+                        ) {
+                            Ok((expected, required_revisions)) => {
+                                let frozen = frozen_predecessor_instances(
+                                    record.assignment().evidence(),
+                                    &provisional_owner_instances,
+                                )?;
+                                let instance = current_instances.get(pair).ok_or_else(|| {
+                                    corrupt("accepted role has no current action instance")
+                                })?;
+                                let source_is_current =
+                                    !source_currentness_required(
+                                        lifecycle_source_is_current,
+                                        &consumed_instances,
+                                        instance,
+                                    ) || role_record_basis(record).is_none_or(|basis| {
+                                        self.basis().is_some_and(|authority| {
+                                            evidence_source_matches_current(
+                                                authority,
+                                                context.current_source_basis(),
+                                                basis,
+                                            )
+                                        })
+                                    });
+                                frozen == expected
+                                    && assignment_scope_matches_context(
+                                        record.assignment().evidence(),
+                                        pair.1,
+                                        &required_revisions,
+                                        context,
+                                    )
+                                    && source_is_current
+                            }
+                            Err(error) if prerequisite_is_unavailable(&error) => false,
+                            Err(error) => return Err(error),
+                        }
+                    }
+                } else if let Some(record) = effect_latest {
+                    if !effect_acceptance[&record.assignment().checkout()] {
+                        true
+                    } else {
+                        match current_prerequisites_and_revisions(
+                            self,
+                            context,
+                            &current_instances,
+                            &provisional_role_instances,
+                            pair.0,
+                            pair.1,
+                        ) {
+                            Ok((expected, required_revisions)) => {
+                                let frozen = frozen_predecessor_instances(
+                                    &AssignmentEvidence::Lifecycle(
+                                        record.assignment().evidence().clone(),
+                                    ),
+                                    &provisional_owner_instances,
+                                )?;
+                                let instance = current_instances.get(pair).ok_or_else(|| {
+                                    corrupt("accepted effect has no current action instance")
+                                })?;
+                                let source_is_current =
+                                    !source_currentness_required(
+                                        lifecycle_source_is_current,
+                                        &consumed_instances,
+                                        instance,
+                                    ) || self.basis().is_some_and(|authority| {
                                         evidence_source_matches_current(
                                             authority,
                                             context.current_source_basis(),
-                                            basis,
+                                            effect_record_basis(record),
                                         )
-                                    })
-                                });
-                            Ok(frozen == expected
-                                && assignment_scope_matches_context(
-                                    record.assignment().evidence(),
-                                    pair.1,
-                                    &required_revisions,
-                                    context,
-                                )
-                                && source_is_current)
-                        })
-                        .unwrap_or(false)
-                    }
-                } else if let Some(record) = effect_latest {
-                    if !effect_submission_semantically_accepted(record.submission()) {
-                        true
-                    } else {
-                        current_prerequisites_and_revisions(
-                            self,
-                            context,
-                            &current_instances,
-                            &provisional_role_instances,
-                            pair.0,
-                            pair.1,
-                        )
-                        .and_then(|(expected, required_revisions)| {
-                            let frozen = frozen_predecessor_instances(
-                                &AssignmentEvidence::Lifecycle(
-                                    record.assignment().evidence().clone(),
-                                ),
-                                &provisional_owner_instances,
-                            )?;
-                            let instance = current_instances.get(pair).ok_or_else(|| {
-                                corrupt("accepted effect has no current action instance")
-                            })?;
-                            let source_is_current = !source_currentness_required(
-                                lifecycle_source_is_current,
-                                &consumed_instances,
-                                instance,
-                            ) || self.basis().is_some_and(|authority| {
-                                evidence_source_matches_current(
-                                    authority,
-                                    context.current_source_basis(),
-                                    effect_record_basis(record),
-                                )
-                            });
-                            Ok(frozen == expected
-                                && revision_scope_matches(
-                                    record.assignment().evidence().basis().revisions(),
-                                    &required_revisions,
-                                )
-                                && context.selected_revision(pair.1.revision().path())
-                                    == Some(pair.1.revision())
-                                && context.impact_generation(pair.1.revision().path())
-                                    == Some(
-                                        record
-                                            .assignment()
-                                            .evidence()
-                                            .basis()
-                                            .target_impact_generation(),
+                                    });
+                                frozen == expected
+                                    && revision_scope_matches(
+                                        record.assignment().evidence().basis().revisions(),
+                                        &required_revisions,
                                     )
-                                && source_is_current)
-                        })
-                        .unwrap_or(false)
+                                    && context.selected_revision(pair.1.revision().path())
+                                        == Some(pair.1.revision())
+                                    && context.impact_generation(pair.1.revision().path())
+                                        == Some(
+                                            record
+                                                .assignment()
+                                                .evidence()
+                                                .basis()
+                                                .target_impact_generation(),
+                                        )
+                                    && source_is_current
+                            }
+                            Err(error) if prerequisite_is_unavailable(&error) => false,
+                            Err(error) => return Err(error),
+                        }
                     }
                 } else {
                     true
@@ -638,35 +682,41 @@ impl LifecycleState {
                             );
                         }
                     }
-                    if !record.assignment().contract_is_current() {
-                        facts.action_return_only.insert(c::action_return_only::Row {
-                            instance: instance.clone(),
-                        });
+                    if !role_current[&record.assignment().attempt()] {
+                        if record.assignment().contract_is_current() {
+                            facts.action_prerequisite_mismatch.insert(
+                                c::action_prerequisite_mismatch::Row {
+                                    instance: instance.clone(),
+                                },
+                            );
+                        } else {
+                            facts.action_return_only.insert(c::action_return_only::Row {
+                                instance: instance.clone(),
+                            });
+                        }
                     }
                 }
-                if record.assignment().contract_is_current()
-                    && role_submission_semantically_accepted(record.submission())
-                {
-                    facts.action_accepted.insert(c::action_accepted::Row {
-                        instance: instance.clone(),
-                    });
-                    let owner = match target {
-                        ActionTarget::Candidate(candidate) => {
-                            PrerequisiteEvidence::planning_review(
-                                *candidate,
-                                record.assignment().attempt(),
-                            )?
+                if role_acceptance[&record.assignment().attempt()] {
+                    let claims = role_record_claims(record)?
+                        .ok_or_else(|| corrupt("accepted role record has no completion claims"))?;
+                    let owner = PrerequisiteEvidence::from_role_assignment(record.assignment())?;
+                    owner_instances.insert(owner, instance.clone());
+                    if role_current[&record.assignment().attempt()] {
+                        facts.action_accepted.insert(c::action_accepted::Row {
+                            instance: instance.clone(),
+                        });
+                        if let ActionTarget::Candidate(candidate) = target
+                            && claims.candidate_review().is_some()
+                        {
+                            facts
+                                .candidate_acceptance
+                                .insert(c::candidate_acceptance::Row {
+                                    candidate: machine_candidate_key(project, *candidate),
+                                    instance: instance.clone(),
+                                });
                         }
-                        ActionTarget::Revision(_) | ActionTarget::Finding(_) => {
-                            PrerequisiteEvidence::role(
-                                *action,
-                                *target,
-                                record.assignment().attempt(),
-                            )?
-                        }
-                    };
-                    facts.owners.insert(instance.clone(), owner);
-                    owner_instances.insert(owner, instance);
+                        facts.owners.insert(instance, owner);
+                    }
                 }
             }
         }
@@ -710,28 +760,29 @@ impl LifecycleState {
                             false,
                         ),
                     });
-                    if !record.assignment().contract_is_current() {
-                        facts.action_return_only.insert(c::action_return_only::Row {
-                            instance: instance.clone(),
-                        });
+                    if !effect_current[&record.assignment().checkout()] {
+                        if record.assignment().contract_is_current() {
+                            facts.action_prerequisite_mismatch.insert(
+                                c::action_prerequisite_mismatch::Row {
+                                    instance: instance.clone(),
+                                },
+                            );
+                        } else {
+                            facts.action_return_only.insert(c::action_return_only::Row {
+                                instance: instance.clone(),
+                            });
+                        }
                     }
                 }
-                if record.assignment().contract_is_current()
-                    && effect_submission_semantically_accepted(record.submission())
-                {
-                    facts.action_accepted.insert(c::action_accepted::Row {
-                        instance: instance.clone(),
-                    });
-                    let ActionTarget::Revision(revision) = target else {
-                        return Err(corrupt("effect record has a non-revision target"));
-                    };
-                    let owner = PrerequisiteEvidence::effect(
-                        *action,
-                        *revision,
-                        record.assignment().checkout(),
-                    )?;
-                    facts.owners.insert(instance.clone(), owner);
-                    owner_instances.insert(owner, instance);
+                if effect_acceptance[&record.assignment().checkout()] {
+                    let owner = PrerequisiteEvidence::from_effect_assignment(record.assignment())?;
+                    owner_instances.insert(owner, instance.clone());
+                    if effect_current[&record.assignment().checkout()] {
+                        facts.action_accepted.insert(c::action_accepted::Row {
+                            instance: instance.clone(),
+                        });
+                        facts.owners.insert(instance, owner);
+                    }
                 }
             }
         }
@@ -749,35 +800,36 @@ impl LifecycleState {
                         instance: instance.clone(),
                     });
             }
-            if spec.requires_resolved_findings() {
-                facts.action_requires_resolved_findings.insert(
-                    c::action_requires_resolved_findings::Row {
+            for guard in spec.resolution_guards() {
+                facts
+                    .action_resolution_guard
+                    .insert(c::action_resolution_guard::Row {
                         instance: instance.clone(),
                         project: project_key.clone(),
-                    },
-                );
+                        disposition: c::FindingDispositionKey(
+                            guard.disposition().canonical_name().to_owned(),
+                        ),
+                        mode: c::ResolutionModeKey(guard.mode().canonical_name().to_owned()),
+                        blocker: c::BlockerKey(guard.blocker().canonical_name().to_owned()),
+                    });
             }
             if let ActionTarget::Revision(revision) = target
                 && !target_is_nonvacuous(context, *revision)
             {
-                facts.action_blocked.insert(c::action_blocked::Row {
-                    instance: instance.clone(),
-                    blocker: c::BlockerKey("sparse-descendants".to_owned()),
-                });
+                facts
+                    .action_sparse_descendants
+                    .insert(c::action_sparse_descendants::Row {
+                        instance: instance.clone(),
+                    });
             }
             if let ActionTarget::Finding(finding) = target
                 && self.resolutions.contains_key(finding)
             {
-                facts.action_blocked.insert(c::action_blocked::Row {
-                    instance: instance.clone(),
-                    blocker: c::BlockerKey("finding-already-resolved".to_owned()),
-                });
-            }
-            if let ActionTarget::Candidate(candidate) = target {
-                facts.candidate_review.insert(c::candidate_review::Row {
-                    candidate: machine_candidate_key(project, *candidate),
-                    instance: instance.clone(),
-                });
+                facts.action_prerequisite_unavailable.insert(
+                    c::action_prerequisite_unavailable::Row {
+                        instance: instance.clone(),
+                    },
+                );
             }
             let resolved = current_prerequisites_and_revisions(
                 self,
@@ -807,11 +859,12 @@ impl LifecycleState {
                         )?;
                     }
                 }
-                Err(_) => {
-                    facts.action_blocked.insert(c::action_blocked::Row {
-                        instance: instance.clone(),
-                        blocker: c::BlockerKey("incomplete-declaration-context".to_owned()),
-                    });
+                Err(error) if prerequisite_is_unavailable(&error) => {
+                    facts.action_prerequisite_unavailable.insert(
+                        c::action_prerequisite_unavailable::Row {
+                            instance: instance.clone(),
+                        },
+                    );
                     if record_instances.contains(instance) {
                         facts.action_prerequisite_mismatch.insert(
                             c::action_prerequisite_mismatch::Row {
@@ -820,6 +873,7 @@ impl LifecycleState {
                         );
                     }
                 }
+                Err(error) => return Err(error),
             }
         }
 
@@ -986,22 +1040,26 @@ fn completion_provider_generations(
 
 fn latest_current_role<'a>(
     records: Option<&[&'a RoleAttemptRecord]>,
+    current: &BTreeMap<RoleAttemptPath, bool>,
 ) -> Option<&'a RoleAttemptRecord> {
     records.and_then(|records| {
         records
             .iter()
             .rev()
             .copied()
-            .find(|record| record.assignment().contract_is_current())
+            .find(|record| current[&record.assignment().attempt()])
     })
 }
 
-fn latest_current_effect<'a>(records: Option<&[&'a EffectRecord]>) -> Option<&'a EffectRecord> {
+fn latest_current_effect<'a>(
+    records: Option<&[&'a EffectRecord]>,
+    current: &BTreeMap<EffectCheckout, bool>,
+) -> Option<&'a EffectRecord> {
     records.and_then(|records| {
         records
             .iter()
             .rev()
             .copied()
-            .find(|record| record.assignment().contract_is_current())
+            .find(|record| current[&record.assignment().checkout()])
     })
 }

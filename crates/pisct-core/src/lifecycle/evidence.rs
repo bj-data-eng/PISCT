@@ -61,8 +61,7 @@ impl SourceReviewAssignmentEvidence {
             frozen,
             source_submission,
             finding_reference,
-            contract.executor(),
-            contract.outcome(),
+            contract,
         )
     }
 
@@ -78,8 +77,7 @@ impl SourceReviewAssignmentEvidence {
             frozen,
             source_submission,
             finding_reference,
-            source_contract.executor(),
-            source_contract.outcome(),
+            source_contract,
         )
         .map_err(|error| corrupt(format!("frozen source-review evidence is invalid: {error}")))
     }
@@ -89,40 +87,41 @@ impl SourceReviewAssignmentEvidence {
         frozen: AssignmentEvidence,
         source_submission: RoleSubmission,
         finding_reference: FindingReference,
-        source_executor: crate::ExecutorKind,
-        source_policy: OutcomePolicy,
+        source_contract: CompletionContract,
     ) -> Result<Self> {
+        if source.completion_contract().resolve() != Some(source_contract) {
+            return Err(invalid(
+                Phase::Normalize,
+                "source-review evidence contradicts its frozen completion contract",
+            ));
+        }
         let source_attempt = source.role_attempt().ok_or_else(|| {
             invalid(
                 Phase::Normalize,
                 "source-review evidence owner is not a role attempt",
             )
         })?;
-        let (source_outcome, finding, architectural_change_kind) = match &source_submission {
-            RoleSubmission::Review(decision) if decision.attempt() == source_attempt => {
-                let finding = decision
-                    .findings()
-                    .iter()
-                    .find(|finding| finding.number() == finding_reference.number())
-                    .cloned();
-                (
-                    SourceReviewOutcome::Review(decision.verdict()),
-                    finding,
-                    None,
+        let claims = source
+            .completion_contract()
+            .project(CompletionSubmission::Role(&source_submission))?;
+        let claim = claims
+            .findings()
+            .iter()
+            .find(|claim| claim.reference() == finding_reference)
+            .ok_or_else(|| {
+                invalid(
+                    Phase::Normalize,
+                    "source-review evidence does not contain the disputed provider finding",
                 )
+            })?;
+        let source_outcome = match &source_submission {
+            RoleSubmission::Review(decision) if decision.attempt() == source_attempt => {
+                SourceReviewOutcome::Review(decision.verdict())
             }
             RoleSubmission::ArchitecturalReview(decision)
                 if decision.attempt() == source_attempt =>
             {
-                let finding = decision
-                    .findings()
-                    .iter()
-                    .find(|finding| finding.number() == finding_reference.number());
-                (
-                    SourceReviewOutcome::ArchitecturalReview(decision.verdict()),
-                    finding.map(|finding| finding.finding().clone()),
-                    finding.map(ArchitecturalFinding::change_kind),
-                )
+                SourceReviewOutcome::ArchitecturalReview(decision.verdict())
             }
             RoleSubmission::Implementation(_)
             | RoleSubmission::Review(_)
@@ -135,17 +134,10 @@ impl SourceReviewAssignmentEvidence {
                 ));
             }
         };
-        let finding = finding.ok_or_else(|| {
-            invalid(
-                Phase::Normalize,
-                "source-review evidence does not contain the disputed finding",
-            )
-        })?;
         if finding_reference.review() != source_attempt
-            || source_executor != crate::ExecutorKind::Reviewer
             || !matches!(
-                source_policy,
-                OutcomePolicy::Review | OutcomePolicy::ArchitecturalReview
+                source_contract.finding_capability(),
+                FindingCapability::Review | FindingCapability::ArchitecturalReview
             )
             || matches!(frozen, AssignmentEvidence::SourceReview(_))
         {
@@ -160,8 +152,8 @@ impl SourceReviewAssignmentEvidence {
             source_submission: Box::new(source_submission),
             source_outcome,
             finding_reference,
-            finding,
-            architectural_change_kind,
+            finding: claim.finding().clone(),
+            architectural_change_kind: claim.architectural_change_kind(),
         })
     }
 

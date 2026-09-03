@@ -45,6 +45,14 @@ impl RoleAttemptRecord {
         basis_after: Option<BasisObservation>,
         contract: CompletionContract,
     ) -> Result<Self> {
+        if assignment.completion_contract().resolve() != Some(contract)
+            || assignment.target_kind() != contract.target()
+        {
+            return Err(invalid(
+                Phase::Normalize,
+                "role record contract contradicts its frozen assignment",
+            ));
+        }
         if submission
             .as_ref()
             .is_some_and(|submission| submission.attempt() != assignment.attempt())
@@ -182,6 +190,12 @@ impl EffectRecord {
             return Err(invalid(
                 Phase::Normalize,
                 "effect record contract contradicts its frozen assignment",
+            ));
+        }
+        if assignment.target_kind() != contract.target() {
+            return Err(invalid(
+                Phase::Normalize,
+                "effect record target kind contradicts its frozen contract",
             ));
         }
         let submission = submission

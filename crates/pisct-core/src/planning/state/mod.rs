@@ -238,6 +238,10 @@ impl ProjectPlanning {
         })
     }
 
+    pub(crate) fn purge_baseline(&self) -> Option<&PlanningPurgeBaseline> {
+        self.purge_baseline.as_deref()
+    }
+
     #[must_use]
     pub const fn accepted_revision(&self) -> Option<ProjectRevision> {
         self.accepted_revision
@@ -472,6 +476,46 @@ impl ProjectPlanning {
         Ok(generations)
     }
 
+    /// Returns every confirmed generation whose accepted review remains part
+    /// of immutable planning authority.
+    pub(crate) fn confirmed_planning_reviews(
+        &self,
+    ) -> Result<BTreeMap<ProjectRevision, RoleAttemptPath>> {
+        let mut reviews = self
+            .purge_baseline
+            .iter()
+            .flat_map(|baseline| {
+                baseline
+                    .replay_roots()
+                    .iter()
+                    .chain(std::iter::once(baseline.as_ref()))
+            })
+            .flat_map(|baseline| baseline.planning_reviews().iter().copied())
+            .collect::<BTreeMap<_, _>>();
+        for entry in self
+            .history
+            .iter()
+            .filter(|entry| entry.disposition() == CandidateDisposition::Confirmed)
+        {
+            let generation = entry.reference().revision();
+            let review = entry
+                .candidate()
+                .latest_review()
+                .filter(|review| review.verdict() == ReviewVerdict::Accepted)
+                .ok_or_else(|| corrupt("confirmed generation lacks an accepted review"))?;
+            let attempt = review.decision().attempt();
+            if reviews
+                .insert(generation, attempt)
+                .is_some_and(|existing| existing != attempt)
+            {
+                return Err(corrupt(
+                    "confirmed generation has conflicting planning-review provenance",
+                ));
+            }
+        }
+        Ok(reviews)
+    }
+
     /// Returns the exact accepted planning-review attempt for every confirmed
     /// candidate generation retained by current planning impact.
     pub(crate) fn accepted_planning_reviews(
@@ -481,27 +525,8 @@ impl ProjectPlanning {
             .accepted_impact_generations()?
             .into_values()
             .collect::<BTreeSet<_>>();
-        let mut reviews = self
-            .purge_baseline
-            .iter()
-            .flat_map(|baseline| baseline.planning_reviews().iter().copied())
-            .collect::<BTreeMap<_, _>>();
+        let mut reviews = self.confirmed_planning_reviews()?;
         reviews.retain(|generation, _| required.contains(generation));
-        for entry in self.history.iter().filter(|entry| {
-            self.is_post_purge_candidate(entry.reference())
-                && entry.disposition() == CandidateDisposition::Confirmed
-        }) {
-            let generation = entry.reference().revision();
-            if !required.contains(&generation) {
-                continue;
-            }
-            let review = entry
-                .candidate()
-                .latest_review()
-                .filter(|review| review.verdict() == ReviewVerdict::Accepted)
-                .ok_or_else(|| corrupt("confirmed impact generation lacks an accepted review"))?;
-            reviews.insert(generation, review.decision().attempt());
-        }
         if reviews.keys().copied().collect::<BTreeSet<_>>() != required {
             return Err(corrupt(
                 "accepted planning impact lacks exact review provenance",

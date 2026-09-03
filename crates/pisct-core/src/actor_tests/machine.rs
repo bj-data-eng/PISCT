@@ -84,6 +84,48 @@ fn semver_none_preserves_an_existing_finalization_plane_exactly() {
 }
 
 #[test]
+fn source_reconciliation_is_independent_of_effect_outcome_name() {
+    let task = "P01/I01/S01/C01/T01/V01"
+        .parse::<crate::RevisionPath>()
+        .expect("revision");
+    let before = EvidenceBasis::new(
+        vec![task],
+        crate::ProjectRevision::INITIAL,
+        crate::CheckPolicyBasis::new("checks-v1").expect("check policy"),
+        crate::ToolchainBasis::new("toolchain-v1").expect("toolchain"),
+        crate::ConfigurationBasis::new("configuration-v1").expect("configuration"),
+        SourceBasis::empty(),
+        None,
+    )
+    .expect("before basis");
+    let after = EvidenceBasis::new(
+        before.revisions().to_vec(),
+        before.target_impact_generation(),
+        before.check_policy().clone(),
+        before.toolchain().clone(),
+        before.configuration().clone(),
+        before.implementation_source().clone(),
+        Some(SourceBasis::empty()),
+    )
+    .expect("after basis");
+    let proposal = crate::PublicationEvidence::new(
+        before,
+        crate::ArtifactIdentity::new("published").expect("artifact"),
+        crate::ReadbackIdentity::new("readback").expect("readback"),
+    );
+    let result = rebuild_provider_source_effect_result(
+        ProviderSourceProposal::Publication(&proposal),
+        after.clone(),
+        false,
+    )
+    .expect("publication-shaped source proposal");
+    let crate::EffectResult::Publication(result) = result else {
+        panic!("source reconciliation changed the provider artifact family");
+    };
+    assert_eq!(result.basis(), &after);
+}
+
+#[test]
 fn candidate_impact_expands_over_exact_ancestor_and_descendant_selected_paths() {
     let project = "P01".parse::<crate::PlanningPath>().expect("project");
     let initiative = "P01/I01"
@@ -151,7 +193,7 @@ fn compiled_confirmation_blocks_exact_ancestor_and_descendant_live_owners() {
                 candidate: candidate.clone(),
             },
         );
-        snapshot.insert::<c::candidate_review::Relation>(c::candidate_review::Row {
+        snapshot.insert::<c::candidate_acceptance::Relation>(c::candidate_acceptance::Row {
             candidate: candidate.clone(),
             instance: review.clone(),
         });

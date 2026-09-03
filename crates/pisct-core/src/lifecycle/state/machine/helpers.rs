@@ -1,7 +1,8 @@
 use super::*;
 use super::{facts::*, keys::*};
 use crate::lifecycle::{
-    context::effective_source_planes, state::dispatch::target_revision_of_kind,
+    context::effective_source_planes,
+    state::dispatch::{resolution_closure_targets, selected_resolution_targets},
 };
 
 pub(in crate::lifecycle) fn machine_impact_key(
@@ -255,27 +256,50 @@ pub(in crate::lifecycle) fn action_instance_is_current(
     current_instances.get(pair) == Some(instance)
 }
 
-pub(crate) fn role_submission_semantically_accepted(submission: Option<&RoleSubmission>) -> bool {
-    match submission {
-        Some(RoleSubmission::Implementation(outcome)) => {
-            outcome.status() == ImplementationStatus::Completed
-        }
-        Some(RoleSubmission::Review(decision)) => decision.verdict() == ReviewVerdict::Accepted,
-        Some(RoleSubmission::ArchitecturalReview(decision)) => matches!(
-            decision.verdict(),
-            ArchitecturalReviewVerdict::Clean
-                | ArchitecturalReviewVerdict::Report
-                | ArchitecturalReviewVerdict::ReportWithEscalations
-        ),
-        Some(RoleSubmission::Adjudication(_)) => true,
-        Some(RoleSubmission::Returned(_)) | None => false,
-    }
+pub(crate) fn role_submission_claims(
+    contract: CompletionContractReference,
+    submission: Option<&RoleSubmission>,
+) -> Result<Option<CompletionClaims>> {
+    submission
+        .map(|submission| contract.project(CompletionSubmission::Role(submission)))
+        .transpose()
+}
+
+pub(crate) fn effect_submission_claims(
+    contract: CompletionContractReference,
+    submission: Option<&EffectSubmission>,
+) -> Result<Option<CompletionClaims>> {
+    submission
+        .map(|submission| contract.project(CompletionSubmission::ManagedEffect(submission)))
+        .transpose()
+}
+
+pub(crate) fn role_record_claims(record: &RoleAttemptRecord) -> Result<Option<CompletionClaims>> {
+    role_submission_claims(
+        record.assignment().completion_contract(),
+        record.submission(),
+    )
+}
+
+pub(crate) fn effect_record_claims(record: &EffectRecord) -> Result<Option<CompletionClaims>> {
+    effect_submission_claims(
+        record.assignment().completion_contract(),
+        record.submission(),
+    )
+}
+
+pub(crate) fn role_submission_semantically_accepted(
+    contract: CompletionContractReference,
+    submission: Option<&RoleSubmission>,
+) -> Result<bool> {
+    Ok(role_submission_claims(contract, submission)?.is_some_and(|claims| claims.accepted()))
 }
 
 pub(crate) fn effect_submission_semantically_accepted(
+    contract: CompletionContractReference,
     submission: Option<&EffectSubmission>,
-) -> bool {
-    submission.is_some_and(|submission| submission.outcome().status() == EffectStatus::Succeeded)
+) -> Result<bool> {
+    Ok(effect_submission_claims(contract, submission)?.is_some_and(|claims| claims.accepted()))
 }
 
 pub(in crate::lifecycle) fn declaration_rework_entry(
@@ -333,16 +357,23 @@ pub(in crate::lifecycle) fn project_resolutions(
         if !findings.contains_key(&resolution.finding()) {
             return Err(corrupt("resolution references a missing lifecycle finding"));
         }
+        let origin = state
+            .role_attempts
+            .get(&resolution.finding().review())
+            .ok_or_else(|| corrupt("resolution origin role attempt is missing"))?;
+        if !state.finding_is_actionable(resolution.finding())? {
+            // Retired provider evidence and its resolution remain historical,
+            // but cannot contribute current lifecycle authority.
+            continue;
+        }
+        let spec = action_spec(origin.assignment().action())
+            .expect("an actionable finding has an active origin action");
         let finding = machine_finding_key(project, resolution.finding());
         facts
             .resolution_declared
             .insert(c::resolution_declared::Row {
                 finding: finding.clone(),
             });
-        let origin = state
-            .role_attempts
-            .get(&resolution.finding().review())
-            .ok_or_else(|| corrupt("resolution origin role attempt is missing"))?;
         if resolution.kind() == ResolutionKind::SameVersionRetry {
             for retry in state.role_attempts.values().filter(|record| {
                 record
@@ -387,24 +418,34 @@ pub(in crate::lifecycle) fn project_resolutions(
             .insert(c::resolution_waits_for_target::Row {
                 finding: finding.clone(),
             });
-        let architectural_review = origin
-            .submission()
-            .is_some_and(|submission| matches!(submission, RoleSubmission::ArchitecturalReview(_)));
-        for target in resolution.targets() {
-            let closure_target = if (architectural_review
-                && resolution.kind() != ResolutionKind::SameVersionRetry)
-                || target.path().kind() == EntityKind::Sequence
+        let closure = match spec.resolution() {
+            ResolutionPolicy::Findings { closure, .. } => Some(closure),
+            ResolutionPolicy::None | ResolutionPolicy::Adjudication => None,
+        }
+        .ok_or_else(|| corrupt("finding origin lacks its frozen resolution policy"))?;
+        let bound_in = resolution
+            .bound_in()
+            .ok_or_else(|| corrupt("finding resolution lacks its planning-revision binding"))?;
+        for frozen_target in resolution.targets() {
+            for target in
+                selected_resolution_targets(context, *frozen_target, bound_in).map_err(|_| {
+                    corrupt("resolution target lacks a current selected lineage successor")
+                })?
             {
-                target_revision_of_kind(context, *target, TargetKind::Initiative).ok_or_else(
-                    || corrupt("architectural-review remediation target has no initiative"),
-                )?
-            } else {
-                *target
-            };
-            facts.resolution_target.insert(c::resolution_target::Row {
-                finding: finding.clone(),
-                target: machine_target_key(project, ActionTarget::Revision(closure_target)),
-            });
+                let target_closure = closure
+                    .closure_for(target.path().kind())
+                    .ok_or_else(|| corrupt("resolution target kind is not declared"))?;
+                for closure_target in resolution_closure_targets(context, target, target_closure)
+                    .map_err(|_| {
+                        corrupt("resolution target lacks its declaration-required closure target")
+                    })?
+                {
+                    facts.resolution_target.insert(c::resolution_target::Row {
+                        finding: finding.clone(),
+                        target: machine_target_key(project, ActionTarget::Revision(closure_target)),
+                    });
+                }
+            }
         }
     }
     Ok(())
@@ -420,27 +461,6 @@ pub(in crate::lifecycle) fn machine_query_error(
         format!("compiled lifecycle {operation} query failed"),
         error,
     )
-}
-
-pub(in crate::lifecycle) fn machine_action_is_ready(
-    machine: &crate::program::coordination::Machine,
-    instance: &crate::program::coordination::InstanceKey,
-    project: &crate::ProjectKey,
-    action: ActionKind,
-    target: ActionTarget,
-) -> Result<bool> {
-    Ok(machine
-        .query::<crate::program::coordination::action_ready::Relation>(
-            &crate::program::coordination::action_ready::Pattern::default(),
-        )
-        .map_err(|error| machine_query_error("action-readiness", error))?
-        .iter()
-        .any(|row| {
-            row.instance == *instance
-                && row.target == machine_target_key(project, target)
-                && row.action
-                    == crate::program::coordination::ActionKey(action.canonical_name().to_owned())
-        }))
 }
 
 pub(in crate::lifecycle) fn machine_attempt_is_current(

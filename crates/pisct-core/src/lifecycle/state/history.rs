@@ -27,7 +27,22 @@ impl LifecycleState {
 
     #[must_use]
     pub(crate) fn resolutions(&self) -> impl ExactSizeIterator<Item = &FindingResolution> {
-        self.resolutions.values()
+        self.resolutions.values().map(ResolutionRecord::resolution)
+    }
+
+    pub(crate) fn resolution_binding_generations(&self) -> Result<BTreeSet<ProjectRevision>> {
+        self.resolutions
+            .values()
+            .map(|record| {
+                record
+                    .bound_in()
+                    .ok_or_else(|| corrupt("finding resolution lacks its planning binding"))
+            })
+            .collect()
+    }
+
+    pub(crate) fn resolution_record(&self, finding: FindingReference) -> Option<&ResolutionRecord> {
+        self.resolutions.get(&finding)
     }
 
     #[cfg(test)]
@@ -60,7 +75,7 @@ impl LifecycleState {
             .resolutions()
             .iter()
             .cloned()
-            .map(|resolution| (resolution.finding(), resolution))
+            .map(|resolution| (resolution.finding(), ResolutionRecord::unbound(resolution)))
             .collect();
         Ok(Self {
             project: projection.project(),
@@ -117,6 +132,27 @@ impl LifecycleState {
         }
     }
 
+    pub(crate) fn bind_resolution_revision(
+        &mut self,
+        finding: FindingReference,
+        bound_in: ProjectRevision,
+    ) -> Result<()> {
+        let record = self
+            .resolutions
+            .get_mut(&finding)
+            .ok_or_else(|| corrupt("resolution binding has no compatibility record"))?;
+        match record.bound_in {
+            Some(existing) if existing != bound_in => Err(corrupt(
+                "one finding resolution names multiple planning-revision bindings",
+            )),
+            Some(_) => Ok(()),
+            None => {
+                record.bound_in = Some(bound_in);
+                Ok(())
+            }
+        }
+    }
+
     pub(crate) fn execution_reference(
         &self,
         identity: CompatibilityExecutionIdentity,
@@ -130,7 +166,11 @@ impl LifecycleState {
             self.basis.clone(),
             self.role_attempts.values().cloned().collect::<Vec<_>>(),
             self.effects.values().cloned().collect::<Vec<_>>(),
-            self.resolutions.values().cloned().collect::<Vec<_>>(),
+            self.resolutions
+                .values()
+                .map(ResolutionRecord::resolution)
+                .cloned()
+                .collect::<Vec<_>>(),
             limits,
         )
     }
@@ -517,20 +557,34 @@ impl LifecycleState {
         }
         let mut version_anchors =
             BTreeMap::<RevisionPath, (Option<SemanticVersion>, &SourceBasis)>::new();
-        for (target, decision) in self.effects.values().filter_map(|record| {
-            record
-                .submission()
-                .and_then(EffectSubmission::result)
-                .and_then(|result| match result {
-                    EffectResult::Finalization(evidence) => {
-                        Some((record.assignment().checkout().target(), evidence.version()))
-                    }
-                    EffectResult::Verification(_)
-                    | EffectResult::Publication(_)
-                    | EffectResult::Cleanup(_)
-                    | EffectResult::Generation(_) => None,
-                })
-        }) {
+        for record in self.effects.values() {
+            let Some(claims) = effect_record_claims(record)? else {
+                continue;
+            };
+            let _source_transition = claims.source_transition();
+            let Some(result) = record.submission().and_then(EffectSubmission::result) else {
+                continue;
+            };
+            if claims.artifact() != ArtifactClassification::Finalization {
+                if claims.classifies_version() {
+                    return Err(corrupt(
+                        "completion classifies a version without a finalization artifact",
+                    ));
+                }
+                continue;
+            }
+            if !claims.classifies_version() {
+                return Err(corrupt(
+                    "finalization artifact omits its version-classification claim",
+                ));
+            }
+            let EffectResult::Finalization(decision) = result else {
+                return Err(corrupt(
+                    "finalization completion projected a different artifact payload",
+                ));
+            };
+            let target = record.assignment().checkout().target();
+            let decision = decision.version();
             let candidate = (decision.anchor_version(), decision.source_basis());
             if version_anchors
                 .get(&target)
@@ -542,7 +596,7 @@ impl LifecycleState {
             }
             version_anchors.insert(target, candidate);
         }
-        let findings = self.findings();
+        let findings = self.findings()?;
         for record in self.role_attempts.values() {
             match record.assignment().target() {
                 ActionTarget::Finding(finding) => {
@@ -629,17 +683,24 @@ impl LifecycleState {
                     .get(reference)
                     .ok_or_else(|| corrupt("assignment consumes missing finding evidence"))?;
                 let exact_activation = match target {
-                    ActionTarget::Candidate(candidate) => self
-                        .role_attempts
-                        .get(&reference.review())
-                        .is_some_and(|origin| {
-                            contract.assignment_basis() == AssignmentBasisMode::CandidatePackage
-                                && origin.assignment().target()
-                                    == ActionTarget::Candidate(candidate)
-                                && matches!(origin.submission(), Some(RoleSubmission::Review(
-                                    decision
-                                )) if decision.verdict() == ReviewVerdict::ChangesRequested)
-                        }),
+                    ActionTarget::Candidate(candidate) => {
+                        let Some(origin) = self.role_attempts.get(&reference.review()) else {
+                            return Err(corrupt(
+                                "candidate rework references a missing finding origin",
+                            ));
+                        };
+                        let claims = role_record_claims(origin)?;
+                        contract.assignment_basis() == AssignmentBasisMode::CandidatePackage
+                            && origin.assignment().target() == ActionTarget::Candidate(candidate)
+                            && claims.is_some_and(|claims| {
+                                !claims.accepted()
+                                    && claims.candidate_review().is_some()
+                                    && claims
+                                        .findings()
+                                        .iter()
+                                        .any(|claim| claim.reference() == *reference)
+                            })
+                    }
                     ActionTarget::Revision(revision) => {
                         contract.assignment_basis() == AssignmentBasisMode::Lifecycle
                             && target_kind.matches(revision.path().kind())
@@ -654,7 +715,8 @@ impl LifecycleState {
                 }
             }
         }
-        for resolution in self.resolutions.values() {
+        for record in self.resolutions.values() {
+            let resolution = record.resolution();
             let Some(finding) = findings.get(&resolution.finding()) else {
                 return Err(corrupt(
                     "a lifecycle resolution references a missing finding",
@@ -693,7 +755,10 @@ impl LifecycleState {
                         .push((
                             CompatibilityExecutionIdentity::Role(record.assignment().attempt()),
                             record.assignment().target(),
-                            role_submission_semantically_accepted(record.submission()),
+                            role_submission_semantically_accepted(
+                                record.assignment().completion_contract(),
+                                record.submission(),
+                            )?,
                         ));
                 }
                 for record in self.effects.values().filter(|record| {
@@ -711,7 +776,10 @@ impl LifecycleState {
                                 record.assignment().checkout(),
                             ),
                             ActionTarget::Revision(record.assignment().checkout().target()),
-                            effect_submission_semantically_accepted(record.submission()),
+                            effect_submission_semantically_accepted(
+                                record.assignment().completion_contract(),
+                                record.submission(),
+                            )?,
                         ));
                 }
                 for chain in chains.values_mut() {
@@ -874,10 +942,11 @@ impl LifecycleState {
                 self.validate_effect_artifact_chain(record.assignment(), submission)?;
             }
         }
-        for finding in self.findings().values() {
+        for finding in self.findings()?.values() {
             require_revision(finding.subject())?;
         }
-        for resolution in self.resolutions.values() {
+        for record in self.resolutions.values() {
+            let resolution = record.resolution();
             for target in resolution.targets() {
                 require_revision(*target)?;
             }
@@ -939,7 +1008,10 @@ impl LifecycleState {
                         "implementation closure prerequisite contradicts its frozen role execution",
                     ));
                 }
-                if !role_submission_semantically_accepted(record.submission()) {
+                if !role_submission_semantically_accepted(
+                    record.assignment().completion_contract(),
+                    record.submission(),
+                )? {
                     return Err(corrupt(
                         "implementation closure crosses a nonaccepted role outcome",
                     ));
@@ -976,7 +1048,10 @@ impl LifecycleState {
                         "implementation closure prerequisite contradicts its frozen effect execution",
                     ));
                 }
-                if !effect_submission_semantically_accepted(record.submission()) {
+                if !effect_submission_semantically_accepted(
+                    record.assignment().completion_contract(),
+                    record.submission(),
+                )? {
                     return Err(corrupt(
                         "implementation closure crosses a nonaccepted external effect",
                     ));
@@ -1009,33 +1084,88 @@ impl LifecycleState {
         Ok(implementations.into_iter().collect())
     }
 
-    pub(in crate::lifecycle) fn findings(&self) -> BTreeMap<FindingReference, Finding> {
+    pub(in crate::lifecycle) fn findings(&self) -> Result<BTreeMap<FindingReference, Finding>> {
         let mut findings = BTreeMap::new();
         for record in self.role_attempts.values() {
-            let Some(submission) = record.submission() else {
+            let Some(claims) = role_record_claims(record)? else {
                 continue;
             };
-            match submission {
-                RoleSubmission::Review(decision) => {
-                    for finding in decision.findings() {
-                        let reference = FindingReference::new(decision.attempt(), finding.number())
-                            .expect("review decisions always use reviewer attempts");
-                        findings.insert(reference, finding.clone());
-                    }
+            for claim in claims.findings() {
+                let _classification = claim.architectural_change_kind();
+                if findings
+                    .insert(claim.reference(), claim.finding().clone())
+                    .is_some()
+                {
+                    return Err(corrupt("completion providers projected duplicate findings"));
                 }
-                RoleSubmission::ArchitecturalReview(decision) => {
-                    for finding in decision.findings() {
-                        let reference = FindingReference::new(decision.attempt(), finding.number())
-                            .expect("review decisions always use reviewer attempts");
-                        findings.insert(reference, finding.finding().clone());
-                    }
-                }
-                RoleSubmission::Implementation(_)
-                | RoleSubmission::Adjudication(_)
-                | RoleSubmission::Returned(_) => {}
             }
         }
-        findings
+        Ok(findings)
+    }
+
+    /// Whether one retained finding still belongs to the exact completion
+    /// contract selected by the active workflow declaration. Retired provider
+    /// findings remain immutable history but cannot grant new authority.
+    pub(in crate::lifecycle) fn finding_is_actionable(
+        &self,
+        finding: FindingReference,
+    ) -> Result<bool> {
+        let Some(origin) = self.role_attempts.get(&finding.review()) else {
+            return Ok(false);
+        };
+        if !origin.assignment().contract_is_current() {
+            return Ok(false);
+        }
+        Ok(role_record_claims(origin)?.is_some_and(|claims| {
+            claims
+                .findings()
+                .iter()
+                .any(|claim| claim.reference() == finding)
+        }))
+    }
+
+    pub(in crate::lifecycle) fn actionable_findings(
+        &self,
+    ) -> Result<BTreeMap<FindingReference, Finding>> {
+        let mut actionable = BTreeMap::new();
+        for (reference, finding) in self.findings()? {
+            if self.finding_is_actionable(reference)? {
+                actionable.insert(reference, finding);
+            }
+        }
+        Ok(actionable)
+    }
+
+    pub(crate) fn role_assignment_is_actionable(
+        &self,
+        assignment: &RoleAssignment,
+    ) -> Result<bool> {
+        if !assignment.contract_is_current()
+            || !self.rework_findings_are_actionable(assignment.evidence().rework_findings())?
+        {
+            return Ok(false);
+        }
+        match assignment.target() {
+            ActionTarget::Finding(finding) => self.finding_is_actionable(finding),
+            ActionTarget::Candidate(_) | ActionTarget::Revision(_) => Ok(true),
+        }
+    }
+
+    pub(crate) fn effect_assignment_is_actionable(
+        &self,
+        assignment: &EffectAssignment,
+    ) -> Result<bool> {
+        Ok(assignment.contract_is_current()
+            && self.rework_findings_are_actionable(assignment.evidence().rework_findings())?)
+    }
+
+    fn rework_findings_are_actionable(&self, findings: &[FindingReference]) -> Result<bool> {
+        for finding in findings {
+            if !self.finding_is_actionable(*finding)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 }
 

@@ -197,7 +197,7 @@ pub(in crate::lifecycle) fn current_prerequisites_and_revisions(
             )
         })?;
         let evidence = state
-            .findings()
+            .findings()?
             .get(&finding)
             .cloned()
             .ok_or_else(|| invalid(Phase::Derive, "adjudication finding is missing"))?;
@@ -226,7 +226,10 @@ pub(in crate::lifecycle) fn current_prerequisites_and_revisions(
                 let record = state.role_attempts.get(&review).ok_or_else(|| {
                     invalid(Phase::Derive, "selected planning review record is missing")
                 })?;
-                if !role_submission_semantically_accepted(record.submission()) {
+                if !role_submission_semantically_accepted(
+                    record.assignment().completion_contract(),
+                    record.submission(),
+                )? {
                     return Err(invalid_transition(
                         Phase::Derive,
                         "selected planning review is not accepted",
@@ -296,6 +299,13 @@ pub(in crate::lifecycle) fn current_prerequisites_and_revisions(
     revisions.sort_by_key(|revision| revision.path());
     revisions.dedup_by_key(|revision| revision.path());
     Ok((predecessors, revisions))
+}
+
+pub(in crate::lifecycle) fn prerequisite_is_unavailable(error: &CoreError) -> bool {
+    matches!(
+        error.kind(),
+        ErrorKind::InvalidInput | ErrorKind::InvalidTransition | ErrorKind::NotFound
+    )
 }
 
 pub(in crate::lifecycle) fn insert_pending_action_basis(
@@ -444,7 +454,11 @@ pub(in crate::lifecycle) fn project_historical_prerequisites(
                     predecessor: predecessor.clone(),
                 });
         }
-        if role_submission_semantically_accepted(record.submission()) || record.is_live() {
+        if role_submission_semantically_accepted(
+            record.assignment().completion_contract(),
+            record.submission(),
+        )? || record.is_live()
+        {
             let expected = current_prerequisites_and_revisions(
                 state,
                 context,
@@ -453,17 +467,19 @@ pub(in crate::lifecycle) fn project_historical_prerequisites(
                 record.assignment().action(),
                 record.assignment().target(),
             );
-            let exact = expected
-                .as_ref()
-                .is_ok_and(|(expected_instances, expected_revisions)| {
-                    &frozen == expected_instances
+            let exact = match expected {
+                Ok((expected_instances, expected_revisions)) => {
+                    frozen == expected_instances
                         && assignment_scope_matches_context(
                             record.assignment().evidence(),
                             record.assignment().target(),
-                            expected_revisions,
+                            &expected_revisions,
                             context,
                         )
-                });
+                }
+                Err(error) if prerequisite_is_unavailable(&error) => false,
+                Err(error) => return Err(error),
+            };
             if !exact {
                 facts
                     .action_prerequisite_mismatch
@@ -487,7 +503,11 @@ pub(in crate::lifecycle) fn project_historical_prerequisites(
                     predecessor: predecessor.clone(),
                 });
         }
-        if effect_submission_semantically_accepted(record.submission()) || record.is_live() {
+        if effect_submission_semantically_accepted(
+            record.assignment().completion_contract(),
+            record.submission(),
+        )? || record.is_live()
+        {
             let target = ActionTarget::Revision(record.assignment().checkout().target());
             let expected = current_prerequisites_and_revisions(
                 state,
@@ -497,13 +517,12 @@ pub(in crate::lifecycle) fn project_historical_prerequisites(
                 record.assignment().action(),
                 target,
             );
-            let exact = expected
-                .as_ref()
-                .is_ok_and(|(expected_instances, expected_revisions)| {
-                    &frozen == expected_instances
+            let exact = match expected {
+                Ok((expected_instances, expected_revisions)) => {
+                    frozen == expected_instances
                         && revision_scope_matches(
                             record.assignment().evidence().basis().revisions(),
-                            expected_revisions,
+                            &expected_revisions,
                         )
                         && context.selected_revision(target.revision().path())
                             == Some(target.revision())
@@ -515,7 +534,10 @@ pub(in crate::lifecycle) fn project_historical_prerequisites(
                                     .basis()
                                     .target_impact_generation(),
                             )
-                });
+                }
+                Err(error) if prerequisite_is_unavailable(&error) => false,
+                Err(error) => return Err(error),
+            };
             if !exact {
                 facts
                     .action_prerequisite_mismatch
@@ -544,9 +566,15 @@ pub(in crate::lifecycle) fn project_current_targets(
             project: project_key.clone(),
         });
         if let ActionTarget::Revision(revision) = target {
-            facts.target_closable.insert(c::target_closable::Row {
-                target: key.clone(),
-            });
+            if facts
+                .target_required_action
+                .iter()
+                .any(|row| row.target == key)
+            {
+                facts.target_closable.insert(c::target_closable::Row {
+                    target: key.clone(),
+                });
+            }
             if target_is_nonvacuous(context, *revision) {
                 facts.target_nonvacuous.insert(c::target_nonvacuous::Row {
                     target: key.clone(),
@@ -620,89 +648,62 @@ pub(in crate::lifecycle) fn project_current_rework_findings(
             });
         }
     }
+    let project_key = c::ProjectKey(format!("{}/{}", project.workspace(), project.project()));
     for record in state.role_attempts.values() {
         let candidate_is_retired = match record.assignment().target() {
             ActionTarget::Candidate(candidate) => !candidate_basis_is_current(context, candidate),
             ActionTarget::Revision(_) | ActionTarget::Finding(_) => false,
         };
-        if !candidate_is_retired {
-            match record.submission() {
-                Some(RoleSubmission::Review(decision)) => {
-                    for finding in decision
-                        .findings()
-                        .iter()
-                        .filter(|finding| finding.severity() == crate::FindingSeverity::Blocking)
-                    {
-                        let reference =
-                            FindingReference::new(record.assignment().attempt(), finding.number())?;
-                        facts
-                            .project_blocking_finding
-                            .insert(c::project_blocking_finding::Row {
-                                finding: machine_finding_key(project, reference),
-                                project: c::ProjectKey(format!(
-                                    "{}/{}",
-                                    project.workspace(),
-                                    project.project()
-                                )),
-                            });
-                    }
-                }
-                Some(RoleSubmission::ArchitecturalReview(decision)) => {
-                    for finding in decision
-                        .findings()
-                        .iter()
-                        .filter(|finding| finding.severity() == crate::FindingSeverity::Blocking)
-                    {
-                        let reference =
-                            FindingReference::new(record.assignment().attempt(), finding.number())?;
-                        facts
-                            .project_blocking_finding
-                            .insert(c::project_blocking_finding::Row {
-                                finding: machine_finding_key(project, reference),
-                                project: c::ProjectKey(format!(
-                                    "{}/{}",
-                                    project.workspace(),
-                                    project.project()
-                                )),
-                            });
-                    }
-                }
-                Some(RoleSubmission::Implementation(_))
-                | Some(RoleSubmission::Adjudication(_))
-                | Some(RoleSubmission::Returned(_))
-                | None => {}
-            }
-        }
-        match record.submission() {
-            Some(RoleSubmission::ArchitecturalReview(decision))
-                if decision.verdict() == ArchitecturalReviewVerdict::ReportWithEscalations =>
+        let Some(claims) = role_record_claims(record)? else {
+            continue;
+        };
+        if !candidate_is_retired && state.role_assignment_is_actionable(record.assignment())? {
+            let disposition = action_spec(record.assignment().action()).and_then(|spec| match spec
+                .resolution()
             {
-                for finding in decision
+                ResolutionPolicy::Findings { disposition, .. } => Some(disposition),
+                ResolutionPolicy::None | ResolutionPolicy::Adjudication => None,
+            });
+            if let Some(disposition) = disposition {
+                for finding in claims
                     .findings()
                     .iter()
-                    .filter(|finding| finding.severity() == crate::FindingSeverity::Blocking)
+                    .filter(|claim| claim.finding().severity() == crate::FindingSeverity::Blocking)
+                    .filter(|claim| {
+                        !state
+                            .resolutions
+                            .get(&claim.reference())
+                            .is_some_and(|resolution| {
+                                resolution.kind() == ResolutionKind::SameVersionRetry
+                                    && matches!(
+                                        record.assignment().target(),
+                                        ActionTarget::Revision(_)
+                                    )
+                                    && declaration_rework_entry(
+                                        record.assignment().action(),
+                                        claim.finding().subject(),
+                                    )
+                                    .is_err()
+                            })
+                    })
                 {
-                    let reference = FindingReference::new(decision.attempt(), finding.number())?;
-                    facts
-                        .architectural_escalation
-                        .insert(c::architectural_escalation::Row {
-                            finding: machine_finding_key(project, reference),
-                            project: c::ProjectKey(format!(
-                                "{}/{}",
-                                project.workspace(),
-                                project.project()
-                            )),
-                        });
+                    facts.project_finding.insert(c::project_finding::Row {
+                        finding: machine_finding_key(project, finding.reference()),
+                        project: project_key.clone(),
+                        disposition: c::FindingDispositionKey(
+                            disposition.canonical_name().to_owned(),
+                        ),
+                    });
                 }
             }
-            Some(RoleSubmission::Adjudication(decision))
-                if decision.verdict() == AdjudicationVerdict::Dismiss =>
-            {
-                facts.finding_dismissed.insert(c::finding_dismissed::Row {
-                    finding: machine_finding_key(project, decision.finding()),
-                });
-            }
-            _ => {}
+        }
+        if state.role_assignment_is_actionable(record.assignment())?
+            && let Some(CompletionFindingDisposition::Dismiss(finding)) =
+                claims.finding_disposition()
+        {
+            facts.finding_dismissed.insert(c::finding_dismissed::Row {
+                finding: machine_finding_key(project, finding),
+            });
         }
     }
     Ok(())

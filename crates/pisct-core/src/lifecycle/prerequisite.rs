@@ -206,6 +206,7 @@ impl<'de> Deserialize<'de> for PrerequisiteEvidence {
                     de::Error::custom("role prerequisite completion contract is not registered")
                 })?;
                 if contract.executor().role() != Some(attempt.role())
+                    || contract.target() != target_kind
                     || target.revision() != attempt.revision()
                 {
                     return Err(de::Error::custom(
@@ -232,6 +233,7 @@ impl<'de> Deserialize<'de> for PrerequisiteEvidence {
                     de::Error::custom("effect prerequisite completion contract is not registered")
                 })?;
                 if contract.executor() != crate::ExecutorKind::ExternalEffect
+                    || contract.target() != target_kind
                     || checkout.action() != action
                     || checkout.target() != target
                     || checkout.completion_contract() != Some(completion_contract)

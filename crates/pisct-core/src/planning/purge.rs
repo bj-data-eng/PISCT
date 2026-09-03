@@ -342,7 +342,11 @@ impl ProjectPlanning {
             .collect()
     }
 
-    pub(crate) fn purge_subtree(&self, root: PlanningPath) -> Result<PlanningPurgeChange> {
+    pub(crate) fn purge_subtree(
+        &self,
+        root: PlanningPath,
+        retained_review_generations: &BTreeSet<ProjectRevision>,
+    ) -> Result<PlanningPurgeChange> {
         if root.project() != self.project || root == PlanningPath::from(self.project) {
             return Err(invalid(
                 "project-root purge is handled by project authority",
@@ -516,15 +520,26 @@ impl ProjectPlanning {
             .into_iter()
             .filter(|(path, _)| !crate::api::in_subtree(*path, root))
             .collect::<Vec<_>>();
-        let required = impacts
+        let mut required = impacts
             .iter()
             .map(|(_, generation)| *generation)
             .collect::<BTreeSet<_>>();
+        required.extend(retained_review_generations.iter().copied());
         let reviews = self
-            .accepted_planning_reviews()?
+            .confirmed_planning_reviews()?
             .into_iter()
             .filter(|(generation, _)| required.contains(generation))
             .collect::<Vec<_>>();
+        if reviews
+            .iter()
+            .map(|(generation, _)| *generation)
+            .collect::<BTreeSet<_>>()
+            != required
+        {
+            return Err(corrupt(
+                "purge retention names a generation without accepted review provenance",
+            ));
+        }
         let mut confirmed_sources = self
             .confirmed_source_bases()
             .map(|(candidate, source)| (candidate, source.clone()))
@@ -607,6 +622,12 @@ impl ProjectPlanning {
             .collect::<Vec<_>>();
         let mut baseline_documents = accepted.values().copied().collect::<BTreeSet<_>>();
         baseline_documents.extend(
+            self.documents
+                .keys()
+                .copied()
+                .filter(|revision| !crate::api::in_subtree(revision.path(), root)),
+        );
+        baseline_documents.extend(
             lineage
                 .iter()
                 .flat_map(|edge| [edge.source(), edge.target()]),
@@ -659,6 +680,12 @@ impl ProjectPlanning {
                     .flat_map(|entry| entry.candidate().selection().map(|(_, revision)| revision)),
             )
             .collect::<BTreeSet<_>>();
+        retained_revisions.extend(
+            self.documents
+                .keys()
+                .copied()
+                .filter(|revision| !crate::api::in_subtree(revision.path(), root)),
+        );
         retained_revisions.extend(
             lineage
                 .iter()

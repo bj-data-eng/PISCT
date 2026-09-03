@@ -170,7 +170,7 @@ impl CoreOwner {
             crate::workflow::BasisTransitionPolicy::ImplementationSource => {
                 package.basis().implementation_source()
             }
-            crate::workflow::BasisTransitionPolicy::FinalizationSource => package
+            crate::workflow::BasisTransitionPolicy::ExternalSource => package
                 .basis()
                 .finalization_source()
                 .unwrap_or_else(|| package.basis().implementation_source()),
@@ -675,13 +675,61 @@ pub(super) struct DerivedRepositoryTransition {
     pub(super) after_source: SourceBasis,
 }
 
+#[allow(dead_code)]
+pub(super) enum ProviderSourceProposal<'a> {
+    Verification(&'a VerificationEvidence),
+    Publication(&'a crate::PublicationEvidence),
+    Cleanup(&'a crate::CleanupEvidence),
+    Finalization(&'a crate::FinalizationProposal),
+    Generation(&'a crate::GenerationProposal),
+}
+
+impl<'a> From<&'a crate::SourceEffectProposal> for ProviderSourceProposal<'a> {
+    fn from(value: &'a crate::SourceEffectProposal) -> Self {
+        match value {
+            crate::SourceEffectProposal::Finalization(value) => Self::Finalization(value),
+            crate::SourceEffectProposal::Generation(value) => Self::Generation(value),
+        }
+    }
+}
+
 pub(super) fn rebuild_source_effect_result(
     proposal: &crate::SourceEffectProposal,
     derived_basis: EvidenceBasis,
     source_unchanged: bool,
 ) -> Result<crate::EffectResult> {
+    rebuild_provider_source_effect_result(proposal.into(), derived_basis, source_unchanged)
+}
+
+pub(super) fn rebuild_provider_source_effect_result(
+    proposal: ProviderSourceProposal<'_>,
+    derived_basis: EvidenceBasis,
+    source_unchanged: bool,
+) -> Result<crate::EffectResult> {
     match proposal {
-        crate::SourceEffectProposal::Finalization(finalization) => {
+        ProviderSourceProposal::Verification(verification) => Ok(
+            crate::EffectResult::Verification(VerificationEvidence::new(
+                verification.profile(),
+                derived_basis,
+                verification.identity().clone(),
+            )?),
+        ),
+        ProviderSourceProposal::Publication(publication) => Ok(crate::EffectResult::Publication(
+            crate::PublicationEvidence::new(
+                derived_basis,
+                publication.artifact().clone(),
+                publication.readback().clone(),
+            ),
+        )),
+        ProviderSourceProposal::Cleanup(cleanup) => {
+            Ok(crate::EffectResult::Cleanup(crate::CleanupEvidence::new(
+                derived_basis,
+                cleanup.publication().clone(),
+                cleanup.process_cleanup().clone(),
+                cleanup.cargo_clean().clone(),
+            )))
+        }
+        ProviderSourceProposal::Finalization(finalization) => {
             if finalization.version().is_none() {
                 if !source_unchanged {
                     return Err(CoreError::message(
@@ -705,14 +753,14 @@ pub(super) fn rebuild_source_effect_result(
                 finalization.verification().identity().clone(),
             )?;
             Ok(crate::EffectResult::Finalization(
-                crate::FinalizationEvidence::new(
+                crate::FinalizationEvidence::from_provider(
                     verification,
                     finalization.version().clone(),
                     finalization.manifests().clone(),
                 )?,
             ))
         }
-        crate::SourceEffectProposal::Generation(generation) => Ok(crate::EffectResult::Generation(
+        ProviderSourceProposal::Generation(generation) => Ok(crate::EffectResult::Generation(
             crate::GenerationEvidence::new(derived_basis, generation.snapshot().clone()),
         )),
     }
@@ -843,7 +891,12 @@ pub(super) fn role_submission_retry_matches(
     let Some(stored_submission) = record.submission() else {
         return false;
     };
-    if !role_submission_semantically_accepted(Some(caller)) {
+    if !role_submission_semantically_accepted(
+        record.assignment().completion_contract(),
+        Some(caller),
+    )
+    .is_ok_and(|accepted| accepted)
+    {
         return stored_submission == caller
             && match record.assignment().evidence() {
                 AssignmentEvidence::Lifecycle(_) => {
@@ -890,7 +943,12 @@ pub(super) fn effect_submission_retry_matches(
     let Some(stored) = record.submission() else {
         return false;
     };
-    if !effect_submission_semantically_accepted(Some(caller)) {
+    if !effect_submission_semantically_accepted(
+        record.assignment().completion_contract(),
+        Some(caller),
+    )
+    .is_ok_and(|accepted| accepted)
+    {
         return stored == caller && record.basis_after() == Some(&BasisObservation::Unknown);
     }
     if record

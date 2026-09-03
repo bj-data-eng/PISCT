@@ -4,8 +4,8 @@ use pisct_state_machine::Value;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    ActionKind, AssignmentEvidence, CandidateReference, CompletionReference, CoreError,
-    EffectAssignment, EffectAttemptNumber, EffectCheckout, EffectRecord, ErrorKind,
+    ActionKind, AssignmentEvidence, CandidateDisposition, CandidateReference, CompletionReference,
+    CoreError, EffectAssignment, EffectAttemptNumber, EffectCheckout, EffectRecord, ErrorKind,
     ExecutionReference, FindingResolution, LifecycleProjection, Phase, PlanningPath, ProjectEpoch,
     ProjectKey, ProjectPlanning, RepositoryKey, Result, RoleAssignment, RoleAttemptPath,
     RoleAttemptRecord,
@@ -213,7 +213,13 @@ fn rebuild_lifecycle_with_epoch_policy(
     proposed_project: Option<&ProjectKey>,
 ) -> Result<BTreeMap<ProjectKey, LifecycleState>> {
     let rows = decode_lifecycle_rows_with_epoch_policy(domain, proposed_project)?;
+    let planning_rows = super::planning::decode_rows_with_epoch_policy(
+        domain,
+        proposed_project.is_none(),
+        proposed_project,
+    )?;
     validate_planning_reconciliations(&rows, projects)?;
+    validate_resolution_bindings(&rows, &planning_rows, projects)?;
     let mut rebuilt = BTreeMap::new();
     for key in projects.keys() {
         let state = lifecycle_state_for(domain, &rows, key)?;
@@ -256,6 +262,11 @@ pub(super) fn lifecycle_state_for(
             }
         };
         state.bind_execution_reference(identity, reference.clone())?;
+    }
+    for ((resolution_key, finding), (_, bound_in, _, _, _)) in &rows.resolutions {
+        if resolution_key == key {
+            state.bind_resolution_revision(*finding, *bound_in)?;
+        }
     }
     state.validate_history(domain.limits())?;
     if state.to_projection(domain.limits())? != projection {
@@ -303,7 +314,7 @@ pub(super) fn validate_planning_reconciliations(
         let LifecycleBasisProducer::Checkpoint {
             project_revision,
             draft_revision,
-            ..
+            previous,
         } = producer
         else {
             continue;
@@ -317,9 +328,17 @@ pub(super) fn validate_planning_reconciliations(
         let exact = planning
             .purge_checkpoints()
             .any(|(project, draft, source)| {
+                let scopes = source
+                    .revisions()
+                    .iter()
+                    .map(|revision| revision.scope().clone())
+                    .collect::<Vec<_>>();
                 project == *project_revision
                     && draft == *draft_revision
-                    && source == authority.implementation_source()
+                    && previous
+                        .implementation_source()
+                        .subset(&scopes)
+                        .is_ok_and(|expected| expected == *authority.implementation_source())
             });
         if !exact || !seen_checkpoints.insert((key.clone(), *project_revision, *draft_revision)) {
             return Err(corrupt(
@@ -902,6 +921,178 @@ fn validate_resolution_chronology(rows: &DecodedLifecycleRows) -> Result<()> {
     Ok(())
 }
 
+fn validate_resolution_bindings(
+    rows: &DecodedLifecycleRows,
+    planning_rows: &super::planning::DecodedRows,
+    projects: &BTreeMap<ProjectKey, ProjectPlanning>,
+) -> Result<()> {
+    for ((project, finding), (resolution, bound_in, resolved_at, _, _)) in &rows.resolutions {
+        let planning = projects
+            .get(project)
+            .ok_or_else(|| corrupt("finding resolution has no planning project"))?;
+        let (_, execution) = role_execution(rows, project, finding.review())
+            .ok_or_else(|| corrupt("finding resolution has no source review execution"))?;
+        let ExecutionAssignment::Role(origin) = execution.assignment() else {
+            return Err(corrupt("finding resolution source is not a role execution"));
+        };
+        let completion = rows
+            .completions
+            .get(&CompletionReference::new(execution.reference().clone()))
+            .map(|(completion, _, _)| completion)
+            .ok_or_else(|| corrupt("finding resolution source review is incomplete"))?;
+        let submission = match completion.payload() {
+            crate::lifecycle::CompletionPayload::Role(submission) => {
+                crate::workflow::CompletionSubmission::Role(submission)
+            }
+            crate::lifecycle::CompletionPayload::ManagedEffect(submission) => {
+                crate::workflow::CompletionSubmission::ManagedEffect(submission)
+            }
+        };
+        let claims = execution.contract().project(submission)?;
+        let source_finding = claims
+            .findings()
+            .iter()
+            .find(|claim| claim.reference() == *finding)
+            .map(|claim| claim.finding())
+            .ok_or_else(|| corrupt("finding resolution is absent from its source review"))?;
+        let pending_binding = resolution.kind() == crate::ResolutionKind::SameVersionRetry
+            && matches!(
+            origin.target(),
+            crate::ActionTarget::Candidate(candidate)
+                if planning.candidate().is_some_and(|current| {
+                    current.reference() == candidate && candidate.revision() == *bound_in
+                })
+            );
+        let accepted_review = accepted_review_attempt(planning, *bound_in);
+        if !pending_binding && accepted_review.is_none() {
+            return Err(corrupt(
+                "finding resolution planning binding is not an accepted generation",
+            ));
+        }
+        let confirmations = planning_rows.candidate_confirmations(project);
+        if !pending_binding {
+            let latest_confirmed = confirmations
+                .iter()
+                .filter_map(|confirmation| {
+                    (confirmation.confirmed_at() < *resolved_at)
+                        .then_some((confirmation.confirmed_at(), confirmation.revision()))
+                })
+                .max()
+                .map(|(_, revision)| revision);
+            if latest_confirmed != Some(*bound_in) {
+                return Err(corrupt(
+                    "finding resolution is not bound to the latest confirmed planning generation",
+                ));
+            }
+        }
+        if let Some(review) = accepted_review {
+            if let Some((review_reference, _)) = role_execution(rows, project, review) {
+                let reviewed_at = rows
+                    .completions
+                    .get(&CompletionReference::new(review_reference.clone()))
+                    .map(|(completion, _, _)| completion.completed_at())
+                    .ok_or_else(|| {
+                        corrupt("accepted planning generation lacks its planning-review completion")
+                    })?;
+                if reviewed_at >= *resolved_at {
+                    return Err(corrupt(
+                        "finding resolution predates its bound planning review",
+                    ));
+                }
+            } else if !confirmations
+                .iter()
+                .any(|confirmation| confirmation.revision() == *bound_in)
+            {
+                return Err(corrupt(
+                    "accepted planning generation lacks its planning-review execution",
+                ));
+            }
+        }
+        let source_revision = assignment_project_revision(origin.evidence())?;
+        if *bound_in < source_revision {
+            return Err(corrupt(
+                "finding resolution predates its source planning generation",
+            ));
+        }
+        if resolution.kind() == crate::ResolutionKind::SameVersionRetry {
+            continue;
+        }
+        let expected_lineage = match resolution.kind() {
+            crate::ResolutionKind::ConfirmedReplacement => [
+                crate::LineageKind::Supersedes,
+                crate::LineageKind::Reopens,
+                crate::LineageKind::SplitFrom,
+                crate::LineageKind::MergedFrom,
+            ]
+            .as_slice(),
+            crate::ResolutionKind::Remediation => [crate::LineageKind::Remediates].as_slice(),
+            crate::ResolutionKind::SameVersionRetry => unreachable!(),
+        };
+        for target in resolution.targets() {
+            if !planning.lineage().any(|edge| {
+                edge.source() == source_finding.subject()
+                    && edge.target() == *target
+                    && edge.established_in() > source_revision
+                    && edge.established_in() <= *bound_in
+                    && expected_lineage.contains(&edge.kind())
+            }) {
+                return Err(corrupt(
+                    "finding resolution target lacks lineage at its bound generation",
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+pub(crate) fn validate_resolution_bindings_for_test(
+    domain: &DomainState,
+    projects: &BTreeMap<ProjectKey, ProjectPlanning>,
+) -> Result<()> {
+    let rows = decode_lifecycle_rows(domain)?;
+    let planning_rows = super::planning::decode_rows_with_epoch_policy(domain, false, None)?;
+    validate_resolution_bindings(&rows, &planning_rows, projects)
+}
+
+fn assignment_project_revision(evidence: &AssignmentEvidence) -> Result<crate::ProjectRevision> {
+    match evidence {
+        AssignmentEvidence::Candidate(package) => Ok(package.candidate().revision()),
+        AssignmentEvidence::Lifecycle(package) => Ok(package.basis().target_impact_generation()),
+        AssignmentEvidence::SourceReview(_) => Err(corrupt(
+            "finding resolution cannot originate in adjudication evidence",
+        )),
+    }
+}
+
+fn accepted_review_attempt(
+    planning: &ProjectPlanning,
+    revision: crate::ProjectRevision,
+) -> Option<RoleAttemptPath> {
+    planning
+        .history()
+        .iter()
+        .find(|history| {
+            history.reference().revision() == revision
+                && history.disposition() == CandidateDisposition::Confirmed
+        })
+        .and_then(|history| history.candidate().latest_review())
+        .map(|review| review.decision().attempt())
+        .or_else(|| {
+            planning
+                .purge_baseline()
+                .into_iter()
+                .flat_map(|baseline| {
+                    baseline
+                        .replay_roots()
+                        .iter()
+                        .chain(std::iter::once(baseline))
+                })
+                .flat_map(|baseline| baseline.planning_reviews())
+                .find_map(|(candidate, attempt)| (*candidate == revision).then_some(*attempt))
+        })
+}
+
 pub(super) fn validate_basis_history(
     rows: &DecodedLifecycleRows,
 ) -> Result<BTreeMap<(ProjectKey, u64), (CandidateReference, LifecycleBasisAuthority)>> {
@@ -918,12 +1109,30 @@ pub(super) fn validate_basis_history(
         let Some(observation) = completion.basis_after() else {
             continue;
         };
-        let must_preserve_basis = match completion.payload() {
-            CompletionPayload::Role(submission) => {
-                !crate::lifecycle::role_submission_semantically_accepted(Some(submission))
-            }
-            CompletionPayload::ManagedEffect(submission) => {
-                !crate::lifecycle::effect_submission_semantically_accepted(Some(submission))
+        let must_preserve_basis = if matches!(observation, BasisObservation::Unknown) {
+            true
+        } else {
+            match completion.payload() {
+                CompletionPayload::Role(submission) => {
+                    let execution =
+                        rows.executions.get(reference.execution()).ok_or_else(|| {
+                            corrupt("completion basis references a missing execution")
+                        })?;
+                    !crate::lifecycle::role_submission_semantically_accepted(
+                        execution.0.contract(),
+                        Some(submission),
+                    )?
+                }
+                CompletionPayload::ManagedEffect(submission) => {
+                    let execution =
+                        rows.executions.get(reference.execution()).ok_or_else(|| {
+                            corrupt("completion basis references a missing execution")
+                        })?;
+                    !crate::lifecycle::effect_submission_semantically_accepted(
+                        execution.0.contract(),
+                        Some(submission),
+                    )?
+                }
             }
         };
         let observation = TerminalObservation {
@@ -1753,17 +1962,12 @@ pub(super) fn desired_lifecycle(
             || next_project_epoch(domain, key),
             |(_, _, epoch, _, _)| Ok(*epoch),
         )?;
-        let bound_in = rows
-            .resolutions
-            .get(&identity)
-            .map(|(_, bound_in, _, _, _)| *bound_in)
-            .or_else(|| {
-                planning
-                    .candidate()
-                    .map(|candidate| candidate.reference().revision())
-                    .or_else(|| planning.accepted_revision())
-            })
-            .ok_or_else(|| corrupt("finding resolution has no planning-revision binding"))?;
+        let record = lifecycle
+            .resolution_record(resolution.finding())
+            .ok_or_else(|| corrupt("lifecycle projection lost a resolution binding"))?;
+        let bound_in = record
+            .bound_in()
+            .ok_or_else(|| corrupt("finding resolution lacks its planning-revision binding"))?;
         let document = resolve_document(
             persistence,
             domain,
@@ -1838,9 +2042,27 @@ pub(super) fn lifecycle_basis_producer(
         return Err(conflict("lifecycle basis transition has no terminal owner"));
     };
     if let Some(target) = purge_target {
+        let previous = rows
+            .basis_current
+            .get(key)
+            .and_then(|(revision, _, _)| rows.basis_history.get(&(key.clone(), *revision)))
+            .and_then(|(state, _, _, _, _)| match state {
+                LifecycleBasisState::Current(authority) => Some(authority.clone()),
+                LifecycleBasisState::Unestablished | LifecycleBasisState::Unknown => None,
+            })
+            .ok_or_else(|| conflict("purge lifecycle checkpoint lacks prior current authority"))?;
+        let accepted_source = planning
+            .accepted_source_basis()
+            .ok_or_else(|| conflict("purge planning checkpoint lacks source authority"))?;
+        let surviving_scopes = accepted_source
+            .revisions()
+            .iter()
+            .map(|revision| revision.scope().clone())
+            .collect::<Vec<_>>();
+        let expected = previous.implementation_source().subset(&surviving_scopes)?;
         if target.project() != key.project()
             || target == PlanningPath::from(key.project())
-            || planning.accepted_source_basis() != Some(authority.implementation_source())
+            || expected != *authority.implementation_source()
             || authority.finalization_source().is_some()
         {
             return Err(conflict(
@@ -1851,15 +2073,6 @@ pub(super) fn lifecycle_basis_producer(
             .purge_checkpoints()
             .last()
             .ok_or_else(|| conflict("purge lifecycle checkpoint lacks a planning checkpoint"))?;
-        let previous = rows
-            .basis_current
-            .get(key)
-            .and_then(|(revision, _, _)| rows.basis_history.get(&(key.clone(), *revision)))
-            .and_then(|(state, _, _, _, _)| match state {
-                LifecycleBasisState::Current(authority) => Some(authority.clone()),
-                LifecycleBasisState::Unestablished | LifecycleBasisState::Unknown => None,
-            })
-            .ok_or_else(|| conflict("purge lifecycle checkpoint lacks prior current authority"))?;
         return Ok(LifecycleBasisProducer::Checkpoint {
             project_revision,
             draft_revision,

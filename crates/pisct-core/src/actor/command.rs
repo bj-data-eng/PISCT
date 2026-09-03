@@ -427,7 +427,9 @@ impl CoreOwner {
                     .ok_or_else(|| not_found("role assignment was not found"))?
                     .assignment()
                     .clone();
-                if !assignment.contract_is_current()
+                if !self
+                    .lifecycle(request.project())?
+                    .role_assignment_is_actionable(&assignment)?
                     && !matches!(request.submission(), RoleSubmission::Returned(_))
                 {
                     return Err(CoreError::message(
@@ -436,12 +438,19 @@ impl CoreOwner {
                         "an action removed or changed in the declaration is return-only",
                     ));
                 }
+                validate_role_submission_shape(&assignment, request.submission())?;
                 let context = self.lifecycle_context(request.project())?;
-                let prepared = if matches!(
-                    request.submission(),
-                    RoleSubmission::Implementation(outcome)
-                        if outcome.status() == ImplementationStatus::Completed
-                ) {
+                let contract = assignment
+                    .completion_contract()
+                    .resolve()
+                    .ok_or_else(|| corrupt("role completion contract is unsupported"))?;
+                let prepared = if contract.basis_transition()
+                    == crate::workflow::BasisTransitionPolicy::ImplementationSource
+                    && matches!(
+                        request.submission(),
+                        RoleSubmission::Implementation(outcome)
+                            if outcome.status() == ImplementationStatus::Completed
+                    ) {
                     let completion = projection::role_completion_reference(
                         &self.domain,
                         request.project(),
@@ -457,8 +466,10 @@ impl CoreOwner {
                     .await?
                 } else {
                     reject_caller_repository_spans(request.submission())?;
-                    let semantically_accepted =
-                        role_submission_semantically_accepted(Some(request.submission()));
+                    let semantically_accepted = role_submission_semantically_accepted(
+                        assignment.completion_contract(),
+                        Some(request.submission()),
+                    )?;
                     if semantically_accepted
                         && !matches!(assignment.evidence(), AssignmentEvidence::Lifecycle(_))
                     {
@@ -499,11 +510,15 @@ impl CoreOwner {
                     basis_after.clone(),
                     self.domain.limits(),
                 )?;
-                let epoch = if let (
-                    crate::ActionTarget::Candidate(candidate),
-                    crate::RoleSubmission::Review(decision),
-                ) = (assignment.target(), &submission)
-                {
+                let claims =
+                    role_submission_claims(assignment.completion_contract(), Some(&submission))?
+                        .ok_or_else(|| corrupt("submitted role completion projected no claims"))?;
+                let epoch = if let Some(decision) = claims.candidate_review() {
+                    let crate::ActionTarget::Candidate(candidate) = assignment.target() else {
+                        return Err(corrupt(
+                            "candidate-review claim belongs to a non-candidate assignment",
+                        ));
+                    };
                     let evidence = crate::PlanningReviewEvidence::new(candidate, decision.clone())?;
                     let mut planning = self.project(request.project())?.clone();
                     planning.record_planning_review(evidence)?;
@@ -635,9 +650,15 @@ impl CoreOwner {
                     .ok_or_else(|| not_found("external effect was not found"))?
                     .assignment()
                     .clone();
-                let semantically_accepted =
-                    effect_submission_semantically_accepted(Some(&canonical_submission));
-                if semantically_accepted && !assignment.contract_is_current() {
+                let semantically_accepted = effect_submission_semantically_accepted(
+                    assignment.completion_contract(),
+                    Some(&canonical_submission),
+                )?;
+                if semantically_accepted
+                    && !self
+                        .lifecycle(request.project())?
+                        .effect_assignment_is_actionable(&assignment)?
+                {
                     return Err(CoreError::message(
                         ErrorKind::InvalidTransition,
                         Phase::Effect,
@@ -789,6 +810,14 @@ impl CoreOwner {
                     .ok_or_else(|| corrupt("confirmed planning lacks source authority"))?;
                 let mut lifecycle = self.lifecycle(request.project())?.clone();
                 lifecycle.reconcile_confirmed_source(accepted_source);
+                let proposed_context = lifecycle_context_for(
+                    request.project(),
+                    &planning,
+                    &self.repositories,
+                    self.domain.limits(),
+                )?
+                .ok_or_else(|| corrupt("confirmed planning lacks lifecycle context"))?;
+                lifecycle.validate_resolution_continuity(&proposed_context)?;
                 let epoch = self
                     .replace_authority_with_workspace(
                         request.project().clone(),

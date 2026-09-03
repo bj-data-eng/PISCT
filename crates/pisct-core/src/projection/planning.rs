@@ -10,9 +10,9 @@ use crate::{
     CandidateDisposition, CandidateHistory, CandidateReference, CompletionReference, Dependency,
     DraftRevision, Lineage, LineageKind, NamedReference, NamedReferenceSet, PlanningReviewEvidence,
     ProjectDraft, ProjectEpoch, ProjectKey, ProjectPath, ProjectPlanning, ProjectRevision,
-    ReferenceName, Result, RevisionLocator, RevisionPath, RoleSubmission, WorkspaceName,
+    ReferenceName, Result, RevisionLocator, RevisionPath, WorkspaceName,
     codec::Relation,
-    lifecycle::{CompletionPayload, ExecutionAssignment},
+    lifecycle::{CompletionPayload, CompletionRecord, ExecutionAssignment, ExecutionRecord},
     persistence::{Persistence, PreparedDocument},
     planning::{
         DraftDisposition, DraftHistory, PlanningProjection, PlanningProjectionParts,
@@ -115,6 +115,17 @@ impl CandidateConfirmation {
     pub(crate) const fn confirmed_at(self) -> ProjectEpoch {
         self.confirmed_at
     }
+}
+
+#[cfg(test)]
+pub(crate) fn encode_purge_baseline_document_for_test(
+    baseline: PlanningPurgeBaseline,
+    confirmations: Vec<CandidateConfirmation>,
+) -> Result<Value> {
+    crate::codec::canonical_json(
+        PURGE_BASELINE_TYPE,
+        &PersistedPlanningPurgeBaseline::new(baseline, confirmations)?,
+    )
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -417,6 +428,7 @@ pub(super) fn rebuild_project(
             lifecycle_rows,
             key,
             CandidateReference::new(key.project(), *revision),
+            row.state == CandidateState::Pending,
         )?)?;
         decoded_candidates.insert(*revision, candidate);
     }
@@ -848,33 +860,93 @@ pub(super) fn rebuild_planning_reviews(
     rows: &DecodedLifecycleRows,
     key: &ProjectKey,
     candidate: CandidateReference,
+    current_contract_only: bool,
 ) -> Result<Vec<PlanningReviewEvidence>> {
-    let candidate_action = crate::workflow::candidate_package_action();
     let mut reviews = Vec::new();
     for (reference, (execution, _, _)) in &rows.executions {
-        let ExecutionAssignment::Role(assignment) = execution.assignment() else {
-            continue;
-        };
-        if reference.project() != key
-            || assignment.action() != candidate_action
-            || assignment.target() != crate::ActionTarget::Candidate(candidate)
-        {
-            continue;
-        }
-        match rows
+        let completion = rows
             .completions
             .get(&CompletionReference::new(reference.clone()))
-            .map(|(completion, _, _)| completion.payload())
-        {
-            Some(CompletionPayload::Role(RoleSubmission::Review(decision))) => {
-                reviews.push(PlanningReviewEvidence::new(candidate, decision.clone())?);
+            .map(|(completion, _, _)| completion);
+        if let Some(review) = planning_review_from_execution(
+            reference,
+            execution,
+            completion,
+            key,
+            candidate,
+            current_contract_only,
+        )? {
+            reviews.push(review);
+        }
+    }
+    Ok(reviews)
+}
+
+fn planning_review_from_execution(
+    reference: &crate::ExecutionReference,
+    execution: &ExecutionRecord,
+    completion: Option<&CompletionRecord>,
+    key: &ProjectKey,
+    candidate: CandidateReference,
+    current_contract_only: bool,
+) -> Result<Option<PlanningReviewEvidence>> {
+    let ExecutionAssignment::Role(assignment) = execution.assignment() else {
+        return Ok(None);
+    };
+    if reference.project() != key
+        || assignment.target() != crate::ActionTarget::Candidate(candidate)
+    {
+        return Ok(None);
+    }
+    if current_contract_only
+        && !crate::workflow::action_spec(assignment.action()).is_some_and(|spec| {
+            spec.completion_contract() == execution.contract()
+                && spec.target() == execution.target_kind()
+                && spec
+                    .completion_contract()
+                    .resolve()
+                    .is_some_and(|contract| contract.candidate_review())
+        })
+    {
+        return Ok(None);
+    }
+    match completion.map(CompletionRecord::payload) {
+        Some(CompletionPayload::Role(submission)) => {
+            let claims = execution
+                .contract()
+                .project(crate::workflow::CompletionSubmission::Role(submission))?;
+            if let Some(decision) = claims.candidate_review() {
+                return PlanningReviewEvidence::new(candidate, decision.clone()).map(Some);
             }
-            Some(CompletionPayload::Role(RoleSubmission::Returned(_))) | None => {}
-            Some(_) => {
-                return Err(corrupt(
-                    "planning-review assignment has an incompatible terminal outcome",
-                ));
-            }
+        }
+        None => {}
+        Some(CompletionPayload::ManagedEffect(_)) => {
+            return Err(corrupt(
+                "planning-review assignment has an incompatible terminal outcome",
+            ));
+        }
+    }
+    Ok(None)
+}
+
+#[cfg(test)]
+pub(crate) fn rebuild_planning_reviews_for_test(
+    records: &[(ExecutionRecord, Option<CompletionRecord>)],
+    key: &ProjectKey,
+    candidate: CandidateReference,
+    current_contract_only: bool,
+) -> Result<Vec<PlanningReviewEvidence>> {
+    let mut reviews = Vec::new();
+    for (execution, completion) in records {
+        if let Some(review) = planning_review_from_execution(
+            execution.reference(),
+            execution,
+            completion.as_ref(),
+            key,
+            candidate,
+            current_contract_only,
+        )? {
+            reviews.push(review);
         }
     }
     Ok(reviews)
@@ -886,12 +958,17 @@ pub(super) fn ensure_lifecycle_review_ownership(
     candidates: &BTreeMap<ProjectRevision, crate::PlanningCandidate>,
     purge_baseline: Option<&PurgeBaselineRow>,
 ) -> Result<()> {
-    let candidate_action = crate::workflow::candidate_package_action();
     for (reference, (execution, _, _)) in &rows.executions {
         let ExecutionAssignment::Role(assignment) = execution.assignment() else {
             continue;
         };
-        if reference.project() != key || assignment.action() != candidate_action {
+        if reference.project() != key {
+            continue;
+        }
+        let contract = execution.contract().resolve().ok_or_else(|| {
+            corrupt("planning-review assignment names an unsupported frozen provider")
+        })?;
+        if !contract.candidate_review() {
             continue;
         }
         let crate::ActionTarget::Candidate(candidate) = assignment.target() else {
@@ -1218,6 +1295,27 @@ pub(super) fn candidate_fact(
             encode_candidate_state(state),
         ],
     )
+}
+
+#[cfg(test)]
+pub(crate) fn candidate_fact_for_test(
+    key: &ProjectKey,
+    revision: ProjectRevision,
+    basis: Option<ProjectRevision>,
+    source_draft: DraftRevision,
+    document: DocumentReference,
+    state: CandidateState,
+) -> Result<AuthoritativeFact> {
+    candidate_fact(key, revision, basis, source_draft, document, state)
+}
+
+#[cfg(test)]
+pub(crate) fn project_state_fact_for_test(
+    key: &ProjectKey,
+    accepted: Option<ProjectRevision>,
+    archived: bool,
+) -> Result<AuthoritativeFact> {
+    project_state_fact(key, accepted, archived)
 }
 
 pub(super) fn selection_fact(

@@ -12,15 +12,15 @@ use std::{
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 
 use crate::{
-    ArchitecturalChangeKind, ArchitecturalFinding, ArchitecturalReviewDecision,
-    ArchitecturalReviewVerdict, CandidateReference, CoreError, CoreLimits, EffectAttemptNumber,
-    EffectCheckout, EffectOutcome, EffectStatus, EntityKind, ErrorKind, Finding, FindingReference,
-    FindingResolution, Phase, PlanningPath, ProfileName, ProjectEpoch, ProjectKey, ProjectPath,
-    ProjectRevision, ResolutionKind, Result, ReviewDecision, ReviewVerdict, RoleAttemptPath,
-    RoleKind, RoleProfile, VerificationProfile,
+    ArchitecturalChangeKind, ArchitecturalReviewDecision, ArchitecturalReviewVerdict,
+    CandidateReference, CoreError, CoreLimits, EffectAttemptNumber, EffectCheckout, EffectOutcome,
+    EffectStatus, EntityKind, ErrorKind, Finding, FindingReference, FindingResolution, Phase,
+    PlanningPath, ProfileName, ProjectEpoch, ProjectKey, ProjectPath, ProjectRevision,
+    ResolutionKind, Result, ReviewDecision, ReviewVerdict, RoleAttemptPath, RoleKind, RoleProfile,
+    VerificationProfile,
     model::{
-        ActionKind, AdjudicationDecision, AdjudicationVerdict, AttemptNumber,
-        lineage_is_contextually_valid, revision_graph_is_acyclic,
+        ActionKind, AdjudicationDecision, AttemptNumber, lineage_is_contextually_valid,
+        revision_graph_is_acyclic,
     },
     path::{PathVersion, RevisionPath},
     repository::{
@@ -28,12 +28,16 @@ use crate::{
         normalize_scopes,
     },
     workflow::{
-        AssignmentBasisMode, BasisTransitionPolicy, CompletionContract,
-        CompletionContractReference, OutcomePolicy, PrerequisiteScope, TargetKind,
-        action_precedence_in, action_spec, candidate_package_action, declaration,
-        declaration_specs, known_action_spec,
+        ArtifactClassification, AssignmentBasisMode, BasisTransitionPolicy, CompletionClaims,
+        CompletionContract, CompletionContractReference, CompletionFindingDisposition,
+        CompletionSubmission, FindingCapability, OutcomePolicy, PrerequisiteScope,
+        ResolutionPolicy, SourcePayloadCapability, TargetKind, action_precedence_in, action_spec,
+        candidate_package_action, declaration, declaration_specs, known_action_spec,
     },
 };
+
+#[cfg(test)]
+use crate::model::{AdjudicationVerdict, ArchitecturalFinding};
 
 const MAX_EVIDENCE_IDENTITY_BYTES: usize = 256;
 
@@ -109,18 +113,22 @@ pub(crate) use execution::{
     CompletionPayload, CompletionRecord, ExecutionAssignment, ExecutionRecord, PersistedCompletion,
     PersistedExecution,
 };
+pub(in crate::lifecycle) use state::validate_target;
 #[allow(unused_imports)]
 pub(crate) use state::{
-    LifecycleMachineFacts, LifecyclePurgeChange, LifecycleState,
-    effect_submission_semantically_accepted, machine_planning_revision_key,
-    machine_selected_path_key, machine_source_scope_key, role_submission_semantically_accepted,
+    LifecycleMachineFacts, LifecyclePurgeChange, LifecycleState, effect_record_claims,
+    effect_submission_claims, effect_submission_semantically_accepted,
+    machine_planning_revision_key, machine_selected_path_key, machine_source_scope_key,
+    role_record_claims, role_submission_claims, role_submission_semantically_accepted,
 };
-pub(in crate::lifecycle) use state::{validate_role_submission, validate_target};
+pub(crate) use state::{validate_role_submission, validate_role_submission_shape};
 
 #[cfg(test)]
 use context::{
     assignment_scope_matches_context, assignment_source_planes, effective_source_planes,
 };
+#[cfg(test)]
+use state::ResolutionRecord;
 #[cfg(test)]
 use state::machine::{
     helpers::{

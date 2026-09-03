@@ -182,11 +182,12 @@ fn persisted_lifecycle_rederives_when_the_binary_declaration_changes() {
         .find(|spec| spec.action() == ActionKind::CyclePublication)
         .expect("publication declaration")
         .active = false;
-    declaration_a
+    let cleanup = declaration_a
         .iter_mut()
         .find(|spec| spec.action() == ActionKind::CycleCleanup)
-        .expect("cleanup declaration")
-        .prerequisites = CLEANUP_AFTER_REVIEW;
+        .expect("cleanup declaration");
+    cleanup.prerequisites = CLEANUP_AFTER_REVIEW;
+    cleanup.completion = completion::CompletionContractId::ManagedCycleVerification;
     assert_eq!(validate_declaration(&declaration_a), Ok(()));
 
     let machine_a = derive_cycle_authority(&declaration_a, persisted);

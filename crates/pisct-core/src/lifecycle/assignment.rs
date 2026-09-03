@@ -151,6 +151,12 @@ impl RoleAssignment {
                 "role assignment completion contract is not registered",
             )
         })?;
+        if contract.target() != target_kind {
+            return Err(invalid(
+                Phase::Normalize,
+                "role assignment target kind contradicts its completion contract",
+            ));
+        }
         if attempt.revision() != target.revision() {
             return Err(invalid(
                 Phase::Normalize,
@@ -335,7 +341,7 @@ pub(in crate::lifecycle) fn validate_repository_span_contract(
             BasisTransitionPolicy::ImplementationSource
         ) | (
             crate::ExecutorKind::ExternalEffect,
-            BasisTransitionPolicy::FinalizationSource
+            BasisTransitionPolicy::ExternalSource
         )
     );
     if !owns_source {
@@ -349,7 +355,7 @@ pub(in crate::lifecycle) fn validate_repository_span_contract(
     }
     let required = match transition {
         BasisTransitionPolicy::ImplementationSource => package.basis().implementation_source(),
-        BasisTransitionPolicy::FinalizationSource => package
+        BasisTransitionPolicy::ExternalSource => package
             .basis()
             .finalization_source()
             .unwrap_or_else(|| package.basis().implementation_source()),
@@ -426,7 +432,7 @@ pub(in crate::lifecycle) fn validate_exact_assignment_spans_for_contract(
             BasisTransitionPolicy::ImplementationSource
         ) | (
             crate::ExecutorKind::ExternalEffect,
-            BasisTransitionPolicy::FinalizationSource
+            BasisTransitionPolicy::ExternalSource
         )
     );
     if !owns_source {
@@ -450,7 +456,7 @@ pub(in crate::lifecycle) fn validate_exact_assignment_spans_for_contract(
     })?;
     let source = match contract.basis_transition() {
         BasisTransitionPolicy::ImplementationSource => package.basis().implementation_source(),
-        BasisTransitionPolicy::FinalizationSource => package
+        BasisTransitionPolicy::ExternalSource => package
             .basis()
             .finalization_source()
             .unwrap_or_else(|| package.basis().implementation_source()),

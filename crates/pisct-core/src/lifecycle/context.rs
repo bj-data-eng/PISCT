@@ -657,7 +657,7 @@ pub(in crate::lifecycle) fn validate_authorized_basis_transition_for_contract(
                         .is_some_and(|current| current.covers(required))
                 })
         }
-        BasisTransitionPolicy::FinalizationSource => {
+        BasisTransitionPolicy::ExternalSource => {
             authority_matches_evidence(after, before)
                 || (after
                     .implementation_source()
@@ -733,7 +733,10 @@ pub(in crate::lifecycle) fn validate_terminal_observation_for_contract(
         (Some(submission), AssignmentEvidence::Lifecycle(package), Some(observation)) => {
             match observation {
                 BasisObservation::Known(after) => {
-                    if !role_submission_semantically_accepted(Some(submission)) {
+                    if !role_submission_semantically_accepted(
+                        assignment.completion_contract(),
+                        Some(submission),
+                    )? {
                         return Err(invalid(
                             Phase::Normalize,
                             "an unaccepted role outcome must record unknown post-basis observation",
@@ -774,7 +777,10 @@ pub(in crate::lifecycle) fn validate_terminal_observation_for_contract(
                     }
                 }
                 BasisObservation::Unknown => {
-                    if role_submission_semantically_accepted(Some(submission)) {
+                    if role_submission_semantically_accepted(
+                        assignment.completion_contract(),
+                        Some(submission),
+                    )? {
                         return Err(invalid(
                             Phase::Normalize,
                             "an accepted role outcome requires a known observed post-basis",
@@ -877,7 +883,7 @@ pub(in crate::lifecycle) fn validate_effect_repository_spans_for_contract(
     submission: &EffectSubmission,
     contract: CompletionContract,
 ) -> Result<()> {
-    if contract.basis_transition() != BasisTransitionPolicy::FinalizationSource {
+    if contract.basis_transition() != BasisTransitionPolicy::ExternalSource {
         return if submission.repository_spans().is_empty() {
             Ok(())
         } else {

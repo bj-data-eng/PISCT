@@ -1599,10 +1599,13 @@ async fn purge_reconciles_established_basis_and_retracts_dangling_completed_hist
             .implementation_source(),
         accepted_source
     );
-    assert!(!lifecycle.role_attempts().any(|record| {
-        record.assignment().attempt() == checked_out.assignment().attempt()
-            && record.submission().is_some()
-    }));
+    assert!(
+        lifecycle.role_attempts().any(|record| {
+            record.assignment().attempt() == checked_out.assignment().attempt()
+                && record.submission().is_some()
+        }),
+        "an out-of-subtree return remains replayable when its accepted planning-review provenance is retained by the purge baseline"
+    );
     harness.close().await;
 }
 

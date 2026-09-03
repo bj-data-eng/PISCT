@@ -127,15 +127,71 @@ impl CoreOwner {
                     .collect(),
             )
         } else {
-            let planning_change = planning.purge_subtree(target)?;
-            let retained_candidates = planning_change
-                .planning
-                .history()
-                .iter()
-                .map(crate::CandidateHistory::reference)
+            let confirmed_generations = planning
+                .confirmed_planning_reviews()?
+                .into_keys()
                 .collect::<BTreeSet<_>>();
-            let mut lifecycle_change = lifecycle.purge_subtree(target, &retained_candidates);
-            if let Some(source) = planning_change.planning.accepted_source_basis().cloned() {
+            let resolution_generations = lifecycle.resolution_binding_generations()?;
+            let mut retained_resolution_generations = resolution_generations
+                .intersection(&confirmed_generations)
+                .copied()
+                .collect::<BTreeSet<_>>();
+            let (planning_change, mut lifecycle_change) = loop {
+                let planning_change =
+                    planning.purge_subtree(target, &retained_resolution_generations)?;
+                let retained_candidates = planning_change
+                    .planning
+                    .history()
+                    .iter()
+                    .map(crate::CandidateHistory::reference)
+                    .chain(
+                        planning_change
+                            .planning
+                            .purge_baseline()
+                            .into_iter()
+                            .flat_map(|baseline| {
+                                baseline
+                                    .replay_roots()
+                                    .iter()
+                                    .chain(std::iter::once(baseline))
+                            })
+                            .flat_map(crate::planning::PlanningPurgeBaseline::planning_reviews)
+                            .map(|(revision, _)| {
+                                crate::CandidateReference::new(project.project(), *revision)
+                            }),
+                    )
+                    .collect::<BTreeSet<_>>();
+                let lifecycle_change = lifecycle.purge_subtree(target, &retained_candidates);
+                let surviving_generations = lifecycle_change
+                    .lifecycle
+                    .resolution_binding_generations()?;
+                if !surviving_generations.is_subset(&confirmed_generations) {
+                    return Err(corrupt(
+                        "planning purge retained a resolution without confirmed planning provenance",
+                    ));
+                }
+                if !surviving_generations.is_subset(&retained_resolution_generations) {
+                    return Err(corrupt(
+                        "planning purge introduced an unaccounted resolution generation",
+                    ));
+                }
+                if surviving_generations == retained_resolution_generations {
+                    break (planning_change, lifecycle_change);
+                }
+                retained_resolution_generations = surviving_generations;
+            };
+            if let Some(accepted_source) = planning_change.planning.accepted_source_basis() {
+                let surviving_scopes = accepted_source
+                    .revisions()
+                    .iter()
+                    .map(|revision| revision.scope().clone())
+                    .collect::<Vec<_>>();
+                let source = lifecycle_change
+                    .lifecycle
+                    .basis()
+                    .map(|basis| basis.implementation_source().subset(&surviving_scopes))
+                    .transpose()?
+                    .unwrap_or_else(|| accepted_source.clone());
                 lifecycle_change
                     .lifecycle
                     .reconcile_confirmed_source(source);

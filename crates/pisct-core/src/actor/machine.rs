@@ -33,8 +33,32 @@ pub(super) fn validate_repository_span_bijection(
                     })?
                     .validate_assignment_span(assignment)?;
             }
-            let Some(RoleSubmission::Implementation(outcome)) = record.submission() else {
+            let Some(submission) = record.submission() else {
                 continue;
+            };
+            let claims = crate::lifecycle::role_record_claims(record)?
+                .ok_or_else(|| corrupt("terminal role record projects no completion claims"))?;
+            let implementation = match submission {
+                RoleSubmission::Implementation(outcome) => Some(outcome),
+                RoleSubmission::Review(_)
+                | RoleSubmission::ArchitecturalReview(_)
+                | RoleSubmission::Adjudication(_)
+                | RoleSubmission::Returned(_) => None,
+            };
+            if claims.source_transition()
+                != crate::workflow::BasisTransitionPolicy::ImplementationSource
+            {
+                if implementation.is_some_and(|outcome| !outcome.repository_spans().is_empty()) {
+                    return Err(corrupt(
+                        "read-only role completion claims adopted repository spans",
+                    ));
+                }
+                continue;
+            }
+            let Some(outcome) = implementation else {
+                return Err(corrupt(
+                    "source-transition claim belongs to a non-implementation completion",
+                ));
             };
             if outcome.status() != ImplementationStatus::Completed {
                 if !outcome.repository_spans().is_empty() {
@@ -244,7 +268,7 @@ impl MachineInputs {
                 validate_historical_source_basis(repositories, key.workspace(), basis)?;
             }
             validate_current_lifecycle_scopes(planning, lifecycle)?;
-            let candidate_packages = planning
+            let mut candidate_packages = planning
                 .candidate()
                 .into_iter()
                 .chain(
@@ -255,6 +279,42 @@ impl MachineInputs {
                 )
                 .map(|candidate| (candidate.reference(), candidate.review_package().clone()))
                 .collect::<BTreeMap<_, _>>();
+            if let Some(baseline) = planning.purge_baseline() {
+                for (revision, attempt) in baseline
+                    .replay_roots()
+                    .iter()
+                    .chain(std::iter::once(baseline))
+                    .flat_map(crate::planning::PlanningPurgeBaseline::planning_reviews)
+                {
+                    let record = lifecycle
+                        .role_attempts()
+                        .find(|record| record.assignment().attempt() == *attempt)
+                        .ok_or_else(|| {
+                            corrupt("purge-baseline planning review lacks its retained execution")
+                        })?;
+                    let crate::AssignmentEvidence::Candidate(evidence) =
+                        record.assignment().evidence()
+                    else {
+                        return Err(corrupt(
+                            "purge-baseline planning review lacks candidate evidence",
+                        ));
+                    };
+                    let candidate = crate::CandidateReference::new(key.project(), *revision);
+                    if evidence.candidate() != candidate
+                        || record.assignment().target() != crate::ActionTarget::Candidate(candidate)
+                    {
+                        return Err(corrupt(
+                            "purge-baseline planning review identity and assignment disagree",
+                        ));
+                    }
+                    if candidate_packages
+                        .insert(candidate, evidence.package().clone())
+                        .is_some_and(|existing| existing != *evidence.package())
+                    {
+                        return Err(corrupt("purge-baseline planning review packages disagree"));
+                    }
+                }
+            }
             let immutable_revisions = planning
                 .immutable_document_revisions()
                 .collect::<BTreeSet<_>>();

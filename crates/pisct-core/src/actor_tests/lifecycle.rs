@@ -125,6 +125,46 @@ fn plan(
     .expect("complete planning draft")
 }
 
+fn revise_plan_document(plan: &DraftPlan, target: PlanningPath) -> DraftPlan {
+    let entities = plan
+        .entities()
+        .map(|(path, existing)| {
+            let document = if path == target {
+                PlanningDocument::new(
+                    Heading::new(format!("{path} plan")).expect("document title"),
+                    vec![crate::DocumentSection::new(
+                        Heading::new("Intent").expect("section heading"),
+                        MarkdownBody::new(format!("Exercise revised authority for `{path}`."))
+                            .expect("section body"),
+                        Vec::new(),
+                    )],
+                    &crate::CoreLimits::default(),
+                )
+                .expect("revised planning document")
+            } else {
+                existing.clone()
+            };
+            DraftEntity::scoped(
+                path,
+                document,
+                plan.git_scopes_for(path)
+                    .expect("draft entity scopes")
+                    .to_vec(),
+            )
+            .expect("revised draft entity")
+        })
+        .collect();
+    DraftPlan::new(
+        plan.project(),
+        entities,
+        plan.dependencies().collect(),
+        plan.references().to_vec(),
+        plan.lineage().collect(),
+        &crate::CoreLimits::default(),
+    )
+    .expect("revised planning draft")
+}
+
 fn repository() -> tempfile::TempDir {
     let directory = tempfile::tempdir().expect("temporary repository");
     git(directory.path(), &["init", "-q"]);
@@ -643,6 +683,356 @@ fn persisted_architectural_review_remediation_closes_two_initiatives_before_proj
         .expect("full-lifecycle test thread");
 }
 
+#[tokio::test]
+async fn partial_purge_preserves_resolution_bound_to_an_older_cross_subtree_candidate() {
+    let mut harness = CoreHarness::open().await;
+    let repository = repository();
+    let repository_root = std::fs::canonicalize(repository.path()).expect("repository root");
+    let workspace = WorkspaceName::new("purge-resolution").expect("workspace");
+    let repository_name = RepositoryName::new("source").expect("repository name");
+    let repository_key = RepositoryKey::new(workspace.clone(), repository_name.clone());
+    let attachment = harness
+        .attach_repository(&repository_key, &repository_root)
+        .await;
+    let project = ProjectKey::new(
+        workspace,
+        "P01".parse::<ProjectPath>().expect("project path"),
+    );
+    let paths = PlanningPaths::new();
+    let first_scope = GitScope::new(
+        repository_name.clone(),
+        GitSelector::Exact(RepoPath::parse("initiative-one.txt").expect("first source path")),
+    );
+    let second_scope = GitScope::new(
+        repository_name,
+        GitSelector::Exact(RepoPath::parse("initiative-two.txt").expect("second source path")),
+    );
+    let scoped_plan = plan(&paths, &first_scope, Some(&second_scope));
+    let initial_plan = DraftPlan::new(
+        scoped_plan.project(),
+        scoped_plan
+            .entities()
+            .map(|(path, document)| {
+                DraftEntity::scoped(
+                    path,
+                    document.clone(),
+                    scoped_plan
+                        .git_scopes_for(path)
+                        .expect("entity scopes")
+                        .to_vec(),
+                )
+                .expect("scoped entity")
+            })
+            .collect(),
+        scoped_plan.dependencies().collect(),
+        scoped_plan.references().to_vec(),
+        Vec::new(),
+        &crate::CoreLimits::default(),
+    )
+    .expect("cross-subtree initial plan");
+    let CommandResult::DraftCurrent(created) = harness
+        .apply(Command::CreateProjectDraft(
+            CreateProjectDraft::new(project.clone(), initial_plan.clone())
+                .expect("initial project draft"),
+        ))
+        .await
+        .expect("create project")
+    else {
+        panic!("unexpected project creation result");
+    };
+    let confirmed = accept_candidate(
+        &mut harness,
+        &project,
+        created.epoch(),
+        created.draft(),
+        None,
+    )
+    .await;
+    let accepted = accepted_planning(&mut harness, &project, confirmed.epoch()).await;
+    let selected = selected_paths(&accepted, &paths);
+    let source = SourceBasis::new(vec![
+        SourceRevision::new(first_scope, attachment.current_revision()),
+        SourceRevision::new(second_scope, attachment.current_revision()),
+    ])
+    .expect("source basis");
+    let authority = LifecycleBasisAuthority::new(
+        CheckPolicyBasis::new("checks-v1").expect("check policy"),
+        ToolchainBasis::new("toolchain-v1").expect("toolchain"),
+        ConfigurationBasis::new("configuration-v1").expect("configuration"),
+        source,
+        None,
+    );
+    let CommandResult::LifecycleBasisEstablished(established) = harness
+        .apply(Command::EstablishLifecycleBasis(
+            EstablishLifecycleBasis::new(project.clone(), confirmed.epoch(), authority)
+                .expect("establish lifecycle basis"),
+        ))
+        .await
+        .expect("establish lifecycle basis")
+    else {
+        panic!("unexpected lifecycle-basis result");
+    };
+    let mut epoch = established.epoch();
+
+    let implementation = checkout_role(
+        &mut harness,
+        &project,
+        &mut epoch,
+        ActionKind::TaskImplementation,
+        selected.task_one,
+        AttemptNumber::INITIAL,
+    )
+    .await;
+    let basis = lifecycle_package(&implementation).basis().clone();
+    std::fs::write(
+        repository_root.join("initiative-one.txt"),
+        b"implemented one\n",
+    )
+    .expect("write simulated implementation");
+    commit_all(&repository_root, "implement first task");
+    let outcome = ImplementationOutcome::new(
+        implementation.attempt(),
+        ImplementationStatus::Completed,
+        Some(
+            VerificationEvidence::new(
+                VerificationProfile::Task,
+                basis,
+                EvidenceIdentity::new("first-task-green").expect("task evidence identity"),
+            )
+            .expect("task verification evidence"),
+        ),
+    )
+    .expect("implementation outcome");
+    let CommandResult::RoleSubmitted(implemented) = harness
+        .apply(Command::SubmitRole(
+            SubmitRole::new(
+                project.clone(),
+                epoch,
+                RoleSubmission::Implementation(outcome),
+            )
+            .expect("implementation submission"),
+        ))
+        .await
+        .expect("submit implementation")
+    else {
+        panic!("unexpected implementation result");
+    };
+    epoch = implemented.epoch();
+
+    let review = checkout_role(
+        &mut harness,
+        &project,
+        &mut epoch,
+        ActionKind::TaskReview,
+        selected.task_one,
+        AttemptNumber::INITIAL,
+    )
+    .await;
+    let finding = Finding::new(
+        FindingNumber::INITIAL,
+        FindingKind::Correctness,
+        FindingSeverity::Blocking,
+        selected.task_one,
+        FindingText::new("Rework the retained task.").expect("finding text"),
+    );
+    let finding_reference =
+        FindingReference::new(review.attempt(), FindingNumber::INITIAL).expect("finding reference");
+    let decision = ReviewDecision::new(
+        review.attempt(),
+        ReviewVerdict::ChangesRequested,
+        vec![finding],
+        &crate::CoreLimits::default(),
+    )
+    .expect("changes-requested review");
+    let CommandResult::RoleSubmitted(reviewed) = harness
+        .apply(Command::SubmitRole(
+            SubmitRole::new(project.clone(), epoch, RoleSubmission::Review(decision))
+                .expect("review submission"),
+        ))
+        .await
+        .expect("submit review")
+    else {
+        panic!("unexpected review result");
+    };
+    let resolution = FindingResolution::new(
+        finding_reference,
+        ResolutionKind::SameVersionRetry,
+        vec![selected.task_one],
+        &crate::CoreLimits::default(),
+    )
+    .expect("same-version resolution");
+    let CommandResult::FindingResolved(resolved) = harness
+        .apply(Command::ResolveFinding(
+            crate::ResolveFinding::new(project.clone(), reviewed.epoch(), resolution.clone())
+                .expect("resolution request"),
+        ))
+        .await
+        .expect("resolve finding")
+    else {
+        panic!("unexpected resolution result");
+    };
+
+    let CommandResult::DraftCurrent(started) = harness
+        .apply(Command::StartDraft(StartDraft::new(
+            project.clone(),
+            resolved.epoch(),
+            Some(confirmed.accepted()),
+        )))
+        .await
+        .expect("start second planning generation")
+    else {
+        panic!("unexpected start-draft result");
+    };
+    let CommandResult::DraftCurrent(replaced) = harness
+        .apply(Command::ReplaceDraft(
+            crate::ReplaceDraft::new(
+                project.clone(),
+                started.epoch(),
+                started.draft(),
+                revise_plan_document(&initial_plan, paths.task_one),
+            )
+            .expect("revise retained task planning"),
+        ))
+        .await
+        .expect("replace second planning draft")
+    else {
+        panic!("unexpected replace-draft result");
+    };
+    let second_confirmed = accept_candidate(
+        &mut harness,
+        &project,
+        replaced.epoch(),
+        replaced.draft(),
+        Some(confirmed.accepted()),
+    )
+    .await;
+    assert_eq!(
+        second_confirmed.accepted(),
+        ProjectRevision::new(2).expect("second project revision")
+    );
+
+    let QueryResult::PlanningPurgePreview(preview) = harness
+        .query(Query::PlanningPurgePreview(
+            crate::PlanningPurgePreviewQuery::new(project.clone(), paths.task_two)
+                .expect("purge preview query"),
+        ))
+        .await
+        .expect("preview sibling purge")
+    else {
+        panic!("unexpected purge preview");
+    };
+    harness
+        .apply(Command::PurgePlanningPath(
+            crate::PurgePlanningPath::new(project.clone(), paths.task_two, preview.guard())
+                .expect("purge command"),
+        ))
+        .await
+        .expect("purge sibling task");
+    let planning_rows = crate::projection::decode_rows(harness.domain())
+        .expect("decode purged planning projection");
+    let baseline = planning_rows
+        .purge_baselines
+        .get(&project)
+        .expect("persisted purge baseline");
+    let first = ProjectRevision::INITIAL;
+    let second = ProjectRevision::new(2).expect("second project revision");
+    assert_eq!(
+        baseline
+            .baseline
+            .planning_reviews()
+            .iter()
+            .map(|(revision, _)| *revision)
+            .collect::<Vec<_>>(),
+        vec![first, second]
+    );
+    assert_eq!(
+        baseline
+            .confirmations
+            .iter()
+            .map(|confirmation| confirmation.revision())
+            .collect::<Vec<_>>(),
+        vec![first, second]
+    );
+    assert!(baseline.confirmations.iter().any(|confirmation| {
+        confirmation.revision() == first && confirmation.confirmed_at() < resolved.epoch()
+    }));
+    assert!(
+        harness
+            .owner()
+            .projects
+            .get(&project)
+            .expect("purged planning")
+            .immutable_document_revisions()
+            .any(|revision| revision == selected.task_one),
+        "the surviving task's V01 document remains available to its lifecycle history"
+    );
+    let tampered_confirmations = baseline
+        .confirmations
+        .iter()
+        .copied()
+        .filter(|confirmation| confirmation.revision() != first)
+        .collect();
+    let mut tampered_documents = harness.domain().cloned_documents();
+    tampered_documents.insert(
+        baseline.document,
+        crate::projection::encode_purge_baseline_document_for_test(
+            baseline.baseline.clone(),
+            tampered_confirmations,
+        )
+        .expect("tampered purge-baseline document"),
+    );
+    let tampered = crate::state::DomainState::from_parts(
+        harness.domain().limits().clone(),
+        harness.domain().cloned_facts(),
+        tampered_documents,
+    )
+    .expect("structurally valid tampered purge baseline");
+    assert_eq!(
+        crate::projection::decode_rows(&tampered)
+            .expect_err("missing retained-generation confirmation must fail closed")
+            .kind(),
+        crate::ErrorKind::CorruptState
+    );
+    assert_eq!(
+        harness
+            .owner()
+            .lifecycles
+            .get(&project)
+            .expect("retained lifecycle")
+            .resolutions()
+            .find(|candidate| candidate.finding() == finding_reference),
+        Some(&resolution)
+    );
+    assert!(
+        resolved.epoch()
+            < harness
+                .owner()
+                .current_epoch(&project)
+                .expect("current epoch")
+    );
+    harness.reopen().await;
+    assert!(
+        harness
+            .owner()
+            .projects
+            .get(&project)
+            .expect("reopened planning")
+            .immutable_document_revisions()
+            .any(|revision| revision == selected.task_one)
+    );
+    assert_eq!(
+        harness
+            .owner()
+            .lifecycles
+            .get(&project)
+            .expect("reopened lifecycle")
+            .resolutions()
+            .find(|candidate| candidate.finding() == finding_reference),
+        Some(&resolution)
+    );
+    harness.close().await;
+}
+
 async fn persisted_architectural_review_remediation_trace() {
     let mut harness = CoreHarness::open().await;
     let repository = repository();
@@ -886,6 +1276,120 @@ async fn persisted_architectural_review_remediation_trace() {
         panic!("unexpected resolution result");
     };
     epoch = resolved.epoch();
+
+    let CommandResult::DraftCurrent(stranded_started) = harness
+        .apply(Command::StartDraft(StartDraft::new(
+            project.clone(),
+            epoch,
+            Some(remediation_planning.accepted()),
+        )))
+        .await
+        .expect("start invalid target-removal draft")
+    else {
+        panic!("unexpected start-draft result");
+    };
+    let CommandResult::DraftCurrent(stranded_replaced) = harness
+        .apply(Command::ReplaceDraft(
+            crate::ReplaceDraft::new(
+                project.clone(),
+                stranded_started.epoch(),
+                stranded_started.draft(),
+                plan(&paths, &first_scope, None),
+            )
+            .expect("replace invalid target-removal draft"),
+        ))
+        .await
+        .expect("replace invalid target-removal draft")
+    else {
+        panic!("unexpected replace-draft result");
+    };
+    let CommandResult::CandidatePublished(stranded_published) = harness
+        .apply(Command::PublishDraft(
+            PublishDraft::new(
+                project.clone(),
+                stranded_replaced.epoch(),
+                stranded_replaced.draft(),
+                Some(remediation_planning.accepted()),
+                None,
+            )
+            .expect("publish invalid target-removal candidate"),
+        ))
+        .await
+        .expect("publish invalid target-removal candidate")
+    else {
+        panic!("unexpected publication result");
+    };
+    let CommandResult::RoleCheckedOut(stranded_review) = harness
+        .apply(Command::CheckoutRole(
+            CheckoutRole::new(
+                project.clone(),
+                stranded_published.epoch(),
+                crate::workflow::candidate_package_action(),
+                ActionTarget::Candidate(stranded_published.candidate()),
+                AttemptNumber::INITIAL,
+            )
+            .expect("checkout invalid target-removal review"),
+        ))
+        .await
+        .expect("checkout invalid target-removal review")
+    else {
+        panic!("unexpected planning-review checkout result");
+    };
+    let CommandResult::RoleSubmitted(stranded_reviewed) = harness
+        .apply(Command::SubmitRole(
+            SubmitRole::new(
+                project.clone(),
+                stranded_review.epoch(),
+                RoleSubmission::Review(
+                    ReviewDecision::new(
+                        stranded_review.assignment().attempt(),
+                        ReviewVerdict::Accepted,
+                        Vec::new(),
+                        &crate::CoreLimits::default(),
+                    )
+                    .expect("accepted target-removal review"),
+                ),
+            )
+            .expect("submit invalid target-removal review"),
+        ))
+        .await
+        .expect("submit invalid target-removal review")
+    else {
+        panic!("unexpected planning-review submission result");
+    };
+    let confirmation_error = harness
+        .apply(Command::ConfirmCandidate(
+            crate::ConfirmCandidate::new(
+                project.clone(),
+                stranded_reviewed.epoch(),
+                stranded_published.candidate(),
+            )
+            .expect("confirm invalid target-removal candidate"),
+        ))
+        .await
+        .expect_err("confirmation cannot strand an accepted remediation resolution");
+    assert_eq!(
+        confirmation_error.kind(),
+        crate::ErrorKind::InvalidTransition
+    );
+    let still_accepted = accepted_planning(&mut harness, &project, stranded_reviewed.epoch()).await;
+    assert_eq!(still_accepted.accepted(), remediation_planning.accepted());
+    let CommandResult::CandidateAbandoned(abandoned) = harness
+        .apply(Command::AbandonCandidate(
+            crate::AbandonCandidate::new(
+                project.clone(),
+                stranded_reviewed.epoch(),
+                stranded_published.candidate(),
+            )
+            .expect("abandon invalid target-removal candidate"),
+        ))
+        .await
+        .expect("owner remains available after rejected confirmation")
+    else {
+        panic!("unexpected candidate-abandonment result");
+    };
+    epoch = abandoned.epoch();
+
     let retained_candidates = harness
         .owner()
         .projects

@@ -1266,11 +1266,11 @@ impl EffectCheckout {
         completion_contract: crate::workflow::CompletionContractReference,
         expected_target: crate::workflow::TargetKind,
     ) -> Result<Self> {
-        let executor = completion_contract
+        let contract = completion_contract
             .resolve()
-            .ok_or_else(|| invalid("external effect completion contract is not registered"))?
-            .executor();
-        if executor != ExecutorKind::ExternalEffect
+            .ok_or_else(|| invalid("external effect completion contract is not registered"))?;
+        if contract.executor() != ExecutorKind::ExternalEffect
+            || contract.target() != expected_target
             || !expected_target.matches(target.path().kind())
         {
             return Err(invalid("external effect has the wrong frozen contract"));

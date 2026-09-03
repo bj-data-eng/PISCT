@@ -39,6 +39,10 @@ impl CoreHarness {
         self.owner.as_ref().expect("harness owner is open")
     }
 
+    pub(super) fn domain(&self) -> &crate::state::DomainState {
+        &self.owner().domain
+    }
+
     fn owner_mut(&mut self) -> &mut CoreOwner {
         self.owner.as_mut().expect("harness owner is open")
     }

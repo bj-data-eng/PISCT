@@ -1,4 +1,4 @@
-use super::machine::{helpers::*, keys::*};
+use super::machine::helpers::*;
 use super::*;
 use crate::lifecycle::{
     assignment::validate_exact_assignment_spans,
@@ -87,7 +87,7 @@ impl LifecycleState {
 
     pub(in crate::lifecycle) fn authority_from_machine(
         &self,
-        project: &crate::ProjectKey,
+        _project: &crate::ProjectKey,
         facts: &LifecycleMachineFacts,
         machine: &crate::program::coordination::Machine,
         action: ActionKind,
@@ -103,109 +103,15 @@ impl LifecycleState {
                 "requested target has no current declared action instance",
             )
         })?;
-        let ready = machine_action_is_ready(machine, instance, project, action, target)?;
-        let mut blockers = BTreeSet::new();
-        if !ready {
-            if machine
-                .query::<crate::program::coordination::action_current_accepted::Relation>(
-                    &crate::program::coordination::action_current_accepted::Pattern::default(),
-                )
-                .map_err(|error| machine_query_error("accepted-currentness", error))?
-                .iter()
-                .any(|row| row.instance == *instance)
-            {
-                blockers.insert(LifecycleBlocker::AcceptedTerminal);
-            }
-            if facts
-                .action_checked_out
-                .iter()
-                .any(|row| row.instance == *instance)
-            {
-                blockers.insert(LifecycleBlocker::LiveAttempt);
-            }
-            if machine
-                .query::<crate::program::coordination::action_invalidated::Relation>(
-                    &crate::program::coordination::action_invalidated::Pattern::default(),
-                )
-                .map_err(|error| machine_query_error("action-currentness", error))?
-                .iter()
-                .any(|row| row.instance == *instance)
-            {
-                blockers.insert(LifecycleBlocker::StaleEvidence);
-            }
-            if machine
-                .query::<crate::program::coordination::action_has_pending_predecessor::Relation>(
-                    &crate::program::coordination::action_has_pending_predecessor::Pattern::default(
-                    ),
-                )
-                .map_err(|error| machine_query_error("prerequisite-currentness", error))?
-                .iter()
-                .any(|row| row.instance == *instance)
-                || facts
-                    .action_blocked
-                    .iter()
-                    .any(|row| row.instance == *instance)
-            {
-                blockers.insert(LifecycleBlocker::MissingPrerequisite);
-            }
-            if machine
-                .query::<crate::program::coordination::action_has_open_finding::Relation>(
-                    &crate::program::coordination::action_has_open_finding::Pattern::default(),
-                )
-                .map_err(|error| machine_query_error("finding-currentness", error))?
-                .iter()
-                .any(|row| row.instance == *instance)
-                || machine
-                    .query::<crate::program::coordination::action_has_open_resolution::Relation>(
-                        &crate::program::coordination::action_has_open_resolution::Pattern::default(
-                        ),
-                    )
-                    .map_err(|error| machine_query_error("resolution-currentness", error))?
-                    .iter()
-                    .any(|row| row.instance == *instance)
-            {
-                blockers.insert(LifecycleBlocker::UnresolvedFinding);
-            }
-            if matches!(target, ActionTarget::Revision(revision)
-            if revision.path().kind() != EntityKind::Task
-                && !facts.target_nonvacuous.iter().any(|row| {
-                    row.target == machine_target_key(project, target)
-                }))
-            {
-                blockers.insert(LifecycleBlocker::SparseDescendants);
-            }
-            if facts
-                .action_requires_resolved_findings
-                .iter()
-                .any(|row| row.instance == *instance)
-                && machine
-                    .query::<crate::program::coordination::action_has_unresolved_architectural_review::Relation>(
-                        &crate::program::coordination::action_has_unresolved_architectural_review::Pattern::default(),
-                    )
-                    .map_err(|error| machine_query_error("architectural-review-currentness", error))?
-                    .iter()
-                    .any(|row| row.instance == *instance)
-            {
-                blockers.insert(LifecycleBlocker::UnresolvedArchitecturalEscalation);
-            }
-            if facts
-                .action_requires_resolved_findings
-                .iter()
-                .any(|row| row.instance == *instance)
-                && machine
-                    .query::<crate::program::coordination::action_has_unresolved_project_finding::Relation>(
-                        &crate::program::coordination::action_has_unresolved_project_finding::Pattern::default(),
-                    )
-                    .map_err(|error| machine_query_error("project-finding-currentness", error))?
-                    .iter()
-                    .any(|row| row.instance == *instance)
-            {
-                blockers.insert(LifecycleBlocker::UnresolvedFinding);
-            }
-            if blockers.is_empty() {
-                blockers.insert(LifecycleBlocker::StaleEvidence);
-            }
-        }
+        let blockers = machine
+            .query::<crate::program::coordination::action_blocker::Relation>(
+                &crate::program::coordination::action_blocker::Pattern::default(),
+            )
+            .map_err(|error| machine_query_error("action-blocker", error))?
+            .iter()
+            .filter(|row| row.instance == *instance)
+            .map(|row| lifecycle_blocker_from_key(&row.blocker.0))
+            .collect::<Result<BTreeSet<_>>>()?;
         ActionAuthority::new(
             action,
             target,
@@ -222,11 +128,14 @@ impl LifecycleState {
         action: ActionKind,
         target: ActionTarget,
     ) -> Result<ActionAuthority> {
-        if let Some(authority) = self.return_only_authorities()?.remove(&(action, target)) {
-            return Ok(authority);
-        }
         let facts = self.machine_facts(project, context)?;
         let machine = facts.machine()?;
+        if let Some(authority) = self
+            .return_only_authorities(&facts, &machine)?
+            .remove(&(action, target))
+        {
+            return Ok(authority);
+        }
         self.authority_from_machine(project, &facts, &machine, action, target)
     }
 
@@ -237,9 +146,9 @@ impl LifecycleState {
     ) -> Result<Vec<ActionAuthority>> {
         let facts = self.machine_facts(project, context)?;
         let machine = facts.machine()?;
-        let findings = self.findings();
+        let findings = self.actionable_findings()?;
         let mut authorities = Vec::new();
-        let mut return_only = self.return_only_authorities()?;
+        let mut return_only = self.return_only_authorities(&facts, &machine)?;
         for spec in declaration() {
             let targets = match spec.target() {
                 TargetKind::Candidate => context
@@ -280,13 +189,23 @@ impl LifecycleState {
 
     fn return_only_authorities(
         &self,
+        facts: &LifecycleMachineFacts,
+        machine: &crate::program::coordination::Machine,
     ) -> Result<BTreeMap<(ActionKind, ActionTarget), ActionAuthority>> {
         let mut authorities = BTreeMap::new();
         for record in self
             .role_attempts
             .values()
-            .filter(|record| record.is_live() && !record.assignment().contract_is_current())
+            .filter(|record| record.is_live())
         {
+            if record.assignment().contract_is_current() {
+                continue;
+            }
+            let instance = facts
+                .role_instances
+                .get(&record.assignment().attempt())
+                .ok_or_else(|| corrupt("live historical role lacks its derived instance"))?;
+            require_return_only_blocker(machine, instance)?;
             let key = (record.assignment().action(), record.assignment().target());
             let authority = ActionAuthority::return_only(
                 record.assignment().action(),
@@ -307,6 +226,11 @@ impl LifecycleState {
         {
             let target = ActionTarget::Revision(record.assignment().checkout().target());
             let key = (record.assignment().action(), target);
+            let instance = facts
+                .effect_instances
+                .get(&record.assignment().checkout())
+                .ok_or_else(|| corrupt("live historical effect lacks its derived instance"))?;
+            require_return_only_blocker(machine, instance)?;
             let authority = ActionAuthority::return_only(
                 record.assignment().action(),
                 target,
@@ -468,7 +392,7 @@ impl LifecycleState {
                         "adjudication source review attempt is unavailable",
                     )
                 })?;
-                if !self.findings().contains_key(&finding) {
+                if !self.finding_is_actionable(finding)? {
                     return Err(invalid_transition(
                         Phase::Attempt,
                         "adjudication finding evidence is unavailable",
@@ -728,7 +652,7 @@ impl LifecycleState {
                 "role assignment already has a terminal return",
             ));
         }
-        if !record.assignment().contract_is_current()
+        if !self.role_assignment_is_actionable(record.assignment())?
             && !matches!(submission, RoleSubmission::Returned(_))
         {
             return Err(invalid_transition(
@@ -736,7 +660,11 @@ impl LifecycleState {
                 "an action removed from the declaration is return-only",
             ));
         }
-        let return_only = !role_submission_semantically_accepted(Some(&submission));
+        validate_role_submission(record.assignment(), &submission)?;
+        let return_only = !role_submission_semantically_accepted(
+            record.assignment().completion_contract(),
+            Some(&submission),
+        )?;
         if return_only {
             if matches!(
                 record.assignment().evidence(),
@@ -747,7 +675,6 @@ impl LifecycleState {
         } else {
             self.validate_role_owner_current(project, context, &record)?;
         }
-        validate_role_submission(record.assignment(), &submission)?;
         validate_submission_findings(&submission, record.assignment(), context, limits)?;
         validate_terminal_observation(
             record.assignment(),
@@ -791,54 +718,18 @@ impl LifecycleState {
         assignment: &EffectAssignment,
         submission: &EffectSubmission,
     ) -> Result<()> {
-        let Some(result) = submission.result() else {
-            return Ok(());
-        };
-        match result {
-            EffectResult::Cleanup(cleanup) => {
-                let publications = assignment
+        assignment
+            .completion_contract()
+            .resolve()
+            .ok_or_else(|| corrupt("effect completion contract is unsupported"))?
+            .validate_artifact_chain(
+                submission,
+                assignment
                     .evidence()
                     .prerequisites()
                     .iter()
-                    .filter_map(|evidence| self.prerequisite_effect_result(*evidence))
-                    .filter_map(|result| match result {
-                        EffectResult::Publication(value) => Some(value),
-                        _ => None,
-                    })
-                    .collect::<Vec<_>>();
-                if publications.len() != 1 || publications[0].artifact() != cleanup.publication() {
-                    return Err(invalid(
-                        Phase::Effect,
-                        "cleanup evidence does not bind the exact publication artifact",
-                    ));
-                }
-            }
-            EffectResult::Publication(publication)
-                if assignment.checkout().target().path().kind() == EntityKind::Project =>
-            {
-                let generations = assignment
-                    .evidence()
-                    .prerequisites()
-                    .iter()
-                    .filter_map(|evidence| self.prerequisite_effect_result(*evidence))
-                    .filter_map(|result| match result {
-                        EffectResult::Generation(value) => Some(value),
-                        _ => None,
-                    })
-                    .collect::<Vec<_>>();
-                if generations.len() != 1 || generations[0].snapshot() != publication.artifact() {
-                    return Err(invalid(
-                        Phase::Effect,
-                        "project publication does not bind the exact generated snapshot",
-                    ));
-                }
-            }
-            EffectResult::Verification(_)
-            | EffectResult::Publication(_)
-            | EffectResult::Finalization(_)
-            | EffectResult::Generation(_) => {}
-        }
-        Ok(())
+                    .filter_map(|evidence| self.prerequisite_effect_result(*evidence)),
+            )
     }
 
     pub(crate) fn submit_effect(
@@ -863,18 +754,24 @@ impl LifecycleState {
             ));
         }
         let submission = submission.canonicalize_for_assignment(record.assignment())?;
-        if !record.assignment().contract_is_current()
-            && effect_submission_semantically_accepted(Some(&submission))
+        if !self.effect_assignment_is_actionable(record.assignment())?
+            && effect_submission_semantically_accepted(
+                record.assignment().completion_contract(),
+                Some(&submission),
+            )?
         {
             return Err(invalid_transition(
                 Phase::Effect,
                 "an action removed from the declaration is return-only",
             ));
         }
-        let return_only = !effect_submission_semantically_accepted(Some(&submission));
+        let return_only = !effect_submission_semantically_accepted(
+            record.assignment().completion_contract(),
+            Some(&submission),
+        )?;
         if return_only {
             self.validate_recovery_observation(Some(&basis_after))?;
-        } else if record.assignment().contract_is_current() {
+        } else if self.effect_assignment_is_actionable(record.assignment())? {
             let facts = self.machine_facts(project, context)?;
             let machine = facts.machine()?;
             let instance = facts
@@ -958,13 +855,19 @@ impl LifecycleState {
                 "resolution project does not match lifecycle authority",
             ));
         }
-        let findings = self.findings();
+        let findings = self.findings()?;
         let finding = findings.get(&resolution.finding()).ok_or_else(|| {
             invalid(
                 Phase::Review,
                 "finding resolution references missing evidence",
             )
         })?;
+        if !self.finding_is_actionable(resolution.finding())? {
+            return Err(invalid_transition(
+                Phase::Review,
+                "retired completion-provider findings are history-only",
+            ));
+        }
         if finding.severity() != crate::FindingSeverity::Blocking {
             return Err(invalid(
                 Phase::Review,
@@ -977,19 +880,23 @@ impl LifecycleState {
                 "finding already has an immutable resolution",
             ));
         }
-        if self.role_attempts.values().any(|record| {
+        for record in self.role_attempts.values().filter(|record| {
             record.assignment().target() == ActionTarget::Finding(resolution.finding())
-                && (record.is_live()
-                    || matches!(
-                        record.submission(),
-                        Some(RoleSubmission::Adjudication(decision))
-                            if decision.verdict() == AdjudicationVerdict::Dismiss
-                    ))
         }) {
-            return Err(conflict(
-                Phase::Review,
-                "a live or dismissing adjudication owns this finding",
-            ));
+            let dismissed = record.assignment().contract_is_current()
+                && role_record_claims(record)?.is_some_and(|claims| {
+                    matches!(
+                        claims.finding_disposition(),
+                        Some(CompletionFindingDisposition::Dismiss(finding))
+                            if finding == resolution.finding()
+                    )
+                });
+            if record.is_live() || dismissed {
+                return Err(conflict(
+                    Phase::Review,
+                    "a live or dismissing adjudication owns this finding",
+                ));
+            }
         }
         let origin = self
             .role_attempts
@@ -1026,46 +933,62 @@ impl LifecycleState {
                 "resolution targets must be exact current selected revisions",
             ));
         }
-        let is_architectural_escalation = matches!(
-            origin.submission(),
-            Some(RoleSubmission::ArchitecturalReview(decision))
-                if decision.verdict() == ArchitecturalReviewVerdict::ReportWithEscalations
-        );
-        let is_changes_requested = matches!(
-            origin.submission(),
-            Some(RoleSubmission::Review(decision))
-                if decision.verdict() == ReviewVerdict::ChangesRequested
-        );
-        if !is_architectural_escalation && !is_changes_requested {
-            return Err(invalid(
-                Phase::Review,
-                "only changes-requested or architectural-review escalation findings authorize resolution",
-            ));
-        }
-        if is_architectural_escalation && resolution.kind() == ResolutionKind::SameVersionRetry {
-            return Err(invalid(
-                Phase::Review,
-                "architectural-review escalation requires confirmed replacement or remediation paths",
-            ));
-        }
-        if is_architectural_escalation
-            && resolution.targets().iter().any(|target| {
-                target_revision_of_kind(context, *target, TargetKind::Initiative).is_none()
-            })
+        let claims = role_record_claims(origin)?
+            .ok_or_else(|| corrupt("finding origin has no completion claims"))?;
+        if !claims
+            .findings()
+            .iter()
+            .any(|claim| claim.reference() == resolution.finding())
         {
             return Err(invalid(
                 Phase::Review,
-                "architectural-review resolution targets must close through an exact selected initiative",
+                "resolution is not owned by its frozen completion provider",
             ));
         }
-        if resolution.targets().iter().any(|target| {
-            target.path().kind() == EntityKind::Sequence
-                && target_revision_of_kind(context, *target, TargetKind::Initiative).is_none()
-        }) {
+        let ResolutionPolicy::Findings {
+            allow_same_version,
+            closure,
+            ..
+        } = known_action_spec(origin.assignment().action())
+            .map(|spec| spec.resolution())
+            .unwrap_or(ResolutionPolicy::None)
+        else {
             return Err(invalid(
                 Phase::Review,
-                "sequence resolution targets require an exact selected initiative closure",
+                "finding source has no declared resolution policy",
             ));
+        };
+        if !allow_same_version && resolution.kind() == ResolutionKind::SameVersionRetry {
+            return Err(invalid(
+                Phase::Review,
+                "finding policy requires confirmed replacement or remediation paths",
+            ));
+        }
+        let finding_subject_is_current =
+            context.selected_revision(finding.subject().path()) == Some(finding.subject());
+        for target in resolution.targets() {
+            let target_closure = closure.closure_for(target.path().kind()).ok_or_else(|| {
+                invalid(
+                    Phase::Review,
+                    "resolution target kind is unsupported by its declaration",
+                )
+            })?;
+            let closure_targets = resolution_closure_targets(context, *target, target_closure)?;
+            if resolution.kind() != ResolutionKind::SameVersionRetry
+                && finding_subject_is_current
+                && closure_targets.iter().any(|closure_target| {
+                    closure_target == &finding.subject()
+                        || finding
+                            .subject()
+                            .path()
+                            .is_descendant_of(closure_target.path())
+                })
+            {
+                return Err(invalid(
+                    Phase::Review,
+                    "resolution closure cannot depend on its own unresolved finding source",
+                ));
+            }
         }
         if resolution.kind() == ResolutionKind::SameVersionRetry
             && resolution.targets() != [finding.subject()]
@@ -1172,13 +1095,200 @@ impl LifecycleState {
         }
 
         let mut proposed = self.clone();
-        proposed
-            .resolutions
-            .insert(resolution.finding(), resolution.clone());
+        let bound_in = current_project_revision(context)?;
+        proposed.resolutions.insert(
+            resolution.finding(),
+            ResolutionRecord::bound(resolution.clone(), bound_in),
+        );
         proposed.machine_facts(project, context)?.machine()?;
         *self = proposed;
         Ok(resolution)
     }
+
+    /// Validates resolution continuity against a proposed accepted planning
+    /// context. This is deliberately separate from committed-state rebuild:
+    /// an authored candidate that strands a current resolution is an invalid
+    /// transition, while the same shape in persisted authority is corruption.
+    pub(crate) fn validate_resolution_continuity(&self, context: &LifecycleContext) -> Result<()> {
+        self.validate_context(context)?;
+        for record in self.resolutions.values() {
+            if record.kind() == ResolutionKind::SameVersionRetry
+                || !self.finding_is_actionable(record.finding())?
+            {
+                continue;
+            }
+            let origin = self
+                .role_attempts
+                .get(&record.finding().review())
+                .ok_or_else(|| corrupt("resolution origin role attempt is missing"))?;
+            let ResolutionPolicy::Findings { closure, .. } =
+                action_spec(origin.assignment().action())
+                    .map(|spec| spec.resolution())
+                    .unwrap_or(ResolutionPolicy::None)
+            else {
+                return Err(corrupt(
+                    "actionable finding origin lacks its resolution policy",
+                ));
+            };
+            let bound_in = record
+                .bound_in()
+                .ok_or_else(|| corrupt("finding resolution lacks its planning binding"))?;
+            for frozen in record.targets() {
+                let selected =
+                    selected_resolution_targets(context, *frozen, bound_in).map_err(|_| {
+                        invalid_transition(
+                            Phase::Derive,
+                            "candidate would strand an unresolved finding target",
+                        )
+                    })?;
+                for target in selected {
+                    let target_closure =
+                        closure.closure_for(target.path().kind()).ok_or_else(|| {
+                            invalid_transition(
+                                Phase::Derive,
+                                "candidate selects an unsupported finding-resolution target",
+                            )
+                        })?;
+                    resolution_closure_targets(context, target, target_closure).map_err(|_| {
+                        invalid_transition(
+                            Phase::Derive,
+                            "candidate would strand a finding-resolution closure",
+                        )
+                    })?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+fn lifecycle_blocker_from_key(key: &str) -> Result<LifecycleBlocker> {
+    match key {
+        "accepted_terminal" => Ok(LifecycleBlocker::AcceptedTerminal),
+        "live_attempt" => Ok(LifecycleBlocker::LiveAttempt),
+        "stale_evidence" => Ok(LifecycleBlocker::StaleEvidence),
+        "missing_prerequisite" => Ok(LifecycleBlocker::MissingPrerequisite),
+        "unresolved_finding" => Ok(LifecycleBlocker::UnresolvedFinding),
+        "unresolved_escalation" => Ok(LifecycleBlocker::UnresolvedArchitecturalEscalation),
+        "sparse_descendants" => Ok(LifecycleBlocker::SparseDescendants),
+        "action_removed" => Ok(LifecycleBlocker::ActionRemoved),
+        _ => Err(corrupt(
+            "compiled lifecycle rules produced an unknown blocker",
+        )),
+    }
+}
+
+fn require_return_only_blocker(
+    machine: &crate::program::coordination::Machine,
+    instance: &crate::program::coordination::InstanceKey,
+) -> Result<()> {
+    let blockers = machine
+        .query::<crate::program::coordination::action_blocker::Relation>(
+            &crate::program::coordination::action_blocker::Pattern::default(),
+        )
+        .map_err(|error| machine_query_error("return-only blocker", error))?
+        .iter()
+        .filter(|row| row.instance == *instance)
+        .map(|row| lifecycle_blocker_from_key(&row.blocker.0))
+        .collect::<Result<Vec<_>>>()?;
+    if blockers.as_slice() != [LifecycleBlocker::ActionRemoved] {
+        return Err(corrupt(
+            "live historical execution lacks its exact declaration-derived return-only blocker",
+        ));
+    }
+    Ok(())
+}
+
+pub(in crate::lifecycle) fn resolution_closure_targets(
+    context: &LifecycleContext,
+    target: RevisionPath,
+    closure: crate::workflow::ResolutionClosure,
+) -> Result<Vec<RevisionPath>> {
+    match closure {
+        crate::workflow::ResolutionClosure::Target => Ok(vec![target]),
+        crate::workflow::ResolutionClosure::Ancestor(kind) => {
+            target_revision_of_kind(context, target, kind)
+                .map(|target| vec![target])
+                .ok_or_else(|| {
+                    invalid(
+                        Phase::Review,
+                        "resolution target lacks its declaration-required closure ancestor",
+                    )
+                })
+        }
+        crate::workflow::ResolutionClosure::Descendants(kind) => {
+            let targets = context
+                .selected()
+                .iter()
+                .copied()
+                .filter(|candidate| {
+                    kind.matches(candidate.path().kind())
+                        && candidate.path().is_descendant_of(target.path())
+                })
+                .collect::<Vec<_>>();
+            if targets.is_empty() {
+                Err(invalid(
+                    Phase::Review,
+                    "resolution target has no declared closure descendants",
+                ))
+            } else {
+                Ok(targets)
+            }
+        }
+    }
+}
+
+pub(in crate::lifecycle) fn selected_resolution_targets(
+    context: &LifecycleContext,
+    frozen: RevisionPath,
+    bound_in: ProjectRevision,
+) -> Result<Vec<RevisionPath>> {
+    let mut selected = Vec::new();
+    let mut frontier = vec![frozen];
+    let mut visited = BTreeSet::new();
+    while let Some(current) = frontier.pop() {
+        if !visited.insert(current) {
+            continue;
+        }
+        if context.selected_revision(current.path()) == Some(current) {
+            selected.push(current);
+        }
+        for edge in context
+            .lineage()
+            .iter()
+            .filter(|edge| edge.source() == current && edge.established_in() > bound_in)
+        {
+            frontier.push(edge.target());
+        }
+    }
+    selected.sort();
+    selected.dedup();
+    if selected.is_empty() {
+        Err(invalid(
+            Phase::Review,
+            "resolution target has no current selected lineage successor",
+        ))
+    } else {
+        Ok(selected)
+    }
+}
+
+pub(in crate::lifecycle) fn current_project_revision(
+    context: &LifecycleContext,
+) -> Result<ProjectRevision> {
+    if let Some(revision) = context
+        .selected()
+        .iter()
+        .find(|revision| revision.path().kind() == EntityKind::Project)
+        .map(|revision| ProjectRevision::new(revision.version().get()))
+        .transpose()?
+    {
+        return Ok(revision);
+    }
+    context
+        .candidate()
+        .map(|candidate| candidate.candidate().revision())
+        .ok_or_else(|| corrupt("lifecycle context lacks a project revision"))
 }
 
 pub(in crate::lifecycle) fn target_revision_of_kind(
@@ -1213,7 +1323,18 @@ pub(in crate::lifecycle) fn validate_target(
     }
 }
 
-pub(in crate::lifecycle) fn validate_role_submission(
+pub(crate) fn validate_role_submission(
+    assignment: &RoleAssignment,
+    submission: &RoleSubmission,
+) -> Result<()> {
+    validate_role_submission_shape(assignment, submission)?;
+    if let RoleSubmission::Implementation(outcome) = submission {
+        let _ = validate_implementation_spans(assignment, outcome)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_role_submission_shape(
     assignment: &RoleAssignment,
     submission: &RoleSubmission,
 ) -> Result<()> {
@@ -1253,9 +1374,6 @@ pub(in crate::lifecycle) fn validate_role_submission(
             Phase::Normalize,
             "adjudication submission addresses a different finding",
         ));
-    }
-    if let RoleSubmission::Implementation(outcome) = submission {
-        let _ = validate_implementation_spans(assignment, outcome)?;
     }
     Ok(())
 }

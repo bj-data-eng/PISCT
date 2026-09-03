@@ -107,7 +107,7 @@ impl<'de> Deserialize<'de> for ImplementationOutcome {
         D: Deserializer<'de>,
     {
         let wire = ImplementationOutcomeWire::deserialize(deserializer)?;
-        Self::with_repository_spans(
+        Self::with_task_repository_spans(
             wire.attempt,
             wire.status,
             wire.verification,
@@ -123,7 +123,26 @@ impl ImplementationOutcome {
         status: ImplementationStatus,
         verification: Option<VerificationEvidence>,
     ) -> Result<Self> {
-        Self::with_repository_spans(attempt, status, verification, Vec::new())
+        Self::with_task_repository_spans(attempt, status, verification, Vec::new())
+    }
+
+    fn with_task_repository_spans(
+        attempt: RoleAttemptPath,
+        status: ImplementationStatus,
+        verification: Option<VerificationEvidence>,
+        repository_spans: Vec<RepositorySpanEvidence>,
+    ) -> Result<Self> {
+        if status == ImplementationStatus::Completed
+            && verification
+                .as_ref()
+                .is_none_or(|evidence| evidence.profile() != VerificationProfile::Task)
+        {
+            return Err(invalid(
+                Phase::Normalize,
+                "completed implementation requires task verification evidence",
+            ));
+        }
+        Self::with_repository_spans(attempt, status, verification, repository_spans)
     }
 
     pub(crate) fn with_repository_spans(
@@ -139,12 +158,11 @@ impl ImplementationOutcome {
             ));
         }
         match (status, verification.as_ref()) {
-            (ImplementationStatus::Completed, Some(evidence))
-                if evidence.profile() == VerificationProfile::Task => {}
+            (ImplementationStatus::Completed, Some(_)) => {}
             (ImplementationStatus::Completed, _) => {
                 return Err(invalid(
                     Phase::Normalize,
-                    "completed implementation requires task verification evidence",
+                    "completed implementation requires verification evidence",
                 ));
             }
             (ImplementationStatus::Blocked, None) => {}
@@ -542,6 +560,14 @@ impl FinalizationProposal {
                 "project finalization proposal requires project verification evidence",
             ));
         }
+        Self::from_provider(verification, version, manifests)
+    }
+
+    pub(crate) fn from_provider(
+        verification: VerificationEvidence,
+        version: VersionDecision,
+        manifests: ManifestBasis,
+    ) -> Result<Self> {
         let effective_source = verification
             .basis()
             .finalization_source()
@@ -605,6 +631,14 @@ impl FinalizationEvidence {
                 "project finalization requires project verification evidence",
             ));
         }
+        Self::from_provider(verification, version, manifests)
+    }
+
+    pub(crate) fn from_provider(
+        verification: VerificationEvidence,
+        version: VersionDecision,
+        manifests: ManifestBasis,
+    ) -> Result<Self> {
         let after = verification
             .basis()
             .finalization_source()
@@ -937,6 +971,16 @@ impl EffectSubmission {
         repository_spans: Vec<RepositorySpanEvidence>,
         contract: CompletionContract,
     ) -> Result<Self> {
+        if outcome
+            .checkout()
+            .target_kind()
+            .is_some_and(|target_kind| target_kind != contract.target())
+        {
+            return Err(invalid(
+                Phase::Normalize,
+                "effect submission target kind contradicts its completion contract",
+            ));
+        }
         match (outcome.status(), result.as_ref(), proposal.as_ref()) {
             (EffectStatus::Succeeded, Some(result), None) => {
                 validate_effect_result_for_contract(contract, result)?;
@@ -1207,6 +1251,12 @@ impl EffectAssignment {
                 "effect assignment completion contract is not registered",
             )
         })?;
+        if contract.target() != target_kind {
+            return Err(invalid(
+                Phase::Normalize,
+                "effect assignment target kind contradicts its completion contract",
+            ));
+        }
         if checkout.action() != action {
             return Err(invalid(
                 Phase::Normalize,
@@ -1249,7 +1299,7 @@ impl EffectAssignment {
             checkout,
             action,
             evidence,
-            outcome: EffectOutcomeKind::from_policy(contract.outcome()).ok_or_else(|| {
+            outcome: EffectOutcomeKind::from_artifact(contract.artifact()).ok_or_else(|| {
                 invalid(
                     Phase::Normalize,
                     "the declared action does not accept an external-effect outcome",
@@ -1331,17 +1381,14 @@ pub enum EffectOutcomeKind {
 }
 
 impl EffectOutcomeKind {
-    pub(in crate::lifecycle) fn from_policy(policy: OutcomePolicy) -> Option<Self> {
-        match policy {
-            OutcomePolicy::Verification => Some(Self::Verification),
-            OutcomePolicy::Publication => Some(Self::Publication),
-            OutcomePolicy::Cleanup => Some(Self::Cleanup),
-            OutcomePolicy::Finalization => Some(Self::Finalization),
-            OutcomePolicy::Generation => Some(Self::Generation),
-            OutcomePolicy::Implementation
-            | OutcomePolicy::Review
-            | OutcomePolicy::ArchitecturalReview
-            | OutcomePolicy::Adjudication => None,
+    pub(in crate::lifecycle) fn from_artifact(artifact: ArtifactClassification) -> Option<Self> {
+        match artifact {
+            ArtifactClassification::Verification => Some(Self::Verification),
+            ArtifactClassification::Publication => Some(Self::Publication),
+            ArtifactClassification::Cleanup => Some(Self::Cleanup),
+            ArtifactClassification::Finalization => Some(Self::Finalization),
+            ArtifactClassification::Generation => Some(Self::Generation),
+            ArtifactClassification::None => None,
         }
     }
 }
@@ -1397,19 +1444,17 @@ pub(in crate::lifecycle) fn validate_effect_result_for_contract(
     contract: CompletionContract,
     result: &EffectResult,
 ) -> Result<()> {
-    let expected = EffectOutcomeKind::from_policy(contract.outcome())
-        .ok_or_else(|| invalid(Phase::Normalize, "effect action is not declared"))?;
     let actual = match result {
-        EffectResult::Verification(_) => EffectOutcomeKind::Verification,
-        EffectResult::Publication(_) => EffectOutcomeKind::Publication,
-        EffectResult::Cleanup(_) => EffectOutcomeKind::Cleanup,
-        EffectResult::Finalization(_) => EffectOutcomeKind::Finalization,
-        EffectResult::Generation(_) => EffectOutcomeKind::Generation,
+        EffectResult::Verification(_) => ArtifactClassification::Verification,
+        EffectResult::Publication(_) => ArtifactClassification::Publication,
+        EffectResult::Cleanup(_) => ArtifactClassification::Cleanup,
+        EffectResult::Finalization(_) => ArtifactClassification::Finalization,
+        EffectResult::Generation(_) => ArtifactClassification::Generation,
     };
-    if expected != actual {
+    if contract.artifact() != actual {
         return Err(invalid(
             Phase::Normalize,
-            "effect evidence does not match the declared outcome contract",
+            "effect evidence does not match the declared artifact contract",
         ));
     }
     let verification = match result {
@@ -1435,18 +1480,12 @@ pub(in crate::lifecycle) fn validate_source_effect_proposal_for_contract(
     contract: CompletionContract,
     proposal: &SourceEffectProposal,
 ) -> Result<()> {
-    if contract.basis_transition() != BasisTransitionPolicy::FinalizationSource {
+    if contract.basis_transition() != BasisTransitionPolicy::ExternalSource {
         return Err(invalid(
             Phase::Normalize,
             "read-only external effect cannot carry a source proposal",
         ));
     }
-    let expected = EffectOutcomeKind::from_policy(contract.outcome()).ok_or_else(|| {
-        invalid(
-            Phase::Normalize,
-            "source-mutating action lacks an effect outcome contract",
-        )
-    })?;
     let actual = match proposal {
         SourceEffectProposal::Finalization(value) => {
             if value.verification().profile() != contract.verification() {
@@ -1455,11 +1494,11 @@ pub(in crate::lifecycle) fn validate_source_effect_proposal_for_contract(
                     "finalization proposal uses the wrong declared gate profile",
                 ));
             }
-            EffectOutcomeKind::Finalization
+            SourcePayloadCapability::Finalization
         }
-        SourceEffectProposal::Generation(_) => EffectOutcomeKind::Generation,
+        SourceEffectProposal::Generation(_) => SourcePayloadCapability::Generation,
     };
-    if actual != expected {
+    if actual != contract.source_payload() {
         return Err(invalid(
             Phase::Normalize,
             "source proposal does not match the declared outcome contract",

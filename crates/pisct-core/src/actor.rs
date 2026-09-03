@@ -31,7 +31,8 @@ use crate::{
     },
     lifecycle::{
         LifecycleState, PreparedEffectAssignment, PreparedRoleAssignment,
-        effect_submission_semantically_accepted, role_submission_semantically_accepted,
+        effect_submission_semantically_accepted, role_submission_claims,
+        role_submission_semantically_accepted, validate_role_submission_shape,
     },
     persistence::{CommitDisposition, Persistence},
     projection,
