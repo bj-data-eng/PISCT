@@ -925,6 +925,11 @@ fn planning_review_from_execution(
                 "planning-review assignment has an incompatible terminal outcome",
             ));
         }
+        Some(CompletionPayload::Attestation(_)) => {
+            return Err(corrupt(
+                "planning-review assignment has an incompatible attestation outcome",
+            ));
+        }
     }
     Ok(None)
 }

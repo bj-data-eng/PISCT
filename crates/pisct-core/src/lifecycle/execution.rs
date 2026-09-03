@@ -4,6 +4,7 @@ use super::*;
 
 /// Natural identity of one admitted lifecycle execution.
 #[derive(Clone, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ExecutionReference {
     project: ProjectKey,
@@ -29,6 +30,7 @@ impl ExecutionReference {
 
 /// Exact execution completed by one immutable terminal outcome.
 #[derive(Clone, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct CompletionReference {
     execution: ExecutionReference,
@@ -50,6 +52,7 @@ impl CompletionReference {
 pub(crate) enum ExecutionAssignment {
     Role(RoleAssignment),
     ManagedEffect(EffectAssignment),
+    Attestation(AttestationAssignment),
 }
 
 impl ExecutionAssignment {
@@ -57,6 +60,7 @@ impl ExecutionAssignment {
         match self {
             Self::Role(value) => value.target(),
             Self::ManagedEffect(value) => ActionTarget::Revision(value.checkout().target()),
+            Self::Attestation(value) => value.prompt().target(),
         }
     }
 
@@ -64,6 +68,7 @@ impl ExecutionAssignment {
         match self {
             Self::Role(value) => Some(value),
             Self::ManagedEffect(_) => None,
+            Self::Attestation(_) => None,
         }
     }
 
@@ -71,6 +76,15 @@ impl ExecutionAssignment {
         match self {
             Self::Role(_) => None,
             Self::ManagedEffect(value) => Some(value),
+            Self::Attestation(_) => None,
+        }
+    }
+
+    pub(crate) fn action(&self) -> ActionKind {
+        match self {
+            Self::Role(value) => value.action(),
+            Self::ManagedEffect(value) => value.action(),
+            Self::Attestation(value) => value.prompt().action(),
         }
     }
 }
@@ -114,6 +128,15 @@ impl ExecutionRecord {
                     && value.completion_contract() == contract
                     && value.target_kind() == target_kind
             }
+            ExecutionAssignment::Attestation(value) => match resolved.attestation() {
+                Some(definition) => {
+                    value.completion_contract() == contract
+                        && value.target_kind() == target_kind
+                        && definition.prompt(value.prompt().action(), value.prompt().target())?
+                            == *value.prompt()
+                }
+                None => false,
+            },
         };
         if !correct_provider {
             return Err(corrupt(
@@ -149,6 +172,7 @@ impl ExecutionRecord {
 pub(crate) enum CompletionPayload {
     Role(RoleSubmission),
     ManagedEffect(Box<EffectSubmission>),
+    Attestation(AttestationReceipt),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -170,7 +194,16 @@ impl CompletionRecord {
         if reference.execution() != execution.reference() {
             return Err(corrupt("completion references a different execution"));
         }
-        if completed_at <= execution.reference().opened_at() {
+        let atomic_attestation = matches!(
+            (execution.assignment(), &payload),
+            (
+                ExecutionAssignment::Attestation(_),
+                CompletionPayload::Attestation(_)
+            )
+        );
+        if completed_at < execution.reference().opened_at()
+            || (completed_at == execution.reference().opened_at() && !atomic_attestation)
+        {
             return Err(corrupt("completion epoch must follow its execution epoch"));
         }
         let contract = execution.contract().resolve().ok_or_else(|| {
@@ -195,6 +228,15 @@ impl CompletionRecord {
                     basis_after.clone(),
                     contract,
                 )?;
+            }
+            (
+                ExecutionAssignment::Attestation(assignment),
+                CompletionPayload::Attestation(receipt),
+            ) => {
+                AttestationRecord::new(assignment.clone(), receipt.clone(), basis_after.clone())?;
+                execution
+                    .contract()
+                    .project(CompletionSubmission::Attestation(receipt))?;
             }
             _ => {
                 return Err(corrupt(
@@ -366,7 +408,7 @@ impl PersistedEvidencePackage {
         {
             let mut references = evidence
                 .iter()
-                .copied()
+                .cloned()
                 .map(resolve)
                 .collect::<Result<Vec<_>>>()?;
             references.sort();
@@ -415,6 +457,13 @@ impl PersistedEvidencePackage {
                         }
                         ExecutionAssignment::ManagedEffect(value) => {
                             PrerequisiteEvidence::from_effect_assignment(value)
+                        }
+                        ExecutionAssignment::Attestation(value) => {
+                            PrerequisiteEvidence::from_attestation_assignment(
+                                value,
+                                reference.clone(),
+                                execution.contract(),
+                            )
                         }
                     }
                 })
@@ -468,6 +517,46 @@ enum PersistedExecutionAssignment {
         outcome: EffectOutcomeKind,
         repository_spans: Box<[RepositorySpanBasis]>,
     },
+    Attestation {
+        prompt: PersistedAttestationPrompt,
+        evidence: PersistedEvidencePackage,
+        declared_scopes: Box<[GitScope]>,
+    },
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+struct PersistedAttestationPrompt {
+    action: ActionKind,
+    target: ActionTarget,
+    guidance: GuidanceId,
+    question: Box<str>,
+    contract_revision: AttestationContractRevision,
+    observation_policy: AttestationObservationPolicy,
+}
+
+impl PersistedAttestationPrompt {
+    fn from_prompt(prompt: &AttestationPrompt) -> Self {
+        Self {
+            action: prompt.action(),
+            target: prompt.target(),
+            guidance: prompt.guidance(),
+            question: prompt.question().into(),
+            contract_revision: prompt.contract_revision(),
+            observation_policy: prompt.observation_policy(),
+        }
+    }
+
+    fn into_prompt(self) -> Result<AttestationPrompt> {
+        AttestationPrompt::new(
+            self.action,
+            self.target,
+            self.guidance,
+            self.question,
+            self.contract_revision,
+            self.observation_policy,
+        )
+    }
 }
 
 /// Canonical immutable payload of an execution fact.
@@ -504,6 +593,11 @@ impl PersistedExecution {
                     repository_spans: value.repository_spans().into(),
                 }
             }
+            ExecutionAssignment::Attestation(value) => PersistedExecutionAssignment::Attestation {
+                prompt: PersistedAttestationPrompt::from_prompt(value.prompt()),
+                evidence: PersistedEvidencePackage::from_evidence(value.evidence(), resolve)?,
+                declared_scopes: value.declared_scopes().into(),
+            },
         };
         Ok(Self {
             contract: record.contract(),
@@ -581,6 +675,17 @@ impl PersistedExecution {
                 }
                 ExecutionAssignment::ManagedEffect(assignment)
             }
+            PersistedExecutionAssignment::Attestation {
+                prompt,
+                evidence,
+                declared_scopes,
+            } => ExecutionAssignment::Attestation(AttestationAssignment::new(
+                prompt.into_prompt()?,
+                evidence.into_evidence(resolve)?,
+                declared_scopes.into_vec(),
+                self.contract,
+                self.target_kind,
+            )?),
         };
         ExecutionRecord::new(reference, self.contract, self.target_kind, assignment)
     }
@@ -591,6 +696,36 @@ impl PersistedExecution {
 enum PersistedCompletionPayload {
     Role(RoleSubmission),
     ManagedEffect(Box<PersistedManagedEffectCompletion>),
+    Attestation(PersistedAttestationReceipt),
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+struct PersistedAttestationReceipt {
+    attested_at: ProjectEpoch,
+    action: ActionKind,
+    target: ActionTarget,
+    contract_revision: AttestationContractRevision,
+}
+
+impl PersistedAttestationReceipt {
+    fn from_receipt(receipt: &AttestationReceipt) -> Self {
+        Self {
+            attested_at: receipt.attested_at(),
+            action: receipt.action(),
+            target: receipt.target(),
+            contract_revision: receipt.contract_revision(),
+        }
+    }
+
+    fn into_receipt(self) -> AttestationReceipt {
+        AttestationReceipt::new(
+            self.attested_at,
+            self.action,
+            self.target,
+            self.contract_revision,
+        )
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -645,6 +780,18 @@ impl PersistedCompletion {
         }
     }
 
+    pub(crate) fn from_attestation(
+        receipt: &AttestationReceipt,
+        basis_after: Option<&BasisObservation>,
+    ) -> Self {
+        Self {
+            payload: PersistedCompletionPayload::Attestation(
+                PersistedAttestationReceipt::from_receipt(receipt),
+            ),
+            basis_after: basis_after.cloned(),
+        }
+    }
+
     pub(crate) fn into_record(
         self,
         reference: CompletionReference,
@@ -682,6 +829,9 @@ impl PersistedCompletion {
                         contract,
                     )?,
                 ))
+            }
+            PersistedCompletionPayload::Attestation(receipt) => {
+                CompletionPayload::Attestation(receipt.into_receipt())
             }
         };
         CompletionRecord::new(

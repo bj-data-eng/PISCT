@@ -321,26 +321,31 @@ fn accepted_planning_rejects_cyclic_or_future_relations_on_construction_and_wire
 }
 
 #[test]
-fn workspace_live_owner_wire_rejects_cross_project_role_and_effect() {
+fn workspace_live_owner_wire_rejects_cross_project_and_removed_effect_shape() {
     let first: ProjectPath = "P01".parse().expect("first project");
     let second: ProjectPath = "P02".parse().expect("second project");
-    let role: RoleAttemptPath = "P02/I01/S01/C01/T01/V01/R01".parse().expect("role attempt");
-    let effect = EffectCheckout::new(
-        "P02/I01/S01/C01/V01".parse().expect("cycle revision"),
-        ActionKind::CycleVerification,
-        EffectAttemptNumber::INITIAL,
-    )
-    .expect("effect checkout");
+    let execution = crate::ExecutionReference::new(
+        ProjectKey::new(WorkspaceName::new("workspace").expect("workspace"), second),
+        ProjectEpoch::INITIAL,
+    );
+    let valid = WorkspaceLiveOwner::new(second, execution).expect("valid live owner");
+    let mut cross_project = serde_json::to_value(&valid).expect("live-owner wire");
+    cross_project["project"] = serde_json::to_value(first).expect("project wire");
+    assert!(serde_json::from_value::<WorkspaceLiveOwner>(cross_project).is_err());
 
-    for owner in [
-        crate::LiveLifecycleOwner::Role(role),
-        crate::LiveLifecycleOwner::Effect(effect),
-    ] {
-        let valid = WorkspaceLiveOwner::new(second, owner).expect("valid live owner");
-        let mut wire = serde_json::to_value(valid).expect("live-owner wire");
-        wire["project"] = serde_json::to_value(first).expect("project wire");
-        assert!(serde_json::from_value::<WorkspaceLiveOwner>(wire).is_err());
-    }
+    let mut removed_effect_shape = serde_json::to_value(valid).expect("live-owner wire");
+    removed_effect_shape
+        .as_object_mut()
+        .expect("live-owner object")
+        .remove("execution");
+    removed_effect_shape["owner"] = serde_json::json!({
+        "effect": {
+            "target": "P02/I01/S01/C01/V01",
+            "action": "cycle_verification",
+            "attempt": 1
+        }
+    });
+    assert!(serde_json::from_value::<WorkspaceLiveOwner>(removed_effect_shape).is_err());
 }
 
 #[test]

@@ -10,6 +10,7 @@ impl LifecycleState {
             basis: LifecycleBasisState::Unestablished,
             role_attempts: BTreeMap::new(),
             effects: BTreeMap::new(),
+            attestations: BTreeMap::new(),
             resolutions: BTreeMap::new(),
             execution_references: BTreeMap::new(),
         }
@@ -23,6 +24,42 @@ impl LifecycleState {
     #[must_use]
     pub(crate) fn effects(&self) -> impl ExactSizeIterator<Item = &EffectRecord> {
         self.effects.values()
+    }
+
+    #[must_use]
+    pub(crate) fn attestations(
+        &self,
+    ) -> impl ExactSizeIterator<Item = (&ExecutionReference, &AttestationRecord)> {
+        self.attestations.iter()
+    }
+
+    pub(crate) fn attestation(&self, reference: &ExecutionReference) -> Option<&AttestationRecord> {
+        self.attestations.get(reference)
+    }
+
+    pub(crate) fn execution_references(
+        &self,
+    ) -> impl ExactSizeIterator<Item = &ExecutionReference> {
+        self.execution_references.values()
+    }
+
+    pub(crate) fn completion_references(&self) -> impl Iterator<Item = CompletionReference> + '_ {
+        self.execution_references
+            .iter()
+            .filter_map(|(identity, reference)| {
+                let completed = match identity {
+                    CompatibilityExecutionIdentity::Role(attempt) => self
+                        .role_attempts
+                        .get(attempt)
+                        .is_some_and(|record| !record.is_live()),
+                    CompatibilityExecutionIdentity::ManagedEffect(checkout) => self
+                        .effects
+                        .get(checkout)
+                        .is_some_and(|record| !record.is_live()),
+                    CompatibilityExecutionIdentity::Attestation(_) => true,
+                };
+                completed.then(|| CompletionReference::new(reference.clone()))
+            })
     }
 
     #[must_use]
@@ -82,6 +119,7 @@ impl LifecycleState {
             basis: projection.basis().clone(),
             role_attempts,
             effects,
+            attestations: BTreeMap::new(),
             resolutions,
             execution_references: BTreeMap::new(),
         })
@@ -103,6 +141,9 @@ impl LifecycleState {
             }
             CompatibilityExecutionIdentity::ManagedEffect(checkout) => {
                 self.effects.contains_key(&checkout)
+            }
+            CompatibilityExecutionIdentity::Attestation(ref reference) => {
+                self.attestations.contains_key(reference)
             }
         };
         if !identity_exists {
@@ -158,6 +199,25 @@ impl LifecycleState {
         identity: CompatibilityExecutionIdentity,
     ) -> Option<&ExecutionReference> {
         self.execution_references.get(&identity)
+    }
+
+    pub(crate) fn insert_attestation(
+        &mut self,
+        reference: ExecutionReference,
+        record: AttestationRecord,
+    ) -> Result<()> {
+        if reference.project().project() != self.project
+            || record.assignment().prompt().target().project() != self.project
+        {
+            return Err(corrupt("attestation record crosses project boundaries"));
+        }
+        match self.attestations.insert(reference.clone(), record) {
+            Some(_) => Err(corrupt("duplicate attestation execution reference")),
+            None => self.bind_execution_reference(
+                CompatibilityExecutionIdentity::Attestation(reference.clone()),
+                reference,
+            ),
+        }
     }
 
     pub(crate) fn to_projection(&self, limits: &CoreLimits) -> Result<LifecycleProjection> {
@@ -223,6 +283,15 @@ impl LifecycleState {
                     bases.push(span.before_basis());
                     bases.push(span.after_basis());
                 }
+            }
+            if let Some(BasisObservation::Known(authority)) = record.basis_after() {
+                collect_authority_source_bases(authority, &mut bases);
+            }
+        }
+        for record in self.attestations.values() {
+            collect_evidence_basis_source_bases(record.assignment().evidence().basis(), &mut bases);
+            for span in record.assignment().evidence().repository_spans() {
+                bases.push(span.source_basis());
             }
             if let Some(BasisObservation::Known(authority)) = record.basis_after() {
                 collect_authority_source_bases(authority, &mut bases);
@@ -349,6 +418,42 @@ impl LifecycleState {
         owners
     }
 
+    pub(crate) fn live_execution_references(&self) -> Result<Vec<ExecutionReference>> {
+        let mut references = Vec::new();
+        for record in self
+            .role_attempts
+            .values()
+            .filter(|record| record.is_live())
+        {
+            let identity = CompatibilityExecutionIdentity::Role(record.assignment().attempt());
+            references.push(
+                self.execution_references
+                    .get(&identity)
+                    .cloned()
+                    .ok_or_else(|| corrupt("live role has no provider-neutral execution"))?,
+            );
+        }
+        for record in self.effects.values().filter(|record| record.is_live()) {
+            let identity =
+                CompatibilityExecutionIdentity::ManagedEffect(record.assignment().checkout());
+            references.push(
+                self.execution_references
+                    .get(&identity)
+                    .cloned()
+                    .ok_or_else(|| {
+                        corrupt("live managed effect has no provider-neutral execution")
+                    })?,
+            );
+        }
+        references.sort_unstable();
+        if references.windows(2).any(|pair| pair[0] == pair[1]) {
+            return Err(corrupt(
+                "multiple live owners share one execution reference",
+            ));
+        }
+        Ok(references)
+    }
+
     pub(crate) fn purge_subtree(
         &self,
         root: PlanningPath,
@@ -378,6 +483,30 @@ impl LifecycleState {
             .copied()
             .filter(|checkout| in_subtree(checkout.target().path()))
             .collect::<BTreeSet<_>>();
+        let mut removed_attestations = self
+            .attestations
+            .iter()
+            .filter_map(|(reference, record)| {
+                let target = record.assignment().prompt().target();
+                match target {
+                    ActionTarget::Candidate(candidate)
+                        if !retained_candidates.contains(&candidate) =>
+                    {
+                        Some(reference.clone())
+                    }
+                    ActionTarget::Candidate(_) => None,
+                    ActionTarget::Revision(revision) if in_subtree(revision.path()) => {
+                        Some(reference.clone())
+                    }
+                    ActionTarget::Finding(finding)
+                        if in_subtree(finding.review().revision().path()) =>
+                    {
+                        Some(reference.clone())
+                    }
+                    ActionTarget::Finding(_) | ActionTarget::Revision(_) => None,
+                }
+            })
+            .collect::<BTreeSet<_>>();
         let mut removed_resolutions = self
             .resolutions
             .iter()
@@ -394,6 +523,7 @@ impl LifecycleState {
             let before = (
                 removed.len(),
                 removed_effects.len(),
+                removed_attestations.len(),
                 removed_resolutions.len(),
             );
             for finding in self.resolutions.keys() {
@@ -412,6 +542,7 @@ impl LifecycleState {
                     record.assignment().evidence(),
                     &removed,
                     &removed_effects,
+                    &removed_attestations,
                 ) || evidence_references_removed_resolution(
                     record.assignment().evidence(),
                     &removed_resolutions,
@@ -424,6 +555,7 @@ impl LifecycleState {
                     record.assignment().evidence(),
                     &removed,
                     &removed_effects,
+                    &removed_attestations,
                 ) || record
                     .assignment()
                     .evidence()
@@ -434,16 +566,67 @@ impl LifecycleState {
                     removed_effects.insert(*checkout);
                 }
             }
+            for (reference, record) in &self.attestations {
+                if evidence_basis_references_removed_owner(
+                    record.assignment().evidence(),
+                    &removed,
+                    &removed_effects,
+                    &removed_attestations,
+                ) || record
+                    .assignment()
+                    .evidence()
+                    .rework_findings()
+                    .iter()
+                    .any(|finding| removed_resolutions.contains(finding))
+                {
+                    removed_attestations.insert(reference.clone());
+                }
+            }
             if before
                 == (
                     removed.len(),
                     removed_effects.len(),
+                    removed_attestations.len(),
                     removed_resolutions.len(),
                 )
             {
                 break;
             }
         }
+        let identity_was_removed = |identity: &CompatibilityExecutionIdentity| match identity {
+            CompatibilityExecutionIdentity::Role(attempt) => removed.contains(attempt),
+            CompatibilityExecutionIdentity::ManagedEffect(checkout) => {
+                removed_effects.contains(checkout)
+            }
+            CompatibilityExecutionIdentity::Attestation(reference) => {
+                removed_attestations.contains(reference)
+            }
+        };
+        let removed_executions = self
+            .execution_references
+            .iter()
+            .filter(|(identity, _)| identity_was_removed(identity))
+            .map(|(_, reference)| reference.clone())
+            .collect::<Vec<_>>();
+        let removed_completions = self
+            .execution_references
+            .iter()
+            .filter(|(identity, _)| {
+                identity_was_removed(identity)
+                    && match identity {
+                        CompatibilityExecutionIdentity::Role(attempt) => self
+                            .role_attempts
+                            .get(attempt)
+                            .is_some_and(|record| !record.is_live()),
+                        CompatibilityExecutionIdentity::ManagedEffect(checkout) => self
+                            .effects
+                            .get(checkout)
+                            .is_some_and(|record| !record.is_live()),
+                        CompatibilityExecutionIdentity::Attestation(_) => true,
+                    }
+            })
+            .map(|(_, reference)| CompletionReference::new(reference.clone()))
+            .collect::<Vec<_>>();
         LifecyclePurgeChange {
             lifecycle: LifecycleState {
                 project: self.project,
@@ -460,6 +643,12 @@ impl LifecycleState {
                     .filter(|(checkout, _)| !removed_effects.contains(checkout))
                     .map(|(checkout, record)| (*checkout, record.clone()))
                     .collect(),
+                attestations: self
+                    .attestations
+                    .iter()
+                    .filter(|(reference, _)| !removed_attestations.contains(*reference))
+                    .map(|(reference, record)| (reference.clone(), record.clone()))
+                    .collect(),
                 resolutions: self
                     .resolutions
                     .iter()
@@ -469,17 +658,12 @@ impl LifecycleState {
                 execution_references: self
                     .execution_references
                     .iter()
-                    .filter(|(identity, _)| match identity {
-                        CompatibilityExecutionIdentity::Role(attempt) => !removed.contains(attempt),
-                        CompatibilityExecutionIdentity::ManagedEffect(checkout) => {
-                            !removed_effects.contains(checkout)
-                        }
-                    })
-                    .map(|(identity, reference)| (*identity, reference.clone()))
+                    .filter(|(identity, _)| !identity_was_removed(identity))
+                    .map(|(identity, reference)| (identity.clone(), reference.clone()))
                     .collect(),
             },
-            removed_role_attempts: removed.into_iter().collect(),
-            removed_effects: removed_effects.into_iter().collect(),
+            removed_executions,
+            removed_completions,
             removed_resolutions: removed_resolutions.into_iter().collect(),
         }
     }
@@ -503,7 +687,10 @@ impl LifecycleState {
     }
 
     pub(crate) fn validate_history(&self, limits: &CoreLimits) -> Result<()> {
-        if self.role_attempts.len() + self.effects.len() + self.resolutions.len()
+        if self.role_attempts.len()
+            + self.effects.len()
+            + self.attestations.len()
+            + self.resolutions.len()
             > max_lifecycle_records(limits)
         {
             return Err(CoreError::message(
@@ -520,6 +707,9 @@ impl LifecycleState {
                 }
                 CompatibilityExecutionIdentity::ManagedEffect(checkout) => {
                     self.effects.contains_key(checkout)
+                }
+                CompatibilityExecutionIdentity::Attestation(attestation) => {
+                    self.attestations.contains_key(attestation)
                 }
             };
             if !identity_exists
@@ -553,6 +743,29 @@ impl LifecycleState {
                     .completion_contract()
                     .resolve()
                     .ok_or_else(|| corrupt("effect completion contract is unsupported"))?,
+            )?;
+        }
+        for (reference, record) in &self.attestations {
+            if record.receipt().attested_at() != reference.opened_at() {
+                return Err(corrupt(
+                    "attestation receipt epoch contradicts its execution reference",
+                ));
+            }
+            let prompt = record.assignment().prompt();
+            let contract = record.assignment().completion_contract();
+            let resolved = contract
+                .resolve()
+                .ok_or_else(|| corrupt("attestation completion contract is unsupported"))?;
+            let definition = resolved.attestation().ok_or_else(|| {
+                corrupt("attestation record does not name an attestation provider")
+            })?;
+            if definition.prompt(prompt.action(), prompt.target())? != *prompt {
+                return Err(corrupt("attestation prompt contradicts its provider"));
+            }
+            AttestationRecord::new(
+                record.assignment().clone(),
+                record.receipt().clone(),
+                record.basis_after().cloned(),
             )?;
         }
         let mut version_anchors =
@@ -785,8 +998,8 @@ impl LifecycleState {
                 for chain in chains.values_mut() {
                     chain.sort_by(|(left, _, _), (right, _, _)| {
                         match (
-                            self.execution_reference(*left),
-                            self.execution_reference(*right),
+                            self.execution_reference(left.clone()),
+                            self.execution_reference(right.clone()),
                         ) {
                             (Some(left), Some(right)) => left.opened_at().cmp(&right.opened_at()),
                             (Some(_), None) => std::cmp::Ordering::Less,
@@ -974,7 +1187,7 @@ impl LifecycleState {
         roots: &[PrerequisiteEvidence],
         limits: &CoreLimits,
     ) -> Result<Vec<ImplementationSpanEvidence>> {
-        let mut pending = roots.iter().copied().collect::<BTreeSet<_>>();
+        let mut pending = roots.iter().cloned().collect::<BTreeSet<_>>();
         let limit = limits.max_mutations_per_transition();
         if pending.len() > limit {
             return Err(CoreError::message(
@@ -986,7 +1199,7 @@ impl LifecycleState {
         let mut visited = BTreeSet::new();
         let mut implementations = BTreeSet::new();
         while let Some(owner) = pending.pop_first() {
-            if !visited.insert(owner) {
+            if !visited.insert(owner.clone()) {
                 continue;
             }
             if visited.len() > limit {
@@ -1025,7 +1238,7 @@ impl LifecycleState {
                 }
                 for prerequisite in record.assignment().evidence().prerequisites() {
                     if !visited.contains(prerequisite)
-                        && pending.insert(*prerequisite)
+                        && pending.insert(prerequisite.clone())
                         && visited.len() + pending.len() > limit
                     {
                         return Err(CoreError::message(
@@ -1058,7 +1271,41 @@ impl LifecycleState {
                 }
                 for prerequisite in record.assignment().evidence().prerequisites() {
                     if !visited.contains(prerequisite)
-                        && pending.insert(*prerequisite)
+                        && pending.insert(prerequisite.clone())
+                        && visited.len() + pending.len() > limit
+                    {
+                        return Err(CoreError::message(
+                            ErrorKind::ResourceLimit,
+                            Phase::Normalize,
+                            "transitive prerequisite owner closure exceeds its configured limit",
+                        ));
+                    }
+                }
+            } else if let Some(completion) = owner.completion_reference() {
+                let record = self
+                    .attestations
+                    .get(completion.execution())
+                    .ok_or_else(|| {
+                        corrupt("implementation closure references a missing attestation")
+                    })?;
+                if record.assignment().prompt().action() != owner.action()
+                    || record.assignment().prompt().target() != owner.target()
+                    || record.assignment().completion_contract() != owner.completion_contract()
+                    || !record
+                        .assignment()
+                        .completion_contract()
+                        .project(crate::workflow::CompletionSubmission::Attestation(
+                            record.receipt(),
+                        ))?
+                        .accepted()
+                {
+                    return Err(corrupt(
+                        "implementation closure prerequisite contradicts its frozen attestation",
+                    ));
+                }
+                for prerequisite in record.assignment().evidence().prerequisites() {
+                    if !visited.contains(prerequisite)
+                        && pending.insert(prerequisite.clone())
                         && visited.len() + pending.len() > limit
                     {
                         return Err(CoreError::message(
@@ -1170,9 +1417,10 @@ impl LifecycleState {
 }
 
 fn prerequisite_owner_removed(
-    prerequisite: PrerequisiteEvidence,
+    prerequisite: &PrerequisiteEvidence,
     roles: &BTreeSet<RoleAttemptPath>,
     effects: &BTreeSet<EffectCheckout>,
+    attestations: &BTreeSet<ExecutionReference>,
 ) -> bool {
     prerequisite
         .role_attempt()
@@ -1180,19 +1428,22 @@ fn prerequisite_owner_removed(
         || prerequisite
             .effect_checkout()
             .is_some_and(|checkout| effects.contains(&checkout))
+        || prerequisite
+            .completion_reference()
+            .is_some_and(|completion| attestations.contains(completion.execution()))
 }
 
 fn evidence_basis_references_removed_owner(
     evidence: &EvidencePackage,
     roles: &BTreeSet<RoleAttemptPath>,
     effects: &BTreeSet<EffectCheckout>,
+    attestations: &BTreeSet<ExecutionReference>,
 ) -> bool {
     evidence
         .prerequisites()
         .iter()
         .chain(evidence.provenance())
-        .copied()
-        .any(|owner| prerequisite_owner_removed(owner, roles, effects))
+        .any(|owner| prerequisite_owner_removed(owner, roles, effects, attestations))
         || evidence
             .rework_findings()
             .iter()
@@ -1207,6 +1458,7 @@ fn evidence_references_removed_owner(
     evidence: &AssignmentEvidence,
     roles: &BTreeSet<RoleAttemptPath>,
     effects: &BTreeSet<EffectCheckout>,
+    attestations: &BTreeSet<ExecutionReference>,
 ) -> bool {
     match evidence {
         AssignmentEvidence::Candidate(candidate) => candidate
@@ -1214,12 +1466,17 @@ fn evidence_references_removed_owner(
             .iter()
             .any(|finding| roles.contains(&finding.review())),
         AssignmentEvidence::Lifecycle(evidence) => {
-            evidence_basis_references_removed_owner(evidence, roles, effects)
+            evidence_basis_references_removed_owner(evidence, roles, effects, attestations)
         }
         AssignmentEvidence::SourceReview(evidence) => {
-            prerequisite_owner_removed(evidence.source(), roles, effects)
+            prerequisite_owner_removed(&evidence.source(), roles, effects, attestations)
                 || roles.contains(&evidence.finding_reference().review())
-                || evidence_references_removed_owner(evidence.frozen(), roles, effects)
+                || evidence_references_removed_owner(
+                    evidence.frozen(),
+                    roles,
+                    effects,
+                    attestations,
+                )
         }
     }
 }

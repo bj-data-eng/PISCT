@@ -63,7 +63,18 @@ macro_rules! canonical_name {
     ($name:ident, $label:literal, $documentation:literal) => {
         #[doc = $documentation]
         #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-        pub struct $name(Box<str>);
+        #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+        #[cfg_attr(feature = "json-schema", schemars(transparent))]
+        pub struct $name(
+            #[cfg_attr(
+                feature = "json-schema",
+                schemars(
+                    length(min = 1, max = 64),
+                    regex(pattern = r"^[a-z0-9](?:[a-z0-9_-]*[a-z0-9])?$"),
+                )
+            )]
+            Box<str>,
+        );
 
         impl $name {
             /// Constructs the name only when it is already canonical.
@@ -148,9 +159,11 @@ macro_rules! positive_u32 {
         #[derive(
             Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize,
         )]
+        #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
         #[serde(transparent)]
         pub struct $name(NonZeroU32);
 
+        #[allow(dead_code)]
         impl $name {
             /// The first value in this monotonic identity space.
             pub const INITIAL: Self = Self(NonZeroU32::MIN);
@@ -202,6 +215,7 @@ macro_rules! positive_u64 {
         #[derive(
             Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize,
         )]
+        #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
         #[serde(transparent)]
         pub struct $name(NonZeroU64);
 
@@ -268,6 +282,7 @@ positive_u32!(
 
 /// Role that owns a path-scoped agent attempt.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum RoleKind {
     Worker,
@@ -287,6 +302,7 @@ impl RoleKind {
 
 /// Authority class that may perform one declared workflow action.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum ExecutorKind {
     Worker,
@@ -309,6 +325,7 @@ impl ExecutorKind {
 
 /// Reusable verification tier selected by the compiled lifecycle.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum VerificationProfile {
     None,
@@ -320,6 +337,7 @@ pub enum VerificationProfile {
 
 /// One compiled role profile and its only valid role.
 #[derive(Clone, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct RoleProfile {
     name: ProfileName,
@@ -356,6 +374,7 @@ pub enum LineageKind {
 
 /// Stable category of an immutable review finding.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum FindingKind {
     Correctness,
@@ -369,6 +388,7 @@ pub enum FindingKind {
 
 /// Remediation direction identified by an architectural review.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum ArchitecturalChangeKind {
     Consolidation,
@@ -377,6 +397,7 @@ pub enum ArchitecturalChangeKind {
 
 /// Whether a finding blocks its reviewed transition.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum FindingSeverity {
     Advisory,
@@ -385,7 +406,15 @@ pub enum FindingSeverity {
 
 /// Immutable nonempty review-finding text.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-pub struct FindingText(Box<str>);
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "json-schema", schemars(transparent))]
+pub struct FindingText(
+    #[cfg_attr(
+        feature = "json-schema",
+        schemars(length(min = 1, max = 16384), regex(pattern = r"^[^\r\u0000]+$"),)
+    )]
+    Box<str>,
+);
 
 impl FindingText {
     /// Preserves exact LF-normalized Markdown text after intrinsic validation.
@@ -447,6 +476,7 @@ impl<'de> Deserialize<'de> for FindingText {
 
 /// Verdict of a correctness or planning review.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum ReviewVerdict {
     Accepted,
@@ -456,6 +486,7 @@ pub enum ReviewVerdict {
 
 /// Initiative-closure architectural review verdict.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum ArchitecturalReviewVerdict {
     Clean,
@@ -466,6 +497,7 @@ pub enum ArchitecturalReviewVerdict {
 
 /// Read-only disposition of one disputed finding.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum AdjudicationVerdict {
     Uphold,
@@ -493,6 +525,7 @@ pub enum EffectStatus {
 
 /// Immutable identity of one published project-scoped candidate.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct CandidateReference {
     project: ProjectPath,
@@ -717,6 +750,7 @@ pub(crate) fn lineage_is_contextually_valid(
 
 /// One immutable typed finding returned by a reviewer.
 #[derive(Clone, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Finding {
     number: FindingNumber,
@@ -772,6 +806,7 @@ impl Finding {
 
 /// One architectural-review finding and its required remediation direction.
 #[derive(Clone, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ArchitecturalFinding {
     change_kind: ArchitecturalChangeKind,
@@ -825,6 +860,8 @@ impl ArchitecturalFinding {
 
 /// Exact immutable identity of a finding within one reviewer attempt.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "json-schema", schemars(deny_unknown_fields))]
 pub struct FindingReference {
     review: RoleAttemptPath,
     number: FindingNumber,
@@ -868,6 +905,8 @@ impl<'de> Deserialize<'de> for FindingReference {
 
 /// Immutable correctness or planning review decision.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "json-schema", schemars(deny_unknown_fields))]
 pub struct ReviewDecision {
     attempt: RoleAttemptPath,
     verdict: ReviewVerdict,
@@ -956,6 +995,8 @@ impl<'de> Deserialize<'de> for ReviewDecision {
 
 /// Immutable initiative architectural-review decision.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "json-schema", schemars(deny_unknown_fields))]
 pub struct ArchitecturalReviewDecision {
     attempt: RoleAttemptPath,
     verdict: ArchitecturalReviewVerdict,
@@ -1056,6 +1097,8 @@ impl<'de> Deserialize<'de> for ArchitecturalReviewDecision {
 
 /// Immutable read-only disposition of one disputed finding.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "json-schema", schemars(deny_unknown_fields))]
 pub struct AdjudicationDecision {
     attempt: RoleAttemptPath,
     finding: FindingReference,
@@ -1358,7 +1401,8 @@ impl std::hash::Hash for EffectCheckout {
     }
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Deserialize)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 struct EffectCheckoutWire {
     target: RevisionPath,
@@ -1370,22 +1414,57 @@ struct EffectCheckoutWire {
     target_kind: Option<crate::workflow::TargetKind>,
 }
 
+#[derive(Serialize)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+struct CanonicalEffectCheckoutWire {
+    target: RevisionPath,
+    action: ActionKind,
+    attempt: EffectAttemptNumber,
+    completion_contract: crate::workflow::CompletionContractReference,
+    target_kind: crate::workflow::TargetKind,
+}
+
+#[cfg(feature = "json-schema")]
+impl schemars::JsonSchema for EffectCheckout {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "EffectCheckout".into()
+    }
+
+    fn schema_id() -> std::borrow::Cow<'static, str> {
+        concat!(module_path!(), "::EffectCheckout").into()
+    }
+
+    fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        if generator.contract().is_deserialize() {
+            <EffectCheckoutWire as schemars::JsonSchema>::json_schema(generator)
+        } else {
+            <CanonicalEffectCheckoutWire as schemars::JsonSchema>::json_schema(generator)
+        }
+    }
+}
+
 impl Serialize for EffectCheckout {
     fn serialize<S>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error>
     where
         S: Serializer,
     {
-        if self.completion_contract.is_none() || self.target_kind.is_none() {
-            return Err(serde::ser::Error::custom(
+        let completion_contract = self.completion_contract.ok_or_else(|| {
+            serde::ser::Error::custom(
                 "an unresolved return-only effect checkout cannot be serialized",
-            ));
-        }
-        EffectCheckoutWire {
+            )
+        })?;
+        let target_kind = self.target_kind.ok_or_else(|| {
+            serde::ser::Error::custom(
+                "an unresolved return-only effect checkout cannot be serialized",
+            )
+        })?;
+        CanonicalEffectCheckoutWire {
             target: self.target,
             action: self.action,
             attempt: self.attempt,
-            completion_contract: self.completion_contract,
-            target_kind: self.target_kind,
+            completion_contract,
+            target_kind,
         }
         .serialize(serializer)
     }

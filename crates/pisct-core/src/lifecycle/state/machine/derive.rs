@@ -113,6 +113,19 @@ impl LifecycleState {
                 .or_default()
                 .push(record);
         }
+        let mut attestation_groups = BTreeMap::<
+            (ActionKind, ActionTarget),
+            Vec<(&ExecutionReference, &AttestationRecord)>,
+        >::new();
+        for (reference, record) in &self.attestations {
+            attestation_groups
+                .entry((
+                    record.assignment().prompt().action(),
+                    record.assignment().prompt().target(),
+                ))
+                .or_default()
+                .push((reference, record));
+        }
         let role_acceptance = self
             .role_attempts
             .values()
@@ -153,8 +166,33 @@ impl LifecycleState {
                 ))
             })
             .collect::<Result<BTreeMap<_, _>>>()?;
-        let (role_generations, effect_generations) =
-            completion_provider_generations(self, &role_groups, &effect_groups)?;
+        let attestation_acceptance = self
+            .attestations
+            .iter()
+            .map(|(reference, record)| {
+                Ok((
+                    reference.clone(),
+                    attestation_record_semantically_accepted(record)?,
+                ))
+            })
+            .collect::<Result<BTreeMap<_, _>>>()?;
+        let attestation_current = self
+            .attestations
+            .iter()
+            .map(|(reference, record)| {
+                Ok((
+                    reference.clone(),
+                    attestation_assignment_is_actionable(self, record.assignment())?,
+                ))
+            })
+            .collect::<Result<BTreeMap<_, _>>>()?;
+        let (role_generations, effect_generations, attestation_generations) =
+            completion_provider_generations(
+                self,
+                &role_groups,
+                &effect_groups,
+                &attestation_groups,
+            )?;
 
         let accepted_rework = self
             .role_attempts
@@ -172,6 +210,14 @@ impl LifecycleState {
                             && effect_acceptance[&record.assignment().checkout()]
                     })
                     .flat_map(|record| record.assignment().evidence().rework_findings()),
+            )
+            .chain(
+                self.attestations
+                    .iter()
+                    .filter(|(reference, _)| {
+                        attestation_current[*reference] && attestation_acceptance[*reference]
+                    })
+                    .flat_map(|(_, record)| record.assignment().evidence().rework_findings()),
             )
             .filter(|finding| actionable_findings.contains_key(finding))
             .copied()
@@ -291,7 +337,10 @@ impl LifecycleState {
         for (action, target) in &active_pairs {
             let role_records = role_groups.get(&(*action, *target));
             let effect_records = effect_groups.get(&(*action, *target));
-            let count = role_records.map_or(0, Vec::len) + effect_records.map_or(0, Vec::len);
+            let attestation_records = attestation_groups.get(&(*action, *target));
+            let count = role_records.map_or(0, Vec::len)
+                + effect_records.map_or(0, Vec::len)
+                + attestation_records.map_or(0, Vec::len);
             let latest_generation = u32::try_from(count).map_err(|_| {
                 CoreError::message(
                     ErrorKind::ResourceLimit,
@@ -316,6 +365,12 @@ impl LifecycleState {
                         && effect_generations.get(&record.assignment().checkout())
                             == Some(&latest_generation)
                         && effect_acceptance[&record.assignment().checkout()]
+                })
+            }) || attestation_records.is_some_and(|records| {
+                records.iter().any(|(reference, _)| {
+                    attestation_current[*reference]
+                        && attestation_generations.get(*reference) == Some(&latest_generation)
+                        && attestation_acceptance[*reference]
                 })
             });
             let needs_new = count == 0
@@ -353,6 +408,7 @@ impl LifecycleState {
         // action without a stage-specific branch.
         let mut provisional_role_instances = BTreeMap::new();
         let mut provisional_effect_instances = BTreeMap::new();
+        let mut provisional_attestation_instances = BTreeMap::new();
         let mut provisional_owner_instances = BTreeMap::new();
         for ((action, target), records) in &role_groups {
             for record in records {
@@ -379,6 +435,24 @@ impl LifecycleState {
                     .insert(record.assignment().checkout(), instance.clone());
                 if effect_acceptance[&record.assignment().checkout()] {
                     let owner = PrerequisiteEvidence::from_effect_assignment(record.assignment())?;
+                    provisional_owner_instances.insert(owner, instance);
+                }
+            }
+        }
+        for ((action, target), records) in &attestation_groups {
+            for (reference, record) in records {
+                let generation = attestation_generations
+                    .get(*reference)
+                    .copied()
+                    .ok_or_else(|| corrupt("attestation history lacks its execution generation"))?;
+                let instance = machine_instance_key(project, *action, *target, generation);
+                provisional_attestation_instances.insert((*reference).clone(), instance.clone());
+                if attestation_acceptance[*reference] {
+                    let owner = PrerequisiteEvidence::from_attestation_assignment(
+                        record.assignment(),
+                        CompletionReference::new((*reference).clone()),
+                        record.assignment().completion_contract(),
+                    )?;
                     provisional_owner_instances.insert(owner, instance);
                 }
             }
@@ -435,6 +509,30 @@ impl LifecycleState {
                     }
                 }
             }
+            for (pair, records) in &attestation_groups {
+                for (_, record) in records.iter().copied().filter(|(reference, _)| {
+                    attestation_current[*reference]
+                        && attestation_acceptance[*reference]
+                        && provisional_attestation_instances
+                            .get(*reference)
+                            .is_some_and(|instance| {
+                                action_instance_is_current(&current_instances, pair, instance)
+                            })
+                }) {
+                    for prerequisite in record.assignment().evidence().prerequisites() {
+                        consumed_instances.insert(
+                            provisional_owner_instances
+                                .get(prerequisite)
+                                .cloned()
+                                .ok_or_else(|| {
+                                    corrupt(
+                                        "current attestation has an unknown frozen prerequisite owner",
+                                    )
+                                })?,
+                        );
+                    }
+                }
+            }
             let mut newly_pending = Vec::new();
             for pair in &active_pairs {
                 if pending_pairs.contains(pair) {
@@ -442,6 +540,7 @@ impl LifecycleState {
                 }
                 let role_records = role_groups.get(pair);
                 let effect_records = effect_groups.get(pair);
+                let attestation_records = attestation_groups.get(pair);
                 if role_records.is_some_and(|records| records.iter().any(|record| record.is_live()))
                     || effect_records
                         .is_some_and(|records| records.iter().any(|record| record.is_live()))
@@ -452,6 +551,10 @@ impl LifecycleState {
                     latest_current_role(role_records.map(Vec::as_slice), &role_current);
                 let effect_latest =
                     latest_current_effect(effect_records.map(Vec::as_slice), &effect_current);
+                let attestation_latest = latest_current_attestation(
+                    attestation_records.map(Vec::as_slice),
+                    &attestation_current,
+                );
                 let exact = if let Some(record) = role_latest {
                     if !role_acceptance[&record.assignment().attempt()] {
                         true
@@ -554,6 +657,61 @@ impl LifecycleState {
                             Err(error) => return Err(error),
                         }
                     }
+                } else if let Some((reference, record)) = attestation_latest {
+                    if !attestation_acceptance[reference] {
+                        true
+                    } else {
+                        match current_prerequisites_and_revisions(
+                            self,
+                            context,
+                            &current_instances,
+                            &provisional_role_instances,
+                            pair.0,
+                            pair.1,
+                        ) {
+                            Ok((expected, required_revisions)) => {
+                                let frozen = frozen_predecessor_instances(
+                                    &AssignmentEvidence::Lifecycle(
+                                        record.assignment().evidence().clone(),
+                                    ),
+                                    &provisional_owner_instances,
+                                )?;
+                                let instance = current_instances.get(pair).ok_or_else(|| {
+                                    corrupt("accepted attestation has no current action instance")
+                                })?;
+                                let source_is_current =
+                                    !source_currentness_required(
+                                        lifecycle_source_is_current,
+                                        &consumed_instances,
+                                        instance,
+                                    ) || self.basis().is_some_and(|authority| {
+                                        attestation_source_matches_current(
+                                            authority,
+                                            context.current_source_basis(),
+                                            record,
+                                        )
+                                    });
+                                frozen == expected
+                                    && revision_scope_matches(
+                                        record.assignment().evidence().basis().revisions(),
+                                        &required_revisions,
+                                    )
+                                    && context.selected_revision(pair.1.revision().path())
+                                        == Some(pair.1.revision())
+                                    && context.impact_generation(pair.1.revision().path())
+                                        == Some(
+                                            record
+                                                .assignment()
+                                                .evidence()
+                                                .basis()
+                                                .target_impact_generation(),
+                                        )
+                                    && source_is_current
+                            }
+                            Err(error) if prerequisite_is_unavailable(&error) => false,
+                            Err(error) => return Err(error),
+                        }
+                    }
                 } else {
                     true
                 };
@@ -567,7 +725,8 @@ impl LifecycleState {
             for pair in newly_pending {
                 pending_pairs.insert(pair);
                 let count = role_groups.get(&pair).map_or(0, Vec::len)
-                    + effect_groups.get(&pair).map_or(0, Vec::len);
+                    + effect_groups.get(&pair).map_or(0, Vec::len)
+                    + attestation_groups.get(&pair).map_or(0, Vec::len);
                 let generation = u32::try_from(count)
                     .ok()
                     .and_then(|count| count.checked_add(1))
@@ -700,7 +859,7 @@ impl LifecycleState {
                     let claims = role_record_claims(record)?
                         .ok_or_else(|| corrupt("accepted role record has no completion claims"))?;
                     let owner = PrerequisiteEvidence::from_role_assignment(record.assignment())?;
-                    owner_instances.insert(owner, instance.clone());
+                    owner_instances.insert(owner.clone(), instance.clone());
                     if role_current[&record.assignment().attempt()] {
                         facts.action_accepted.insert(c::action_accepted::Row {
                             instance: instance.clone(),
@@ -776,8 +935,51 @@ impl LifecycleState {
                 }
                 if effect_acceptance[&record.assignment().checkout()] {
                     let owner = PrerequisiteEvidence::from_effect_assignment(record.assignment())?;
-                    owner_instances.insert(owner, instance.clone());
+                    owner_instances.insert(owner.clone(), instance.clone());
                     if effect_current[&record.assignment().checkout()] {
+                        facts.action_accepted.insert(c::action_accepted::Row {
+                            instance: instance.clone(),
+                        });
+                        facts.owners.insert(instance, owner);
+                    }
+                }
+            }
+        }
+        for ((action, target), records) in &attestation_groups {
+            for (reference, record) in records {
+                let generation = attestation_generations
+                    .get(*reference)
+                    .copied()
+                    .ok_or_else(|| corrupt("attestation history lacks its execution generation"))?;
+                let instance = machine_instance_key(project, *action, *target, generation);
+                if !record_instances.insert(instance.clone()) {
+                    return Err(corrupt(
+                        "completion-provider history produced a duplicate action instance",
+                    ));
+                }
+                facts
+                    .attestation_instances
+                    .insert((*reference).clone(), instance.clone());
+                insert_action_instance(&mut facts, project, *action, *target, &instance);
+                insert_attestation_action_basis(
+                    &mut facts,
+                    project,
+                    &instance,
+                    record,
+                    source_currentness_required(
+                        lifecycle_source_is_current,
+                        &consumed_instances,
+                        &instance,
+                    ),
+                )?;
+                if attestation_acceptance[*reference] {
+                    let owner = PrerequisiteEvidence::from_attestation_assignment(
+                        record.assignment(),
+                        CompletionReference::new((*reference).clone()),
+                        record.assignment().completion_contract(),
+                    )?;
+                    owner_instances.insert(owner.clone(), instance.clone());
+                    if attestation_current[*reference] {
                         facts.action_accepted.insert(c::action_accepted::Row {
                             instance: instance.clone(),
                         });
@@ -903,6 +1105,9 @@ impl LifecycleState {
         for (pair, records) in &effect_groups {
             *prior_counts.entry(*pair).or_insert(0) += records.len();
         }
+        for (pair, records) in &attestation_groups {
+            *prior_counts.entry(*pair).or_insert(0) += records.len();
+        }
         project_current_rework_findings(
             self,
             project,
@@ -924,6 +1129,7 @@ impl LifecycleState {
 enum CompatibilityExecutionRecord<'a> {
     Role(&'a RoleAttemptRecord),
     ManagedEffect(&'a EffectRecord),
+    Attestation(&'a ExecutionReference, &'a AttestationRecord),
 }
 
 impl CompatibilityExecutionRecord<'_> {
@@ -935,6 +1141,9 @@ impl CompatibilityExecutionRecord<'_> {
             Self::ManagedEffect(record) => {
                 CompatibilityExecutionIdentity::ManagedEffect(record.assignment().checkout())
             }
+            Self::Attestation(reference, _) => {
+                CompatibilityExecutionIdentity::Attestation(reference.clone())
+            }
         }
     }
 
@@ -942,6 +1151,12 @@ impl CompatibilityExecutionRecord<'_> {
         match self {
             Self::Role(record) => record.assignment().contract_is_current(),
             Self::ManagedEffect(record) => record.assignment().contract_is_current(),
+            Self::Attestation(_, record) => {
+                known_action_spec(record.assignment().prompt().action()).is_some_and(|spec| {
+                    spec.completion_contract() == record.assignment().completion_contract()
+                        && spec.target() == record.assignment().target_kind()
+                })
+            }
         }
     }
 
@@ -957,27 +1172,42 @@ impl CompatibilityExecutionRecord<'_> {
                     .assignment()
                     .checkout()
                     .cmp(&right.assignment().checkout()),
+                (Self::Attestation(left, _), Self::Attestation(right, _)) => left.cmp(right),
                 (Self::Role(_), Self::ManagedEffect(_)) => std::cmp::Ordering::Less,
+                (Self::Role(_), Self::Attestation(_, _)) => std::cmp::Ordering::Less,
                 (Self::ManagedEffect(_), Self::Role(_)) => std::cmp::Ordering::Greater,
+                (Self::ManagedEffect(_), Self::Attestation(_, _)) => std::cmp::Ordering::Less,
+                (Self::Attestation(_, _), Self::Role(_) | Self::ManagedEffect(_)) => {
+                    std::cmp::Ordering::Greater
+                }
             })
     }
 }
+
+type CompletionProviderGenerations = (
+    BTreeMap<RoleAttemptPath, u32>,
+    BTreeMap<EffectCheckout, u32>,
+    BTreeMap<ExecutionReference, u32>,
+);
 
 fn completion_provider_generations(
     state: &LifecycleState,
     role_groups: &BTreeMap<(ActionKind, ActionTarget), Vec<&RoleAttemptRecord>>,
     effect_groups: &BTreeMap<(ActionKind, ActionTarget), Vec<&EffectRecord>>,
-) -> Result<(
-    BTreeMap<RoleAttemptPath, u32>,
-    BTreeMap<EffectCheckout, u32>,
-)> {
+    attestation_groups: &BTreeMap<
+        (ActionKind, ActionTarget),
+        Vec<(&ExecutionReference, &AttestationRecord)>,
+    >,
+) -> Result<CompletionProviderGenerations> {
     let pairs = role_groups
         .keys()
         .chain(effect_groups.keys())
+        .chain(attestation_groups.keys())
         .copied()
         .collect::<BTreeSet<_>>();
     let mut role_generations = BTreeMap::new();
     let mut effect_generations = BTreeMap::new();
+    let mut attestation_generations = BTreeMap::new();
     for pair in pairs {
         let mut records = role_groups
             .get(&pair)
@@ -992,6 +1222,16 @@ fn completion_provider_generations(
                     .flatten()
                     .copied()
                     .map(CompatibilityExecutionRecord::ManagedEffect),
+            )
+            .chain(
+                attestation_groups
+                    .get(&pair)
+                    .into_iter()
+                    .flatten()
+                    .copied()
+                    .map(|(reference, record)| {
+                        CompatibilityExecutionRecord::Attestation(reference, record)
+                    }),
             )
             .collect::<Vec<_>>();
         records.sort_by(|left, right| {
@@ -1032,10 +1272,22 @@ fn completion_provider_generations(
                         return Err(corrupt("effect execution identity is duplicated"));
                     }
                 }
+                CompatibilityExecutionRecord::Attestation(reference, _) => {
+                    if attestation_generations
+                        .insert(reference.clone(), generation)
+                        .is_some()
+                    {
+                        return Err(corrupt("attestation execution identity is duplicated"));
+                    }
+                }
             }
         }
     }
-    Ok((role_generations, effect_generations))
+    Ok((
+        role_generations,
+        effect_generations,
+        attestation_generations,
+    ))
 }
 
 fn latest_current_role<'a>(
@@ -1061,5 +1313,18 @@ fn latest_current_effect<'a>(
             .rev()
             .copied()
             .find(|record| current[&record.assignment().checkout()])
+    })
+}
+
+fn latest_current_attestation<'a>(
+    records: Option<&[(&'a ExecutionReference, &'a AttestationRecord)]>,
+    current: &BTreeMap<ExecutionReference, bool>,
+) -> Option<(&'a ExecutionReference, &'a AttestationRecord)> {
+    records.and_then(|records| {
+        records
+            .iter()
+            .rev()
+            .copied()
+            .find(|(reference, _)| current[*reference])
     })
 }

@@ -351,6 +351,21 @@ impl<'de> Deserialize<'de> for PlanningReviewPackage {
     }
 }
 
+#[cfg(feature = "json-schema")]
+impl schemars::JsonSchema for PlanningReviewPackage {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "PlanningReviewPackage".into()
+    }
+
+    fn schema_id() -> std::borrow::Cow<'static, str> {
+        concat!(module_path!(), "::PlanningReviewPackage").into()
+    }
+
+    fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        generator.subschema_for::<Vec<u8>>()
+    }
+}
+
 pub(in crate::planning) fn text(value: impl Into<String>) -> Value {
     Value::Text(value.into())
 }

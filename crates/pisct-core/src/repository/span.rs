@@ -96,6 +96,8 @@ impl<'de> Deserialize<'de> for RepositorySpanBasis {
 
 /// Repository-explicit evidence for one successfully derived physical span.
 #[derive(Clone, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "json-schema", schemars(deny_unknown_fields))]
 pub(crate) struct RepositorySpanEvidence {
     repository: RepositoryKey,
     before_basis: SourceBasis,

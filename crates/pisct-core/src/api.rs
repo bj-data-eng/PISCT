@@ -10,9 +10,9 @@ use pisct_git::{BlobRequirement, RepoPath, SymlinkPolicy};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    ActionKind, ActionTarget, AttemptNumber, BasisObservation, CandidateReference,
-    ConfirmationPreview, CoreError, DraftDependency, DraftEntity, DraftLineage, DraftPlan,
-    DraftReference, DraftRevision, EffectAttemptNumber, EffectCheckout, EffectSubmission,
+    ActionKind, ActionTarget, AttemptNumber, AttestationAnswer, AttestationContractRevision,
+    AttestationSubmitted, BasisObservation, CandidateReference, ConfirmationPreview, CoreError,
+    DraftDependency, DraftEntity, DraftLineage, DraftPlan, DraftReference, DraftRevision,
     EntityKind, ErrorKind, FindingResolution, LifecycleBasisAuthority, Phase,
     PlanningReviewPackage, ProjectEpoch, ProjectKey, ProjectPath, ProjectRevision, ReferenceName,
     RepositoryAttachment, RepositoryBlobEvidence, RepositoryChangeKind, RepositoryFileReference,
@@ -20,6 +20,9 @@ use crate::{
     WorkspaceEpoch, WorkspaceName,
     model::{lineage_is_contextually_valid, revision_graph_is_acyclic},
 };
+
+#[cfg(test)]
+use crate::{EffectAttemptNumber, EffectCheckout, EffectSubmission};
 
 mod envelope;
 mod lifecycle;

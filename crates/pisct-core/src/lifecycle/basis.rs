@@ -2,6 +2,8 @@ use super::*;
 
 /// Exact currentness basis frozen into an assignment or evidence receipt.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "json-schema", schemars(deny_unknown_fields))]
 pub struct EvidenceBasis {
     revisions: Box<[RevisionPath]>,
     target_impact_generation: ProjectRevision,
@@ -130,6 +132,8 @@ impl<'de> Deserialize<'de> for EvidenceBasis {
 /// assignment's transitive prerequisite closure. Full Git span evidence stays
 /// in that originating worker outcome and is never copied into successors.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "json-schema", schemars(deny_unknown_fields))]
 pub struct ImplementationSpanEvidence {
     attempt: RoleAttemptPath,
 }

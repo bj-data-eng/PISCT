@@ -17,6 +17,10 @@ mod planning;
 mod program;
 mod projection;
 mod repository;
+#[cfg(feature = "json-schema")]
+mod schema;
+#[cfg(all(test, feature = "json-schema"))]
+mod schema_tests;
 mod state;
 mod workflow;
 
@@ -24,11 +28,11 @@ pub use actor::{CoreHandle, CoreOwner, CoreShutdown, HostExecutionContext, Serve
 pub use api::{
     AbandonCandidate, AbandonDraft, AcceptedPlanning, AcceptedPlanningQuery, ActionAuthorityQuery,
     ActionCursor, ArchiveChanged, CandidateAbandoned, CandidateConfirmed, CandidatePublished,
-    CheckoutEffect, CheckoutRole, Command, CommandResult, ConfirmCandidate, ConfirmRepository,
-    ConfirmationPreviewQuery, CreateProjectDraft, DeleteDraftProject, DraftAbandoned, DraftClause,
-    DraftClauseQuery, DraftCurrent, DraftDocument, DraftDocumentEdits, DraftDocumentQuery,
-    DraftDocumentReplacement, DraftEdit, DraftGitScopes, DraftSubtreeMove, DraftSubtreeRemoval,
-    EffectCheckedOut, EffectQuery, EffectSubmitted, EstablishLifecycleBasis,
+    CheckoutRole, Command, CommandResult, CompletionInspection, CompletionQuery, ConfirmCandidate,
+    ConfirmRepository, ConfirmationPreviewQuery, CreateProjectDraft, DeleteDraftProject,
+    DraftAbandoned, DraftClause, DraftClauseQuery, DraftCurrent, DraftDocument, DraftDocumentEdits,
+    DraftDocumentQuery, DraftDocumentReplacement, DraftEdit, DraftGitScopes, DraftSubtreeMove,
+    DraftSubtreeRemoval, EstablishLifecycleBasis, ExecutionInspection, ExecutionQuery,
     FindingResolutionQuery, FindingResolved, InspectionPageSize, LifecycleBasisEstablished,
     LifecycleQuery, LifecycleSnapshot, MoveDraftSubtree, PatchDraft, PlanningOutlineEntry,
     PlanningOutlinePage, PlanningOutlineQuery, PlanningOutlineSource, PlanningPathPurged,
@@ -38,9 +42,10 @@ pub use api::{
     PublishedClauseQuery, PurgePlanningPath, Query, QueryResult, RebaseDraft, ReplaceDraft,
     RepositoryBlobQuery, RepositoryBlockingOwner, RepositoryChangePreview, RepositoryConfirmed,
     RepositoryFileReferenceQuery, RepositoryPreviewQuery, RepositoryQuery, ResolveFinding,
-    RoleAttemptQuery, RoleCheckedOut, RoleSubmitted, SetProjectArchived, StartDraft, SubmitEffect,
-    SubmitRole, WorkspaceGuard, WorkspaceLiveOwner, WorkspaceNamesPage, WorkspaceNamesQuery,
-    WorkspaceProjectsPage, WorkspaceProjectsQuery, WorkspaceQuiescence, WorkspaceQuiescenceQuery,
+    RoleAttemptQuery, RoleCheckedOut, RoleSubmitted, SetProjectArchived, StartDraft,
+    SubmitAttestation, SubmitRole, WorkspaceGuard, WorkspaceLiveOwner, WorkspaceNamesPage,
+    WorkspaceNamesQuery, WorkspaceProjectsPage, WorkspaceProjectsQuery, WorkspaceQuiescence,
+    WorkspaceQuiescenceQuery,
 };
 pub use config::CoreConfig;
 pub use document::{
@@ -50,27 +55,23 @@ pub use document::{
 pub use error::{BuildError, CoreError, ErrorKind, Phase, Result};
 pub use identity::{ProjectKey, RepositoryKey};
 pub use lifecycle::{
-    ActionAuthority, ActionTarget, ArtifactIdentity, AssignmentEvidence, BasisObservation,
-    CandidateAssignmentEvidence, CandidateLifecycleContext, CheckPolicyBasis, CleanupEvidence,
-    CompletionReference, ConfigurationBasis, EffectAssignment, EffectOutcomeKind,
-    EffectPrerequisite, EffectRecord, EffectResult, EffectSubmission, EvidenceBasis,
-    EvidenceIdentity, EvidencePackage, ExecutionReference, FinalizationEvidence,
-    FinalizationProposal, GenerationEvidence, GenerationProposal, ImplementationOutcome,
+    ACTIVE_GUIDANCE_IDS, ACTIVE_HOST_CAPABILITY_IDS, ActionAuthority, ActionTarget,
+    AssignmentEvidence, AttestationAnswer, AttestationContractRevision,
+    AttestationObservationPolicy, AttestationPrompt, AttestationReceipt, AttestationSubmitted,
+    BasisObservation, CandidateAssignmentEvidence, CandidateLifecycleContext, CheckPolicyBasis,
+    CompletionReference, ConfigurationBasis, EvidenceBasis, EvidenceIdentity, EvidencePackage,
+    ExecutionReference, GuidanceId, HostCapabilityId, ImplementationOutcome,
     ImplementationSpanEvidence, ImplementationStatus, LifecycleBasisAuthority, LifecycleBasisState,
-    LifecycleBlocker, LifecycleContext, LifecyclePlanningContext, LifecycleProjection,
-    LiveLifecycleOwner, ManifestBasis, PrerequisiteEvidence, ProcessCleanupIdentity,
-    PublicationEvidence, ReadbackIdentity, ReturnContract, ReturnReason, ReturnedRole,
-    RoleAssignment, RoleAttemptRecord, RolePrerequisite, RoleSubmission, SemanticVersion,
-    SourceEffectProposal, SourceReviewAssignmentEvidence, SourceReviewOutcome, ToolchainBasis,
-    VerificationEvidence, VersionDecision, VersionNoChange, VersionTransition,
-    WorkspaceCleanupIdentity,
+    LifecycleBlocker, LifecycleContext, LifecyclePlanningContext, PrerequisiteEvidence,
+    ReturnContract, ReturnReason, ReturnedRole, RoleAssignment, RoleAttemptRecord,
+    RolePrerequisite, RoleSubmission, SourceReviewAssignmentEvidence, SourceReviewOutcome,
+    ToolchainBasis, VerificationEvidence,
 };
 pub use limits::CoreLimits;
 pub use model::{
     ActionKind, AdjudicationDecision, AdjudicationVerdict, ArchitecturalChangeKind,
     ArchitecturalFinding, ArchitecturalReviewDecision, ArchitecturalReviewVerdict, AttemptNumber,
-    CandidateReference, Dependency, DraftRevision, EffectAttemptNumber, EffectCheckout,
-    EffectOutcome, EffectStatus, ExecutorKind, Finding, FindingKind, FindingNumber,
+    CandidateReference, Dependency, DraftRevision, Finding, FindingKind, FindingNumber,
     FindingReference, FindingResolution, FindingSeverity, FindingText, Lineage, LineageKind,
     ProfileName, ProjectEpoch, ProjectRevision, RepositoryName, ResolutionKind, ReviewDecision,
     ReviewVerdict, RoleKind, RoleProfile, VerificationProfile, WorkspaceName,
@@ -83,9 +84,8 @@ pub use path::{
 pub use planning::{
     CandidateDelta, CandidateDisposition, CandidateHistory, CandidateSupersession,
     ConfirmationPreview, DraftConsumption, DraftDependency, DraftEntity, DraftLineage, DraftPlan,
-    DraftReference, DraftReplacement, ExpandedReference, LiveOwnerKind, LivePlanningOwner,
-    PlanningCandidate, PlanningReviewEvidence, PlanningReviewPackage, ProjectDeletion,
-    ProjectDraft, ProjectPlanning,
+    DraftReference, DraftReplacement, ExpandedReference, LivePlanningOwner, PlanningCandidate,
+    PlanningReviewEvidence, PlanningReviewPackage, ProjectDeletion, ProjectDraft, ProjectPlanning,
 };
 pub use repository::{
     GitScope, GitSelector, RepositoryAttachment, RepositoryBlobEvidence, RepositoryChangeKind,
@@ -93,3 +93,20 @@ pub use repository::{
     RepositoryRevision, SourceBasis, SourceRevision, WorkspaceEpoch,
 };
 pub use workflow::CompletionContractRevision;
+
+// Managed effects remain an internal historical provider. They are deliberately
+// not part of the standalone core's public completion surface.
+#[cfg(test)]
+pub(crate) use api::EffectSubmitted;
+#[cfg(test)]
+pub(crate) use lifecycle::{
+    ArtifactIdentity, FinalizationEvidence, GenerationEvidence, ManifestBasis, ReadbackIdentity,
+    VersionDecision,
+};
+pub(crate) use lifecycle::{
+    CleanupEvidence, EffectAssignment, EffectRecord, EffectResult, EffectSubmission,
+    FinalizationProposal, GenerationProposal, LifecycleProjection, LiveLifecycleOwner,
+    PublicationEvidence, SourceEffectProposal,
+};
+pub(crate) use model::ExecutorKind;
+pub(crate) use model::{EffectAttemptNumber, EffectCheckout, EffectOutcome, EffectStatus};

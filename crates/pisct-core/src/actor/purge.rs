@@ -91,8 +91,8 @@ impl CoreOwner {
             lineage,
             invalidated_draft,
             invalidated_candidate,
-            attempts,
-            effects,
+            executions,
+            completions,
             resolutions,
         ) = if target == project_root {
             let paths = planning.authoritative_paths_in(target);
@@ -113,14 +113,8 @@ impl CoreOwner {
                 planning
                     .candidate()
                     .map(crate::PlanningCandidate::reference),
-                lifecycle
-                    .role_attempts()
-                    .map(|record| record.assignment().attempt())
-                    .collect(),
-                lifecycle
-                    .effects()
-                    .map(|record| record.assignment().checkout())
-                    .collect(),
+                lifecycle.execution_references().cloned().collect(),
+                lifecycle.completion_references().collect(),
                 lifecycle
                     .resolutions()
                     .map(crate::FindingResolution::finding)
@@ -209,8 +203,8 @@ impl CoreOwner {
                 planning_change.removed_lineage,
                 planning_change.invalidated_draft,
                 planning_change.invalidated_candidate,
-                lifecycle_change.removed_role_attempts,
-                lifecycle_change.removed_effects,
+                lifecycle_change.removed_executions,
+                lifecycle_change.removed_completions,
                 lifecycle_change.removed_resolutions,
             )
         };
@@ -222,19 +216,15 @@ impl CoreOwner {
             next_lifecycle.as_ref(),
             target,
         )?;
-        projection.retire_repository_owners(
-            &self.domain,
-            project,
-            &attempts.iter().copied().collect(),
-            &effects.iter().copied().collect(),
-        )?;
+        projection
+            .retire_repository_owners(&self.domain, &completions.iter().cloned().collect())?;
         let (retracted_facts, orphaned_documents) =
             projection.purge_blast_radius(&self.domain, project)?;
         let totals = crate::PlanningPurgeImpactTotals::new([
             paths.len(),
             revisions.len(),
-            attempts.len(),
-            effects.len(),
+            executions.len(),
+            completions.len(),
             resolutions.len(),
             dependencies.len(),
             references.len(),
@@ -249,14 +239,14 @@ impl CoreOwner {
                     .map(crate::PlanningPurgeImpactItem::Revision),
             )
             .chain(
-                attempts
+                executions
                     .into_iter()
-                    .map(crate::PlanningPurgeImpactItem::RoleAttempt),
+                    .map(crate::PlanningPurgeImpactItem::Execution),
             )
             .chain(
-                effects
+                completions
                     .into_iter()
-                    .map(crate::PlanningPurgeImpactItem::Effect),
+                    .map(crate::PlanningPurgeImpactItem::Completion),
             )
             .chain(
                 resolutions

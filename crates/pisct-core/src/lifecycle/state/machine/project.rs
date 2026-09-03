@@ -547,6 +547,60 @@ pub(in crate::lifecycle) fn project_historical_prerequisites(
             }
         }
     }
+    for (reference, record) in &state.attestations {
+        let instance = facts
+            .attestation_instances
+            .get(reference)
+            .cloned()
+            .ok_or_else(|| corrupt("attestation record instance mapping is missing"))?;
+        let evidence = AssignmentEvidence::Lifecycle(record.assignment().evidence().clone());
+        let frozen = frozen_predecessor_instances(&evidence, owner_instances)?;
+        for predecessor in &frozen {
+            facts
+                .action_prerequisite
+                .insert(c::action_prerequisite::Row {
+                    instance: instance.clone(),
+                    predecessor: predecessor.clone(),
+                });
+        }
+        if attestation_record_semantically_accepted(record)? {
+            let target = record.assignment().prompt().target();
+            let expected = current_prerequisites_and_revisions(
+                state,
+                context,
+                current,
+                role_instances,
+                record.assignment().prompt().action(),
+                target,
+            );
+            let exact = match expected {
+                Ok((expected_instances, expected_revisions)) => {
+                    frozen == expected_instances
+                        && revision_scope_matches(
+                            record.assignment().evidence().basis().revisions(),
+                            &expected_revisions,
+                        )
+                        && context.selected_revision(target.revision().path())
+                            == Some(target.revision())
+                        && context.impact_generation(target.revision().path())
+                            == Some(
+                                record
+                                    .assignment()
+                                    .evidence()
+                                    .basis()
+                                    .target_impact_generation(),
+                            )
+                }
+                Err(error) if prerequisite_is_unavailable(&error) => false,
+                Err(error) => return Err(error),
+            };
+            if !exact {
+                facts
+                    .action_prerequisite_mismatch
+                    .insert(c::action_prerequisite_mismatch::Row { instance });
+            }
+        }
+    }
     Ok(())
 }
 

@@ -2,10 +2,12 @@ use super::machine::helpers::*;
 use super::*;
 use crate::lifecycle::{
     assignment::validate_exact_assignment_spans,
-    context::{
-        assignment_source_planes, validate_effect_observation, validate_terminal_observation,
-    },
-    outcome::validate_effect_result_for_contract,
+    context::{assignment_source_planes, validate_terminal_observation},
+};
+
+#[cfg(test)]
+use crate::lifecycle::{
+    context::validate_effect_observation, outcome::validate_effect_result_for_contract,
 };
 
 impl LifecycleState {
@@ -53,6 +55,7 @@ impl LifecycleState {
         Ok(())
     }
 
+    #[cfg(test)]
     pub(in crate::lifecycle) fn validate_next_effect_attempt(
         &self,
         checkout: EffectCheckout,
@@ -520,6 +523,7 @@ impl LifecycleState {
         Ok(assignment)
     }
 
+    #[cfg(test)]
     pub(crate) fn prepare_effect_assignment(
         &self,
         project: &crate::ProjectKey,
@@ -557,6 +561,92 @@ impl LifecycleState {
         })
     }
 
+    pub(crate) fn prepare_attestation_assignment(
+        &self,
+        project: &crate::ProjectKey,
+        context: &LifecycleContext,
+        action: ActionKind,
+        target: ActionTarget,
+        limits: &CoreLimits,
+    ) -> Result<AttestationAssignment> {
+        self.validate_context(context)?;
+        let facts = self.machine_facts(project, context)?;
+        let machine = facts.machine()?;
+        let authority = self.authority_from_machine(project, &facts, &machine, action, target)?;
+        if !authority.is_ready() {
+            return Err(invalid_transition(
+                Phase::Attempt,
+                "compiled lifecycle rules do not grant this attestation",
+            ));
+        }
+        let prompt = authority.attestation_prompt().cloned().ok_or_else(|| {
+            invalid(
+                Phase::Attempt,
+                "requested action is not completed by attestation",
+            )
+        })?;
+        let AssignmentEvidence::Lifecycle(evidence) =
+            self.derive_assignment_evidence(&facts, context, action, target, limits)?
+        else {
+            return Err(corrupt(
+                "attestation declaration cannot use non-lifecycle evidence",
+            ));
+        };
+        let spec = action_spec(action).ok_or_else(|| {
+            invalid_transition(Phase::Attempt, "attestation action is no longer active")
+        })?;
+        let declared_scopes = context
+            .git_scopes_for(target.revision().path())
+            .ok_or_else(|| {
+                invalid_transition(
+                    Phase::Attempt,
+                    "attestation target authored Git scopes are unavailable",
+                )
+            })?
+            .to_vec();
+        AttestationAssignment::new(
+            prompt,
+            evidence,
+            declared_scopes,
+            spec.completion_contract(),
+            spec.target(),
+        )
+    }
+
+    pub(crate) fn submit_attestation(
+        &mut self,
+        project: &crate::ProjectKey,
+        context: &LifecycleContext,
+        reference: ExecutionReference,
+        record: AttestationRecord,
+        limits: &CoreLimits,
+    ) -> Result<AttestationReceipt> {
+        let expected = self.prepare_attestation_assignment(
+            project,
+            context,
+            record.assignment().prompt().action(),
+            record.assignment().prompt().target(),
+            limits,
+        )?;
+        if expected != *record.assignment()
+            || record.receipt().attested_at() != reference.opened_at()
+        {
+            return Err(invalid_transition(
+                Phase::Attempt,
+                "attestation no longer matches the exact ready prompt",
+            ));
+        }
+        let receipt = record.receipt().clone();
+        let basis_after = record.basis_after().cloned();
+        let mut proposed = self.clone();
+        proposed.insert_attestation(reference, record)?;
+        proposed.apply_terminal_observation(basis_after);
+        proposed.machine_facts(project, context)?.machine()?;
+        *self = proposed;
+        Ok(receipt)
+    }
+
+    #[cfg(test)]
     pub(crate) fn checkout_effect_with_spans(
         &mut self,
         project: &crate::ProjectKey,
@@ -728,10 +818,11 @@ impl LifecycleState {
                     .evidence()
                     .prerequisites()
                     .iter()
-                    .filter_map(|evidence| self.prerequisite_effect_result(*evidence)),
+                    .filter_map(|evidence| self.prerequisite_effect_result(evidence.clone())),
             )
     }
 
+    #[cfg(test)]
     pub(crate) fn submit_effect(
         &mut self,
         project: &crate::ProjectKey,

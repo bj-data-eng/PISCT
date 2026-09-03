@@ -7,7 +7,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 use crate::model::{AttemptNumber, RoleKind};
 
 macro_rules! impl_string_serde {
-    ($type:ty) => {
+    ($type:ty, $pattern:literal) => {
         impl Serialize for $type {
             fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
             where
@@ -24,6 +24,24 @@ macro_rules! impl_string_serde {
             {
                 let authored = String::deserialize(deserializer)?;
                 authored.parse().map_err(de::Error::custom)
+            }
+        }
+
+        #[cfg(feature = "json-schema")]
+        impl schemars::JsonSchema for $type {
+            fn schema_name() -> std::borrow::Cow<'static, str> {
+                stringify!($type).into()
+            }
+
+            fn schema_id() -> std::borrow::Cow<'static, str> {
+                concat!(module_path!(), "::", stringify!($type)).into()
+            }
+
+            fn json_schema(_generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+                schemars::json_schema!({
+                    "type": "string",
+                    "pattern": $pattern,
+                })
             }
         }
     };
@@ -492,10 +510,13 @@ impl FromStr for PlanningPath {
     }
 }
 
-impl_string_serde!(PlanningPath);
+impl_string_serde!(
+    PlanningPath,
+    r"^P(?:0[1-9]|[1-9][0-9]+)(?:/I(?:0[1-9]|[1-9][0-9]+)(?:/S(?:0[1-9]|[1-9][0-9]+)(?:/C(?:0[1-9]|[1-9][0-9]+)(?:/T(?:0[1-9]|[1-9][0-9]+))?)?)?)?$"
+);
 
 macro_rules! typed_path {
-    ($type:ty, $variant:ident, $display:expr) => {
+    ($type:ty, $variant:ident, $display:expr, $pattern:literal) => {
         impl fmt::Display for $type {
             fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
                 $display(self, formatter)
@@ -513,42 +534,49 @@ macro_rules! typed_path {
             }
         }
 
-        impl_string_serde!($type);
+        impl_string_serde!($type, $pattern);
     };
 }
 
-typed_path!(ProjectPath, Project, |path: &ProjectPath,
-                                   formatter: &mut fmt::Formatter<
-    '_,
->| {
-    write!(formatter, "P{}", path.code())
-});
+typed_path!(
+    ProjectPath,
+    Project,
+    |path: &ProjectPath, formatter: &mut fmt::Formatter<'_>| {
+        write!(formatter, "P{}", path.code())
+    },
+    r"^P(?:0[1-9]|[1-9][0-9]+)$"
+);
 typed_path!(
     InitiativePath,
     Initiative,
     |path: &InitiativePath, formatter: &mut fmt::Formatter<'_>| {
         write!(formatter, "{}/I{}", path.project(), path.code())
-    }
+    },
+    r"^P(?:0[1-9]|[1-9][0-9]+)/I(?:0[1-9]|[1-9][0-9]+)$"
 );
-typed_path!(SequencePath, Sequence, |path: &SequencePath,
-                                     formatter: &mut fmt::Formatter<
-    '_,
->| {
-    write!(formatter, "{}/S{}", path.initiative(), path.code())
-});
+typed_path!(
+    SequencePath,
+    Sequence,
+    |path: &SequencePath, formatter: &mut fmt::Formatter<'_>| {
+        write!(formatter, "{}/S{}", path.initiative(), path.code())
+    },
+    r"^P(?:0[1-9]|[1-9][0-9]+)/I(?:0[1-9]|[1-9][0-9]+)/S(?:0[1-9]|[1-9][0-9]+)$"
+);
 typed_path!(
     CyclePath,
     Cycle,
     |path: &CyclePath, formatter: &mut fmt::Formatter<'_>| {
         write!(formatter, "{}/C{}", path.sequence(), path.code())
-    }
+    },
+    r"^P(?:0[1-9]|[1-9][0-9]+)/I(?:0[1-9]|[1-9][0-9]+)/S(?:0[1-9]|[1-9][0-9]+)/C(?:0[1-9]|[1-9][0-9]+)$"
 );
 typed_path!(
     TaskPath,
     Task,
     |path: &TaskPath, formatter: &mut fmt::Formatter<'_>| {
         write!(formatter, "{}/T{}", path.cycle(), path.code())
-    }
+    },
+    r"^P(?:0[1-9]|[1-9][0-9]+)/I(?:0[1-9]|[1-9][0-9]+)/S(?:0[1-9]|[1-9][0-9]+)/C(?:0[1-9]|[1-9][0-9]+)/T(?:0[1-9]|[1-9][0-9]+)$"
 );
 
 impl From<ProjectPath> for PlanningPath {
@@ -665,7 +693,10 @@ impl FromStr for RevisionPath {
     }
 }
 
-impl_string_serde!(RevisionPath);
+impl_string_serde!(
+    RevisionPath,
+    r"^P(?:0[1-9]|[1-9][0-9]+)(?:/I(?:0[1-9]|[1-9][0-9]+)(?:/S(?:0[1-9]|[1-9][0-9]+)(?:/C(?:0[1-9]|[1-9][0-9]+)(?:/T(?:0[1-9]|[1-9][0-9]+))?)?)?)?/V(?:0[1-9]|[1-9][0-9]+)$"
+);
 
 /// One immutable worker or reviewer attempt at an exact path version.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -745,7 +776,10 @@ impl FromStr for RoleAttemptPath {
     }
 }
 
-impl_string_serde!(RoleAttemptPath);
+impl_string_serde!(
+    RoleAttemptPath,
+    r"^P(?:0[1-9]|[1-9][0-9]+)(?:/I(?:0[1-9]|[1-9][0-9]+)(?:/S(?:0[1-9]|[1-9][0-9]+)(?:/C(?:0[1-9]|[1-9][0-9]+)(?:/T(?:0[1-9]|[1-9][0-9]+))?)?)?)?/V(?:0[1-9]|[1-9][0-9]+)/[WR](?:0[1-9]|[1-9][0-9]+)$"
+);
 
 /// A nonempty ISO 2145 clause such as `1` or `4.2.1`.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -833,7 +867,7 @@ impl FromStr for ClauseNumber {
     }
 }
 
-impl_string_serde!(ClauseNumber);
+impl_string_serde!(ClauseNumber, r"^[1-9][0-9]*(?:\.[1-9][0-9]*){0,7}$");
 
 /// An exact immutable section reference such as `P01/I01/V01@2.1`.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -890,7 +924,10 @@ impl FromStr for RevisionLocator {
     }
 }
 
-impl_string_serde!(RevisionLocator);
+impl_string_serde!(
+    RevisionLocator,
+    r"^P(?:0[1-9]|[1-9][0-9]+)(?:/I(?:0[1-9]|[1-9][0-9]+)(?:/S(?:0[1-9]|[1-9][0-9]+)(?:/C(?:0[1-9]|[1-9][0-9]+)(?:/T(?:0[1-9]|[1-9][0-9]+))?)?)?)?/V(?:0[1-9]|[1-9][0-9]+)@[1-9][0-9]*(?:\.[1-9][0-9]*){0,7}$"
+);
 
 fn canonical_number(value: u32) -> String {
     format!("{value:02}")

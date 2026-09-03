@@ -593,6 +593,8 @@ impl LifecycleQuery {
 }
 
 /// Reads derived authority for one exact declared action target.
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "json-schema", schemars(deny_unknown_fields))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct ActionAuthorityQuery {
     project: ProjectKey,
@@ -696,13 +698,55 @@ impl<'de> Deserialize<'de> for RoleAttemptQuery {
     }
 }
 
+/// Reads one provider-neutral lifecycle execution by its exact natural identity.
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExecutionQuery {
+    reference: crate::ExecutionReference,
+}
+
+impl ExecutionQuery {
+    #[must_use]
+    pub const fn new(reference: crate::ExecutionReference) -> Self {
+        Self { reference }
+    }
+
+    #[must_use]
+    pub const fn reference(&self) -> &crate::ExecutionReference {
+        &self.reference
+    }
+}
+
+/// Reads one provider-neutral lifecycle completion by its exact natural identity.
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct CompletionQuery {
+    reference: crate::CompletionReference,
+}
+
+impl CompletionQuery {
+    #[must_use]
+    pub const fn new(reference: crate::CompletionReference) -> Self {
+        Self { reference }
+    }
+
+    #[must_use]
+    pub const fn reference(&self) -> &crate::CompletionReference {
+        &self.reference
+    }
+}
+
 /// Reads one exact immutable external-effect record.
+#[cfg(test)]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct EffectQuery {
     project: ProjectKey,
     checkout: EffectCheckout,
 }
 
+#[cfg(test)]
 impl EffectQuery {
     pub fn new(project: ProjectKey, checkout: EffectCheckout) -> crate::Result<Self> {
         if checkout.target().path().project() != project.project() {
@@ -722,6 +766,7 @@ impl EffectQuery {
     }
 }
 
+#[cfg(test)]
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct EffectQueryWire {
@@ -729,6 +774,7 @@ struct EffectQueryWire {
     checkout: EffectCheckout,
 }
 
+#[cfg(test)]
 impl<'de> Deserialize<'de> for EffectQuery {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where

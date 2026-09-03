@@ -125,6 +125,7 @@ impl CheckoutRole {
     }
 }
 
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CheckoutRoleWire {
@@ -134,6 +135,9 @@ struct CheckoutRoleWire {
     target: ActionTarget,
     expected_attempt: AttemptNumber,
 }
+
+#[cfg(feature = "json-schema")]
+crate::schema::impl_json_schema_via_wire!(CheckoutRole, CheckoutRoleWire, "CheckoutRole");
 
 impl<'de> Deserialize<'de> for CheckoutRole {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
@@ -193,6 +197,7 @@ impl SubmitRole {
     }
 }
 
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SubmitRoleWire {
@@ -200,6 +205,9 @@ struct SubmitRoleWire {
     epoch: ProjectEpoch,
     submission: RoleSubmission,
 }
+
+#[cfg(feature = "json-schema")]
+crate::schema::impl_json_schema_via_wire!(SubmitRole, SubmitRoleWire, "SubmitRole");
 
 impl<'de> Deserialize<'de> for SubmitRole {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
@@ -211,7 +219,110 @@ impl<'de> Deserialize<'de> for SubmitRole {
     }
 }
 
+/// Answers one exact ready yes/no attestation prompt.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct SubmitAttestation {
+    project: ProjectKey,
+    epoch: ProjectEpoch,
+    action: ActionKind,
+    target: ActionTarget,
+    contract_revision: AttestationContractRevision,
+    answer: AttestationAnswer,
+}
+
+impl SubmitAttestation {
+    pub fn new(
+        project: ProjectKey,
+        epoch: ProjectEpoch,
+        action: ActionKind,
+        target: ActionTarget,
+        contract_revision: AttestationContractRevision,
+        answer: AttestationAnswer,
+    ) -> crate::Result<Self> {
+        if target.project() != project.project() {
+            return Err(invalid("attestation target belongs to a different project"));
+        }
+        validate_known_action_target(action, target)?;
+        Ok(Self {
+            project,
+            epoch,
+            action,
+            target,
+            contract_revision,
+            answer,
+        })
+    }
+
+    #[must_use]
+    pub const fn project(&self) -> &ProjectKey {
+        &self.project
+    }
+
+    #[must_use]
+    pub const fn epoch(&self) -> ProjectEpoch {
+        self.epoch
+    }
+
+    #[must_use]
+    pub const fn action(&self) -> ActionKind {
+        self.action
+    }
+
+    #[must_use]
+    pub const fn target(&self) -> ActionTarget {
+        self.target
+    }
+
+    #[must_use]
+    pub const fn contract_revision(&self) -> AttestationContractRevision {
+        self.contract_revision
+    }
+
+    #[must_use]
+    pub const fn answer(&self) -> AttestationAnswer {
+        self.answer
+    }
+}
+
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SubmitAttestationWire {
+    project: ProjectKey,
+    epoch: ProjectEpoch,
+    action: ActionKind,
+    target: ActionTarget,
+    contract_revision: AttestationContractRevision,
+    answer: AttestationAnswer,
+}
+
+#[cfg(feature = "json-schema")]
+crate::schema::impl_json_schema_via_wire!(
+    SubmitAttestation,
+    SubmitAttestationWire,
+    "SubmitAttestation"
+);
+
+impl<'de> Deserialize<'de> for SubmitAttestation {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let wire = SubmitAttestationWire::deserialize(deserializer)?;
+        Self::new(
+            wire.project,
+            wire.epoch,
+            wire.action,
+            wire.target,
+            wire.contract_revision,
+            wire.answer,
+        )
+        .map_err(serde::de::Error::custom)
+    }
+}
+
 /// Requests the next exact checkout for one declared external effect.
+#[cfg(test)]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct CheckoutEffect {
     project: ProjectKey,
@@ -221,6 +332,7 @@ pub struct CheckoutEffect {
     expected_attempt: EffectAttemptNumber,
 }
 
+#[cfg(test)]
 impl CheckoutEffect {
     pub fn new(
         project: ProjectKey,
@@ -275,6 +387,7 @@ impl CheckoutEffect {
     }
 }
 
+#[cfg(test)]
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CheckoutEffectWire {
@@ -285,6 +398,7 @@ struct CheckoutEffectWire {
     expected_attempt: EffectAttemptNumber,
 }
 
+#[cfg(test)]
 impl<'de> Deserialize<'de> for CheckoutEffect {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
@@ -304,6 +418,7 @@ impl<'de> Deserialize<'de> for CheckoutEffect {
 
 /// Returns one exact external-effect outcome. The core observes and derives
 /// its post-operation lifecycle basis.
+#[cfg(test)]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct SubmitEffect {
     project: ProjectKey,
@@ -311,6 +426,7 @@ pub struct SubmitEffect {
     submission: EffectSubmission,
 }
 
+#[cfg(test)]
 impl SubmitEffect {
     pub fn new(
         project: ProjectKey,
@@ -343,6 +459,7 @@ impl SubmitEffect {
     }
 }
 
+#[cfg(test)]
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SubmitEffectWire {
@@ -351,6 +468,7 @@ struct SubmitEffectWire {
     submission: EffectSubmission,
 }
 
+#[cfg(test)]
 impl<'de> Deserialize<'de> for SubmitEffect {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where

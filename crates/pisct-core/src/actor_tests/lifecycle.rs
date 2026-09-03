@@ -6,20 +6,16 @@ use super::rebuild_harness::CoreHarness;
 use crate::{
     AcceptedPlanning, AcceptedPlanningQuery, ActionAuthority, ActionAuthorityQuery, ActionKind,
     ActionTarget, ArchitecturalChangeKind, ArchitecturalFinding, ArchitecturalReviewDecision,
-    ArchitecturalReviewVerdict, ArtifactIdentity, AssignmentEvidence, AttemptNumber,
-    CheckPolicyBasis, CheckoutEffect, CheckoutRole, CleanupEvidence, Command, CommandResult,
-    ConfigurationBasis, CreateProjectDraft, DraftEntity, DraftLineage, DraftPlan, EffectAssignment,
-    EffectAttemptNumber, EffectOutcome, EffectResult, EffectStatus, EffectSubmission,
-    EstablishLifecycleBasis, EvidenceIdentity, FinalizationProposal, Finding, FindingKind,
-    FindingNumber, FindingReference, FindingResolution, FindingSeverity, FindingText,
-    GenerationProposal, GitScope, GitSelector, Heading, ImplementationOutcome,
-    ImplementationStatus, LifecycleBasisAuthority, LifecycleBlocker, LineageKind, ManifestBasis,
-    MarkdownBody, PlanningDocument, PlanningPath, ProcessCleanupIdentity, ProjectEpoch, ProjectKey,
-    ProjectPath, ProjectRevision, PublicationEvidence, PublishDraft, Query, QueryResult,
-    ReadbackIdentity, RepositoryKey, RepositoryName, ResolutionKind, ReviewDecision, ReviewVerdict,
-    RoleAssignment, RoleAttemptPath, RoleSubmission, SourceBasis, SourceEffectProposal,
-    SourceRevision, StartDraft, SubmitEffect, SubmitRole, ToolchainBasis, VerificationEvidence,
-    VerificationProfile, VersionDecision, WorkspaceCleanupIdentity, WorkspaceName,
+    ArchitecturalReviewVerdict, AssignmentEvidence, AttemptNumber, CheckPolicyBasis, CheckoutRole,
+    Command, CommandResult, CompletionQuery, ConfigurationBasis, CreateProjectDraft, DraftEntity,
+    DraftLineage, DraftPlan, EstablishLifecycleBasis, EvidenceIdentity, ExecutionQuery, Finding,
+    FindingKind, FindingNumber, FindingReference, FindingResolution, FindingSeverity, FindingText,
+    GitScope, GitSelector, Heading, ImplementationOutcome, ImplementationStatus,
+    LifecycleBasisAuthority, LifecycleBlocker, LineageKind, MarkdownBody, PlanningDocument,
+    PlanningPath, ProjectEpoch, ProjectKey, ProjectPath, ProjectRevision, PublishDraft, Query,
+    QueryResult, RepositoryKey, RepositoryName, ResolutionKind, ReviewDecision, ReviewVerdict,
+    RoleAssignment, RoleAttemptPath, RoleSubmission, SourceBasis, SourceRevision, StartDraft,
+    SubmitRole, ToolchainBasis, VerificationEvidence, VerificationProfile, WorkspaceName,
 };
 
 struct PlanningPaths {
@@ -78,9 +74,17 @@ fn plan(
     paths: &PlanningPaths,
     first_scope: &GitScope,
     second_scope: Option<&GitScope>,
+    project_scope: Option<&GitScope>,
 ) -> DraftPlan {
+    let project = match project_scope {
+        Some(scope) => {
+            DraftEntity::scoped(paths.project, document(paths.project), vec![scope.clone()])
+                .expect("project scope")
+        }
+        None => DraftEntity::new(paths.project, document(paths.project)),
+    };
     let mut entities = vec![
-        DraftEntity::new(paths.project, document(paths.project)),
+        project,
         DraftEntity::new(paths.initiative_one, document(paths.initiative_one)),
         DraftEntity::new(paths.sequence_one, document(paths.sequence_one)),
         DraftEntity::new(paths.cycle_one, document(paths.cycle_one)),
@@ -178,6 +182,11 @@ fn repository() -> tempfile::TempDir {
         b"initial two\n",
     )
     .expect("write second source fixture");
+    std::fs::write(
+        directory.path().join("project-finalization.txt"),
+        b"initial finalization\n",
+    )
+    .expect("write project source fixture");
     commit_all(directory.path(), "initial source");
     directory
 }
@@ -369,53 +378,6 @@ async fn submit_review(
     *epoch = submitted.epoch();
 }
 
-async fn checkout_effect(
-    harness: &mut CoreHarness,
-    project: &ProjectKey,
-    epoch: &mut ProjectEpoch,
-    action: ActionKind,
-    target: crate::RevisionPath,
-) -> EffectAssignment {
-    let CommandResult::EffectCheckedOut(checked_out) = harness
-        .apply(Command::CheckoutEffect(
-            CheckoutEffect::new(
-                project.clone(),
-                *epoch,
-                action,
-                target,
-                EffectAttemptNumber::INITIAL,
-            )
-            .expect("effect checkout request"),
-        ))
-        .await
-        .expect("checkout effect")
-    else {
-        panic!("unexpected effect checkout result");
-    };
-    *epoch = checked_out.epoch();
-    checked_out.assignment().clone()
-}
-
-async fn submit_effect(
-    harness: &mut CoreHarness,
-    project: &ProjectKey,
-    epoch: &mut ProjectEpoch,
-    submission: EffectSubmission,
-) -> crate::EffectSubmitted {
-    let CommandResult::EffectSubmitted(submitted) = harness
-        .apply(Command::SubmitEffect(Box::new(
-            SubmitEffect::new(project.clone(), *epoch, submission)
-                .expect("effect submission request"),
-        )))
-        .await
-        .expect("submit effect")
-    else {
-        panic!("unexpected effect submission result");
-    };
-    *epoch = submitted.epoch();
-    *submitted
-}
-
 fn lifecycle_package(assignment: &RoleAssignment) -> &crate::EvidencePackage {
     let AssignmentEvidence::Lifecycle(package) = assignment.evidence() else {
         panic!("expected lifecycle assignment evidence");
@@ -501,34 +463,233 @@ async fn complete_task(
     implementation.attempt()
 }
 
-async fn verification_effect(
+async fn answer_attestation(
     harness: &mut CoreHarness,
     project: &ProjectKey,
     epoch: &mut ProjectEpoch,
     action: ActionKind,
     target: crate::RevisionPath,
-    profile: VerificationProfile,
-    identity: &str,
-) -> EffectAssignment {
-    let assignment = checkout_effect(harness, project, epoch, action, target).await;
-    let evidence = VerificationEvidence::new(
-        profile,
-        assignment.evidence().basis().clone(),
-        EvidenceIdentity::new(identity).expect("verification identity"),
+) -> crate::AttestationReceipt {
+    let authority = action_authority(harness, project, action, target).await;
+    assert!(authority.is_ready(), "attestation action must be ready");
+    let prompt = authority
+        .attestation_prompt()
+        .expect("attestation action carries its exact prompt");
+    let pre_answer_epoch = *epoch;
+    let before_no = harness.domain().clone();
+    let CommandResult::AttestationSubmitted(crate::AttestationSubmitted::Pending(pending)) =
+        harness
+            .apply(Command::SubmitAttestation(
+                crate::SubmitAttestation::new(
+                    project.clone(),
+                    pre_answer_epoch,
+                    action,
+                    ActionTarget::Revision(target),
+                    prompt.contract_revision(),
+                    crate::AttestationAnswer::No,
+                )
+                .expect("negative attestation submission"),
+            ))
+            .await
+            .expect("decline attestation")
+    else {
+        panic!("unexpected negative-attestation result");
+    };
+    assert_eq!(&pending, prompt, "No must return the exact pending prompt");
+    assert_eq!(harness.domain(), &before_no, "No must not mutate storage");
+    assert_eq!(*epoch, pre_answer_epoch, "No must not advance the epoch");
+
+    let yes = crate::SubmitAttestation::new(
+        project.clone(),
+        pre_answer_epoch,
+        action,
+        ActionTarget::Revision(target),
+        prompt.contract_revision(),
+        crate::AttestationAnswer::Yes,
     )
-    .expect("verification evidence");
-    submit_effect(
-        harness,
-        project,
-        epoch,
-        EffectSubmission::new(
-            EffectOutcome::new(assignment.checkout(), EffectStatus::Succeeded),
-            Some(EffectResult::Verification(evidence)),
+    .expect("affirmative attestation submission");
+    let CommandResult::AttestationSubmitted(crate::AttestationSubmitted::Accepted(receipt)) =
+        harness
+            .apply(Command::SubmitAttestation(yes.clone()))
+            .await
+            .expect("answer attestation")
+    else {
+        panic!("unexpected attestation result");
+    };
+    *epoch = receipt.attested_at();
+    let accepted_domain = harness.domain().clone();
+
+    let CommandResult::AttestationSubmitted(crate::AttestationSubmitted::Accepted(retried)) =
+        harness
+            .apply(Command::SubmitAttestation(yes))
+            .await
+            .expect("retry accepted attestation")
+    else {
+        panic!("unexpected attestation retry result");
+    };
+    assert_eq!(
+        retried, receipt,
+        "immediate exact retry must recover its receipt"
+    );
+    assert_eq!(
+        harness.domain(),
+        &accepted_domain,
+        "recovering an accepted attestation must not mutate authority"
+    );
+
+    if action == ActionKind::CycleVerification && target.path() == PlanningPaths::new().cycle_one {
+        let changed_target = crate::RevisionPath::new(
+            target.path(),
+            target
+                .version()
+                .checked_next()
+                .expect("alternate target version"),
+        );
+        let changed_contract = crate::AttestationContractRevision::new(
+            prompt
+                .contract_revision()
+                .get()
+                .checked_add(1)
+                .expect("alternate contract revision"),
         )
-        .expect("verification submission"),
+        .expect("positive alternate contract revision");
+        for (request, label) in [
+            (
+                crate::SubmitAttestation::new(
+                    project.clone(),
+                    pre_answer_epoch,
+                    action,
+                    ActionTarget::Revision(changed_target),
+                    prompt.contract_revision(),
+                    crate::AttestationAnswer::Yes,
+                )
+                .expect("changed-target retry submission"),
+                "changed target",
+            ),
+            (
+                crate::SubmitAttestation::new(
+                    project.clone(),
+                    pre_answer_epoch,
+                    action,
+                    ActionTarget::Revision(target),
+                    changed_contract,
+                    crate::AttestationAnswer::Yes,
+                )
+                .expect("changed-contract retry submission"),
+                "changed contract",
+            ),
+        ] {
+            assert_eq!(
+                harness
+                    .apply(Command::SubmitAttestation(request))
+                    .await
+                    .expect_err(label)
+                    .kind(),
+                crate::ErrorKind::Stale,
+                "{label} must be stale rather than a retry conflict"
+            );
+            assert_eq!(
+                harness.domain(),
+                &accepted_domain,
+                "a stale {label} retry must not mutate authority"
+            );
+        }
+    }
+    assert_eq!(
+        harness
+            .apply(Command::SubmitAttestation(
+                crate::SubmitAttestation::new(
+                    project.clone(),
+                    pre_answer_epoch,
+                    action,
+                    ActionTarget::Revision(target),
+                    prompt.contract_revision(),
+                    crate::AttestationAnswer::No,
+                )
+                .expect("changed retry submission"),
+            ))
+            .await
+            .expect_err("changed answer cannot recover an accepted attestation")
+            .kind(),
+        crate::ErrorKind::Conflict
+    );
+    assert_eq!(
+        harness.domain(),
+        &accepted_domain,
+        "a conflicting answer retry must not mutate authority"
+    );
+
+    let reference = crate::ExecutionReference::new(project.clone(), receipt.attested_at());
+    let QueryResult::Execution(execution) = harness
+        .query(Query::Execution(ExecutionQuery::new(reference.clone())))
+        .await
+        .expect("inspect attestation execution")
+    else {
+        panic!("unexpected execution query result");
+    };
+    assert_eq!(execution.reference(), &reference);
+    assert_eq!(execution.action(), action);
+    assert_eq!(execution.target(), ActionTarget::Revision(target));
+    assert_eq!(
+        execution.capability(),
+        Some(crate::HostCapabilityId::Attestation)
+    );
+    assert!(!execution.is_live());
+    let completion_reference = crate::CompletionReference::new(reference);
+    let QueryResult::Completion(completion) = harness
+        .query(Query::Completion(CompletionQuery::new(
+            completion_reference.clone(),
+        )))
+        .await
+        .expect("inspect attestation completion")
+    else {
+        panic!("unexpected completion query result");
+    };
+    assert_eq!(completion.reference(), &completion_reference);
+    assert_eq!(completion.completed_at(), receipt.attested_at());
+    assert!(completion.is_accepted());
+    receipt
+}
+
+async fn assert_attestation_retry_is_stale(
+    harness: &mut CoreHarness,
+    project: &ProjectKey,
+    receipt: &crate::AttestationReceipt,
+) {
+    let original_epoch = ProjectEpoch::new(
+        receipt
+            .attested_at()
+            .get()
+            .checked_sub(1)
+            .expect("an accepted attestation follows a positive project epoch"),
     )
-    .await;
-    assignment
+    .expect("original attestation epoch");
+    let before = harness.domain().clone();
+    for answer in [crate::AttestationAnswer::Yes, crate::AttestationAnswer::No] {
+        assert_eq!(
+            harness
+                .apply(Command::SubmitAttestation(
+                    crate::SubmitAttestation::new(
+                        project.clone(),
+                        original_epoch,
+                        receipt.action(),
+                        receipt.target(),
+                        receipt.contract_revision(),
+                        answer,
+                    )
+                    .expect("stale retry submission"),
+                ))
+                .await
+                .expect_err("a later mutation makes every attestation retry stale")
+                .kind(),
+            crate::ErrorKind::Stale
+        );
+        assert_eq!(
+            harness.domain(),
+            &before,
+            "a stale post-mutation retry must not mutate authority"
+        );
+    }
 }
 
 async fn complete_cycle(
@@ -537,19 +698,16 @@ async fn complete_cycle(
     epoch: &mut ProjectEpoch,
     cycle: crate::RevisionPath,
     expected_workers: &[RoleAttemptPath],
-    label: &str,
+    _label: &str,
 ) {
-    let verification = verification_effect(
+    let verification = answer_attestation(
         harness,
         project,
         epoch,
         ActionKind::CycleVerification,
         cycle,
-        VerificationProfile::Cycle,
-        &format!("{label}-cycle-gate"),
     )
     .await;
-    assert_reviewed_workers(verification.evidence(), expected_workers);
 
     let review = checkout_role(
         harness,
@@ -562,45 +720,11 @@ async fn complete_cycle(
     .await;
     assert_reviewed_workers(lifecycle_package(&review), expected_workers);
     submit_review(harness, project, epoch, &review).await;
+    assert_attestation_retry_is_stale(harness, project, &verification).await;
 
-    let publication =
-        checkout_effect(harness, project, epoch, ActionKind::CyclePublication, cycle).await;
-    let artifact = ArtifactIdentity::new(format!("{label}-cycle-artifact")).expect("artifact");
-    submit_effect(
-        harness,
-        project,
-        epoch,
-        EffectSubmission::new(
-            EffectOutcome::new(publication.checkout(), EffectStatus::Succeeded),
-            Some(EffectResult::Publication(PublicationEvidence::new(
-                publication.evidence().basis().clone(),
-                artifact.clone(),
-                ReadbackIdentity::new(format!("{label}-cycle-readback")).expect("readback"),
-            ))),
-        )
-        .expect("cycle publication submission"),
-    )
-    .await;
+    answer_attestation(harness, project, epoch, ActionKind::CyclePublication, cycle).await;
 
-    let cleanup = checkout_effect(harness, project, epoch, ActionKind::CycleCleanup, cycle).await;
-    submit_effect(
-        harness,
-        project,
-        epoch,
-        EffectSubmission::new(
-            EffectOutcome::new(cleanup.checkout(), EffectStatus::Succeeded),
-            Some(EffectResult::Cleanup(CleanupEvidence::new(
-                cleanup.evidence().basis().clone(),
-                artifact,
-                ProcessCleanupIdentity::new(format!("{label}-processes-closed"))
-                    .expect("process cleanup"),
-                WorkspaceCleanupIdentity::new(format!("{label}-cargo-clean"))
-                    .expect("workspace cleanup"),
-            ))),
-        )
-        .expect("cycle cleanup submission"),
-    )
-    .await;
+    answer_attestation(harness, project, epoch, ActionKind::CycleCleanup, cycle).await;
 }
 
 async fn complete_initiative_through_review(
@@ -609,19 +733,16 @@ async fn complete_initiative_through_review(
     epoch: &mut ProjectEpoch,
     initiative: crate::RevisionPath,
     expected_workers: &[RoleAttemptPath],
-    label: &str,
+    _label: &str,
 ) {
-    let verification = verification_effect(
+    answer_attestation(
         harness,
         project,
         epoch,
         ActionKind::InitiativeVerification,
         initiative,
-        VerificationProfile::Initiative,
-        &format!("{label}-initiative-gate"),
     )
     .await;
-    assert_reviewed_workers(verification.evidence(), expected_workers);
     let review = checkout_role(
         harness,
         project,
@@ -707,7 +828,7 @@ async fn partial_purge_preserves_resolution_bound_to_an_older_cross_subtree_cand
         repository_name,
         GitSelector::Exact(RepoPath::parse("initiative-two.txt").expect("second source path")),
     );
-    let scoped_plan = plan(&paths, &first_scope, Some(&second_scope));
+    let scoped_plan = plan(&paths, &first_scope, Some(&second_scope), None);
     let initial_plan = DraftPlan::new(
         scoped_plan.project(),
         scoped_plan
@@ -1053,6 +1174,12 @@ async fn persisted_architectural_review_remediation_trace() {
         repository_name.clone(),
         GitSelector::Exact(RepoPath::parse("initiative-one.txt").expect("first source path")),
     );
+    let project_scope = GitScope::new(
+        repository_name.clone(),
+        GitSelector::Exact(
+            RepoPath::parse("project-finalization.txt").expect("project source path"),
+        ),
+    );
     let second_scope = GitScope::new(
         repository_name,
         GitSelector::Exact(RepoPath::parse("initiative-two.txt").expect("second source path")),
@@ -1060,8 +1187,11 @@ async fn persisted_architectural_review_remediation_trace() {
 
     let CommandResult::DraftCurrent(created) = harness
         .apply(Command::CreateProjectDraft(
-            CreateProjectDraft::new(project.clone(), plan(&paths, &first_scope, None))
-                .expect("initial project draft"),
+            CreateProjectDraft::new(
+                project.clone(),
+                plan(&paths, &first_scope, None, Some(&project_scope)),
+            )
+            .expect("initial project draft"),
         ))
         .await
         .expect("create project")
@@ -1080,10 +1210,10 @@ async fn persisted_architectural_review_remediation_trace() {
     let initial = selected_paths(&initial_planning, &paths);
     assert!(initial.initiative_two.is_none());
 
-    let initial_source = SourceBasis::new(vec![SourceRevision::new(
-        first_scope.clone(),
-        first_repository_revision,
-    )])
+    let initial_source = SourceBasis::new(vec![
+        SourceRevision::new(first_scope.clone(), first_repository_revision),
+        SourceRevision::new(project_scope.clone(), first_repository_revision),
+    ])
     .expect("initial source authority");
     let authority = LifecycleBasisAuthority::new(
         CheckPolicyBasis::new("checks-v1").expect("check policy"),
@@ -1221,7 +1351,12 @@ async fn persisted_architectural_review_remediation_trace() {
                 project.clone(),
                 started.epoch(),
                 started.draft(),
-                plan(&paths, &first_scope, Some(&second_scope)),
+                plan(
+                    &paths,
+                    &first_scope,
+                    Some(&second_scope),
+                    Some(&project_scope),
+                ),
             )
             .expect("replace remediation draft"),
         ))
@@ -1294,7 +1429,7 @@ async fn persisted_architectural_review_remediation_trace() {
                 project.clone(),
                 stranded_started.epoch(),
                 stranded_started.draft(),
-                plan(&paths, &first_scope, None),
+                plan(&paths, &first_scope, None, Some(&project_scope)),
             )
             .expect("replace invalid target-removal draft"),
         ))
@@ -1537,7 +1672,20 @@ async fn persisted_architectural_review_remediation_trace() {
         finalization_authority.blockers()
     );
     let expected_workers = [first_worker, second_worker];
-    let finalization = checkout_effect(
+    let repository_revision_before_finalization = harness
+        .owner()
+        .repositories
+        .get(&repository_key)
+        .expect("attached repository before finalization")
+        .attachment()
+        .current_revision();
+    std::fs::write(
+        repository_root.join("project-finalization.txt"),
+        b"finalized project\n",
+    )
+    .expect("write finalization source change");
+    commit_all(&repository_root, "finalization source change");
+    let finalization_receipt = answer_attestation(
         &mut harness,
         &project,
         &mut epoch,
@@ -1545,34 +1693,52 @@ async fn persisted_architectural_review_remediation_trace() {
         remediation.project,
     )
     .await;
-    assert_reviewed_workers(finalization.evidence(), &expected_workers);
-    let finalization_basis = finalization.evidence().basis().clone();
-    let effective_source = finalization_basis
-        .finalization_source()
-        .unwrap_or_else(|| finalization_basis.implementation_source())
-        .clone();
-    let proposal = FinalizationProposal::new(
-        VerificationEvidence::new(
-            VerificationProfile::Project,
-            finalization_basis,
-            EvidenceIdentity::new("project-finalization-gate").expect("project gate"),
-        )
-        .expect("project verification"),
-        VersionDecision::none(None, effective_source),
-        ManifestBasis::new("manifest-lock-consistent").expect("manifest basis"),
-    )
-    .expect("SemVer-none finalization proposal");
-    submit_effect(
-        &mut harness,
-        &project,
-        &mut epoch,
-        EffectSubmission::propose(
-            EffectOutcome::new(finalization.checkout(), EffectStatus::Succeeded),
-            SourceEffectProposal::Finalization(proposal),
-        )
-        .expect("finalization submission"),
-    )
-    .await;
+    let finalization_completion = crate::CompletionReference::new(crate::ExecutionReference::new(
+        project.clone(),
+        finalization_receipt.attested_at(),
+    ));
+    let finalization_repository_revision = repository_revision_before_finalization
+        .checked_next()
+        .expect("finalization repository revision");
+    let finalized_repository = harness
+        .owner()
+        .repositories
+        .get(&repository_key)
+        .expect("attached repository after finalization");
+    assert_eq!(
+        finalized_repository.attachment().current_revision(),
+        finalization_repository_revision,
+        "the public attestation must atomically adopt its exact source change"
+    );
+    assert_eq!(
+        finalized_repository
+            .current_basis()
+            .provenance()
+            .map(crate::repository::RepositoryChangeProvenance::completion),
+        Some(&finalization_completion),
+        "the adopted basis must be owned by the accepted attestation completion"
+    );
+    let QueryResult::Lifecycle(finalized_lifecycle) = harness
+        .query(Query::Lifecycle(crate::LifecycleQuery::new(
+            project.clone(),
+        )))
+        .await
+        .expect("query finalized lifecycle")
+    else {
+        panic!("unexpected finalized lifecycle result");
+    };
+    let crate::LifecycleBasisState::Current(finalized_basis) = finalized_lifecycle.basis() else {
+        panic!("finalization must retain current source authority");
+    };
+    assert_eq!(
+        finalized_basis
+            .finalization_source()
+            .expect("finalization source authority")
+            .revision_for(&project_scope),
+        Some(finalization_repository_revision),
+        "the same public transition must advance finalization source authority"
+    );
+    harness.reopen().await;
 
     let project_review = checkout_role(
         &mut harness,
@@ -1586,7 +1752,7 @@ async fn persisted_architectural_review_remediation_trace() {
     assert_reviewed_workers(lifecycle_package(&project_review), &expected_workers);
     submit_review(&mut harness, &project, &mut epoch, &project_review).await;
 
-    let generation = checkout_effect(
+    answer_attestation(
         &mut harness,
         &project,
         &mut epoch,
@@ -1594,24 +1760,8 @@ async fn persisted_architectural_review_remediation_trace() {
         remediation.project,
     )
     .await;
-    assert_reviewed_workers(generation.evidence(), &expected_workers);
-    let snapshot = ArtifactIdentity::new("generated-project-plan").expect("generated snapshot");
-    submit_effect(
-        &mut harness,
-        &project,
-        &mut epoch,
-        EffectSubmission::propose(
-            EffectOutcome::new(generation.checkout(), EffectStatus::Succeeded),
-            SourceEffectProposal::Generation(GenerationProposal::new(
-                generation.evidence().basis().clone(),
-                snapshot.clone(),
-            )),
-        )
-        .expect("generation proposal"),
-    )
-    .await;
 
-    let publication = checkout_effect(
+    answer_attestation(
         &mut harness,
         &project,
         &mut epoch,
@@ -1619,25 +1769,9 @@ async fn persisted_architectural_review_remediation_trace() {
         remediation.project,
     )
     .await;
-    assert_reviewed_workers(publication.evidence(), &expected_workers);
-    submit_effect(
-        &mut harness,
-        &project,
-        &mut epoch,
-        EffectSubmission::new(
-            EffectOutcome::new(publication.checkout(), EffectStatus::Succeeded),
-            Some(EffectResult::Publication(PublicationEvidence::new(
-                publication.evidence().basis().clone(),
-                snapshot,
-                ReadbackIdentity::new("project-publication-readback").expect("readback"),
-            ))),
-        )
-        .expect("project publication submission"),
-    )
-    .await;
 
     harness.reopen().await;
-    let project_key = crate::program::coordination::ProjectKey(format!(
+    let derived_project_key = crate::program::coordination::ProjectKey(format!(
         "{}/{}",
         project.workspace(),
         project.project()
@@ -1650,17 +1784,76 @@ async fn persisted_architectural_review_remediation_trace() {
         )
         .expect("query derived completion");
     assert!(
-        complete.iter().any(|row| row.project == project_key),
+        complete
+            .iter()
+            .any(|row| row.project == derived_project_key),
         "verified project publication must derive completion after cold recovery"
     );
 
-    let actual_workers = expected_workers.into_iter().collect::<BTreeSet<_>>();
-    let finalization_workers = finalization
-        .evidence()
-        .reviewed_spans()
-        .iter()
-        .map(|span| span.attempt())
-        .collect::<BTreeSet<_>>();
-    assert_eq!(finalization_workers, actual_workers);
+    let QueryResult::PlanningPurgePreview(purge_preview) = harness
+        .query(Query::PlanningPurgePreview(
+            crate::PlanningPurgePreviewQuery::new(project.clone(), paths.project)
+                .expect("completed-project purge preview query"),
+        ))
+        .await
+        .expect("preview completed-project purge")
+    else {
+        panic!("unexpected completed-project purge preview");
+    };
+    assert!(
+        purge_preview.totals().completions() > 0,
+        "project purge must report its attestation completions"
+    );
+    let CommandResult::PlanningPathPurged(_) = harness
+        .apply(Command::PurgePlanningPath(
+            crate::PurgePlanningPath::new(project.clone(), paths.project, purge_preview.guard())
+                .expect("completed-project purge command"),
+        ))
+        .await
+        .expect("purge completed project")
+    else {
+        panic!("unexpected completed-project purge result");
+    };
+    assert_eq!(
+        harness
+            .query(Query::Completion(CompletionQuery::new(
+                finalization_completion.clone(),
+            )))
+            .await
+            .expect_err("purge must remove the finalization completion")
+            .kind(),
+        crate::ErrorKind::NotFound
+    );
+    let retired_basis = harness
+        .owner()
+        .repositories
+        .get(&repository_key)
+        .expect("repository survives planning purge")
+        .basis(finalization_repository_revision)
+        .expect("finalization repository basis survives planning purge");
+    assert!(retired_basis.owner_retired());
+    assert_eq!(retired_basis.provenance(), None);
+
+    harness.reopen().await;
+    assert_eq!(
+        harness
+            .query(Query::Completion(CompletionQuery::new(
+                finalization_completion,
+            )))
+            .await
+            .expect_err("cold recovery must not restore a purged completion")
+            .kind(),
+        crate::ErrorKind::NotFound
+    );
+    let reopened_retired_basis = harness
+        .owner()
+        .repositories
+        .get(&repository_key)
+        .expect("repository survives cold recovery")
+        .basis(finalization_repository_revision)
+        .expect("retired finalization basis survives cold recovery");
+    assert!(reopened_retired_basis.owner_retired());
+    assert_eq!(reopened_retired_basis.provenance(), None);
+
     harness.close().await;
 }

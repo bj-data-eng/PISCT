@@ -5,8 +5,10 @@ use std::num::NonZeroU32;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    ArchitecturalChangeKind, CoreError, EffectResult, EffectSubmission, ErrorKind, Finding,
-    FindingReference, ImplementationStatus, Phase, ReviewDecision, RoleSubmission,
+    ArchitecturalChangeKind, AttestationContractRevision, AttestationObservationPolicy,
+    AttestationPrompt, AttestationReceipt, CoreError, EffectResult, EffectSubmission, ErrorKind,
+    Finding, FindingReference, GuidanceId, HostCapabilityId, ImplementationStatus, Phase,
+    ReviewDecision, RoleSubmission,
     model::{ExecutorKind, VerificationProfile},
 };
 
@@ -14,6 +16,7 @@ use super::TargetKind;
 
 /// The positive revision of one immutable completion contract.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[serde(transparent)]
 pub struct CompletionContractRevision(NonZeroU32);
 
@@ -84,6 +87,55 @@ pub(crate) enum OutcomePolicy {
     Generation,
     ArchitecturalReview,
     Adjudication,
+    Attestation,
+}
+
+/// Immutable yes/no interaction owned by an attestation completion provider.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct AttestationDefinition {
+    guidance: GuidanceId,
+    question: &'static str,
+    revision: AttestationContractRevision,
+    observation: AttestationObservationPolicy,
+}
+
+impl AttestationDefinition {
+    pub(crate) const fn new(
+        guidance: GuidanceId,
+        question: &'static str,
+        revision: AttestationContractRevision,
+        observation: AttestationObservationPolicy,
+    ) -> Self {
+        Self {
+            guidance,
+            question,
+            revision,
+            observation,
+        }
+    }
+
+    pub(crate) fn prompt(
+        self,
+        action: crate::ActionKind,
+        target: crate::ActionTarget,
+    ) -> Result<AttestationPrompt, CoreError> {
+        AttestationPrompt::new(
+            action,
+            target,
+            self.guidance,
+            self.question,
+            self.revision,
+            self.observation,
+        )
+    }
+
+    pub(crate) const fn revision(self) -> AttestationContractRevision {
+        self.revision
+    }
+
+    pub(crate) const fn guidance(self) -> GuidanceId {
+        self.guidance
+    }
 }
 
 /// Which authoritative source component a successful completion may advance.
@@ -217,6 +269,7 @@ impl CompletionClaims {
 pub(crate) enum CompletionSubmission<'a> {
     Role(&'a RoleSubmission),
     ManagedEffect(&'a EffectSubmission),
+    Attestation(&'a AttestationReceipt),
 }
 
 /// One complete interaction and result contract selected by a workflow action.
@@ -235,6 +288,7 @@ pub(crate) struct CompletionContract {
     artifact: ArtifactClassification,
     artifact_requirement: ArtifactRequirement,
     classifies_version: bool,
+    attestation: Option<AttestationDefinition>,
 }
 
 impl CompletionContract {
@@ -256,6 +310,7 @@ impl CompletionContract {
         artifact: ArtifactClassification,
         artifact_requirement: ArtifactRequirement,
         classifies_version: bool,
+        attestation: Option<AttestationDefinition>,
     ) -> Self {
         Self {
             target,
@@ -271,6 +326,7 @@ impl CompletionContract {
             artifact,
             artifact_requirement,
             classifies_version,
+            attestation,
         }
     }
 
@@ -324,6 +380,20 @@ impl CompletionContract {
 
     pub(crate) const fn classifies_version(self) -> bool {
         self.classifies_version
+    }
+
+    pub(crate) const fn attestation(self) -> Option<AttestationDefinition> {
+        self.attestation
+    }
+
+    pub(crate) const fn host_capability(self) -> Option<HostCapabilityId> {
+        if self.attestation.is_some() {
+            Some(HostCapabilityId::Attestation)
+        } else if self.executor.role().is_some() {
+            Some(HostCapabilityId::Role)
+        } else {
+            None
+        }
     }
 
     pub(crate) fn validate_artifact_chain<'a>(
@@ -405,6 +475,7 @@ pub(super) enum CompletionContractError {
     CandidateReview,
     Artifact,
     ArtifactRequirement,
+    Attestation,
 }
 
 mod sealed {
@@ -444,6 +515,7 @@ macro_rules! completion_registry {
                         artifact: $artifact:ident,
                         artifact_requirement: $artifact_requirement:expr,
                         classifies_version: $classifies_version:literal,
+                        attestation: $attestation:expr,
                     }
                 ),+ $(,)?],
             }
@@ -453,6 +525,7 @@ macro_rules! completion_registry {
         #[derive(
             Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize,
         )]
+        #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
         #[serde(rename_all = "snake_case")]
         pub(crate) enum CompletionContractId {
             $($id,)*
@@ -462,6 +535,7 @@ macro_rules! completion_registry {
         #[derive(
             Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize,
         )]
+        #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
         #[serde(deny_unknown_fields)]
         pub(crate) struct CompletionContractReference {
             id: CompletionContractId,
@@ -534,6 +608,7 @@ macro_rules! completion_registry {
                     ArtifactClassification::$artifact,
                     $artifact_requirement,
                     $classifies_version,
+                    $attestation,
                 );
             }
         )+)*
@@ -592,6 +667,9 @@ macro_rules! completion_registry {
                     Err(CompletionContractError::ArtifactRequirement) => {
                         panic!(concat!(stringify!($id), " has an invalid artifact requirement"))
                     }
+                    Err(CompletionContractError::Attestation) => {
+                        panic!(concat!(stringify!($id), " has an invalid attestation contract"))
+                    }
                 }
             )+)*
             $(
@@ -634,6 +712,7 @@ completion_registry! {
             artifact: None,
             artifact_requirement: ArtifactRequirement::None,
             classifies_version: false,
+            attestation: None,
         }],
     },
     PlanningReview {
@@ -652,6 +731,7 @@ completion_registry! {
             artifact: None,
             artifact_requirement: ArtifactRequirement::None,
             classifies_version: false,
+            attestation: None,
         }],
     },
     TaskImplementation {
@@ -670,6 +750,7 @@ completion_registry! {
             artifact: None,
             artifact_requirement: ArtifactRequirement::None,
             classifies_version: false,
+            attestation: None,
         }],
     },
     TaskReview {
@@ -688,6 +769,7 @@ completion_registry! {
             artifact: None,
             artifact_requirement: ArtifactRequirement::None,
             classifies_version: false,
+            attestation: None,
         }],
     },
     ManagedCycleVerification {
@@ -706,6 +788,31 @@ completion_registry! {
             artifact: Verification,
             artifact_requirement: ArtifactRequirement::None,
             classifies_version: false,
+            attestation: None,
+        }],
+    },
+    CycleVerificationAttestation {
+        current: 1,
+        versions: [1 => CycleVerificationAttestationProviderV1 {
+            target: Cycle,
+            executor: Coordinator,
+            outcome: Attestation,
+            verification: Cycle,
+            profile: None,
+            basis_transition: ReadOnly,
+            source_payload: None,
+            assignment_basis: Lifecycle,
+            finding_capability: None,
+            candidate_review: false,
+            artifact: None,
+            artifact_requirement: ArtifactRequirement::None,
+            classifies_version: false,
+            attestation: Some(AttestationDefinition::new(
+                GuidanceId::Workflow,
+                "Have the affected unit tests and necessary focused integration tests completed successfully?",
+                AttestationContractRevision::INITIAL,
+                AttestationObservationPolicy::RequireUnchanged,
+            )),
         }],
     },
     CycleReview {
@@ -724,6 +831,7 @@ completion_registry! {
             artifact: None,
             artifact_requirement: ArtifactRequirement::None,
             classifies_version: false,
+            attestation: None,
         }],
     },
     ManagedCyclePublication {
@@ -742,6 +850,31 @@ completion_registry! {
             artifact: Publication,
             artifact_requirement: ArtifactRequirement::None,
             classifies_version: false,
+            attestation: None,
+        }],
+    },
+    CyclePublicationAttestation {
+        current: 1,
+        versions: [1 => CyclePublicationAttestationProviderV1 {
+            target: Cycle,
+            executor: Coordinator,
+            outcome: Attestation,
+            verification: Cycle,
+            profile: None,
+            basis_transition: ReadOnly,
+            source_payload: None,
+            assignment_basis: Lifecycle,
+            finding_capability: None,
+            candidate_review: false,
+            artifact: None,
+            artifact_requirement: ArtifactRequirement::None,
+            classifies_version: false,
+            attestation: Some(AttestationDefinition::new(
+                GuidanceId::Workflow,
+                "Has the cycle been published and its remote state read back successfully?",
+                AttestationContractRevision::INITIAL,
+                AttestationObservationPolicy::RequireUnchanged,
+            )),
         }],
     },
     ManagedCycleCleanup {
@@ -760,6 +893,31 @@ completion_registry! {
             artifact: Cleanup,
             artifact_requirement: ArtifactRequirement::Exact(ArtifactClassification::Publication),
             classifies_version: false,
+            attestation: None,
+        }],
+    },
+    CycleCleanupAttestation {
+        current: 1,
+        versions: [1 => CycleCleanupAttestationProviderV1 {
+            target: Cycle,
+            executor: Coordinator,
+            outcome: Attestation,
+            verification: Cycle,
+            profile: None,
+            basis_transition: ReadOnly,
+            source_payload: None,
+            assignment_basis: Lifecycle,
+            finding_capability: None,
+            candidate_review: false,
+            artifact: None,
+            artifact_requirement: ArtifactRequirement::None,
+            classifies_version: false,
+            attestation: Some(AttestationDefinition::new(
+                GuidanceId::Workflow,
+                "Have role-owned processes been closed and applicable cargo clean completed successfully?",
+                AttestationContractRevision::INITIAL,
+                AttestationObservationPolicy::RequireUnchanged,
+            )),
         }],
     },
     ManagedInitiativeVerification {
@@ -778,6 +936,31 @@ completion_registry! {
             artifact: Verification,
             artifact_requirement: ArtifactRequirement::None,
             classifies_version: false,
+            attestation: None,
+        }],
+    },
+    InitiativeVerificationAttestation {
+        current: 1,
+        versions: [1 => InitiativeVerificationAttestationProviderV1 {
+            target: Initiative,
+            executor: Coordinator,
+            outcome: Attestation,
+            verification: Initiative,
+            profile: None,
+            basis_transition: ReadOnly,
+            source_payload: None,
+            assignment_basis: Lifecycle,
+            finding_capability: None,
+            candidate_review: false,
+            artifact: None,
+            artifact_requirement: ArtifactRequirement::None,
+            classifies_version: false,
+            attestation: Some(AttestationDefinition::new(
+                GuidanceId::Workflow,
+                "Has the complete repository gate completed successfully for this initiative?",
+                AttestationContractRevision::INITIAL,
+                AttestationObservationPolicy::RequireUnchanged,
+            )),
         }],
     },
     InitiativeReview {
@@ -796,6 +979,7 @@ completion_registry! {
             artifact: None,
             artifact_requirement: ArtifactRequirement::None,
             classifies_version: false,
+            attestation: None,
         }],
     },
     ArchitecturalReview {
@@ -814,6 +998,7 @@ completion_registry! {
             artifact: None,
             artifact_requirement: ArtifactRequirement::None,
             classifies_version: false,
+            attestation: None,
         }],
     },
     ManagedProjectFinalization {
@@ -832,6 +1017,31 @@ completion_registry! {
             artifact: Finalization,
             artifact_requirement: ArtifactRequirement::None,
             classifies_version: true,
+            attestation: None,
+        }],
+    },
+    ProjectFinalizationAttestation {
+        current: 1,
+        versions: [1 => ProjectFinalizationAttestationProviderV1 {
+            target: Project,
+            executor: Coordinator,
+            outcome: Attestation,
+            verification: Project,
+            profile: None,
+            basis_transition: ExternalSource,
+            source_payload: None,
+            assignment_basis: Lifecycle,
+            finding_capability: None,
+            candidate_review: false,
+            artifact: None,
+            artifact_requirement: ArtifactRequirement::None,
+            classifies_version: false,
+            attestation: Some(AttestationDefinition::new(
+                GuidanceId::Versioning,
+                "Have project finalization and the source-backed SemVer decision been completed?",
+                AttestationContractRevision::INITIAL,
+                AttestationObservationPolicy::ReconcileDeclaredScopes,
+            )),
         }],
     },
     ProjectReview {
@@ -850,6 +1060,7 @@ completion_registry! {
             artifact: None,
             artifact_requirement: ArtifactRequirement::None,
             classifies_version: false,
+            attestation: None,
         }],
     },
     ManagedPlanGeneration {
@@ -868,6 +1079,31 @@ completion_registry! {
             artifact: Generation,
             artifact_requirement: ArtifactRequirement::None,
             classifies_version: false,
+            attestation: None,
+        }],
+    },
+    PlanGenerationAttestation {
+        current: 1,
+        versions: [1 => PlanGenerationAttestationProviderV1 {
+            target: Project,
+            executor: Coordinator,
+            outcome: Attestation,
+            verification: Project,
+            profile: None,
+            basis_transition: ExternalSource,
+            source_payload: None,
+            assignment_basis: Lifecycle,
+            finding_capability: None,
+            candidate_review: false,
+            artifact: None,
+            artifact_requirement: ArtifactRequirement::None,
+            classifies_version: false,
+            attestation: Some(AttestationDefinition::new(
+                GuidanceId::Workflow,
+                "Has the accepted project plan been generated and checked successfully?",
+                AttestationContractRevision::INITIAL,
+                AttestationObservationPolicy::ReconcileDeclaredScopes,
+            )),
         }],
     },
     ManagedProjectPublication {
@@ -886,6 +1122,31 @@ completion_registry! {
             artifact: Publication,
             artifact_requirement: ArtifactRequirement::Exact(ArtifactClassification::Generation),
             classifies_version: false,
+            attestation: None,
+        }],
+    },
+    ProjectPublicationAttestation {
+        current: 1,
+        versions: [1 => ProjectPublicationAttestationProviderV1 {
+            target: Project,
+            executor: Coordinator,
+            outcome: Attestation,
+            verification: Project,
+            profile: None,
+            basis_transition: ReadOnly,
+            source_payload: None,
+            assignment_basis: Lifecycle,
+            finding_capability: None,
+            candidate_review: false,
+            artifact: None,
+            artifact_requirement: ArtifactRequirement::None,
+            classifies_version: false,
+            attestation: Some(AttestationDefinition::new(
+                GuidanceId::Workflow,
+                "Has the project been published and its remote state read back successfully?",
+                AttestationContractRevision::INITIAL,
+                AttestationObservationPolicy::RequireUnchanged,
+            )),
         }],
     },
     Adjudication {
@@ -904,6 +1165,7 @@ completion_registry! {
             artifact: None,
             artifact_requirement: ArtifactRequirement::None,
             classifies_version: false,
+            attestation: None,
         }],
     },
 }
@@ -940,6 +1202,9 @@ pub(super) const fn validate_completion_contract(
     }
     if !is_artifact_requirement_valid(contract) {
         return Err(CompletionContractError::ArtifactRequirement);
+    }
+    if !is_attestation_valid(contract) {
+        return Err(CompletionContractError::Attestation);
     }
     Ok(())
 }
@@ -1030,6 +1295,14 @@ fn project_completion_claims(
         {
             accepted = submission.outcome().status() == crate::EffectStatus::Succeeded;
         }
+        CompletionSubmission::Attestation(receipt)
+            if matches!(contract.outcome, OutcomePolicy::Attestation)
+                && contract.attestation.is_some_and(|definition| {
+                    definition.revision() == receipt.contract_revision()
+                }) =>
+        {
+            accepted = true;
+        }
         CompletionSubmission::Role(
             RoleSubmission::Implementation(_)
             | RoleSubmission::Review(_)
@@ -1037,7 +1310,8 @@ fn project_completion_claims(
             | RoleSubmission::Adjudication(_),
         )
         | CompletionSubmission::Role(RoleSubmission::Returned(_))
-        | CompletionSubmission::ManagedEffect(_) => return Err(mismatch()),
+        | CompletionSubmission::ManagedEffect(_)
+        | CompletionSubmission::Attestation(_) => return Err(mismatch()),
     }
 
     Ok(CompletionClaims {
@@ -1061,7 +1335,10 @@ fn project_completion_claims(
 
 const fn is_profile_valid(contract: CompletionContract) -> bool {
     match contract.profile {
-        ProfileId::None => matches!(contract.executor, ExecutorKind::ExternalEffect),
+        ProfileId::None => matches!(
+            contract.executor,
+            ExecutorKind::ExternalEffect | ExecutorKind::Coordinator
+        ),
         ProfileId::Worker => matches!(contract.executor, ExecutorKind::Worker),
         ProfileId::PlanningReviewer
         | ProfileId::TaskReviewer
@@ -1088,7 +1365,7 @@ const fn is_executor_valid(contract: CompletionContract) -> bool {
                 | OutcomePolicy::Finalization
                 | OutcomePolicy::Generation
         ),
-        ExecutorKind::Coordinator => false,
+        ExecutorKind::Coordinator => matches!(contract.outcome, OutcomePolicy::Attestation),
     }
 }
 
@@ -1105,7 +1382,8 @@ const fn is_verification_valid(contract: CompletionContract) -> bool {
             | OutcomePolicy::Publication
             | OutcomePolicy::Cleanup
             | OutcomePolicy::Finalization
-            | OutcomePolicy::Generation => false,
+            | OutcomePolicy::Generation
+            | OutcomePolicy::Attestation => false,
         },
         ExecutorKind::ExternalEffect => {
             !matches!(
@@ -1113,7 +1391,7 @@ const fn is_verification_valid(contract: CompletionContract) -> bool {
                 ArtifactClassification::Verification | ArtifactClassification::Finalization
             ) || !matches!(contract.verification, VerificationProfile::None)
         }
-        ExecutorKind::Coordinator => false,
+        ExecutorKind::Coordinator => !matches!(contract.verification, VerificationProfile::None),
     }
 }
 
@@ -1124,7 +1402,10 @@ const fn is_basis_transition_valid(contract: CompletionContract) -> bool {
             matches!(contract.executor, ExecutorKind::Worker)
         }
         BasisTransitionPolicy::ExternalSource => {
-            matches!(contract.executor, ExecutorKind::ExternalEffect)
+            matches!(
+                contract.executor,
+                ExecutorKind::ExternalEffect | ExecutorKind::Coordinator
+            )
         }
     }
 }
@@ -1150,6 +1431,15 @@ const fn is_source_payload_valid(contract: CompletionContract) -> bool {
         (BasisTransitionPolicy::ExternalSource, SourcePayloadCapability::Generation) => {
             matches!(contract.artifact, ArtifactClassification::Generation)
         }
+        (BasisTransitionPolicy::ExternalSource, SourcePayloadCapability::None) => {
+            match contract.attestation {
+                Some(value) => matches!(
+                    value.observation,
+                    AttestationObservationPolicy::ReconcileDeclaredScopes
+                ),
+                None => false,
+            }
+        }
         (
             BasisTransitionPolicy::ReadOnly | BasisTransitionPolicy::ImplementationSource,
             SourcePayloadCapability::Verification
@@ -1157,8 +1447,7 @@ const fn is_source_payload_valid(contract: CompletionContract) -> bool {
             | SourcePayloadCapability::Cleanup
             | SourcePayloadCapability::Finalization
             | SourcePayloadCapability::Generation,
-        )
-        | (BasisTransitionPolicy::ExternalSource, SourcePayloadCapability::None) => false,
+        ) => false,
     }
 }
 
@@ -1185,6 +1474,7 @@ const fn is_finding_capability_valid(contract: CompletionContract) -> bool {
             | (FindingCapability::None, OutcomePolicy::Cleanup)
             | (FindingCapability::None, OutcomePolicy::Finalization)
             | (FindingCapability::None, OutcomePolicy::Generation)
+            | (FindingCapability::None, OutcomePolicy::Attestation)
             | (FindingCapability::Review, OutcomePolicy::Review)
             | (
                 FindingCapability::ArchitecturalReview,
@@ -1244,6 +1534,25 @@ const fn is_artifact_requirement_valid(contract: CompletionContract) -> bool {
     )
 }
 
+const fn is_attestation_valid(contract: CompletionContract) -> bool {
+    match (contract.executor, contract.outcome, contract.attestation) {
+        (ExecutorKind::Coordinator, OutcomePolicy::Attestation, Some(definition)) => matches!(
+            (definition.observation, contract.basis_transition),
+            (
+                AttestationObservationPolicy::None | AttestationObservationPolicy::RequireUnchanged,
+                BasisTransitionPolicy::ReadOnly,
+            ) | (
+                AttestationObservationPolicy::ReconcileDeclaredScopes,
+                BasisTransitionPolicy::ExternalSource,
+            )
+        ),
+        (ExecutorKind::Coordinator, _, _)
+        | (_, OutcomePolicy::Attestation, _)
+        | (_, _, Some(_)) => false,
+        _ => true,
+    }
+}
+
 #[cfg(test)]
 pub(super) const fn contract_for_test(
     executor: ExecutorKind,
@@ -1288,7 +1597,8 @@ pub(super) const fn contract_for_test(
             | OutcomePolicy::Publication
             | OutcomePolicy::Cleanup
             | OutcomePolicy::Finalization
-            | OutcomePolicy::Generation => FindingCapability::None,
+            | OutcomePolicy::Generation
+            | OutcomePolicy::Attestation => FindingCapability::None,
         },
         matches!(assignment_basis, AssignmentBasisMode::CandidatePackage),
         match outcome {
@@ -1300,10 +1610,12 @@ pub(super) const fn contract_for_test(
             OutcomePolicy::Implementation
             | OutcomePolicy::Review
             | OutcomePolicy::ArchitecturalReview
-            | OutcomePolicy::Adjudication => ArtifactClassification::None,
+            | OutcomePolicy::Adjudication
+            | OutcomePolicy::Attestation => ArtifactClassification::None,
         },
         ArtifactRequirement::None,
         matches!(outcome, OutcomePolicy::Finalization),
+        None,
     )
 }
 
@@ -1329,6 +1641,7 @@ pub(super) const fn contract_with_claim_metadata_for_test(
         artifact,
         contract.artifact_requirement,
         classifies_version,
+        contract.attestation,
     )
 }
 
@@ -1355,5 +1668,6 @@ pub(super) const fn contract_with_effect_metadata_for_test(
         artifact,
         artifact_requirement,
         classifies_version,
+        contract.attestation,
     )
 }

@@ -198,16 +198,20 @@ fn normalized_reload_rejects_returned_role_that_advances_basis() {
 
 #[test]
 fn normalized_reload_rejects_interrupted_effect_that_advances_basis() {
+    use crate::workflow::{CompletionContractId, CompletionContractReference, TargetKind};
+
     let initial = authority("source-a");
     let next = authority("source-b");
-    let checkout = EffectCheckout::new(
+    let checkout = EffectCheckout::from_frozen_contract(
         "P01/I01/S01/C01/V01"
             .parse::<RevisionPath>()
             .expect("cycle revision"),
         ActionKind::CycleVerification,
         EffectAttemptNumber::INITIAL,
+        CompletionContractReference::current(CompletionContractId::ManagedCycleVerification),
+        TargetKind::Cycle,
     )
-    .expect("effect checkout");
+    .expect("historical effect checkout");
     let submission = EffectSubmission::new(
         EffectOutcome::new(checkout, EffectStatus::Interrupted),
         None,

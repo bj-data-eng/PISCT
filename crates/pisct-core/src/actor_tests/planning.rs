@@ -394,8 +394,7 @@ async fn abandoned_initial_candidate_retains_review_history_without_live_authori
     else {
         panic!("unexpected lifecycle query result");
     };
-    assert_eq!(snapshot.projection().role_attempts().len(), 1);
-    assert!(snapshot.live_owners().is_empty());
+    assert!(snapshot.live_executions().is_empty());
     shutdown.cancel();
     serving.await.expect("owner task").expect("shutdown");
 
@@ -663,7 +662,7 @@ async fn bounded_draft_inspection_uses_natural_revision_guarded_pages() {
         panic!("unexpected project inspection result");
     };
     assert!(inspection.authorities().is_empty());
-    assert!(inspection.live_owners().is_empty());
+    assert!(inspection.live_executions().is_empty());
 
     let project_path: crate::PlanningPath = project.project().into();
     let document_query = crate::DraftDocumentQuery::new(

@@ -27,26 +27,6 @@ impl LifecycleState {
         )?;
         self.checkout_role_with_spans(project, context, prepared, Vec::new(), limits)
     }
-
-    fn checkout_effect(
-        &mut self,
-        project: &crate::ProjectKey,
-        context: &LifecycleContext,
-        action: ActionKind,
-        target: RevisionPath,
-        expected_attempt: crate::EffectAttemptNumber,
-        limits: &CoreLimits,
-    ) -> Result<EffectAssignment> {
-        let prepared = self.prepare_effect_assignment(
-            project,
-            context,
-            action,
-            target,
-            expected_attempt,
-            limits,
-        )?;
-        self.checkout_effect_with_spans(project, context, prepared, Vec::new(), limits)
-    }
 }
 
 fn bound_resolution(resolution: FindingResolution, project_revision: u32) -> ResolutionRecord {
@@ -1306,6 +1286,181 @@ fn architectural_change_direction_does_not_change_lifecycle_acceptance() {
 }
 
 #[test]
+fn active_attestation_contracts_expose_canonical_prompts_and_no_prompt_while_blocked() {
+    let (project, task, _) = paths();
+    let cycle = RevisionPath::new(
+        task.path().parent().expect("task has cycle"),
+        PathVersion::INITIAL,
+    );
+    let initiative = RevisionPath::new(
+        task.path()
+            .parent()
+            .and_then(PlanningPath::parent)
+            .and_then(PlanningPath::parent)
+            .expect("task has initiative"),
+        PathVersion::INITIAL,
+    );
+    let project = RevisionPath::new(PlanningPath::Project(project), PathVersion::INITIAL);
+    let expected = [
+        (
+            ActionKind::CycleVerification,
+            cycle,
+            GuidanceId::Workflow,
+            AttestationObservationPolicy::RequireUnchanged,
+        ),
+        (
+            ActionKind::CyclePublication,
+            cycle,
+            GuidanceId::Workflow,
+            AttestationObservationPolicy::RequireUnchanged,
+        ),
+        (
+            ActionKind::CycleCleanup,
+            cycle,
+            GuidanceId::Workflow,
+            AttestationObservationPolicy::RequireUnchanged,
+        ),
+        (
+            ActionKind::InitiativeVerification,
+            initiative,
+            GuidanceId::Workflow,
+            AttestationObservationPolicy::RequireUnchanged,
+        ),
+        (
+            ActionKind::ProjectFinalization,
+            project,
+            GuidanceId::Versioning,
+            AttestationObservationPolicy::ReconcileDeclaredScopes,
+        ),
+        (
+            ActionKind::PlanGeneration,
+            project,
+            GuidanceId::Workflow,
+            AttestationObservationPolicy::ReconcileDeclaredScopes,
+        ),
+        (
+            ActionKind::ProjectPublication,
+            project,
+            GuidanceId::Workflow,
+            AttestationObservationPolicy::RequireUnchanged,
+        ),
+    ];
+    assert_eq!(
+        ACTIVE_HOST_CAPABILITY_IDS,
+        &[HostCapabilityId::Role, HostCapabilityId::Attestation]
+    );
+    assert_eq!(
+        ACTIVE_GUIDANCE_IDS,
+        &[GuidanceId::Workflow, GuidanceId::Versioning]
+    );
+
+    for (action, target, guidance, policy) in expected {
+        let spec = known_action_spec(action).expect("active action");
+        let ready = ActionAuthority::new(
+            action,
+            ActionTarget::Revision(target),
+            spec.executor(),
+            spec.verification(),
+            Vec::new(),
+        )
+        .expect("ready attestation authority");
+        assert_eq!(ready.host_capability(), Some(HostCapabilityId::Attestation));
+        let prompt = ready
+            .attestation_prompt()
+            .expect("ready attestation authority has a prompt");
+        assert_eq!(prompt.action(), action);
+        assert_eq!(prompt.target(), ActionTarget::Revision(target));
+        assert_eq!(prompt.guidance(), guidance);
+        assert_eq!(
+            prompt.contract_revision(),
+            AttestationContractRevision::INITIAL
+        );
+        assert_eq!(prompt.observation_policy(), policy);
+        assert!(prompt.question().ends_with('?'));
+        assert_eq!(prompt.question(), prompt.question().trim());
+        assert!(prompt.question().len() <= 512);
+        assert!(!prompt.question().chars().any(char::is_control));
+        let wire = serde_json::to_value(&ready).expect("serialize attestation authority");
+        assert_eq!(
+            serde_json::from_value::<ActionAuthority>(wire.clone())
+                .expect("canonical attestation authority round trip"),
+            ready
+        );
+        let mut tampered = wire;
+        tampered["attestation"]["question"] = serde_json::json!("Different question?");
+        assert!(serde_json::from_value::<ActionAuthority>(tampered).is_err());
+
+        let blocked = ActionAuthority::new(
+            action,
+            ActionTarget::Revision(target),
+            spec.executor(),
+            spec.verification(),
+            vec![LifecycleBlocker::MissingPrerequisite],
+        )
+        .expect("blocked attestation authority");
+        assert!(!blocked.is_ready());
+        assert!(blocked.attestation_prompt().is_none());
+    }
+}
+
+#[test]
+fn attestation_receipt_wire_is_minimal_and_strict() {
+    let (_, task, _) = paths();
+    let cycle = RevisionPath::new(
+        task.path().parent().expect("task has cycle"),
+        PathVersion::INITIAL,
+    );
+    let receipt = AttestationReceipt::new(
+        ProjectEpoch::INITIAL,
+        ActionKind::CycleVerification,
+        ActionTarget::Revision(cycle),
+        AttestationContractRevision::INITIAL,
+    );
+    let wire = serde_json::to_value(&receipt).expect("serialize attestation receipt");
+    assert_eq!(
+        wire.as_object().expect("receipt object").keys().count(),
+        4,
+        "the receipt carries only its attested identity"
+    );
+    assert_eq!(
+        serde_json::from_value::<AttestationReceipt>(wire.clone())
+            .expect("canonical receipt round trip"),
+        receipt
+    );
+    let mut unknown = wire;
+    unknown["diagnostics"] = serde_json::json!("not persisted");
+    assert!(serde_json::from_value::<AttestationReceipt>(unknown).is_err());
+}
+
+#[test]
+fn attestation_submission_wire_accepts_a_known_noncurrent_contract_revision() {
+    let (_, task, _) = paths();
+    let cycle = RevisionPath::new(
+        task.path().parent().expect("task has cycle"),
+        PathVersion::INITIAL,
+    );
+    let project = ProjectKey::new(
+        WorkspaceName::new("attestation-retry").expect("workspace"),
+        cycle.path().project(),
+    );
+    let request = crate::SubmitAttestation::new(
+        project,
+        ProjectEpoch::INITIAL,
+        ActionKind::CycleVerification,
+        ActionTarget::Revision(cycle),
+        AttestationContractRevision::new(2).expect("noncurrent positive contract revision"),
+        AttestationAnswer::Yes,
+    )
+    .expect("retry identity is structurally valid before current-contract classification");
+    let wire = serde_json::to_value(&request).expect("serialize attestation submission");
+    assert_eq!(
+        serde_json::from_value::<crate::SubmitAttestation>(wire)
+            .expect("deserialize noncurrent contract revision"),
+        request
+    );
+}
+
+#[test]
 fn frozen_providers_project_candidate_finding_disposition_and_artifact_claims() {
     use crate::workflow::{CompletionContractId, CompletionContractReference};
 
@@ -1371,23 +1526,29 @@ fn frozen_providers_project_candidate_finding_disposition_and_artifact_claims() 
         PlanningPath::Project(task.path().project()),
         PathVersion::INITIAL,
     );
-    let checkout = EffectCheckout::new(
+    let finalization_contract =
+        CompletionContractReference::current(CompletionContractId::ManagedProjectFinalization);
+    let checkout = EffectCheckout::from_frozen_contract(
         project,
         ActionKind::ProjectFinalization,
         EffectAttemptNumber::INITIAL,
+        finalization_contract,
+        crate::workflow::TargetKind::Project,
     )
-    .expect("finalization checkout");
-    let interrupted = EffectSubmission::new(
+    .expect("frozen finalization checkout");
+    let interrupted = EffectSubmission::from_parts_for_contract(
         EffectOutcome::new(checkout, EffectStatus::Interrupted),
         None,
+        None,
+        Vec::new(),
+        finalization_contract
+            .resolve()
+            .expect("managed finalization provider"),
     )
     .expect("interrupted finalization");
-    let finalization_claims = effect_submission_claims(
-        CompletionContractReference::current(CompletionContractId::ManagedProjectFinalization),
-        Some(&interrupted),
-    )
-    .expect("finalization claims")
-    .expect("terminal finalization completion");
+    let finalization_claims = effect_submission_claims(finalization_contract, Some(&interrupted))
+        .expect("finalization claims")
+        .expect("terminal finalization completion");
     assert!(!finalization_claims.accepted());
     assert_eq!(finalization_claims.artifact(), ArtifactClassification::None);
     assert!(!finalization_claims.classifies_version());
@@ -1833,26 +1994,38 @@ fn semantically_unaccepted_returns_release_role_and_effect_ownership_as_unknown(
         task.path().parent().expect("task has cycle"),
         PathVersion::INITIAL,
     );
-    let checkout = EffectCheckout::new(
+    let contract = CompletionContractReference::current(
+        crate::workflow::CompletionContractId::ManagedCycleVerification,
+    );
+    let checkout = EffectCheckout::from_frozen_contract(
         cycle,
         ActionKind::CycleVerification,
         crate::EffectAttemptNumber::INITIAL,
+        contract,
+        crate::workflow::TargetKind::Cycle,
     )
-    .expect("effect checkout");
-    let effect = EffectRecord::new(
-        EffectAssignment::new(
+    .expect("frozen effect checkout");
+    let effect = EffectRecord::from_completion_contract(
+        EffectAssignment::from_completion_contract(
             checkout,
+            ActionKind::CycleVerification,
             EvidencePackage::new(scope_free_basis(cycle), Vec::new()).expect("effect evidence"),
+            contract,
+            crate::workflow::TargetKind::Cycle,
         )
         .expect("effect assignment"),
         Some(
-            EffectSubmission::new(
+            EffectSubmission::from_parts_for_contract(
                 EffectOutcome::new(checkout, EffectStatus::Interrupted),
                 None,
+                None,
+                Vec::new(),
+                contract.resolve().expect("managed verification provider"),
             )
             .expect("interrupted effect"),
         ),
         Some(BasisObservation::Unknown),
+        contract.resolve().expect("managed verification provider"),
     )
     .expect("interrupted effect may return after repository drift");
     assert!(!effect.is_live());
@@ -1875,28 +2048,38 @@ fn frozen_provider_substitution_replays_completion_references_and_is_return_only
         task.path().parent().expect("task has cycle"),
         PathVersion::INITIAL,
     );
-    let first_checkout = EffectCheckout::new(
+    let first_contract =
+        CompletionContractReference::current(CompletionContractId::ManagedCycleVerification);
+    let first_provider = first_contract
+        .resolve()
+        .expect("managed verification provider");
+    let first_checkout = EffectCheckout::from_frozen_contract(
         cycle,
         ActionKind::CycleVerification,
         EffectAttemptNumber::INITIAL,
+        first_contract,
+        TargetKind::Cycle,
     )
-    .expect("current verification checkout");
+    .expect("frozen verification checkout");
     let first_basis = basis(cycle, "source-a");
-    let first_assignment = EffectAssignment::new(
+    let first_assignment = EffectAssignment::from_completion_contract(
         first_checkout,
+        ActionKind::CycleVerification,
         EvidencePackage::new(first_basis.clone(), Vec::new()).expect("first evidence"),
+        first_contract,
+        TargetKind::Cycle,
     )
     .expect("first assignment");
     let first_reference =
         ExecutionReference::new(key.clone(), ProjectEpoch::new(1).expect("execution epoch"));
     let first_execution = ExecutionRecord::new(
         first_reference.clone(),
-        CompletionContractReference::current(CompletionContractId::ManagedCycleVerification),
+        first_contract,
         TargetKind::Cycle,
         ExecutionAssignment::ManagedEffect(first_assignment.clone()),
     )
     .expect("first execution");
-    let first_submission = EffectSubmission::new(
+    let first_submission = EffectSubmission::from_parts_for_contract(
         EffectOutcome::new(first_checkout, EffectStatus::Succeeded),
         Some(EffectResult::Verification(
             VerificationEvidence::new(
@@ -1906,6 +2089,9 @@ fn frozen_provider_substitution_replays_completion_references_and_is_return_only
             )
             .expect("verification"),
         )),
+        None,
+        Vec::new(),
+        first_provider,
     )
     .expect("first completion");
     assert_eq!(
@@ -1951,13 +2137,12 @@ fn frozen_provider_substitution_replays_completion_references_and_is_return_only
         .is_err(),
         "an assignment cannot relabel embedded checkout contract metadata"
     );
-    let prerequisite =
-        PrerequisiteEvidence::effect(ActionKind::CycleVerification, cycle, first_checkout)
-            .expect("first completion prerequisite");
+    let prerequisite = PrerequisiteEvidence::from_effect_assignment(&first_assignment)
+        .expect("first completion prerequisite");
     let historical_assignment = EffectAssignment::from_completion_contract(
         historical_checkout,
         ActionKind::CycleVerification,
-        EvidencePackage::new(basis(cycle, "source-a"), vec![prerequisite])
+        EvidencePackage::new(basis(cycle, "source-a"), vec![prerequisite.clone()])
             .expect("historical evidence"),
         historical_contract,
         TargetKind::Cycle,
@@ -2030,10 +2215,11 @@ fn frozen_provider_substitution_replays_completion_references_and_is_return_only
         .expect("lifecycle basis");
     state.effects.insert(
         first_checkout,
-        EffectRecord::new(
+        EffectRecord::from_completion_contract(
             first_assignment,
             Some(first_submission),
             Some(BasisObservation::Known(authority("source-a"))),
+            first_provider,
         )
         .expect("accepted prerequisite effect record"),
     );
@@ -2041,7 +2227,7 @@ fn frozen_provider_substitution_replays_completion_references_and_is_return_only
         .effects
         .insert(historical_checkout, historical_effect_record.clone());
     let mut forged_prerequisite_wire =
-        serde_json::to_value(prerequisite).expect("serialize frozen prerequisite");
+        serde_json::to_value(&prerequisite).expect("serialize frozen prerequisite");
     *forged_prerequisite_wire
         .pointer_mut("/effect/completion_contract/id")
         .expect("outer completion contract id") = serde_json::json!("managed_cycle_publication");
@@ -2061,7 +2247,7 @@ fn frozen_provider_substitution_replays_completion_references_and_is_return_only
     assert_eq!(
         crate::projection::validate_evidence_execution_for_test(
             &first_execution,
-            forged_prerequisite,
+            forged_prerequisite.clone(),
         )
         .expect_err("projection ingress checks the frozen completion contract")
         .kind(),
@@ -2070,7 +2256,7 @@ fn frozen_provider_substitution_replays_completion_references_and_is_return_only
     let forged_historical_assignment = EffectAssignment::from_completion_contract(
         historical_checkout,
         ActionKind::CycleVerification,
-        EvidencePackage::new(basis(cycle, "source-a"), vec![forged_prerequisite])
+        EvidencePackage::new(basis(cycle, "source-a"), vec![forged_prerequisite.clone()])
             .expect("forged downstream evidence"),
         historical_contract,
         TargetKind::Cycle,
@@ -2335,44 +2521,6 @@ fn frozen_target_kind_cannot_contradict_its_completion_contract() {
     let mut authority_wire = serde_json::to_value(authority).expect("serialize authority");
     authority_wire["target_kind"] = serde_json::json!("cycle");
     assert!(serde_json::from_value::<ActionAuthority>(authority_wire).is_err());
-
-    let cycle = RevisionPath::new(
-        task.path().parent().expect("task has cycle"),
-        PathVersion::INITIAL,
-    );
-    let checkout = EffectCheckout::new(
-        cycle,
-        ActionKind::CycleVerification,
-        EffectAttemptNumber::INITIAL,
-    )
-    .expect("effect checkout");
-    let effect = EffectAssignment::new(
-        checkout,
-        EvidencePackage::new(scope_free_basis(cycle), Vec::new()).expect("effect evidence"),
-    )
-    .expect("effect assignment");
-    let mut effect_wire = serde_json::to_value(&effect).expect("serialize effect assignment");
-    effect_wire["target_kind"] = serde_json::json!("initiative");
-    assert!(serde_json::from_value::<EffectAssignment>(effect_wire).is_err());
-
-    let mut outcome_wire = serde_json::to_value(&effect).expect("serialize effect assignment");
-    outcome_wire["outcome"] = serde_json::json!("publication");
-    assert!(
-        serde_json::from_value::<EffectAssignment>(outcome_wire).is_err(),
-        "the assignment's advertised result family is fixed by the contract artifact"
-    );
-    assert!(
-        EffectSubmission::new(
-            EffectOutcome::new(checkout, EffectStatus::Succeeded),
-            Some(EffectResult::Publication(PublicationEvidence::new(
-                scope_free_basis(cycle),
-                ArtifactIdentity::new("wrong-artifact-kind").expect("artifact"),
-                ReadbackIdentity::new("wrong-readback-kind").expect("readback"),
-            ))),
-        )
-        .is_err(),
-        "verification contracts cannot accept publication payloads"
-    );
 }
 
 #[test]
@@ -2518,57 +2666,72 @@ fn mixed_provider_history_uses_one_deterministic_instance_sequence() {
         historical_role_query
     );
 
-    let current_checkout = EffectCheckout::new(
-        cycle,
+    let current_spec = known_action_spec(ActionKind::CycleVerification).expect("current action");
+    let current_contract = current_spec.completion_contract();
+    let current_provider = current_contract
+        .resolve()
+        .and_then(|contract| contract.attestation())
+        .expect("current attestation provider");
+    let current_target = ActionTarget::Revision(cycle);
+    let current_evidence = basis(cycle, "source-a");
+    let current_scopes = current_evidence
+        .implementation_source()
+        .scopes()
+        .cloned()
+        .collect();
+    let current_assignment = AttestationAssignment::new(
+        current_provider
+            .prompt(ActionKind::CycleVerification, current_target)
+            .expect("current prompt"),
+        EvidencePackage::new(current_evidence, Vec::new()).expect("attestation evidence"),
+        current_scopes,
+        current_contract,
+        TargetKind::Cycle,
+    )
+    .expect("current attestation assignment");
+    let current_reference = ExecutionReference::new(
+        key.clone(),
+        ProjectEpoch::new(2).expect("attestation epoch"),
+    );
+    let current_receipt = AttestationReceipt::new(
+        current_reference.opened_at(),
         ActionKind::CycleVerification,
-        EffectAttemptNumber::INITIAL,
+        current_target,
+        current_provider.revision(),
+    );
+    let current_record = AttestationRecord::new(
+        current_assignment,
+        current_receipt,
+        Some(BasisObservation::Known(authority("source-a"))),
     )
-    .expect("current effect checkout");
-    let current_record = EffectRecord::new(
-        EffectAssignment::new(
-            current_checkout,
-            EvidencePackage::new(basis(cycle, "source-a"), Vec::new()).expect("effect evidence"),
-        )
-        .expect("current effect assignment"),
-        None,
-        None,
-    )
-    .expect("current live effect");
+    .expect("current completed attestation");
 
     let mut state = LifecycleState::new(project);
+    state.basis = LifecycleBasisState::Current(authority("source-a"));
     state
         .role_attempts
         .insert(historical_attempt, historical_record);
-    state.effects.insert(current_checkout, current_record);
+    state
+        .bind_execution_reference(
+            CompatibilityExecutionIdentity::Role(historical_attempt),
+            ExecutionReference::new(
+                key.clone(),
+                ProjectEpoch::new(1).expect("historical role epoch"),
+            ),
+        )
+        .expect("bind historical role chronology");
+    state
+        .insert_attestation(current_reference.clone(), current_record)
+        .expect("insert current attestation");
     state
         .validate_history(&CoreLimits::default())
         .expect("provider substitution history remains valid");
-    let projection = state
-        .to_projection(&CoreLimits::default())
-        .expect("compatibility projection");
     assert_eq!(
-        serde_json::from_slice::<LifecycleProjection>(
-            &serde_json::to_vec(&projection).expect("serialize mixed-provider projection")
+        serde_json::from_slice::<ExecutionReference>(
+            &serde_json::to_vec(&current_reference).expect("serialize current execution")
         )
-        .expect("mixed-provider projection remains readable"),
-        projection
-    );
-    let result = crate::QueryResult::Lifecycle(
-        crate::LifecycleSnapshot::new(
-            key.clone(),
-            ProjectEpoch::new(2).expect("snapshot epoch"),
-            projection,
-            Vec::new(),
-            vec![LiveLifecycleOwner::Effect(current_checkout)],
-        )
-        .expect("mixed-provider snapshot"),
-    );
-    assert_eq!(
-        serde_json::from_slice::<crate::QueryResult>(
-            &serde_json::to_vec(&result).expect("serialize mixed-provider query")
-        )
-        .expect("mixed-provider query remains readable"),
-        result
+        .expect("current execution remains readable"),
+        current_reference
     );
     let facts = state
         .machine_facts(&key, &accepted_context(project))
@@ -2577,16 +2740,30 @@ fn mixed_provider_history_uses_one_deterministic_instance_sequence() {
         .role_instances
         .get(&historical_attempt)
         .expect("historical role instance");
-    let effect_instance = facts
-        .effect_instances
-        .get(&current_checkout)
-        .expect("current effect instance");
-    assert_ne!(role_instance, effect_instance);
+    let attestation_instance = facts
+        .attestation_instances
+        .get(&current_reference)
+        .expect("current attestation instance");
+    assert_ne!(role_instance, attestation_instance);
+    assert_eq!(
+        attestation_instance,
+        &machine_instance_key(
+            &key,
+            ActionKind::CycleVerification,
+            ActionTarget::Revision(cycle),
+            2,
+        )
+    );
     assert_eq!(
         facts
             .current_instances
             .get(&(ActionKind::CycleVerification, ActionTarget::Revision(cycle))),
-        Some(effect_instance)
+        Some(&machine_instance_key(
+            &key,
+            ActionKind::CycleVerification,
+            ActionTarget::Revision(cycle),
+            3,
+        ))
     );
 }
 
@@ -2654,6 +2831,24 @@ fn live_historical_providers_have_one_return_only_authority_and_round_trip() {
         EffectRecord::from_completion_contract(effect_assignment, None, None, effect_provider)
             .expect("historical effect record"),
     );
+    state
+        .bind_execution_reference(
+            CompatibilityExecutionIdentity::Role(role_attempt),
+            ExecutionReference::new(
+                key.clone(),
+                ProjectEpoch::new(1).expect("role execution epoch"),
+            ),
+        )
+        .expect("bind historical role execution");
+    state
+        .bind_execution_reference(
+            CompatibilityExecutionIdentity::ManagedEffect(effect_checkout),
+            ExecutionReference::new(
+                key.clone(),
+                ProjectEpoch::new(2).expect("effect execution epoch"),
+            ),
+        )
+        .expect("bind historical effect execution");
 
     let context = accepted_context(project);
     let authorities = state
@@ -2691,11 +2886,11 @@ fn live_historical_providers_have_one_return_only_authority_and_round_trip() {
     let snapshot = crate::LifecycleSnapshot::new(
         key,
         ProjectEpoch::new(3).expect("snapshot epoch"),
-        state
-            .to_projection(&CoreLimits::default())
-            .expect("historical lifecycle projection"),
+        state.basis_state().clone(),
         authorities,
-        state.live_owners(),
+        state
+            .live_execution_references()
+            .expect("historical live execution references"),
     )
     .expect("historical lifecycle snapshot");
     let result = crate::QueryResult::Lifecycle(snapshot);
@@ -4008,19 +4203,24 @@ fn provider_reversion_after_obsolete_return_creates_the_next_real_instance() {
         CompletionContractReference::current(CompletionContractId::ManagedCycleVerification);
     let obsolete_contract =
         CompletionContractReference::current(CompletionContractId::ManagedCyclePublication);
-    let current_checkout = EffectCheckout::new(
+    let current_checkout = EffectCheckout::from_frozen_contract(
         cycle,
         ActionKind::CycleVerification,
         EffectAttemptNumber::INITIAL,
+        current_contract,
+        TargetKind::Cycle,
     )
-    .expect("current A checkout");
+    .expect("frozen A checkout");
     let current_basis = basis(cycle, "source-a");
-    let current_assignment = EffectAssignment::new(
+    let current_assignment = EffectAssignment::from_completion_contract(
         current_checkout,
+        ActionKind::CycleVerification,
         EvidencePackage::new(current_basis.clone(), Vec::new()).expect("current evidence"),
+        current_contract,
+        TargetKind::Cycle,
     )
     .expect("current assignment");
-    let current_submission = EffectSubmission::new(
+    let current_submission = EffectSubmission::from_parts_for_contract(
         EffectOutcome::new(current_checkout, EffectStatus::Succeeded),
         Some(EffectResult::Verification(
             VerificationEvidence::new(
@@ -4030,6 +4230,11 @@ fn provider_reversion_after_obsolete_return_creates_the_next_real_instance() {
             )
             .expect("verification"),
         )),
+        None,
+        Vec::new(),
+        current_contract
+            .resolve()
+            .expect("managed verification provider"),
     )
     .expect("accepted A completion");
     let obsolete_checkout = EffectCheckout::from_frozen_contract(
@@ -5442,14 +5647,13 @@ fn aggregate_descendant_finding_routes_rework_by_subject_kind() {
         .copied()
         .find(|revision| revision.path().kind() == EntityKind::Cycle)
         .expect("cycle");
-    verification_effect(
+    accept_attestation(
         &mut state,
         &key,
         &context,
         ActionKind::CycleVerification,
         cycle,
-        VerificationProfile::Cycle,
-        "cycle-green",
+        1,
     );
     let review = state
         .checkout_role(
@@ -5644,47 +5848,50 @@ fn accept_review_action(
         .expect("review return");
 }
 
-fn verification_effect(
+fn accept_attestation(
     state: &mut LifecycleState,
     key: &crate::ProjectKey,
     context: &LifecycleContext,
     action: ActionKind,
     target: RevisionPath,
-    profile: VerificationProfile,
-    identity: &str,
-) {
+    opened_at: u64,
+) -> AttestationReceipt {
     let assignment = state
-        .checkout_effect(
+        .prepare_attestation_assignment(
             key,
             context,
             action,
-            target,
-            crate::EffectAttemptNumber::INITIAL,
+            ActionTarget::Revision(target),
             &CoreLimits::default(),
         )
-        .expect("effect checkout");
-    let result = EffectResult::Verification(
-        VerificationEvidence::new(
-            profile,
-            assignment.evidence().basis().clone(),
-            EvidenceIdentity::new(identity).expect("evidence"),
-        )
-        .expect("verification"),
+        .expect("attestation assignment");
+    let prompt = assignment.prompt().clone();
+    let reference = ExecutionReference::new(
+        key.clone(),
+        ProjectEpoch::new(opened_at).expect("attestation execution epoch"),
     );
-    let submission = EffectSubmission::new(
-        EffectOutcome::new(assignment.checkout(), EffectStatus::Succeeded),
-        Some(result),
-    )
-    .expect("effect submission");
+    let receipt = AttestationReceipt::new(
+        reference.opened_at(),
+        action,
+        ActionTarget::Revision(target),
+        prompt.contract_revision(),
+    );
+    let basis_after = match prompt.observation_policy() {
+        AttestationObservationPolicy::None => None,
+        AttestationObservationPolicy::RequireUnchanged
+        | AttestationObservationPolicy::ReconcileDeclaredScopes => {
+            Some(BasisObservation::Known(authority_for_evidence(
+                assignment.evidence().basis(),
+                action == ActionKind::ProjectFinalization,
+            )))
+        }
+    };
+    let record = AttestationRecord::new(assignment, receipt.clone(), basis_after)
+        .expect("attestation record");
     state
-        .submit_effect(
-            key,
-            context,
-            submission,
-            BasisObservation::Known(authority("source-a")),
-            &CoreLimits::default(),
-        )
-        .expect("effect return");
+        .submit_attestation(key, context, reference, record, &CoreLimits::default())
+        .expect("attestation completion");
+    receipt
 }
 
 fn pending_authority(action: ActionKind, target: RevisionPath) -> ActionAuthority {
@@ -5703,15 +5910,6 @@ fn pending_authority(action: ActionKind, target: RevisionPath) -> ActionAuthorit
 fn lifecycle_query_round_trip_uses_declaration_order_across_targets() {
     let (project, first, second) = paths();
     let key = crate::ProjectKey::new(WorkspaceName::new("workspace").expect("workspace"), project);
-    let projection = LifecycleProjection::new(
-        project,
-        LifecycleBasisState::Unestablished,
-        Vec::new(),
-        Vec::new(),
-        Vec::new(),
-        &CoreLimits::default(),
-    )
-    .expect("empty projection");
     let authorities = vec![
         pending_authority(ActionKind::TaskImplementation, first),
         pending_authority(ActionKind::TaskImplementation, second),
@@ -5721,7 +5919,7 @@ fn lifecycle_query_round_trip_uses_declaration_order_across_targets() {
     let snapshot = crate::LifecycleSnapshot::new(
         key.clone(),
         crate::ProjectEpoch::INITIAL,
-        projection.clone(),
+        LifecycleBasisState::Unestablished,
         authorities,
         Vec::new(),
     )
@@ -5743,7 +5941,7 @@ fn lifecycle_query_round_trip_uses_declaration_order_across_targets() {
         crate::LifecycleSnapshot::new(
             key,
             crate::ProjectEpoch::INITIAL,
-            projection,
+            LifecycleBasisState::Unestablished,
             target_first,
             Vec::new(),
         )
@@ -5753,6 +5951,8 @@ fn lifecycle_query_round_trip_uses_declaration_order_across_targets() {
 
 #[test]
 fn semver_anchor_is_stable_within_one_project_revision_only() {
+    use crate::workflow::CompletionContractReference;
+
     fn finalization_record(
         target: RevisionPath,
         attempt: crate::EffectAttemptNumber,
@@ -5771,11 +5971,24 @@ fn semver_anchor_is_stable_within_one_project_revision_only() {
             Some(source_basis(finalization_source)),
         )
         .expect("basis");
-        let checkout = EffectCheckout::new(target, ActionKind::ProjectFinalization, attempt)
-            .expect("checkout");
-        let assignment = EffectAssignment::new(
+        let contract = CompletionContractReference::current(
+            crate::workflow::CompletionContractId::ManagedProjectFinalization,
+        );
+        let provider = contract.resolve().expect("managed finalization provider");
+        let checkout = EffectCheckout::from_frozen_contract(
+            target,
+            ActionKind::ProjectFinalization,
+            attempt,
+            contract,
+            crate::workflow::TargetKind::Project,
+        )
+        .expect("frozen checkout");
+        let assignment = EffectAssignment::from_completion_contract(
             checkout,
+            ActionKind::ProjectFinalization,
             EvidencePackage::new(basis.clone(), Vec::new()).expect("package"),
+            contract,
+            crate::workflow::TargetKind::Project,
         )
         .expect("assignment");
         let result = FinalizationEvidence::new(
@@ -5790,9 +6003,12 @@ fn semver_anchor_is_stable_within_one_project_revision_only() {
             ManifestBasis::new("manifests-v1").expect("manifests"),
         )
         .expect("finalization evidence");
-        let submission = EffectSubmission::new(
+        let submission = EffectSubmission::from_parts_for_contract(
             EffectOutcome::new(checkout, EffectStatus::Succeeded),
             Some(EffectResult::Finalization(result)),
+            None,
+            Vec::new(),
+            provider,
         )
         .expect("submission");
         let observed = LifecycleBasisAuthority::new(
@@ -5802,10 +6018,11 @@ fn semver_anchor_is_stable_within_one_project_revision_only() {
             source_basis(implementation_source),
             Some(source_basis(finalization_source)),
         );
-        EffectRecord::new(
+        EffectRecord::from_completion_contract(
             assignment,
             Some(submission),
             Some(BasisObservation::Known(observed)),
+            provider,
         )
         .expect("record")
     }
@@ -5990,14 +6207,13 @@ fn complete_declaration_reaches_project_publication_without_stage_shortcuts() {
         .copied()
         .find(|revision| revision.path().kind() == EntityKind::Cycle)
         .expect("cycle");
-    verification_effect(
+    accept_attestation(
         &mut state,
         &key,
         &context,
         ActionKind::CycleVerification,
         cycle,
-        VerificationProfile::Cycle,
-        "cycle-green",
+        1,
     );
     accept_review_action(
         &mut state,
@@ -6007,62 +6223,22 @@ fn complete_declaration_reaches_project_publication_without_stage_shortcuts() {
         cycle,
         AttemptNumber::INITIAL,
     );
-    let publication = state
-        .checkout_effect(
-            &key,
-            &context,
-            ActionKind::CyclePublication,
-            cycle,
-            crate::EffectAttemptNumber::INITIAL,
-            &CoreLimits::default(),
-        )
-        .expect("cycle publication");
-    let cycle_artifact = ArtifactIdentity::new("cycle-artifact").expect("artifact");
-    state
-        .submit_effect(
-            &key,
-            &context,
-            EffectSubmission::new(
-                EffectOutcome::new(publication.checkout(), EffectStatus::Succeeded),
-                Some(EffectResult::Publication(PublicationEvidence::new(
-                    publication.evidence().basis().clone(),
-                    cycle_artifact.clone(),
-                    ReadbackIdentity::new("cycle-readback").expect("readback"),
-                ))),
-            )
-            .expect("publication submission"),
-            BasisObservation::Known(authority("source-a")),
-            &CoreLimits::default(),
-        )
-        .expect("publication return");
-    let cleanup = state
-        .checkout_effect(
-            &key,
-            &context,
-            ActionKind::CycleCleanup,
-            cycle,
-            crate::EffectAttemptNumber::INITIAL,
-            &CoreLimits::default(),
-        )
-        .expect("cleanup checkout");
-    state
-        .submit_effect(
-            &key,
-            &context,
-            EffectSubmission::new(
-                EffectOutcome::new(cleanup.checkout(), EffectStatus::Succeeded),
-                Some(EffectResult::Cleanup(CleanupEvidence::new(
-                    cleanup.evidence().basis().clone(),
-                    cycle_artifact,
-                    ProcessCleanupIdentity::new("processes-closed").expect("process cleanup"),
-                    WorkspaceCleanupIdentity::new("cargo-clean").expect("workspace cleanup"),
-                ))),
-            )
-            .expect("cleanup submission"),
-            BasisObservation::Known(authority("source-a")),
-            &CoreLimits::default(),
-        )
-        .expect("cleanup return");
+    accept_attestation(
+        &mut state,
+        &key,
+        &context,
+        ActionKind::CyclePublication,
+        cycle,
+        2,
+    );
+    accept_attestation(
+        &mut state,
+        &key,
+        &context,
+        ActionKind::CycleCleanup,
+        cycle,
+        3,
+    );
 
     let initiative = context
         .selected()
@@ -6070,14 +6246,13 @@ fn complete_declaration_reaches_project_publication_without_stage_shortcuts() {
         .copied()
         .find(|revision| revision.path().kind() == EntityKind::Initiative)
         .expect("initiative");
-    verification_effect(
+    accept_attestation(
         &mut state,
         &key,
         &context,
         ActionKind::InitiativeVerification,
         initiative,
-        VerificationProfile::Initiative,
-        "initiative-green",
+        4,
     );
     accept_review_action(
         &mut state,
@@ -6133,43 +6308,14 @@ fn complete_declaration_reaches_project_publication_without_stage_shortcuts() {
         .copied()
         .find(|revision| revision.path().kind() == EntityKind::Project)
         .expect("project");
-    let finalization = state
-        .checkout_effect(
-            &key,
-            &context,
-            ActionKind::ProjectFinalization,
-            project_revision,
-            crate::EffectAttemptNumber::INITIAL,
-            &CoreLimits::default(),
-        )
-        .expect("finalization checkout");
-    let finalization_basis = finalization.evidence().basis().clone();
-    let finalization_observation = authority_for_evidence(&finalization_basis, false);
-    let version = VersionDecision::none(None, finalization_basis.implementation_source().clone());
-    let finalization_result = FinalizationEvidence::new(
-        VerificationEvidence::new(
-            VerificationProfile::Project,
-            finalization_basis,
-            EvidenceIdentity::new("project-green").expect("evidence"),
-        )
-        .expect("verification"),
-        version,
-        ManifestBasis::new("manifests-v1").expect("manifests"),
-    )
-    .expect("finalization evidence");
-    state
-        .submit_effect(
-            &key,
-            &context,
-            EffectSubmission::new(
-                EffectOutcome::new(finalization.checkout(), EffectStatus::Succeeded),
-                Some(EffectResult::Finalization(finalization_result)),
-            )
-            .expect("finalization submission"),
-            BasisObservation::Known(finalization_observation),
-            &CoreLimits::default(),
-        )
-        .expect("finalization return");
+    accept_attestation(
+        &mut state,
+        &key,
+        &context,
+        ActionKind::ProjectFinalization,
+        project_revision,
+        5,
+    );
     accept_review_action(
         &mut state,
         &key,
@@ -6178,62 +6324,22 @@ fn complete_declaration_reaches_project_publication_without_stage_shortcuts() {
         project_revision,
         AttemptNumber::new(2).expect("attempt"),
     );
-    let generation = state
-        .checkout_effect(
-            &key,
-            &context,
-            ActionKind::PlanGeneration,
-            project_revision,
-            crate::EffectAttemptNumber::INITIAL,
-            &CoreLimits::default(),
-        )
-        .expect("generation checkout");
-    let snapshot = ArtifactIdentity::new("plan-snapshot").expect("snapshot");
-    let generation_observation = authority_for_evidence(generation.evidence().basis(), true);
-    state
-        .submit_effect(
-            &key,
-            &context,
-            EffectSubmission::new(
-                EffectOutcome::new(generation.checkout(), EffectStatus::Succeeded),
-                Some(EffectResult::Generation(GenerationEvidence::new(
-                    generation.evidence().basis().clone(),
-                    snapshot.clone(),
-                ))),
-            )
-            .expect("generation submission"),
-            BasisObservation::Known(generation_observation),
-            &CoreLimits::default(),
-        )
-        .expect("generation return");
-    let publication = state
-        .checkout_effect(
-            &key,
-            &context,
-            ActionKind::ProjectPublication,
-            project_revision,
-            crate::EffectAttemptNumber::INITIAL,
-            &CoreLimits::default(),
-        )
-        .expect("project publication checkout");
-    let publication_observation = authority_for_evidence(publication.evidence().basis(), false);
-    state
-        .submit_effect(
-            &key,
-            &context,
-            EffectSubmission::new(
-                EffectOutcome::new(publication.checkout(), EffectStatus::Succeeded),
-                Some(EffectResult::Publication(PublicationEvidence::new(
-                    publication.evidence().basis().clone(),
-                    snapshot,
-                    ReadbackIdentity::new("project-readback").expect("readback"),
-                ))),
-            )
-            .expect("project publication submission"),
-            BasisObservation::Known(publication_observation),
-            &CoreLimits::default(),
-        )
-        .expect("project publication return");
+    accept_attestation(
+        &mut state,
+        &key,
+        &context,
+        ActionKind::PlanGeneration,
+        project_revision,
+        6,
+    );
+    accept_attestation(
+        &mut state,
+        &key,
+        &context,
+        ActionKind::ProjectPublication,
+        project_revision,
+        7,
+    );
 
     let machine = state
         .machine_facts(&key, &context)

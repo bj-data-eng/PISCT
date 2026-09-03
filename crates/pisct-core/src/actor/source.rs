@@ -67,6 +67,206 @@ impl CoreOwner {
         Ok(current)
     }
 
+    /// Performs the passive source observation declared by one exact
+    /// attestation provider. This function prepares authority only; its caller
+    /// must persist the returned lifecycle observation and repository updates
+    /// in the same project/workspace transaction as the attestation receipt.
+    pub(super) async fn prepare_attestation_observation(
+        &self,
+        project: &ProjectKey,
+        assignment: &crate::lifecycle::AttestationAssignment,
+        completion: &crate::CompletionReference,
+    ) -> Result<PreparedAttestationObservation> {
+        if assignment.prompt().target().project() != project.project()
+            || completion.execution().project() != project
+        {
+            return Err(corrupt(
+                "attestation source observation crosses its project authority boundary",
+            ));
+        }
+
+        match assignment.prompt().observation_policy() {
+            crate::AttestationObservationPolicy::None => Ok(PreparedAttestationObservation {
+                basis_after: None,
+                repository_updates: Vec::new(),
+            }),
+            crate::AttestationObservationPolicy::RequireUnchanged => {
+                let current = self.observe_current_lifecycle_authority(project).await?;
+                validate_attestation_evidence_basis(&current, assignment.evidence().basis())?;
+                Ok(PreparedAttestationObservation {
+                    basis_after: Some(BasisObservation::Known(current)),
+                    repository_updates: Vec::new(),
+                })
+            }
+            crate::AttestationObservationPolicy::ReconcileDeclaredScopes => {
+                self.reconcile_attestation_scopes(project, assignment, completion)
+                    .await
+            }
+        }
+    }
+
+    async fn reconcile_attestation_scopes(
+        &self,
+        project: &ProjectKey,
+        assignment: &crate::lifecycle::AttestationAssignment,
+        completion: &crate::CompletionReference,
+    ) -> Result<PreparedAttestationObservation> {
+        let package = assignment.evidence();
+        let current = match self.lifecycle(project)?.basis_state() {
+            LifecycleBasisState::Current(current) => current.clone(),
+            LifecycleBasisState::Unestablished | LifecycleBasisState::Unknown => {
+                return Err(CoreError::message(
+                    ErrorKind::InvalidTransition,
+                    Phase::Repository,
+                    "source-reconciling attestation requires established current source authority",
+                ));
+            }
+        };
+        validate_attestation_evidence_basis(&current, package.basis())?;
+
+        let frozen_source = package
+            .basis()
+            .finalization_source()
+            .unwrap_or_else(|| package.basis().implementation_source());
+        let current_source = current
+            .finalization_source()
+            .unwrap_or_else(|| current.implementation_source());
+        if !current_source.covers(frozen_source) {
+            return Err(repository_stale(
+                "attestation source authority changed before reconciliation",
+            ));
+        }
+
+        let mut by_repository = BTreeMap::<crate::RepositoryName, Vec<SourceRevision>>::new();
+        for revision in current_source.revisions() {
+            by_repository
+                .entry(revision.scope().repository().clone())
+                .or_default()
+                .push(revision.clone());
+        }
+
+        let result_workspace_epoch = self.workspace_guard(project.workspace())?.result_epoch()?;
+        let mut repository_updates = Vec::new();
+        let mut target_updates = Vec::new();
+        let mut expected_observations = Vec::with_capacity(by_repository.len());
+
+        for (repository, revisions) in by_repository {
+            let key = RepositoryKey::new(project.workspace().clone(), repository);
+            let source_basis = SourceBasis::new(revisions)?;
+            let declared_scopes = assignment
+                .declared_scopes()
+                .iter()
+                .filter(|scope| scope.repository() == key.repository())
+                .collect::<Vec<_>>();
+            let ledger = self.repository(&key)?;
+            for revision in source_basis.revisions() {
+                if ledger.effective_revision(revision.scope())? != revision.repository_revision() {
+                    return Err(repository_stale(
+                        "attestation source authority changed before reconciliation",
+                    ));
+                }
+            }
+
+            // Reconcile against the complete persisted repository observation,
+            // not a scope-filtered basis. That makes an otherwise valid
+            // descendant span reveal every out-of-scope path before adoption.
+            let basis = ledger.current_basis().native_span_basis()?;
+            let observation = self
+                .git
+                .inspect_worktree(basis.identity().worktree_root())
+                .await
+                .map_err(map_git_error)?;
+            if &observation == basis.observation() {
+                target_updates.extend(source_basis.revisions().iter().cloned());
+                expected_observations
+                    .push((basis.identity().worktree_root().to_path_buf(), observation));
+                continue;
+            }
+
+            let evidence = self.git.derive_span(&basis).await.map_err(map_git_error)?;
+            let paths = span_changed_paths(&evidence)?;
+            if !observation_matches_span(&observation, &basis, &evidence) {
+                return Err(repository_stale(
+                    "repository changed after its attestation span was derived",
+                ));
+            }
+            if paths.paths().iter().any(|path| {
+                !declared_scopes
+                    .iter()
+                    .any(|scope| scope.contains_path(key.repository(), path))
+            }) {
+                return Err(repository_stale(
+                    "attested source change escapes the action's declared Git scopes",
+                ));
+            }
+
+            let next = ledger
+                .attachment()
+                .current_revision()
+                .checked_next()
+                .ok_or_else(|| {
+                    CoreError::message(
+                        ErrorKind::ResourceLimit,
+                        Phase::Repository,
+                        "repository revision is exhausted",
+                    )
+                })?;
+            let impact = RepositoryImpact::Paths(paths);
+            target_updates.extend(
+                advance_source_basis_for_impact(&source_basis, next, &impact)?
+                    .revisions()
+                    .iter()
+                    .cloned(),
+            );
+            repository_updates.push(RepositoryBasis::new_with_span_proof(
+                RepositoryBasisParts {
+                    repository: key,
+                    revision: next,
+                    predecessor: Some(ledger.attachment().current_revision()),
+                    established_workspace_epoch: result_workspace_epoch,
+                    kind: RepositoryChangeKind::Adopt,
+                    observation: observation.clone(),
+                    impact,
+                    provenance: Some(RepositoryChangeProvenance::new(completion.clone())),
+                },
+                Some(evidence),
+            )?);
+            expected_observations
+                .push((basis.identity().worktree_root().to_path_buf(), observation));
+        }
+
+        for (path, expected) in expected_observations {
+            let observed = self
+                .git
+                .inspect_worktree(&path)
+                .await
+                .map_err(map_git_error)?;
+            if observed != expected {
+                return Err(repository_stale(
+                    "repository changed during multi-repository attestation reconciliation",
+                ));
+            }
+        }
+
+        let finalization_source = Some(if repository_updates.is_empty() {
+            current_source.clone()
+        } else {
+            current_source.replacing(&SourceBasis::new(target_updates)?)?
+        });
+        let after = LifecycleBasisAuthority::new(
+            current.check_policy().clone(),
+            current.toolchain().clone(),
+            current.configuration().clone(),
+            current.implementation_source().clone(),
+            finalization_source,
+        );
+        Ok(PreparedAttestationObservation {
+            basis_after: Some(BasisObservation::Known(after)),
+            repository_updates,
+        })
+    }
+
+    #[cfg(test)]
     pub(super) async fn observe_evidence_package(
         &self,
         workspace: &crate::WorkspaceName,
@@ -132,6 +332,7 @@ impl CoreOwner {
         .await
     }
 
+    #[cfg(test)]
     pub(super) async fn capture_effect_assignment_spans(
         &self,
         project: &ProjectKey,
@@ -426,6 +627,7 @@ impl CoreOwner {
         })
     }
 
+    #[cfg(test)]
     pub(super) async fn derive_effect_return(
         &self,
         project: &ProjectKey,
@@ -657,15 +859,46 @@ pub(super) fn merge_source_bases(
     SourceBasis::new(revisions.into_values().collect())
 }
 
+fn validate_attestation_evidence_basis(
+    current: &LifecycleBasisAuthority,
+    frozen: &EvidenceBasis,
+) -> Result<()> {
+    let current_source = current
+        .finalization_source()
+        .unwrap_or_else(|| current.implementation_source());
+    let frozen_source = frozen
+        .finalization_source()
+        .unwrap_or_else(|| frozen.implementation_source());
+    if current.check_policy() != frozen.check_policy()
+        || current.toolchain() != frozen.toolchain()
+        || current.configuration() != frozen.configuration()
+        || !current
+            .implementation_source()
+            .covers(frozen.implementation_source())
+        || !current_source.covers(frozen_source)
+    {
+        return Err(repository_stale(
+            "attestation evidence no longer matches current lifecycle authority",
+        ));
+    }
+    Ok(())
+}
+
 pub(super) struct PreparedRoleReturn {
     pub(super) submission: RoleSubmission,
     pub(super) basis_after: Option<BasisObservation>,
     pub(super) repository_updates: Vec<RepositoryBasis>,
 }
 
+#[cfg(test)]
 pub(super) struct PreparedEffectReturn {
     pub(super) submission: crate::EffectSubmission,
     pub(super) basis_after: BasisObservation,
+    pub(super) repository_updates: Vec<RepositoryBasis>,
+}
+
+pub(super) struct PreparedAttestationObservation {
+    pub(super) basis_after: Option<BasisObservation>,
     pub(super) repository_updates: Vec<RepositoryBasis>,
 }
 
@@ -693,6 +926,7 @@ impl<'a> From<&'a crate::SourceEffectProposal> for ProviderSourceProposal<'a> {
     }
 }
 
+#[cfg(test)]
 pub(super) fn rebuild_source_effect_result(
     proposal: &crate::SourceEffectProposal,
     derived_basis: EvidenceBasis,
@@ -701,6 +935,7 @@ pub(super) fn rebuild_source_effect_result(
     rebuild_provider_source_effect_result(proposal.into(), derived_basis, source_unchanged)
 }
 
+#[cfg(test)]
 pub(super) fn rebuild_provider_source_effect_result(
     proposal: ProviderSourceProposal<'_>,
     derived_basis: EvidenceBasis,
@@ -936,6 +1171,7 @@ pub(super) fn role_submission_retry_matches(
         )
 }
 
+#[cfg(test)]
 pub(super) fn effect_submission_retry_matches(
     record: &crate::EffectRecord,
     caller: &crate::EffectSubmission,
@@ -976,6 +1212,7 @@ pub(super) fn effect_submission_retry_matches(
     }
 }
 
+#[cfg(test)]
 pub(super) fn effect_proposal_matches_frozen_basis(
     frozen: &EvidenceBasis,
     proposal: Option<&crate::SourceEffectProposal>,
@@ -983,6 +1220,7 @@ pub(super) fn effect_proposal_matches_frozen_basis(
     proposal.is_some_and(|proposal| proposal.basis() == frozen)
 }
 
+#[cfg(test)]
 pub(super) fn effect_proposal_matches_result(
     stored: &crate::EffectResult,
     caller: &crate::SourceEffectProposal,
@@ -1027,6 +1265,7 @@ pub(super) fn evidence_basis_static_parts_match(
         && left.finalization_source() == right.finalization_source()
 }
 
+#[cfg(test)]
 pub(super) fn evidence_basis_non_source_parts_match(
     left: &EvidenceBasis,
     right: &EvidenceBasis,

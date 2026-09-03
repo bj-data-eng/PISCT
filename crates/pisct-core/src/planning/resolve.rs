@@ -241,7 +241,7 @@ pub(in crate::planning) fn validate_acyclic<T: Copy + Ord>(
 ) -> Result<()> {
     let mut in_degree = adjacency
         .keys()
-        .copied()
+        .cloned()
         .map(|node| (node, 0_usize))
         .collect::<BTreeMap<_, _>>();
     for successors in adjacency.values() {
@@ -782,7 +782,6 @@ pub(in crate::planning) fn affected_blockers(
 ) -> Vec<LivePlanningOwner> {
     live_owners
         .iter()
-        .copied()
         .filter(|owner| {
             affected.iter().any(|affected| {
                 let owned = owner.revision().path();
@@ -791,6 +790,7 @@ pub(in crate::planning) fn affected_blockers(
                     || owned.is_descendant_of(*affected)
             })
         })
+        .cloned()
         .collect()
 }
 

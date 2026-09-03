@@ -6,6 +6,7 @@ use crate::{ProjectPath, RepositoryName, WorkspaceName};
 
 /// One project path in its portable workspace namespace.
 #[derive(Clone, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ProjectKey {
     workspace: WorkspaceName,
@@ -34,6 +35,7 @@ impl ProjectKey {
 
 /// One stable repository name in its portable workspace namespace.
 #[derive(Clone, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct RepositoryKey {
     workspace: WorkspaceName,

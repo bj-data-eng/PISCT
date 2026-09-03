@@ -2,6 +2,7 @@ use super::*;
 
 /// Exact target of one declared lifecycle action.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum ActionTarget {
     Candidate(CandidateReference),
@@ -31,6 +32,7 @@ impl ActionTarget {
 
 /// Closed shape of a role assignment's accepted terminal return.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum ReturnContract {
     Implementation,
@@ -50,7 +52,8 @@ impl ReturnContract {
             | OutcomePolicy::Publication
             | OutcomePolicy::Cleanup
             | OutcomePolicy::Finalization
-            | OutcomePolicy::Generation => None,
+            | OutcomePolicy::Generation
+            | OutcomePolicy::Attestation => None,
         }
     }
 }

@@ -211,47 +211,53 @@ impl PlanningReviewEvidence {
     }
 }
 
-/// Class of live authority that can block promotion of affected planning.
-/// One exact live attempt or effect supplied by the owning lifecycle layer.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum LiveOwnerKind {
-    RoleAttempt,
-    ExternalEffect,
-}
-
-#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
-#[serde(tag = "owner", content = "identity", rename_all = "snake_case")]
-pub enum LivePlanningOwner {
-    RoleAttempt(RoleAttemptPath),
-    ExternalEffect(EffectCheckout),
+/// One provider-neutral execution that blocks promotion of affected planning.
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct LivePlanningOwner {
+    execution: crate::ExecutionReference,
+    revision: RevisionPath,
 }
 
 impl LivePlanningOwner {
-    #[must_use]
-    pub const fn role(attempt: RoleAttemptPath) -> Self {
-        Self::RoleAttempt(attempt)
-    }
-
-    #[must_use]
-    pub const fn effect(checkout: EffectCheckout) -> Self {
-        Self::ExternalEffect(checkout)
-    }
-
-    #[must_use]
-    pub const fn revision(self) -> RevisionPath {
-        match self {
-            Self::RoleAttempt(attempt) => attempt.revision(),
-            Self::ExternalEffect(checkout) => checkout.target(),
+    pub(crate) fn new(
+        execution: crate::ExecutionReference,
+        revision: RevisionPath,
+    ) -> Result<Self> {
+        if execution.project().project() != revision.path().project() {
+            return Err(invalid("live planning owner crosses project boundaries"));
         }
+        Ok(Self {
+            execution,
+            revision,
+        })
     }
 
     #[must_use]
-    pub const fn kind(self) -> LiveOwnerKind {
-        match self {
-            Self::RoleAttempt(_) => LiveOwnerKind::RoleAttempt,
-            Self::ExternalEffect(_) => LiveOwnerKind::ExternalEffect,
+    pub const fn execution(&self) -> &crate::ExecutionReference {
+        &self.execution
+    }
+
+    #[must_use]
+    pub const fn revision(&self) -> RevisionPath {
+        self.revision
+    }
+}
+
+impl<'de> Deserialize<'de> for LivePlanningOwner {
+    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            execution: crate::ExecutionReference,
+            revision: RevisionPath,
         }
+
+        let wire = Wire::deserialize(deserializer)?;
+        Self::new(wire.execution, wire.revision).map_err(serde::de::Error::custom)
     }
 }
 

@@ -483,6 +483,8 @@ impl LifecycleContext {
 
 /// Persisted exact basis against which lifecycle evidence is judged current.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "json-schema", schemars(deny_unknown_fields))]
 #[serde(deny_unknown_fields)]
 pub struct LifecycleBasisAuthority {
     check_policy: CheckPolicyBasis,
@@ -504,6 +506,7 @@ pub enum LifecycleBasisState {
 
 /// Observation attached to every terminal lifecycle owner after basis exists.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum BasisObservation {
     Known(LifecycleBasisAuthority),
@@ -631,7 +634,7 @@ pub(in crate::lifecycle) fn revision_scope_matches(
         })
 }
 
-pub(in crate::lifecycle) fn validate_authorized_basis_transition_for_contract(
+pub(crate) fn validate_authorized_basis_transition_for_contract(
     contract: CompletionContract,
     before: &EvidenceBasis,
     after: &LifecycleBasisAuthority,
@@ -801,6 +804,7 @@ pub(in crate::lifecycle) fn validate_terminal_observation_for_contract(
     }
 }
 
+#[cfg(test)]
 pub(in crate::lifecycle) fn validate_effect_observation(
     assignment: &EffectAssignment,
     submission: Option<&EffectSubmission>,

@@ -432,8 +432,8 @@ fn purged_paths(preview: &crate::PlanningPurgePreview) -> Vec<crate::PlanningPat
         .filter_map(|item| match item {
             crate::PlanningPurgeImpactItem::Path(path) => Some(*path),
             crate::PlanningPurgeImpactItem::Revision(_)
-            | crate::PlanningPurgeImpactItem::RoleAttempt(_)
-            | crate::PlanningPurgeImpactItem::Effect(_)
+            | crate::PlanningPurgeImpactItem::Execution(_)
+            | crate::PlanningPurgeImpactItem::Completion(_)
             | crate::PlanningPurgeImpactItem::FindingResolution(_)
             | crate::PlanningPurgeImpactItem::Dependency(_)
             | crate::PlanningPurgeImpactItem::Reference { .. }

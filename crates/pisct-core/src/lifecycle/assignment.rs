@@ -49,12 +49,14 @@ impl PreparedRoleAssignment {
 /// Transient machine-authorized external effect before physical source spans
 /// are captured. It cannot be serialized or persisted.
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[cfg(test)]
 pub(crate) struct PreparedEffectAssignment {
     pub(in crate::lifecycle) checkout: EffectCheckout,
     pub(in crate::lifecycle) action: ActionKind,
     pub(in crate::lifecycle) evidence: EvidencePackage,
 }
 
+#[cfg(test)]
 impl PreparedEffectAssignment {
     #[must_use]
     pub(crate) const fn action(&self) -> ActionKind {
@@ -483,6 +485,7 @@ pub(in crate::lifecycle) fn validate_exact_assignment_spans_for_contract(
     Ok(())
 }
 
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RoleAssignmentWire {
@@ -495,6 +498,9 @@ struct RoleAssignmentWire {
     completion_contract: CompletionContractReference,
     target_kind: TargetKind,
 }
+
+#[cfg(feature = "json-schema")]
+crate::schema::impl_json_schema_via_wire!(RoleAssignment, RoleAssignmentWire, "RoleAssignment");
 
 impl<'de> Deserialize<'de> for RoleAssignment {
     fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>

@@ -114,7 +114,7 @@ impl<'de> Deserialize<'de> for PlanningPurgePreviewQuery {
     }
 }
 
-/// Reads workspace-wide live role/effect ownership before destructive work.
+/// Reads workspace-wide live execution ownership before destructive work.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct WorkspaceQuiescenceQuery {
@@ -190,11 +190,11 @@ impl<'de> Deserialize<'de> for PurgePlanningPath {
 }
 
 /// One project-qualified live owner in a workspace quiescence view.
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct WorkspaceLiveOwner {
     project: ProjectPath,
-    owner: crate::LiveLifecycleOwner,
+    execution: crate::ExecutionReference,
 }
 
 impl<'de> Deserialize<'de> for WorkspaceLiveOwner {
@@ -206,37 +206,33 @@ impl<'de> Deserialize<'de> for WorkspaceLiveOwner {
         #[serde(deny_unknown_fields)]
         struct Wire {
             project: ProjectPath,
-            owner: crate::LiveLifecycleOwner,
+            execution: crate::ExecutionReference,
         }
 
         let wire = Wire::deserialize(deserializer)?;
-        Self::new(wire.project, wire.owner).map_err(serde::de::Error::custom)
+        Self::new(wire.project, wire.execution).map_err(serde::de::Error::custom)
     }
 }
 
 impl WorkspaceLiveOwner {
     pub(crate) fn new(
         project: ProjectPath,
-        owner: crate::LiveLifecycleOwner,
+        execution: crate::ExecutionReference,
     ) -> crate::Result<Self> {
-        let owner_project = match owner {
-            crate::LiveLifecycleOwner::Role(attempt) => attempt.revision().path().project(),
-            crate::LiveLifecycleOwner::Effect(checkout) => checkout.target().path().project(),
-        };
-        if owner_project != project {
+        if execution.project().project() != project {
             return Err(invalid("workspace live owner crosses project boundaries"));
         }
-        Ok(Self { project, owner })
+        Ok(Self { project, execution })
     }
 
     #[must_use]
-    pub const fn project(self) -> ProjectPath {
+    pub const fn project(&self) -> ProjectPath {
         self.project
     }
 
     #[must_use]
-    pub const fn owner(self) -> crate::LiveLifecycleOwner {
-        self.owner
+    pub const fn execution(&self) -> &crate::ExecutionReference {
+        &self.execution
     }
 }
 
@@ -310,8 +306,8 @@ impl<'de> Deserialize<'de> for WorkspaceQuiescence {
 pub enum PlanningPurgeImpactItem {
     Path(crate::PlanningPath),
     Revision(crate::RevisionPath),
-    RoleAttempt(RoleAttemptPath),
-    Effect(EffectCheckout),
+    Execution(crate::ExecutionReference),
+    Completion(crate::CompletionReference),
     FindingResolution(FindingReference),
     Dependency(crate::Dependency),
     Reference {
@@ -327,8 +323,8 @@ impl PlanningPurgeImpactItem {
         match self {
             Self::Path(path) => path.project(),
             Self::Revision(revision) => revision.path().project(),
-            Self::RoleAttempt(attempt) => attempt.revision().path().project(),
-            Self::Effect(checkout) => checkout.target().path().project(),
+            Self::Execution(reference) => reference.project().project(),
+            Self::Completion(reference) => reference.execution().project().project(),
             Self::FindingResolution(finding) => finding.review().revision().path().project(),
             Self::Dependency(dependency) => dependency.predecessor().path().project(),
             Self::Reference { target, .. } => target.revision().path().project(),
@@ -343,8 +339,8 @@ impl PlanningPurgeImpactItem {
 pub struct PlanningPurgeImpactTotals {
     paths: u64,
     revisions: u64,
-    role_attempts: u64,
-    effects: u64,
+    executions: u64,
+    completions: u64,
     finding_resolutions: u64,
     dependencies: u64,
     references: u64,
@@ -357,8 +353,8 @@ impl PlanningPurgeImpactTotals {
         let [
             paths,
             revisions,
-            role_attempts,
-            effects,
+            executions,
+            completions,
             finding_resolutions,
             dependencies,
             references,
@@ -369,8 +365,8 @@ impl PlanningPurgeImpactTotals {
         };
         let paths = convert(paths)?;
         let revisions = convert(revisions)?;
-        let role_attempts = convert(role_attempts)?;
-        let effects = convert(effects)?;
+        let executions = convert(executions)?;
+        let completions = convert(completions)?;
         let finding_resolutions = convert(finding_resolutions)?;
         let dependencies = convert(dependencies)?;
         let references = convert(references)?;
@@ -378,8 +374,8 @@ impl PlanningPurgeImpactTotals {
         let total = [
             paths,
             revisions,
-            role_attempts,
-            effects,
+            executions,
+            completions,
             finding_resolutions,
             dependencies,
             references,
@@ -394,8 +390,8 @@ impl PlanningPurgeImpactTotals {
         Ok(Self {
             paths,
             revisions,
-            role_attempts,
-            effects,
+            executions,
+            completions,
             finding_resolutions,
             dependencies,
             references,
@@ -413,12 +409,12 @@ impl PlanningPurgeImpactTotals {
         self.revisions
     }
     #[must_use]
-    pub const fn role_attempts(self) -> u64 {
-        self.role_attempts
+    pub const fn executions(self) -> u64 {
+        self.executions
     }
     #[must_use]
-    pub const fn effects(self) -> u64 {
-        self.effects
+    pub const fn completions(self) -> u64 {
+        self.completions
     }
     #[must_use]
     pub const fn finding_resolutions(self) -> u64 {
@@ -452,8 +448,8 @@ impl<'de> Deserialize<'de> for PlanningPurgeImpactTotals {
         struct Wire {
             paths: u64,
             revisions: u64,
-            role_attempts: u64,
-            effects: u64,
+            executions: u64,
+            completions: u64,
             finding_resolutions: u64,
             dependencies: u64,
             references: u64,
@@ -464,8 +460,8 @@ impl<'de> Deserialize<'de> for PlanningPurgeImpactTotals {
         let total = [
             wire.paths,
             wire.revisions,
-            wire.role_attempts,
-            wire.effects,
+            wire.executions,
+            wire.completions,
             wire.finding_resolutions,
             wire.dependencies,
             wire.references,
@@ -482,8 +478,8 @@ impl<'de> Deserialize<'de> for PlanningPurgeImpactTotals {
         Ok(Self {
             paths: wire.paths,
             revisions: wire.revisions,
-            role_attempts: wire.role_attempts,
-            effects: wire.effects,
+            executions: wire.executions,
+            completions: wire.completions,
             finding_resolutions: wire.finding_resolutions,
             dependencies: wire.dependencies,
             references: wire.references,

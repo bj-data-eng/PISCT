@@ -4,7 +4,18 @@ macro_rules! evidence_identity {
     ($name:ident, $label:literal, $doc:literal) => {
         #[doc = $doc]
         #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-        pub struct $name(Box<str>);
+        #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+        #[cfg_attr(feature = "json-schema", schemars(transparent))]
+        pub struct $name(
+            #[cfg_attr(
+                feature = "json-schema",
+                schemars(
+                    length(min = 1, max = 256),
+                    regex(pattern = r"^[^\u0000-\u001f\u007f]+$")
+                )
+            )]
+            Box<str>,
+        );
 
         impl $name {
             pub fn new(value: impl Into<Box<str>>) -> Result<Self> {

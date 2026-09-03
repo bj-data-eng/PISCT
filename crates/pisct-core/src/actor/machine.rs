@@ -177,6 +177,69 @@ pub(super) fn validate_repository_span_bijection(
                 }
             }
         }
+        for (reference, record) in lifecycle.attestations() {
+            let assignment = record.assignment();
+            let contract = assignment.completion_contract().resolve().ok_or_else(|| {
+                corrupt("attestation repository evidence has an unsupported frozen contract")
+            })?;
+            if contract.basis_transition() != crate::workflow::BasisTransitionPolicy::ExternalSource
+            {
+                continue;
+            }
+            if assignment.prompt().observation_policy()
+                != crate::AttestationObservationPolicy::ReconcileDeclaredScopes
+            {
+                return Err(corrupt(
+                    "source-transition attestation has a non-reconciling observation policy",
+                ));
+            }
+            let before = assignment
+                .evidence()
+                .basis()
+                .finalization_source()
+                .unwrap_or_else(|| assignment.evidence().basis().implementation_source());
+            let Some(BasisObservation::Known(after)) = record.basis_after() else {
+                return Err(corrupt(
+                    "source-transition attestation lacks known post-source authority",
+                ));
+            };
+            crate::lifecycle::validate_authorized_basis_transition_for_contract(
+                contract,
+                assignment.evidence().basis(),
+                after,
+            )
+            .map_err(|error| {
+                CoreError::with_source(
+                    ErrorKind::CorruptState,
+                    Phase::Decode,
+                    "attestation post-source authority contradicts its frozen completion contract",
+                    error,
+                )
+            })?;
+            let after = after
+                .finalization_source()
+                .unwrap_or_else(|| after.implementation_source());
+            let completion = CompletionReference::new(reference.clone());
+            for (repository, ledger) in repositories
+                .iter()
+                .filter(|(key, _)| key.workspace() == project.workspace())
+            {
+                let Some(revision) = ledger.validate_attestation_completion(
+                    before,
+                    after,
+                    assignment.declared_scopes(),
+                    &completion,
+                )?
+                else {
+                    continue;
+                };
+                if !claimed.insert((repository.clone(), revision)) {
+                    return Err(corrupt(
+                        "an adopted repository basis is claimed by multiple completion spans",
+                    ));
+                }
+            }
+        }
     }
 
     for (repository, ledger) in repositories {

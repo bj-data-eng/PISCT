@@ -64,6 +64,8 @@ macro_rules! define_lifecycle_machine_facts {
                 BTreeMap<RoleAttemptPath, crate::program::coordination::InstanceKey>,
             pub(in crate::lifecycle) effect_instances:
                 BTreeMap<EffectCheckout, crate::program::coordination::InstanceKey>,
+            pub(in crate::lifecycle) attestation_instances:
+                BTreeMap<ExecutionReference, crate::program::coordination::InstanceKey>,
         }
 
         impl LifecycleMachineFacts {
@@ -76,6 +78,7 @@ macro_rules! define_lifecycle_machine_facts {
                     rework_findings: BTreeMap::new(),
                     role_instances: BTreeMap::new(),
                     effect_instances: BTreeMap::new(),
+                    attestation_instances: BTreeMap::new(),
                 }
             }
 
@@ -212,7 +215,7 @@ impl LifecycleMachineFacts {
         &self,
         instance: &crate::program::coordination::InstanceKey,
     ) -> Option<PrerequisiteEvidence> {
-        self.owners.get(instance).copied()
+        self.owners.get(instance).cloned()
     }
 
     pub(crate) fn current_instance(

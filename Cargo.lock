@@ -2410,6 +2410,7 @@ dependencies = [
  "pisct-db",
  "pisct-git",
  "pisct-state-machine",
+ "schemars",
  "serde",
  "serde_json",
  "tempfile",

@@ -1,6 +1,7 @@
 use super::*;
 
 /// Why a currently declared action is not available.
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LifecycleBlocker {
@@ -15,6 +16,8 @@ pub enum LifecycleBlocker {
 }
 
 /// Derived authority for one concrete action instance.
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "json-schema", schemars(deny_unknown_fields))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct ActionAuthority {
     action: ActionKind,
@@ -24,6 +27,7 @@ pub struct ActionAuthority {
     blockers: Box<[LifecycleBlocker]>,
     completion_contract: CompletionContractReference,
     target_kind: TargetKind,
+    attestation: Option<AttestationPrompt>,
 }
 
 impl ActionAuthority {
@@ -126,6 +130,14 @@ impl ActionAuthority {
                 "derived authority has a noncanonical removed-action disposition",
             ));
         }
+        let attestation = if require_return_only || !blockers.is_empty() {
+            None
+        } else {
+            contract
+                .attestation()
+                .map(|definition| definition.prompt(action, target))
+                .transpose()?
+        };
         Ok(Self {
             action,
             target,
@@ -134,6 +146,7 @@ impl ActionAuthority {
             blockers,
             completion_contract,
             target_kind,
+            attestation,
         })
     }
 
@@ -148,13 +161,9 @@ impl ActionAuthority {
     }
 
     #[must_use]
-    pub const fn executor(&self) -> crate::ExecutorKind {
+    #[cfg(test)]
+    pub(crate) const fn executor(&self) -> crate::ExecutorKind {
         self.executor
-    }
-
-    #[must_use]
-    pub const fn verification(&self) -> VerificationProfile {
-        self.verification
     }
 
     #[must_use]
@@ -165,6 +174,20 @@ impl ActionAuthority {
     #[must_use]
     pub const fn is_ready(&self) -> bool {
         self.blockers.is_empty()
+    }
+
+    /// Exact yes/no interaction when this action uses attestation completion.
+    #[must_use]
+    pub const fn attestation_prompt(&self) -> Option<&AttestationPrompt> {
+        self.attestation.as_ref()
+    }
+
+    /// Host capability required to service this active authority.
+    #[must_use]
+    pub fn host_capability(&self) -> Option<HostCapabilityId> {
+        self.completion_contract
+            .resolve()
+            .and_then(|contract| contract.host_capability())
     }
 
     pub(crate) fn canonical_sort_key(&self) -> (u16, ActionTarget) {
@@ -185,6 +208,7 @@ struct ActionAuthorityWire {
     blockers: Box<[LifecycleBlocker]>,
     completion_contract: CompletionContractReference,
     target_kind: TargetKind,
+    attestation: Option<AttestationPrompt>,
 }
 
 impl<'de> Deserialize<'de> for ActionAuthority {
@@ -194,7 +218,7 @@ impl<'de> Deserialize<'de> for ActionAuthority {
     {
         let wire = ActionAuthorityWire::deserialize(deserializer)?;
         let require_return_only = wire.blockers.contains(&LifecycleBlocker::ActionRemoved);
-        Self::from_completion_contract(
+        let value = Self::from_completion_contract(
             wire.action,
             wire.target,
             wire.executor,
@@ -204,6 +228,12 @@ impl<'de> Deserialize<'de> for ActionAuthority {
             wire.target_kind,
             require_return_only,
         )
-        .map_err(de::Error::custom)
+        .map_err(de::Error::custom)?;
+        if value.attestation != wire.attestation {
+            return Err(de::Error::custom(
+                "derived authority attestation prompt is not canonical",
+            ));
+        }
+        Ok(value)
     }
 }

@@ -186,6 +186,7 @@ pub(crate) fn compatibility_completion_references(
                     return Err(corrupt("multiple executions claim one effect checkout"));
                 }
             }
+            ExecutionAssignment::Attestation(_) => {}
         }
     }
     Ok(CompatibilityCompletionReferences { roles, effects })
@@ -255,13 +256,37 @@ pub(super) fn lifecycle_state_for(
     {
         let identity = match execution.assignment() {
             ExecutionAssignment::Role(assignment) => {
-                CompatibilityExecutionIdentity::Role(assignment.attempt())
+                Some(CompatibilityExecutionIdentity::Role(assignment.attempt()))
             }
-            ExecutionAssignment::ManagedEffect(assignment) => {
-                CompatibilityExecutionIdentity::ManagedEffect(assignment.checkout())
+            ExecutionAssignment::ManagedEffect(assignment) => Some(
+                CompatibilityExecutionIdentity::ManagedEffect(assignment.checkout()),
+            ),
+            ExecutionAssignment::Attestation(assignment) => {
+                let completion_reference = CompletionReference::new(reference.clone());
+                let completion = rows
+                    .completions
+                    .get(&completion_reference)
+                    .map(|(record, _, _)| record)
+                    .ok_or_else(|| corrupt("attestation execution has no atomic completion"))?;
+                let CompletionPayload::Attestation(receipt) = completion.payload() else {
+                    return Err(corrupt(
+                        "attestation execution has a different completion payload",
+                    ));
+                };
+                state.insert_attestation(
+                    reference.clone(),
+                    crate::lifecycle::AttestationRecord::new(
+                        assignment.clone(),
+                        receipt.clone(),
+                        completion.basis_after().cloned(),
+                    )?,
+                )?;
+                None
             }
         };
-        state.bind_execution_reference(identity, reference.clone())?;
+        if let Some(identity) = identity {
+            state.bind_execution_reference(identity, reference.clone())?;
+        }
     }
     for ((resolution_key, finding), (_, bound_in, _, _, _)) in &rows.resolutions {
         if resolution_key == key {
@@ -682,6 +707,7 @@ fn decode_lifecycle_rows_with_epoch_policy(
                     return Err(corrupt("multiple executions claim one effect checkout"));
                 }
             }
+            ExecutionAssignment::Attestation(_) => {}
         }
     }
     validate_execution_chronology(&rows)?;
@@ -748,6 +774,7 @@ fn decode_lifecycle_rows_with_epoch_policy(
                         matches!(assignment.evidence(), AssignmentEvidence::Lifecycle(_))
                     }
                     ExecutionAssignment::ManagedEffect(_) => true,
+                    ExecutionAssignment::Attestation(_) => true,
                 }
         }) || rows
             .resolutions
@@ -841,6 +868,9 @@ fn validate_execution_chronology(rows: &DecodedLifecycleRows) -> Result<()> {
                     crate::ActionTarget::Revision(assignment.checkout().target()),
                 )
             }
+            ExecutionAssignment::Attestation(assignment) => {
+                (assignment.prompt().action(), assignment.prompt().target())
+            }
         };
         actions
             .entry((reference.project().clone(), action, target))
@@ -906,6 +936,7 @@ fn validate_resolution_chronology(rows: &DecodedLifecycleRows) -> Result<()> {
             ExecutionAssignment::ManagedEffect(assignment) => {
                 assignment.evidence().rework_findings()
             }
+            ExecutionAssignment::Attestation(assignment) => assignment.evidence().rework_findings(),
         };
         for finding in rework_findings {
             let resolved_at = rows
@@ -946,6 +977,11 @@ fn validate_resolution_bindings(
             }
             crate::lifecycle::CompletionPayload::ManagedEffect(submission) => {
                 crate::workflow::CompletionSubmission::ManagedEffect(submission)
+            }
+            crate::lifecycle::CompletionPayload::Attestation(_) => {
+                return Err(corrupt(
+                    "finding resolution source is not a review completion",
+                ));
             }
         };
         let claims = execution.contract().project(submission)?;
@@ -1132,6 +1168,17 @@ pub(super) fn validate_basis_history(
                         execution.0.contract(),
                         Some(submission),
                     )?
+                }
+                CompletionPayload::Attestation(receipt) => {
+                    let execution =
+                        rows.executions.get(reference.execution()).ok_or_else(|| {
+                            corrupt("completion basis references a missing execution")
+                        })?;
+                    !execution
+                        .0
+                        .contract()
+                        .project(crate::workflow::CompletionSubmission::Attestation(receipt))?
+                        .accepted()
                 }
             }
         };
@@ -1354,6 +1401,9 @@ pub(super) fn lifecycle_projection_for(
                         CompletionPayload::ManagedEffect(_) => {
                             Err(corrupt("role execution has managed-effect completion"))
                         }
+                        CompletionPayload::Attestation(_) => {
+                            Err(corrupt("role execution has attestation completion"))
+                        }
                     })
                     .transpose()?;
                 role_attempts.push(RoleAttemptRecord::from_completion_contract(
@@ -1370,6 +1420,9 @@ pub(super) fn lifecycle_projection_for(
                         CompletionPayload::Role(_) => {
                             Err(corrupt("managed-effect execution has role completion"))
                         }
+                        CompletionPayload::Attestation(_) => Err(corrupt(
+                            "managed-effect execution has attestation completion",
+                        )),
                     })
                     .transpose()?;
                 effects.push(EffectRecord::from_completion_contract(
@@ -1378,6 +1431,11 @@ pub(super) fn lifecycle_projection_for(
                     completion.and_then(CompletionRecord::basis_after).cloned(),
                     contract,
                 )?);
+            }
+            ExecutionAssignment::Attestation(_) => {
+                if completion.is_none() {
+                    return Err(corrupt("attestation execution has no atomic completion"));
+                }
             }
         }
     }
@@ -1437,6 +1495,60 @@ pub(crate) fn initial_lifecycle_basis(
         .map(|(basis, _, epoch, _, _)| (*epoch, basis.clone())))
 }
 
+pub(crate) fn execution_inspection(
+    domain: &DomainState,
+    reference: &ExecutionReference,
+) -> Result<Option<crate::ExecutionInspection>> {
+    let rows = decode_lifecycle_rows(domain)?;
+    let Some((execution, _, _)) = rows.executions.get(reference) else {
+        return Ok(None);
+    };
+    let contract = execution
+        .contract()
+        .resolve()
+        .ok_or_else(|| corrupt("execution completion contract is unsupported"))?;
+    Ok(Some(crate::ExecutionInspection::new(
+        reference.clone(),
+        execution.assignment().action(),
+        execution.assignment().target(),
+        execution.contract().revision(),
+        contract.host_capability(),
+        !rows
+            .completions
+            .contains_key(&CompletionReference::new(reference.clone())),
+    )))
+}
+
+pub(crate) fn completion_inspection(
+    domain: &DomainState,
+    reference: &CompletionReference,
+) -> Result<Option<crate::CompletionInspection>> {
+    let rows = decode_lifecycle_rows(domain)?;
+    let Some((completion, _, _)) = rows.completions.get(reference) else {
+        return Ok(None);
+    };
+    let execution = rows
+        .executions
+        .get(reference.execution())
+        .map(|(record, _, _)| record)
+        .ok_or_else(|| corrupt("completion has no frozen execution"))?;
+    let submission = match completion.payload() {
+        CompletionPayload::Role(value) => crate::workflow::CompletionSubmission::Role(value),
+        CompletionPayload::ManagedEffect(value) => {
+            crate::workflow::CompletionSubmission::ManagedEffect(value)
+        }
+        CompletionPayload::Attestation(value) => {
+            crate::workflow::CompletionSubmission::Attestation(value)
+        }
+    };
+    let accepted = execution.contract().project(submission)?.accepted();
+    Ok(Some(crate::CompletionInspection::new(
+        reference.clone(),
+        completion.completed_at(),
+        accepted,
+    )))
+}
+
 pub(crate) fn role_checkout_epoch(
     domain: &DomainState,
     key: &ProjectKey,
@@ -1474,6 +1586,7 @@ pub(crate) fn role_outcome_epoch(
     )
 }
 
+#[cfg(test)]
 pub(crate) fn effect_checkout_epoch(
     domain: &DomainState,
     key: &ProjectKey,
@@ -1485,6 +1598,7 @@ pub(crate) fn effect_checkout_epoch(
 
 /// Resolves the provider-neutral completion identity reserved for one exact
 /// managed-effect execution.
+#[cfg(test)]
 pub(crate) fn effect_completion_reference(
     domain: &DomainState,
     key: &ProjectKey,
@@ -1495,33 +1609,7 @@ pub(crate) fn effect_completion_reference(
         .cloned())
 }
 
-/// Resolves compatibility role/effect identities within one project to the
-/// generic completion identities used by cross-domain provenance.
-pub(crate) fn completion_references_for_compatibility_identities(
-    domain: &DomainState,
-    key: &ProjectKey,
-    roles: &BTreeSet<RoleAttemptPath>,
-    effects: &BTreeSet<EffectCheckout>,
-) -> Result<BTreeSet<CompletionReference>> {
-    let index = compatibility_completion_references(domain)?;
-    let mut references = BTreeSet::new();
-    for attempt in roles {
-        let reference = index
-            .role(key, *attempt)
-            .cloned()
-            .ok_or_else(|| corrupt("purged role identity has no frozen execution"))?;
-        references.insert(reference);
-    }
-    for checkout in effects {
-        let reference = index
-            .effect(key, *checkout)
-            .cloned()
-            .ok_or_else(|| corrupt("purged effect identity has no frozen execution"))?;
-        references.insert(reference);
-    }
-    Ok(references)
-}
-
+#[cfg(test)]
 pub(crate) fn effect_outcome_epoch(
     domain: &DomainState,
     key: &ProjectKey,
@@ -1603,6 +1691,20 @@ fn evidence_completion(
     key: &ProjectKey,
     evidence: crate::PrerequisiteEvidence,
 ) -> Result<CompletionReference> {
+    if let Some(completion) = evidence.completion_reference() {
+        let execution = rows
+            .executions
+            .get(completion.execution())
+            .map(|(record, _, _)| record)
+            .ok_or_else(|| corrupt("assignment evidence has no exact frozen execution"))?;
+        validate_evidence_execution(execution, &evidence)?;
+        if !rows.completions.contains_key(completion) {
+            return Err(corrupt(
+                "assignment evidence references an incomplete execution",
+            ));
+        }
+        return Ok(completion.clone());
+    }
     let (reference, execution) = if let Some(attempt) = evidence.role_attempt() {
         role_execution(rows, key, attempt)
     } else if let Some(checkout) = evidence.effect_checkout() {
@@ -1611,7 +1713,7 @@ fn evidence_completion(
         None
     }
     .ok_or_else(|| corrupt("assignment evidence has no exact frozen execution"))?;
-    validate_evidence_execution(execution, evidence)?;
+    validate_evidence_execution(execution, &evidence)?;
     let completion = CompletionReference::new(reference.clone());
     if !rows.completions.contains_key(&completion) {
         return Err(corrupt(
@@ -1623,13 +1725,14 @@ fn evidence_completion(
 
 fn validate_evidence_execution(
     execution: &ExecutionRecord,
-    evidence: crate::PrerequisiteEvidence,
+    evidence: &crate::PrerequisiteEvidence,
 ) -> Result<()> {
     if execution.assignment().target() != evidence.target()
         || execution.contract() != evidence.completion_contract()
         || match execution.assignment() {
             ExecutionAssignment::Role(value) => value.action() != evidence.action(),
             ExecutionAssignment::ManagedEffect(value) => value.action() != evidence.action(),
+            ExecutionAssignment::Attestation(value) => value.prompt().action() != evidence.action(),
         }
     {
         return Err(corrupt(
@@ -1644,7 +1747,7 @@ pub(crate) fn validate_evidence_execution_for_test(
     execution: &ExecutionRecord,
     evidence: crate::PrerequisiteEvidence,
 ) -> Result<()> {
-    validate_evidence_execution(execution, evidence)
+    validate_evidence_execution(execution, &evidence)
 }
 
 pub(super) fn desired_lifecycle(
@@ -1698,6 +1801,9 @@ pub(super) fn desired_lifecycle(
                                     record.assignment().checkout() == assignment.checkout()
                                 })
                             }
+                            ExecutionAssignment::Attestation(_) => lifecycle
+                                .attestations()
+                                .any(|(candidate, _)| candidate == reference.execution()),
                         }),
                     LifecycleBasisProducer::Planning(candidate) => planning
                         .history()
@@ -1736,6 +1842,7 @@ pub(super) fn desired_lifecycle(
                 let producer = lifecycle_basis_producer(
                     planning,
                     &projection,
+                    lifecycle,
                     rows,
                     key,
                     projection.basis(),
@@ -1952,6 +2059,55 @@ pub(super) fn desired_lifecycle(
         }
     }
 
+    for (execution_reference, record) in lifecycle.attestations() {
+        let completion_reference = CompletionReference::new(execution_reference.clone());
+        let execution = ExecutionRecord::new(
+            execution_reference.clone(),
+            record.assignment().completion_contract(),
+            record.assignment().target_kind(),
+            ExecutionAssignment::Attestation(record.assignment().clone()),
+        )?;
+        let existing_execution = rows
+            .executions
+            .get(execution_reference)
+            .map(|(_, document, _)| *document);
+        let execution_document = resolve_document(
+            persistence,
+            domain,
+            existing_execution,
+            crate::codec::canonical_json(
+                EXECUTION_DOCUMENT,
+                &PersistedExecution::from_record(&execution, &|evidence| {
+                    evidence_completion(rows, key, evidence)
+                })?,
+            )?,
+            "execution",
+            &mut prepared,
+        )?;
+        facts.insert(execution_fact(execution_reference, execution_document)?);
+
+        let existing_completion = rows
+            .completions
+            .get(&completion_reference)
+            .map(|(_, document, _)| *document);
+        let completion_document = resolve_document(
+            persistence,
+            domain,
+            existing_completion,
+            crate::codec::canonical_json(
+                COMPLETION_DOCUMENT,
+                &PersistedCompletion::from_attestation(record.receipt(), record.basis_after()),
+            )?,
+            "completion",
+            &mut prepared,
+        )?;
+        facts.insert(completion_fact(
+            &completion_reference,
+            record.receipt().attested_at(),
+            completion_document,
+        )?);
+    }
+
     for resolution in projection.resolutions() {
         let identity = (key.clone(), resolution.finding());
         let existing = rows
@@ -1996,6 +2152,7 @@ pub(super) fn desired_lifecycle(
 pub(super) fn lifecycle_basis_producer(
     planning: &ProjectPlanning,
     projection: &LifecycleProjection,
+    lifecycle: &LifecycleState,
     rows: &DecodedLifecycleRows,
     key: &ProjectKey,
     state: &LifecycleBasisState,
@@ -2007,6 +2164,15 @@ pub(super) fn lifecycle_basis_producer(
         let Some((execution, _)) = role_execution(rows, key, attempt) else {
             continue;
         };
+        let completion = CompletionReference::new(execution.clone());
+        if rows.completions.contains_key(&completion) {
+            continue;
+        }
+        if record.basis_after().and_then(basis_state_after).as_ref() == Some(state) {
+            producers.push(LifecycleBasisProducer::Completion(completion));
+        }
+    }
+    for (execution, record) in lifecycle.attestations() {
         let completion = CompletionReference::new(execution.clone());
         if rows.completions.contains_key(&completion) {
             continue;

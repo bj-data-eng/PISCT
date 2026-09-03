@@ -2,9 +2,9 @@ use super::*;
 
 pub(super) fn authorize_command(context: &HostExecutionContext, command: &Command) -> Result<()> {
     let authorized = match (context, command) {
-        (HostExecutionContext::Coordinator, Command::SubmitRole(_) | Command::SubmitEffect(_)) => {
-            false
-        }
+        (HostExecutionContext::Coordinator, Command::SubmitRole(_)) => false,
+        #[cfg(test)]
+        (HostExecutionContext::Coordinator, Command::SubmitEffect(_)) => false,
         (
             HostExecutionContext::Coordinator,
             Command::ConfirmRepository(_)
@@ -18,7 +18,7 @@ pub(super) fn authorize_command(context: &HostExecutionContext, command: &Comman
             | Command::PublishDraft(_)
             | Command::EstablishLifecycleBasis(_)
             | Command::CheckoutRole(_)
-            | Command::CheckoutEffect(_)
+            | Command::SubmitAttestation(_)
             | Command::ResolveFinding(_)
             | Command::ConfirmCandidate(_)
             | Command::AbandonCandidate(_)
@@ -26,17 +26,22 @@ pub(super) fn authorize_command(context: &HostExecutionContext, command: &Comman
             | Command::SetProjectArchived(_)
             | Command::PurgePlanningPath(_),
         ) => true,
+        #[cfg(test)]
+        (HostExecutionContext::Coordinator, Command::CheckoutEffect(_)) => true,
         (HostExecutionContext::Role(project, attempt), Command::SubmitRole(request)) => {
             request.project() == project
                 && project.project() == attempt.revision().path().project()
                 && request.submission().attempt() == *attempt
         }
+        #[cfg(test)]
         (HostExecutionContext::Effect(project, checkout), Command::SubmitEffect(request)) => {
             request.project() == project
                 && project.project() == checkout.target().path().project()
                 && request.submission().outcome().checkout() == *checkout
         }
-        (HostExecutionContext::Role(_, _), _) | (HostExecutionContext::Effect(_, _), _) => false,
+        (HostExecutionContext::Role(_, _), _) => false,
+        #[cfg(test)]
+        (HostExecutionContext::Effect(_, _), _) => false,
     };
     if authorized {
         Ok(())
@@ -45,6 +50,7 @@ pub(super) fn authorize_command(context: &HostExecutionContext, command: &Comman
             ErrorKind::InvalidTransition,
             match context {
                 HostExecutionContext::Role(_, _) => Phase::Attempt,
+                #[cfg(test)]
                 HostExecutionContext::Effect(_, _) => Phase::Effect,
                 HostExecutionContext::Coordinator => Phase::Admission,
             },
@@ -244,24 +250,6 @@ mod tests {
             .kind(),
             ErrorKind::InvalidTransition,
         );
-        assert_eq!(
-            authorize_command(
-                &HostExecutionContext::effect(
-                    project("workspace"),
-                    crate::EffectCheckout::new(
-                        "P01/I01/S01/C01/V01".parse().expect("revision"),
-                        crate::ActionKind::CycleVerification,
-                        crate::EffectAttemptNumber::INITIAL,
-                    )
-                    .expect("checkout"),
-                )
-                .expect("effect execution context"),
-                &submission(first, false)
-            )
-            .expect_err("effect cannot submit role result")
-            .kind(),
-            ErrorKind::InvalidTransition,
-        );
     }
 
     #[test]
@@ -278,75 +266,41 @@ mod tests {
     }
 
     #[test]
-    fn coordinator_cannot_return_an_effect() {
+    fn only_coordinator_can_answer_an_attestation() {
         let project_key = project("workspace");
-        let checkout = crate::EffectCheckout::new(
-            "P01/I01/S01/C01/V01".parse().expect("revision"),
-            crate::ActionKind::CycleVerification,
-            crate::EffectAttemptNumber::INITIAL,
-        )
-        .expect("checkout");
-        let submission = crate::EffectSubmission::new(
-            crate::EffectOutcome::new(checkout, crate::EffectStatus::Interrupted),
-            None,
-        )
-        .expect("interrupted effect");
-        let command = Command::SubmitEffect(Box::new(
-            crate::SubmitEffect::new(project_key, crate::ProjectEpoch::INITIAL, submission)
-                .expect("effect submission"),
-        ));
-        assert_eq!(
-            authorize_command(&HostExecutionContext::Coordinator, &command)
-                .expect_err("coordinator effect result")
-                .kind(),
-            ErrorKind::InvalidTransition,
+        let target = "P01/I01/S01/C01/V01".parse().expect("revision");
+        let command = Command::SubmitAttestation(
+            crate::SubmitAttestation::new(
+                project_key,
+                crate::ProjectEpoch::INITIAL,
+                crate::ActionKind::CycleVerification,
+                crate::ActionTarget::Revision(target),
+                crate::AttestationContractRevision::INITIAL,
+                crate::AttestationAnswer::Yes,
+            )
+            .expect("attestation submission"),
         );
-        assert!(
+        assert!(authorize_command(&HostExecutionContext::Coordinator, &command).is_ok());
+        assert_eq!(
             authorize_command(
-                &HostExecutionContext::effect(project("workspace"), checkout)
-                    .expect("effect execution context"),
+                &HostExecutionContext::role(project("workspace"), attempt(1))
+                    .expect("role execution context"),
                 &command,
             )
-            .is_ok()
+            .expect_err("role cannot answer attestation")
+            .kind(),
+            ErrorKind::InvalidTransition,
         );
     }
 
     #[test]
-    fn identical_relative_role_and_effect_paths_do_not_cross_workspaces() {
+    fn identical_relative_role_paths_do_not_cross_workspaces() {
         let role = attempt(1);
         let foreign_role =
             HostExecutionContext::role(project("foreign"), role).expect("foreign role context");
         assert_eq!(
             authorize_command(&foreign_role, &submission_in("workspace", role, false))
                 .expect_err("relative role identity cannot cross workspaces")
-                .kind(),
-            ErrorKind::InvalidTransition,
-        );
-
-        let checkout = crate::EffectCheckout::new(
-            "P01/I01/S01/C01/V01".parse().expect("revision"),
-            crate::ActionKind::CycleVerification,
-            crate::EffectAttemptNumber::INITIAL,
-        )
-        .expect("checkout");
-        let submission = crate::EffectSubmission::new(
-            crate::EffectOutcome::new(checkout, crate::EffectStatus::Interrupted),
-            None,
-        )
-        .expect("effect submission");
-        let command = Command::SubmitEffect(Box::new(
-            crate::SubmitEffect::new(
-                project("workspace"),
-                crate::ProjectEpoch::INITIAL,
-                submission,
-            )
-            .expect("effect command"),
-        ));
-        let foreign_effect = HostExecutionContext::effect(project("foreign"), checkout)
-            .expect("foreign effect context");
-        assert_eq!(
-            authorize_command(&foreign_effect, &command)
-                .expect_err("relative effect identity cannot cross workspaces")
                 .kind(),
             ErrorKind::InvalidTransition,
         );

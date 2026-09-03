@@ -209,11 +209,18 @@ fn accepted_review(
 }
 
 fn live_reviewer(revision: RevisionPath, attempt: u32) -> LivePlanningOwner {
-    LivePlanningOwner::role(RoleAttemptPath::new(
+    let project = crate::ProjectKey::new(
+        crate::WorkspaceName::new("workspace").expect("workspace"),
+        revision.path().project(),
+    );
+    LivePlanningOwner::new(
+        crate::ExecutionReference::new(
+            project,
+            crate::ProjectEpoch::new(u64::from(attempt)).expect("execution epoch"),
+        ),
         revision,
-        RoleKind::Reviewer,
-        AttemptNumber::new(attempt).expect("attempt"),
-    ))
+    )
+    .expect("live planning owner")
 }
 
 #[test]

@@ -3,6 +3,7 @@ use super::*;
 
 /// Why a role attempt returned without an action result.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum ReturnReason {
     Returned,
@@ -13,6 +14,7 @@ pub enum ReturnReason {
 
 /// Terminal worker disposition.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum ImplementationStatus {
     Completed,
@@ -28,6 +30,7 @@ pub struct VerificationEvidence {
     identity: EvidenceIdentity,
 }
 
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct VerificationEvidenceWire {
@@ -35,6 +38,13 @@ struct VerificationEvidenceWire {
     basis: EvidenceBasis,
     identity: EvidenceIdentity,
 }
+
+#[cfg(feature = "json-schema")]
+crate::schema::impl_json_schema_via_wire!(
+    VerificationEvidence,
+    VerificationEvidenceWire,
+    "VerificationEvidence"
+);
 
 impl<'de> Deserialize<'de> for VerificationEvidence {
     fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
@@ -91,6 +101,7 @@ pub struct ImplementationOutcome {
     repository_spans: Box<[RepositorySpanEvidence]>,
 }
 
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ImplementationOutcomeWire {
@@ -100,6 +111,13 @@ struct ImplementationOutcomeWire {
     #[serde(default)]
     repository_spans: Box<[RepositorySpanEvidence]>,
 }
+
+#[cfg(feature = "json-schema")]
+crate::schema::impl_json_schema_via_wire!(
+    ImplementationOutcome,
+    ImplementationOutcomeWire,
+    "ImplementationOutcome"
+);
 
 impl<'de> Deserialize<'de> for ImplementationOutcome {
     fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
@@ -212,6 +230,7 @@ impl ImplementationOutcome {
 }
 
 /// Terminal return of one role assignment.
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum RoleSubmission {
@@ -223,6 +242,7 @@ pub enum RoleSubmission {
 }
 
 /// Private-field payload for a role that returned without a typed outcome.
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReturnedRole {
@@ -271,6 +291,7 @@ pub struct PublicationEvidence {
 
 impl PublicationEvidence {
     #[must_use]
+    #[cfg(test)]
     pub const fn new(
         basis: EvidenceBasis,
         artifact: ArtifactIdentity,
@@ -294,6 +315,7 @@ impl PublicationEvidence {
     }
 
     #[must_use]
+    #[cfg(test)]
     pub const fn readback(&self) -> &ReadbackIdentity {
         &self.readback
     }
@@ -311,6 +333,7 @@ pub struct CleanupEvidence {
 
 impl CleanupEvidence {
     #[must_use]
+    #[cfg(test)]
     pub const fn new(
         basis: EvidenceBasis,
         publication: ArtifactIdentity,
@@ -336,11 +359,13 @@ impl CleanupEvidence {
     }
 
     #[must_use]
+    #[cfg(test)]
     pub const fn process_cleanup(&self) -> &ProcessCleanupIdentity {
         &self.process_cleanup
     }
 
     #[must_use]
+    #[cfg(test)]
     pub const fn cargo_clean(&self) -> &WorkspaceCleanupIdentity {
         &self.cargo_clean
     }
@@ -355,6 +380,7 @@ pub struct SemanticVersion {
     patch: u64,
 }
 
+#[cfg(test)]
 impl SemanticVersion {
     #[must_use]
     pub const fn new(major: u64, minor: u64, patch: u64) -> Self {
@@ -406,35 +432,6 @@ pub struct VersionTransition {
     source_basis: SourceBasis,
 }
 
-impl VersionNoChange {
-    #[must_use]
-    pub const fn current(&self) -> Option<SemanticVersion> {
-        self.current
-    }
-
-    #[must_use]
-    pub const fn source_basis(&self) -> &SourceBasis {
-        &self.source_basis
-    }
-}
-
-impl VersionTransition {
-    #[must_use]
-    pub const fn from(&self) -> Option<SemanticVersion> {
-        self.from
-    }
-
-    #[must_use]
-    pub const fn to(&self) -> SemanticVersion {
-        self.to
-    }
-
-    #[must_use]
-    pub const fn source_basis(&self) -> &SourceBasis {
-        &self.source_basis
-    }
-}
-
 impl VersionDecision {
     pub fn transition(
         from: Option<SemanticVersion>,
@@ -480,14 +477,6 @@ impl VersionDecision {
         match self {
             Self::None(value) => value.current,
             Self::Transition(value) => value.from,
-        }
-    }
-
-    #[must_use]
-    pub const fn resulting_version(&self) -> Option<SemanticVersion> {
-        match self {
-            Self::None(value) => value.current,
-            Self::Transition(value) => Some(value.to),
         }
     }
 }
@@ -591,11 +580,13 @@ impl FinalizationProposal {
     }
 
     #[must_use]
+    #[cfg(test)]
     pub const fn version(&self) -> &VersionDecision {
         &self.version
     }
 
     #[must_use]
+    #[cfg(test)]
     pub const fn manifests(&self) -> &ManifestBasis {
         &self.manifests
     }
@@ -686,6 +677,7 @@ impl FinalizationEvidence {
     }
 
     #[must_use]
+    #[cfg(test)]
     pub const fn manifests(&self) -> &ManifestBasis {
         &self.manifests
     }
@@ -726,6 +718,7 @@ pub struct GenerationProposal {
     snapshot: ArtifactIdentity,
 }
 
+#[cfg(test)]
 impl GenerationProposal {
     #[must_use]
     pub const fn new(basis: EvidenceBasis, snapshot: ArtifactIdentity) -> Self {
@@ -752,6 +745,7 @@ pub enum SourceEffectProposal {
 }
 
 impl SourceEffectProposal {
+    #[cfg(test)]
     pub(crate) const fn basis(&self) -> &EvidenceBasis {
         match self {
             Self::Finalization(value) => value.verification().basis(),
@@ -762,6 +756,7 @@ impl SourceEffectProposal {
 
 impl GenerationEvidence {
     #[must_use]
+    #[cfg(test)]
     pub const fn new(basis: EvidenceBasis, snapshot: ArtifactIdentity) -> Self {
         Self { basis, snapshot }
     }
@@ -810,14 +805,17 @@ pub struct EffectSubmission {
 }
 
 impl EffectSubmission {
+    #[cfg(test)]
     pub fn new(outcome: EffectOutcome, result: Option<EffectResult>) -> Result<Self> {
         Self::from_parts(outcome, result, None, Vec::new())
     }
 
+    #[cfg(test)]
     pub fn propose(outcome: EffectOutcome, proposal: SourceEffectProposal) -> Result<Self> {
         Self::from_parts(outcome, None, Some(proposal), Vec::new())
     }
 
+    #[cfg(test)]
     pub(crate) fn with_repository_spans(
         outcome: EffectOutcome,
         result: Option<EffectResult>,
@@ -1200,11 +1198,13 @@ pub struct EffectAssignment {
 }
 
 impl EffectAssignment {
+    #[cfg(test)]
     pub fn new(checkout: EffectCheckout, evidence: EvidencePackage) -> Result<Self> {
         let action = checkout.action();
         Self::from_frozen(checkout, action, evidence, true)
     }
 
+    #[cfg(test)]
     pub(in crate::lifecycle) fn from_frozen(
         checkout: EffectCheckout,
         action: ActionKind,

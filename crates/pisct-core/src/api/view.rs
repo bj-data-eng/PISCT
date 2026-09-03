@@ -449,7 +449,7 @@ pub struct ProjectInspection {
     snapshot: ProjectSnapshot,
     authorities: Box<[crate::ActionAuthority]>,
     next: Option<ActionCursor>,
-    live_owners: Box<[crate::LiveLifecycleOwner]>,
+    live_executions: Box<[crate::ExecutionReference]>,
 }
 
 #[derive(Deserialize)]
@@ -458,7 +458,7 @@ struct ProjectInspectionWire {
     snapshot: ProjectSnapshot,
     authorities: Vec<crate::ActionAuthority>,
     next: Option<ActionCursor>,
-    live_owners: Vec<crate::LiveLifecycleOwner>,
+    live_executions: Vec<crate::ExecutionReference>,
 }
 
 impl<'de> Deserialize<'de> for ProjectInspection {
@@ -467,8 +467,13 @@ impl<'de> Deserialize<'de> for ProjectInspection {
         D: serde::Deserializer<'de>,
     {
         let wire = ProjectInspectionWire::deserialize(deserializer)?;
-        Self::new(wire.snapshot, wire.authorities, wire.next, wire.live_owners)
-            .map_err(serde::de::Error::custom)
+        Self::new(
+            wire.snapshot,
+            wire.authorities,
+            wire.next,
+            wire.live_executions,
+        )
+        .map_err(serde::de::Error::custom)
     }
 }
 
@@ -477,7 +482,7 @@ impl ProjectInspection {
         snapshot: ProjectSnapshot,
         authorities: Vec<crate::ActionAuthority>,
         next: Option<ActionCursor>,
-        live_owners: Vec<crate::LiveLifecycleOwner>,
+        live_executions: Vec<crate::ExecutionReference>,
     ) -> crate::Result<Self> {
         if authorities
             .windows(2)
@@ -485,15 +490,10 @@ impl ProjectInspection {
             || authorities
                 .iter()
                 .any(|authority| authority.target().project() != snapshot.project().project())
-            || live_owners.windows(2).any(|pair| pair[0] >= pair[1])
-            || live_owners.iter().any(|owner| match owner {
-                crate::LiveLifecycleOwner::Role(attempt) => {
-                    attempt.revision().path().project() != snapshot.project().project()
-                }
-                crate::LiveLifecycleOwner::Effect(checkout) => {
-                    checkout.target().path().project() != snapshot.project().project()
-                }
-            })
+            || live_executions.windows(2).any(|pair| pair[0] >= pair[1])
+            || live_executions
+                .iter()
+                .any(|execution| execution.project() != snapshot.project())
             || next.is_some_and(|cursor| {
                 authorities.last().is_none_or(|last| {
                     last.action() != cursor.action() || last.target() != cursor.target()
@@ -506,7 +506,7 @@ impl ProjectInspection {
             snapshot,
             authorities: authorities.into_boxed_slice(),
             next,
-            live_owners: live_owners.into_boxed_slice(),
+            live_executions: live_executions.into_boxed_slice(),
         })
     }
     #[must_use]
@@ -522,8 +522,8 @@ impl ProjectInspection {
         self.next
     }
     #[must_use]
-    pub fn live_owners(&self) -> &[crate::LiveLifecycleOwner] {
-        &self.live_owners
+    pub fn live_executions(&self) -> &[crate::ExecutionReference] {
+        &self.live_executions
     }
 }
 
@@ -951,42 +951,138 @@ impl<'de> Deserialize<'de> for AcceptedPlanning {
     }
 }
 
+/// Provider-neutral summary of one persisted lifecycle execution.
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExecutionInspection {
+    reference: crate::ExecutionReference,
+    action: crate::ActionKind,
+    target: crate::ActionTarget,
+    contract_revision: crate::CompletionContractRevision,
+    capability: Option<crate::HostCapabilityId>,
+    live: bool,
+}
+
+impl ExecutionInspection {
+    pub(crate) const fn new(
+        reference: crate::ExecutionReference,
+        action: crate::ActionKind,
+        target: crate::ActionTarget,
+        contract_revision: crate::CompletionContractRevision,
+        capability: Option<crate::HostCapabilityId>,
+        live: bool,
+    ) -> Self {
+        Self {
+            reference,
+            action,
+            target,
+            contract_revision,
+            capability,
+            live,
+        }
+    }
+
+    #[must_use]
+    pub const fn reference(&self) -> &crate::ExecutionReference {
+        &self.reference
+    }
+
+    #[must_use]
+    pub const fn action(&self) -> crate::ActionKind {
+        self.action
+    }
+
+    #[must_use]
+    pub const fn target(&self) -> crate::ActionTarget {
+        self.target
+    }
+
+    #[must_use]
+    pub const fn contract_revision(&self) -> crate::CompletionContractRevision {
+        self.contract_revision
+    }
+
+    #[must_use]
+    pub const fn capability(&self) -> Option<crate::HostCapabilityId> {
+        self.capability
+    }
+
+    #[must_use]
+    pub const fn is_live(&self) -> bool {
+        self.live
+    }
+}
+
+/// Provider-neutral summary of one immutable lifecycle completion.
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct CompletionInspection {
+    reference: crate::CompletionReference,
+    completed_at: crate::ProjectEpoch,
+    accepted: bool,
+}
+
+impl CompletionInspection {
+    pub(crate) const fn new(
+        reference: crate::CompletionReference,
+        completed_at: crate::ProjectEpoch,
+        accepted: bool,
+    ) -> Self {
+        Self {
+            reference,
+            completed_at,
+            accepted,
+        }
+    }
+
+    #[must_use]
+    pub const fn reference(&self) -> &crate::CompletionReference {
+        &self.reference
+    }
+
+    #[must_use]
+    pub const fn completed_at(&self) -> crate::ProjectEpoch {
+        self.completed_at
+    }
+
+    #[must_use]
+    pub const fn is_accepted(&self) -> bool {
+        self.accepted
+    }
+}
+
 /// Current normalized lifecycle records plus derived action authority.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct LifecycleSnapshot {
     project: ProjectKey,
     epoch: ProjectEpoch,
-    projection: crate::LifecycleProjection,
+    basis: crate::LifecycleBasisState,
     authorities: Box<[crate::ActionAuthority]>,
-    live_owners: Box<[crate::LiveLifecycleOwner]>,
+    live_executions: Box<[crate::ExecutionReference]>,
 }
 
 impl LifecycleSnapshot {
     pub(crate) fn new(
         project: ProjectKey,
         epoch: ProjectEpoch,
-        projection: crate::LifecycleProjection,
+        basis: crate::LifecycleBasisState,
         authorities: impl Into<Box<[crate::ActionAuthority]>>,
-        live_owners: impl Into<Box<[crate::LiveLifecycleOwner]>>,
+        live_executions: impl Into<Box<[crate::ExecutionReference]>>,
     ) -> crate::Result<Self> {
         let authorities = authorities.into();
-        let live_owners = live_owners.into();
-        if projection.project() != project.project()
-            || authorities
-                .iter()
-                .any(|authority| authority.target().project() != project.project())
+        let live_executions = live_executions.into();
+        if authorities
+            .iter()
+            .any(|authority| authority.target().project() != project.project())
             || authorities
                 .windows(2)
                 .any(|pair| pair[0].canonical_sort_key() >= pair[1].canonical_sort_key())
-            || live_owners.windows(2).any(|pair| pair[0] >= pair[1])
-            || live_owners.iter().any(|owner| match owner {
-                crate::LiveLifecycleOwner::Role(attempt) => {
-                    attempt.revision().path().project() != project.project()
-                }
-                crate::LiveLifecycleOwner::Effect(checkout) => {
-                    checkout.target().path().project() != project.project()
-                }
-            })
+            || live_executions.windows(2).any(|pair| pair[0] >= pair[1])
+            || live_executions
+                .iter()
+                .any(|execution| execution.project() != &project)
         {
             return Err(invalid(
                 "lifecycle snapshot must be canonical and project-local",
@@ -995,9 +1091,9 @@ impl LifecycleSnapshot {
         Ok(Self {
             project,
             epoch,
-            projection,
+            basis,
             authorities,
-            live_owners,
+            live_executions,
         })
     }
 
@@ -1012,8 +1108,8 @@ impl LifecycleSnapshot {
     }
 
     #[must_use]
-    pub const fn projection(&self) -> &crate::LifecycleProjection {
-        &self.projection
+    pub const fn basis(&self) -> &crate::LifecycleBasisState {
+        &self.basis
     }
 
     #[must_use]
@@ -1022,8 +1118,8 @@ impl LifecycleSnapshot {
     }
 
     #[must_use]
-    pub fn live_owners(&self) -> &[crate::LiveLifecycleOwner] {
-        &self.live_owners
+    pub fn live_executions(&self) -> &[crate::ExecutionReference] {
+        &self.live_executions
     }
 }
 
@@ -1032,9 +1128,9 @@ impl LifecycleSnapshot {
 struct LifecycleSnapshotWire {
     project: ProjectKey,
     epoch: ProjectEpoch,
-    projection: crate::LifecycleProjection,
+    basis: crate::LifecycleBasisState,
     authorities: Box<[crate::ActionAuthority]>,
-    live_owners: Box<[crate::LiveLifecycleOwner]>,
+    live_executions: Box<[crate::ExecutionReference]>,
 }
 
 impl<'de> Deserialize<'de> for LifecycleSnapshot {
@@ -1046,9 +1142,9 @@ impl<'de> Deserialize<'de> for LifecycleSnapshot {
         Self::new(
             wire.project,
             wire.epoch,
-            wire.projection,
+            wire.basis,
             wire.authorities,
-            wire.live_owners,
+            wire.live_executions,
         )
         .map_err(serde::de::Error::custom)
     }

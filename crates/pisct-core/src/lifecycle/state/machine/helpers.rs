@@ -1,7 +1,10 @@
 use super::*;
 use super::{facts::*, keys::*};
 use crate::lifecycle::{
-    context::effective_source_planes,
+    context::{
+        authority_matches_evidence, effective_source_planes,
+        validate_authorized_basis_transition_for_contract,
+    },
     state::dispatch::{resolution_closure_targets, selected_resolution_targets},
 };
 
@@ -132,6 +135,100 @@ pub(in crate::lifecycle) fn insert_action_basis(
         });
 }
 
+/// Projects the currentness basis of one completed attestation. Read-only
+/// attestations retain their frozen pre-answer source, while a declaration
+/// which reconciles source must be judged against the exact observed
+/// post-answer authority. Attestations never create a live-attempt basis.
+pub(in crate::lifecycle) fn insert_attestation_action_basis(
+    facts: &mut LifecycleMachineFacts,
+    project: &crate::ProjectKey,
+    instance: &crate::program::coordination::InstanceKey,
+    record: &AttestationRecord,
+    include_source: bool,
+) -> Result<()> {
+    use crate::program::coordination as c;
+
+    let assignment = record.assignment();
+    let target = assignment.prompt().target();
+    let basis = assignment.evidence().basis();
+    match assignment.prompt().observation_policy() {
+        AttestationObservationPolicy::None => {
+            if record.basis_after().is_some() {
+                return Err(corrupt(
+                    "observation-free attestation unexpectedly records a post-answer basis",
+                ));
+            }
+            insert_action_basis(facts, project, instance, target, basis, false);
+        }
+        AttestationObservationPolicy::RequireUnchanged => {
+            let Some(BasisObservation::Known(after)) = record.basis_after() else {
+                return Err(corrupt(
+                    "unchanged-source attestation lacks a known post-answer basis",
+                ));
+            };
+            if !authority_matches_evidence(after, basis) {
+                return Err(corrupt(
+                    "unchanged-source attestation records a changed post-answer basis",
+                ));
+            }
+            let contract = assignment
+                .completion_contract()
+                .resolve()
+                .ok_or_else(|| corrupt("attestation completion contract is not registered"))?;
+            validate_authorized_basis_transition_for_contract(contract, basis, after).map_err(
+                |_| corrupt("attestation post-answer basis violates its completion contract"),
+            )?;
+            insert_action_basis(facts, project, instance, target, basis, include_source);
+        }
+        AttestationObservationPolicy::ReconcileDeclaredScopes => {
+            insert_action_basis(facts, project, instance, target, basis, false);
+            let Some(BasisObservation::Known(after)) = record.basis_after() else {
+                return Err(corrupt(
+                    "source-reconciling attestation lacks a known post-answer basis",
+                ));
+            };
+            let contract = assignment
+                .completion_contract()
+                .resolve()
+                .ok_or_else(|| corrupt("attestation completion contract is not registered"))?;
+            validate_authorized_basis_transition_for_contract(contract, basis, after).map_err(
+                |_| corrupt("attestation post-answer basis violates its completion contract"),
+            )?;
+            if !include_source {
+                return Ok(());
+            }
+            let scopes = basis
+                .implementation_source()
+                .scopes()
+                .cloned()
+                .collect::<Vec<_>>();
+            let implementation = after.implementation_source().subset(&scopes).map_err(|_| {
+                corrupt("attestation post-answer basis omits a declared source scope")
+            })?;
+            for source in implementation.revisions() {
+                facts.action_basis.insert(c::action_basis::Row {
+                    instance: instance.clone(),
+                    path: machine_source_scope_key(project, "implementation", source.scope()),
+                    revision: source.repository_revision().get(),
+                });
+            }
+            if let Some(source) = after.finalization_source() {
+                let source = source.subset(&scopes).map_err(|_| {
+                    corrupt("attestation post-answer finalization basis omits a declared scope")
+                })?;
+                for source in source.revisions() {
+                    facts.action_basis.insert(c::action_basis::Row {
+                        instance: instance.clone(),
+                        path: machine_source_scope_key(project, "finalization", source.scope()),
+                        revision: source.repository_revision().get(),
+                    });
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(in crate::lifecycle) fn insert_attempt_basis(
     facts: &mut LifecycleMachineFacts,
     project: &crate::ProjectKey,
@@ -193,6 +290,81 @@ pub(in crate::lifecycle) fn effect_record_basis(record: &EffectRecord) -> &Evide
         .submission()
         .and_then(EffectSubmission::result)
         .map_or(record.assignment().evidence().basis(), EffectResult::basis)
+}
+
+pub(in crate::lifecycle) fn attestation_assignment_is_actionable(
+    state: &LifecycleState,
+    assignment: &AttestationAssignment,
+) -> Result<bool> {
+    let prompt = assignment.prompt();
+    let Some(spec) = known_action_spec(prompt.action()) else {
+        return Ok(false);
+    };
+    if spec.completion_contract() != assignment.completion_contract()
+        || spec.target() != assignment.target_kind()
+    {
+        return Ok(false);
+    }
+    let Some(definition) = assignment
+        .completion_contract()
+        .resolve()
+        .and_then(|value| value.attestation())
+    else {
+        return Ok(false);
+    };
+    if definition.prompt(prompt.action(), prompt.target())? != *prompt {
+        return Ok(false);
+    }
+    for finding in assignment.evidence().rework_findings() {
+        if !state.finding_is_actionable(*finding)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+pub(in crate::lifecycle) fn attestation_source_matches_current(
+    authority: &LifecycleBasisAuthority,
+    current: &SourceBasis,
+    record: &AttestationRecord,
+) -> bool {
+    match record.assignment().prompt().observation_policy() {
+        AttestationObservationPolicy::None => record.basis_after().is_none(),
+        AttestationObservationPolicy::RequireUnchanged => {
+            let basis = record.assignment().evidence().basis();
+            matches!(record.basis_after(), Some(BasisObservation::Known(after)) if authority_matches_evidence(after, basis))
+                && evidence_source_matches_current(authority, current, basis)
+        }
+        AttestationObservationPolicy::ReconcileDeclaredScopes => {
+            let Some(BasisObservation::Known(after)) = record.basis_after() else {
+                return false;
+            };
+            let scopes = record
+                .assignment()
+                .evidence()
+                .basis()
+                .implementation_source()
+                .scopes()
+                .cloned()
+                .collect::<Vec<_>>();
+            let Ok(after_implementation) = after.implementation_source().subset(&scopes) else {
+                return false;
+            };
+            let Ok(after_finalization) = after
+                .finalization_source()
+                .map(|source| source.subset(&scopes))
+                .transpose()
+            else {
+                return false;
+            };
+            let (selected_implementation, selected_finalization) =
+                effective_source_planes(authority, current);
+            selected_implementation.covers(&after_implementation)
+                && after_finalization.is_none_or(|required| {
+                    selected_finalization.is_some_and(|selected| selected.covers(&required))
+                })
+        }
+    }
 }
 
 pub(in crate::lifecycle) fn role_record_basis(
@@ -286,6 +458,17 @@ pub(crate) fn effect_record_claims(record: &EffectRecord) -> Result<Option<Compl
         record.assignment().completion_contract(),
         record.submission(),
     )
+}
+
+pub(crate) fn attestation_record_claims(record: &AttestationRecord) -> Result<CompletionClaims> {
+    record
+        .assignment()
+        .completion_contract()
+        .project(CompletionSubmission::Attestation(record.receipt()))
+}
+
+pub(crate) fn attestation_record_semantically_accepted(record: &AttestationRecord) -> Result<bool> {
+    Ok(attestation_record_claims(record)?.accepted())
 }
 
 pub(crate) fn role_submission_semantically_accepted(
@@ -404,6 +587,24 @@ pub(in crate::lifecycle) fn project_resolutions(
                     .effect_instances
                     .get(&retry.assignment().checkout())
                     .ok_or_else(|| corrupt("effect retry action instance is missing"))?;
+                facts
+                    .resolution_retry_instance
+                    .insert(c::resolution_retry_instance::Row {
+                        finding: finding.clone(),
+                        instance: instance.clone(),
+                    });
+            }
+            for (reference, _retry) in state.attestations.iter().filter(|(_, record)| {
+                record
+                    .assignment()
+                    .evidence()
+                    .rework_findings()
+                    .contains(&resolution.finding())
+            }) {
+                let instance = facts
+                    .attestation_instances
+                    .get(reference)
+                    .ok_or_else(|| corrupt("attestation retry action instance is missing"))?;
                 facts
                     .resolution_retry_instance
                     .insert(c::resolution_retry_instance::Row {

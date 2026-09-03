@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{
-    EffectCheckout, ProjectKey, ProjectPlanning, RepositoryKey, Result, RoleAttemptPath,
+    CompletionReference, ProjectKey, ProjectPlanning, RepositoryKey, Result,
     lifecycle::LifecycleState,
     persistence::{Persistence, StateMutation},
     repository::RepositoryLedger,
@@ -52,19 +52,10 @@ impl PreparedAuthorityProjection {
     pub(crate) fn retire_repository_owners(
         &mut self,
         domain: &DomainState,
-        project: &ProjectKey,
-        removed_roles: &BTreeSet<RoleAttemptPath>,
-        removed_effects: &BTreeSet<EffectCheckout>,
+        removed_completions: &BTreeSet<CompletionReference>,
     ) -> Result<()> {
-        let removed_completions =
-            super::lifecycle::completion_references_for_compatibility_identities(
-                domain,
-                project,
-                removed_roles,
-                removed_effects,
-            )?;
         let prepared =
-            super::repository::prepare_repository_owner_purge(domain, &removed_completions)?;
+            super::repository::prepare_repository_owner_purge(domain, removed_completions)?;
         let (mutation, repositories) = prepared.into_parts();
         self.mutation.merge(mutation)?;
         self.repositories = Some(repositories);

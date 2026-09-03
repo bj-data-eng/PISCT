@@ -91,13 +91,13 @@ impl<'de> Deserialize<'de> for RepositoryPreviewQuery {
 #[serde(deny_unknown_fields)]
 pub struct RepositoryBlockingOwner {
     project: ProjectKey,
-    owner: crate::LiveLifecycleOwner,
+    execution: crate::ExecutionReference,
 }
 
 impl RepositoryBlockingOwner {
     #[must_use]
-    pub const fn new(project: ProjectKey, owner: crate::LiveLifecycleOwner) -> Self {
-        Self { project, owner }
+    pub const fn new(project: ProjectKey, execution: crate::ExecutionReference) -> Self {
+        Self { project, execution }
     }
 
     #[must_use]
@@ -106,8 +106,8 @@ impl RepositoryBlockingOwner {
     }
 
     #[must_use]
-    pub const fn owner(&self) -> crate::LiveLifecycleOwner {
-        self.owner
+    pub const fn execution(&self) -> &crate::ExecutionReference {
+        &self.execution
     }
 }
 
@@ -209,14 +209,8 @@ impl RepositoryChangePreview {
                 .any(|project| project.workspace() != repository.workspace())
             || blockers.windows(2).any(|pair| pair[0] >= pair[1])
             || blockers.iter().any(|blocker| {
-                let owner_project = match blocker.owner() {
-                    crate::LiveLifecycleOwner::Role(attempt) => attempt.revision().path().project(),
-                    crate::LiveLifecycleOwner::Effect(checkout) => {
-                        checkout.target().path().project()
-                    }
-                };
                 blocker.project().workspace() != repository.workspace()
-                    || blocker.project().project() != owner_project
+                    || blocker.execution().project() != blocker.project()
                     || (!matches!(impact, RepositoryImpact::None)
                         && affected_projects.binary_search(blocker.project()).is_err())
             })

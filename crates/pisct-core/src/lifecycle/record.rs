@@ -1,6 +1,8 @@
+#[cfg(test)]
+use super::context::validate_effect_observation;
 use super::context::{
-    validate_effect_observation, validate_effect_observation_for_contract,
-    validate_terminal_observation, validate_terminal_observation_for_contract,
+    validate_effect_observation_for_contract, validate_terminal_observation,
+    validate_terminal_observation_for_contract,
 };
 use super::outcome::EffectSubmissionWire;
 use super::*;
@@ -164,6 +166,7 @@ pub struct EffectRecord {
 }
 
 impl EffectRecord {
+    #[cfg(test)]
     pub fn new(
         assignment: EffectAssignment,
         submission: Option<EffectSubmission>,

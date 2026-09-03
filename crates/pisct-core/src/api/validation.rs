@@ -33,7 +33,23 @@ pub(super) fn validate_action_target(
 ) -> crate::Result<()> {
     let spec = crate::workflow::action_spec(action)
         .ok_or_else(|| invalid("action is not active in the compiled workflow"))?;
-    let matches = match (spec.target(), target) {
+    validate_target_kind(spec.target(), target)
+}
+
+pub(super) fn validate_known_action_target(
+    action: ActionKind,
+    target: ActionTarget,
+) -> crate::Result<()> {
+    let spec = crate::workflow::known_action_spec(action)
+        .ok_or_else(|| invalid("action is not declared in the compiled workflow"))?;
+    validate_target_kind(spec.target(), target)
+}
+
+fn validate_target_kind(
+    expected: crate::workflow::TargetKind,
+    target: ActionTarget,
+) -> crate::Result<()> {
+    let matches = match (expected, target) {
         (crate::workflow::TargetKind::Candidate, ActionTarget::Candidate(_))
         | (crate::workflow::TargetKind::Finding, ActionTarget::Finding(_)) => true,
         (kind, ActionTarget::Revision(revision)) => kind.matches(revision.path().kind()),

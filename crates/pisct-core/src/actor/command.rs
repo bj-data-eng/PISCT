@@ -216,7 +216,7 @@ impl CoreOwner {
                 if let Some(superseded) = request.supersedes() {
                     self.ensure_candidate_has_no_live_review(request.project(), superseded)?;
                 }
-                let live_owners = self.authoritative_live_owners(request.project());
+                let live_owners = self.authoritative_live_owners(request.project())?;
                 let before_source = {
                     let planning = self.project(request.project())?;
                     planning
@@ -545,6 +545,112 @@ impl CoreOwner {
                     basis_after,
                 )))
             }
+            Command::SubmitAttestation(request) => {
+                if let Some(result_epoch) = self.retry_epoch(request.project(), request.epoch())? {
+                    let reference =
+                        ExecutionReference::new(request.project().clone(), result_epoch);
+                    let record = self
+                        .lifecycle(request.project())?
+                        .attestation(&reference)
+                        .ok_or_else(retry_conflict)?;
+                    let prompt = record.assignment().prompt();
+                    let frozen_is_current = crate::workflow::action_spec(prompt.action())
+                        .is_some_and(|spec| {
+                            spec.completion_contract() == record.assignment().completion_contract()
+                                && spec.target() == record.assignment().target_kind()
+                                && spec
+                                    .completion_contract()
+                                    .resolve()
+                                    .and_then(|contract| contract.attestation())
+                                    .is_some_and(|definition| {
+                                        definition.revision() == prompt.contract_revision()
+                                    })
+                        });
+                    if !frozen_is_current
+                        || prompt.action() != request.action()
+                        || prompt.target() != request.target()
+                        || prompt.contract_revision() != request.contract_revision()
+                    {
+                        return Err(stale(
+                            "attestation retry identity or completion contract changed",
+                        ));
+                    }
+                    if request.answer() != AttestationAnswer::Yes {
+                        return Err(retry_conflict());
+                    }
+                    return Ok(CommandResult::AttestationSubmitted(
+                        AttestationSubmitted::Accepted(record.receipt().clone()),
+                    ));
+                }
+                self.guard_epoch(request.project(), request.epoch())?;
+                let context = self.lifecycle_context(request.project())?;
+                let assignment = self
+                    .lifecycle(request.project())?
+                    .prepare_attestation_assignment(
+                        request.project(),
+                        &context,
+                        request.action(),
+                        request.target(),
+                        self.domain.limits(),
+                    )?;
+                let prompt = assignment.prompt();
+                if prompt.contract_revision() != request.contract_revision() {
+                    return Err(stale("attestation completion contract changed"));
+                }
+                if request.answer() == AttestationAnswer::No {
+                    return Ok(CommandResult::AttestationSubmitted(
+                        AttestationSubmitted::Pending(prompt.clone()),
+                    ));
+                }
+
+                let result_epoch = request.epoch().checked_next().ok_or_else(|| {
+                    CoreError::message(
+                        ErrorKind::ResourceLimit,
+                        Phase::Attempt,
+                        "project epoch is exhausted",
+                    )
+                })?;
+                let execution = ExecutionReference::new(request.project().clone(), result_epoch);
+                let completion = CompletionReference::new(execution.clone());
+                let prepared = self
+                    .prepare_attestation_observation(request.project(), &assignment, &completion)
+                    .await?;
+                let receipt = AttestationReceipt::new(
+                    result_epoch,
+                    request.action(),
+                    request.target(),
+                    request.contract_revision(),
+                );
+                let mut lifecycle = self.lifecycle(request.project())?.clone();
+                let record = AttestationRecord::new(assignment, receipt, prepared.basis_after)?;
+                let receipt = lifecycle.submit_attestation(
+                    request.project(),
+                    &context,
+                    execution,
+                    record,
+                    self.domain.limits(),
+                )?;
+                let epoch = if prepared.repository_updates.is_empty() {
+                    self.replace_lifecycle(request.project().clone(), lifecycle)
+                        .await?
+                } else {
+                    self.replace_lifecycle_with_repositories(
+                        request.project().clone(),
+                        lifecycle,
+                        &prepared.repository_updates,
+                    )
+                    .await?
+                };
+                if epoch != receipt.attested_at() {
+                    return Err(corrupt(
+                        "attestation receipt epoch contradicts committed project epoch",
+                    ));
+                }
+                Ok(CommandResult::AttestationSubmitted(
+                    AttestationSubmitted::Accepted(receipt),
+                ))
+            }
+            #[cfg(test)]
             Command::CheckoutEffect(request) => {
                 let checkout = crate::EffectCheckout::new(
                     request.target(),
@@ -602,6 +708,7 @@ impl CoreOwner {
                     epoch, assignment,
                 )))
             }
+            #[cfg(test)]
             Command::SubmitEffect(request) => {
                 let checkout = request.submission().outcome().checkout();
                 let stored_epoch =
@@ -801,7 +908,7 @@ impl CoreOwner {
                 self.observe_exact_source_basis(request.project().workspace(), &frozen_source)
                     .await?;
                 let mut planning = self.project(request.project())?.clone();
-                let live_owners = self.authoritative_live_owners(request.project());
+                let live_owners = self.authoritative_live_owners(request.project())?;
                 let preview = planning.preview_confirmation(request.candidate(), &live_owners)?;
                 let accepted = planning.confirm(&preview, &live_owners)?;
                 let accepted_source = planning

@@ -1,4 +1,4 @@
-use std::{fmt, num::NonZeroU64};
+use std::{collections::BTreeSet, fmt, num::NonZeroU64};
 
 use pisct_git::{ChangeScope, RepositoryObservation, SpanBasis, SpanEvidence};
 use serde::{Deserialize, Deserializer, Serialize, de};
@@ -8,7 +8,7 @@ use crate::{CompletionReference, CoreError, ErrorKind, Phase, RepositoryKey, Res
 use super::{
     GitScope, PortableRepositorySnapshot, PortableSpanBasis, PortableSpanEvidence,
     RepositoryHeadIdentity, RepositoryImpact, RepositoryRevision, RepositorySpanBasis,
-    RepositorySpanEvidence, SourceRevision, WorkspaceEpoch, WorktreeLocation,
+    RepositorySpanEvidence, SourceBasis, SourceRevision, WorkspaceEpoch, WorktreeLocation,
     advance_source_basis_for_impact, portable_span_impact, span_impact,
 };
 
@@ -136,6 +136,11 @@ impl RepositoryBasis {
                 None,
             ) => true,
             (RepositoryChangeKind::Adopt, RepositoryImpact::Paths(_), _, None, Some(_))
+                if revision != RepositoryRevision::INITIAL =>
+            {
+                true
+            }
+            (RepositoryChangeKind::Adopt, RepositoryImpact::Paths(_), _, Some(_), Some(_))
                 if revision != RepositoryRevision::INITIAL =>
             {
                 true
@@ -269,7 +274,6 @@ impl RepositoryBasis {
         if self.ownership.is_some()
             || self.kind != RepositoryChangeKind::Adopt
             || !matches!(self.impact, RepositoryImpact::Paths(_))
-            || self.span_proof.is_some()
             || self.revision == RepositoryRevision::INITIAL
             || provenance.completion().execution().project().workspace()
                 != self.repository.workspace()
@@ -286,7 +290,6 @@ impl RepositoryBasis {
         if self.ownership.is_some()
             || self.kind != RepositoryChangeKind::Adopt
             || !matches!(self.impact, RepositoryImpact::Paths(_))
-            || self.span_proof.is_some()
             || self.revision == RepositoryRevision::INITIAL
         {
             return Err(corrupt(
@@ -303,7 +306,6 @@ impl RepositoryBasis {
             Some(RepositoryOwnership::Active(_))
         ) || self.kind != RepositoryChangeKind::Adopt
             || !matches!(self.impact, RepositoryImpact::Paths(_))
-            || self.span_proof.is_some()
             || self.revision == RepositoryRevision::INITIAL
         {
             return Err(corrupt(
@@ -542,32 +544,34 @@ impl RepositoryLedger {
                                 "repository adoption must change source at the current attachment",
                             ));
                         }
-                        if let RepositoryImpact::Paths(_) = basis.impact()
-                            && basis.provenance().is_none()
-                            && !basis.owner_retired()
-                        {
-                            let proof = basis.span_proof().ok_or_else(|| {
-                                corrupt("path-scoped repository adoption lacks span proof")
-                            })?;
-                            if proof.base() != &previous.snapshot()?.commit
-                                || proof.reference() != &previous.snapshot()?.reference
-                                || proof.identity
-                                    != previous.whole_repository_basis.observation.identity
-                                || basis.whole_repository_basis.observation.identity
-                                    != proof.identity
-                                || !basis.snapshot()?.matches_portable_span_end(proof)
-                                || basis.snapshot()?.status != previous.snapshot()?.status
-                                || portable_span_impact(proof).map_err(as_corrupt)?
-                                    != *basis.impact()
+                        if let RepositoryImpact::Paths(_) = basis.impact() {
+                            let proof = basis.span_proof();
+                            if basis.provenance().is_none()
+                                && !basis.owner_retired()
+                                && proof.is_none()
+                            {
+                                return Err(corrupt(
+                                    "path-scoped repository adoption lacks span proof",
+                                ));
+                            }
+                            if let Some(proof) = proof
+                                && (proof.base() != &previous.snapshot()?.commit
+                                    || proof.reference() != &previous.snapshot()?.reference
+                                    || proof.identity
+                                        != previous.whole_repository_basis.observation.identity
+                                    || basis.whole_repository_basis.observation.identity
+                                        != proof.identity
+                                    || !basis.snapshot()?.matches_portable_span_end(proof)
+                                    || basis.snapshot()?.status != previous.snapshot()?.status
+                                    || portable_span_impact(proof).map_err(as_corrupt)?
+                                        != *basis.impact())
                             {
                                 return Err(corrupt(
                                     "path-scoped repository adoption proof contradicts its predecessor or result",
                                 ));
                             }
                         }
-                        if basis.owner_retired()
-                            && (basis.provenance().is_some() || basis.span_proof().is_some())
-                        {
+                        if basis.owner_retired() && basis.provenance().is_some() {
                             return Err(corrupt(
                                 "retired repository ownership has contradictory evidence",
                             ));
@@ -741,6 +745,113 @@ impl RepositoryLedger {
             evidence,
             &RepositoryChangeProvenance::new(completion.clone()),
         )
+    }
+
+    /// Cross-validates a repository adoption performed while accepting one
+    /// source-reconciling attestation. The assignment freezes the exact
+    /// authored scopes, while the repository basis retains the whole-repository
+    /// span needed to prove that no sibling path was hidden by projection.
+    pub(crate) fn validate_attestation_completion(
+        &self,
+        before: &SourceBasis,
+        after: &SourceBasis,
+        declared_scopes: &[GitScope],
+        completion: &CompletionReference,
+    ) -> Result<Option<RepositoryRevision>> {
+        if !before.has_same_scopes(after) {
+            return Err(corrupt(
+                "attestation repository adoption changed its source-scope identity",
+            ));
+        }
+        let owned = self
+            .history
+            .iter()
+            .filter(|basis| {
+                basis
+                    .provenance()
+                    .is_some_and(|owner| owner.completion() == completion)
+            })
+            .collect::<Vec<_>>();
+        if owned.len() > 1 {
+            return Err(corrupt(
+                "one attestation completion adopted one repository more than once",
+            ));
+        }
+
+        let before_revisions = before
+            .revisions()
+            .iter()
+            .filter(|revision| revision.scope().repository() == self.repository().repository())
+            .collect::<Vec<_>>();
+        let mut changed = BTreeSet::new();
+        for revision in &before_revisions {
+            let after_revision = after.revision_for(revision.scope()).ok_or_else(|| {
+                corrupt("attestation post-source authority omitted a frozen scope")
+            })?;
+            if after_revision != revision.repository_revision() {
+                changed.insert(after_revision);
+            }
+        }
+        let Some(adopted) = owned.first().copied() else {
+            if !changed.is_empty() {
+                return Err(corrupt(
+                    "attestation source authority advanced without an owned repository basis",
+                ));
+            }
+            return Ok(None);
+        };
+        if before_revisions.is_empty()
+            || changed != BTreeSet::from([adopted.revision()])
+            || adopted.span_proof().is_none()
+        {
+            return Err(corrupt(
+                "attestation repository adoption lacks its exact source transition or span proof",
+            ));
+        }
+        let RepositoryImpact::Paths(paths) = adopted.impact() else {
+            return Err(corrupt(
+                "attestation repository adoption is not path-scoped",
+            ));
+        };
+        let allowed = declared_scopes
+            .iter()
+            .filter(|scope| scope.repository() == self.repository().repository())
+            .collect::<Vec<_>>();
+        if allowed.is_empty()
+            || paths.paths().iter().any(|path| {
+                !allowed
+                    .iter()
+                    .any(|scope| scope.contains_path(self.repository().repository(), path))
+            })
+        {
+            return Err(corrupt(
+                "attestation repository adoption exceeds its exact authored scopes",
+            ));
+        }
+        let predecessor = adopted
+            .predecessor()
+            .and_then(|revision| self.basis(revision))
+            .ok_or_else(|| corrupt("attestation repository adoption lacks its predecessor"))?;
+        for revision in before_revisions {
+            if self.effective_revision_through(revision.scope(), predecessor.revision())?
+                != revision.repository_revision()
+            {
+                return Err(corrupt(
+                    "attestation repository adoption did not start from frozen source authority",
+                ));
+            }
+            let expected = if adopted.impact().intersects(revision.scope()) {
+                adopted.revision()
+            } else {
+                revision.repository_revision()
+            };
+            if after.revision_for(revision.scope()) != Some(expected) {
+                return Err(corrupt(
+                    "attestation repository adoption contradicts its post-source authority",
+                ));
+            }
+        }
+        Ok(Some(adopted.revision()))
     }
 
     fn validate_owner_span(

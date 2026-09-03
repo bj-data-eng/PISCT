@@ -17,10 +17,9 @@ and drops the owner; the crate never detaches an authority-owning task.
 
 Mutation calls require a non-serializable `HostExecutionContext`. Coordinators
 own planning, repository reconciliation, checkout, finding resolution, purge,
-and administration. A role or effect context binds one workspace-scoped
-project to its exact frozen `Wnn`/`Rnn` attempt or effect checkout and may
-submit or return only that assignment; coordinators cannot submit on its
-behalf.
+attestation, and administration. A role context binds one workspace-scoped
+project to its exact frozen `Wnn`/`Rnn` attempt and may submit or return only
+that assignment; coordinators cannot submit on its behalf.
 
 ## Dependency and ownership boundaries
 
@@ -33,7 +32,15 @@ behalf.
 The dependency direction is one way: these crates do not depend on PISCT
 workflow types. `pisct-core` has no dependency on the root `pisct` application,
 `pisct-mcp`, or `pisct-runtime`. An application host supplies transport,
-single-owner process routing, and execution effects.
+single-owner process routing, and validated calls into the closed core API. It
+does not execute target-repository work; external skills perform that work
+before a coordinator answers the corresponding attestation.
+
+The optional `json-schema` feature supplies draft-2020-12 schemas for the
+focused action requests/results and provider-neutral authority, execution, and
+completion inspection values. It is disabled by default and changes no domain
+validation: constructor-backed deserialization remains authoritative for
+cross-field and current-workflow invariants.
 
 ## Planning and lifecycle authority
 
@@ -71,12 +78,17 @@ planning review
   -> project finalization -> project review -> plan generation -> publication
 ```
 
-Workers and reviewers receive immutable `Wnn` and `Rnn` attempts. Operations
-such as verification, publication, cleanup, finalization, and generation are
-explicit external-effect checkouts. Findings are immutable and must be bound
-to an authorized retry, replacement, or remediation path before a blocked
-transition can advance. Adjudication is an optional read-only reviewer action
-over one exact disputed finding.
+Workers and reviewers receive immutable `Wnn` and `Rnn` attempts. Verification,
+publication, cleanup, finalization, and generation are performed outside the
+core under the logical guidance named by an exact yes/no prompt. The
+coordinator may answer `Yes` only after completing that work; `No` records
+nothing and returns the same pending prompt. Acceptance is explicitly
+attested, not verified. Depending on its frozen contract, the core then either
+requires unchanged source or passively reconciles only descendant changes
+inside the declared Git scopes. Findings are immutable and must be bound to an
+authorized retry, replacement, or remediation path before a blocked transition
+can advance. Adjudication is an optional read-only reviewer action over one
+exact disputed finding.
 
 Initiative closure includes a read-only architectural review with no Git span.
 Each finding states exactly one remediation direction. **Consolidation** covers
@@ -94,8 +106,8 @@ The database contains authoritative inputs and immutable history: planning
 drafts and candidates, selected revisions, documents, dependencies, lineage,
 executions, completions, finding resolutions, repository bases, and project or
 workspace epochs. Completion payloads retain authoritative review, finding,
-adjudication, and version-decision meaning. Their secondary indexes, together
-with readiness, closure, prompts, dashboards, and other projections, are not
+adjudication, and attestation meaning. Their secondary indexes, together with
+readiness, closure, dashboards, and other projections, are not
 persisted separately; `CoreOwner::open` rebuilds them under the compiled rules.
 
 Every project mutation advances a project epoch through compare-and-swap.

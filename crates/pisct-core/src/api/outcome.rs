@@ -199,6 +199,7 @@ impl LifecycleBasisEstablished {
 }
 
 /// Frozen role assignment derived and persisted by the core.
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct RoleCheckedOut {
@@ -223,6 +224,7 @@ impl RoleCheckedOut {
 }
 
 /// Immutable terminal return of one role attempt.
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct RoleSubmitted {
@@ -261,6 +263,7 @@ impl RoleSubmitted {
 }
 
 /// Frozen external-effect checkout derived and persisted by the core.
+#[cfg(test)]
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct EffectCheckedOut {
@@ -268,6 +271,7 @@ pub struct EffectCheckedOut {
     assignment: crate::EffectAssignment,
 }
 
+#[cfg(test)]
 impl EffectCheckedOut {
     pub(crate) const fn new(epoch: ProjectEpoch, assignment: crate::EffectAssignment) -> Self {
         Self { epoch, assignment }
@@ -285,6 +289,7 @@ impl EffectCheckedOut {
 }
 
 /// Immutable terminal return of one external effect.
+#[cfg(test)]
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct EffectSubmitted {
@@ -293,6 +298,7 @@ pub struct EffectSubmitted {
     basis_after: BasisObservation,
 }
 
+#[cfg(test)]
 impl EffectSubmitted {
     pub(crate) const fn new(
         epoch: ProjectEpoch,

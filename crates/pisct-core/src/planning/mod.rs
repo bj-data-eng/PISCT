@@ -17,9 +17,8 @@ use crate::{
     error::{CoreError, ErrorKind, Phase, Result},
     limits::CoreLimits,
     model::{
-        CandidateReference, DraftRevision, EffectCheckout, Lineage, LineageKind, ProjectRevision,
-        ReviewDecision, ReviewVerdict, RoleKind, lineage_is_contextually_valid,
-        revision_graph_is_acyclic,
+        CandidateReference, DraftRevision, Lineage, LineageKind, ProjectRevision, ReviewDecision,
+        ReviewVerdict, RoleKind, lineage_is_contextually_valid, revision_graph_is_acyclic,
     },
     path::{
         ClauseNumber, EntityKind, PathVersion, PlanningPath, ProjectPath, RevisionLocator,
@@ -44,7 +43,7 @@ pub use draft::{
     DraftPlan, DraftReference, DraftReplacement, ProjectDraft,
 };
 pub use review::{
-    CandidateDelta, ConfirmationPreview, ExpandedReference, LiveOwnerKind, LivePlanningOwner,
+    CandidateDelta, ConfirmationPreview, ExpandedReference, LivePlanningOwner,
     PlanningReviewEvidence, PlanningReviewPackage,
 };
 pub use state::{ProjectDeletion, ProjectPlanning};

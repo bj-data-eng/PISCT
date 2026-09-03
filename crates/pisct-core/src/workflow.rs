@@ -20,6 +20,7 @@ const MAX_DECLARED_ACTIONS: usize = u64::BITS as usize;
 
 /// The kind of domain object on which an action operates.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum TargetKind {
     Candidate,
@@ -363,6 +364,7 @@ macro_rules! declare_workflow {
 
         /// Closed action identities known to this binary, including inactive history.
         #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
+        #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
         #[repr(u16)]
         pub enum ActionKind {
             $(
@@ -493,7 +495,7 @@ declare_workflow! {
     },
     CycleVerification => "cycle_verification" {
         target: Cycle,
-        completion: ManagedCycleVerification,
+        completion: CycleVerificationAttestation,
         active: true,
         optional: false,
         terminal: false,
@@ -522,7 +524,7 @@ declare_workflow! {
     },
     CyclePublication => "cycle_publication" {
         target: Cycle,
-        completion: ManagedCyclePublication,
+        completion: CyclePublicationAttestation,
         active: true,
         optional: false,
         terminal: false,
@@ -533,7 +535,7 @@ declare_workflow! {
     },
     CycleCleanup => "cycle_cleanup" {
         target: Cycle,
-        completion: ManagedCycleCleanup,
+        completion: CycleCleanupAttestation,
         active: true,
         optional: false,
         terminal: false,
@@ -544,7 +546,7 @@ declare_workflow! {
     },
     InitiativeVerification => "initiative_verification" {
         target: Initiative,
-        completion: ManagedInitiativeVerification,
+        completion: InitiativeVerificationAttestation,
         active: true,
         optional: false,
         terminal: false,
@@ -589,7 +591,7 @@ declare_workflow! {
     },
     ProjectFinalization => "project_finalization" {
         target: Project,
-        completion: ManagedProjectFinalization,
+        completion: ProjectFinalizationAttestation,
         active: true,
         optional: false,
         terminal: false,
@@ -631,7 +633,7 @@ declare_workflow! {
     },
     PlanGeneration => "plan_generation" {
         target: Project,
-        completion: ManagedPlanGeneration,
+        completion: PlanGenerationAttestation,
         active: true,
         optional: false,
         terminal: false,
@@ -642,7 +644,7 @@ declare_workflow! {
     },
     ProjectPublication => "project_publication" {
         target: Project,
-        completion: ManagedProjectPublication,
+        completion: ProjectPublicationAttestation,
         active: true,
         optional: false,
         terminal: true,
@@ -1282,6 +1284,124 @@ const _: () = match validate_declaration(ACTIONS) {
     Err(DeclarationError::PrecedenceCycle) => panic!("workflow precedence contains a cycle"),
     Err(DeclarationError::UnreachableCompletion) => {
         panic!("workflow contains an action that cannot reach completion")
+    }
+};
+
+const _: () = {
+    const fn has_capability(value: crate::HostCapabilityId) -> bool {
+        let mut index = 0;
+        while index < crate::ACTIVE_HOST_CAPABILITY_IDS.len() {
+            if crate::ACTIVE_HOST_CAPABILITY_IDS[index] as u8 == value as u8 {
+                return true;
+            }
+            index += 1;
+        }
+        false
+    }
+
+    const fn has_guidance(value: crate::GuidanceId) -> bool {
+        let mut index = 0;
+        while index < crate::ACTIVE_GUIDANCE_IDS.len() {
+            if crate::ACTIVE_GUIDANCE_IDS[index] as u8 == value as u8 {
+                return true;
+            }
+            index += 1;
+        }
+        false
+    }
+
+    const fn active_uses_capability(value: crate::HostCapabilityId) -> bool {
+        let mut index = 0;
+        while index < ACTIONS.len() {
+            let spec = ACTIONS[index];
+            if spec.active() {
+                let contract = match spec.completion_contract().resolve() {
+                    Some(contract) => contract,
+                    None => panic!("active action has no registered completion contract"),
+                };
+                if let Some(capability) = contract.host_capability()
+                    && capability as u8 == value as u8
+                {
+                    return true;
+                }
+            }
+            index += 1;
+        }
+        false
+    }
+
+    const fn active_uses_guidance(value: crate::GuidanceId) -> bool {
+        let mut index = 0;
+        while index < ACTIONS.len() {
+            let spec = ACTIONS[index];
+            if spec.active() {
+                let contract = match spec.completion_contract().resolve() {
+                    Some(contract) => contract,
+                    None => panic!("active action has no registered completion contract"),
+                };
+                if let Some(attestation) = contract.attestation()
+                    && attestation.guidance() as u8 == value as u8
+                {
+                    return true;
+                }
+            }
+            index += 1;
+        }
+        false
+    }
+
+    let mut index = 0;
+    while index < ACTIONS.len() {
+        let spec = ACTIONS[index];
+        if spec.active() {
+            let contract = match spec.completion_contract().resolve() {
+                Some(contract) => contract,
+                None => panic!("active action has no registered completion contract"),
+            };
+            if let Some(capability) = contract.host_capability()
+                && !has_capability(capability)
+            {
+                panic!("active completion capability is absent from the host contract");
+            }
+            if let Some(attestation) = contract.attestation()
+                && !has_guidance(attestation.guidance())
+            {
+                panic!("active attestation guidance is absent from the host contract");
+            }
+        }
+        index += 1;
+    }
+
+    index = 0;
+    while index < crate::ACTIVE_HOST_CAPABILITY_IDS.len() {
+        let capability = crate::ACTIVE_HOST_CAPABILITY_IDS[index];
+        if !active_uses_capability(capability) {
+            panic!("host contract contains an unused completion capability");
+        }
+        let mut prior = 0;
+        while prior < index {
+            if crate::ACTIVE_HOST_CAPABILITY_IDS[prior] as u8 == capability as u8 {
+                panic!("host completion capabilities must be unique");
+            }
+            prior += 1;
+        }
+        index += 1;
+    }
+
+    index = 0;
+    while index < crate::ACTIVE_GUIDANCE_IDS.len() {
+        let guidance = crate::ACTIVE_GUIDANCE_IDS[index];
+        if !active_uses_guidance(guidance) {
+            panic!("host contract contains unused attestation guidance");
+        }
+        let mut prior = 0;
+        while prior < index {
+            if crate::ACTIVE_GUIDANCE_IDS[prior] as u8 == guidance as u8 {
+                panic!("attestation guidance identities must be unique");
+            }
+            prior += 1;
+        }
+        index += 1;
     }
 };
 

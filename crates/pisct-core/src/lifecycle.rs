@@ -68,6 +68,7 @@ fn max_lifecycle_records(limits: &CoreLimits) -> usize {
 }
 
 mod assignment;
+mod attestation;
 mod authority;
 mod basis;
 mod context;
@@ -81,6 +82,11 @@ mod state;
 mod target;
 
 pub use assignment::RoleAssignment;
+pub use attestation::{
+    ACTIVE_GUIDANCE_IDS, ACTIVE_HOST_CAPABILITY_IDS, AttestationAnswer,
+    AttestationContractRevision, AttestationObservationPolicy, AttestationPrompt,
+    AttestationReceipt, AttestationSubmitted, GuidanceId, HostCapabilityId,
+};
 pub use authority::{ActionAuthority, LifecycleBlocker};
 pub use basis::{EvidenceBasis, ImplementationSpanEvidence};
 pub use context::{
@@ -92,23 +98,33 @@ pub use evidence::{
     SourceReviewAssignmentEvidence, SourceReviewOutcome,
 };
 pub use execution::{CompletionReference, ExecutionReference};
-pub use identity::{
-    ArtifactIdentity, CheckPolicyBasis, ConfigurationBasis, EvidenceIdentity, ManifestBasis,
-    ProcessCleanupIdentity, ReadbackIdentity, ToolchainBasis, WorkspaceCleanupIdentity,
+pub(crate) use identity::{
+    ArtifactIdentity, ManifestBasis, ProcessCleanupIdentity, ReadbackIdentity,
+    WorkspaceCleanupIdentity,
 };
-pub use outcome::{
+pub use identity::{CheckPolicyBasis, ConfigurationBasis, EvidenceIdentity, ToolchainBasis};
+pub(crate) use outcome::{
     CleanupEvidence, EffectAssignment, EffectOutcomeKind, EffectResult, EffectSubmission,
-    FinalizationEvidence, FinalizationProposal, GenerationEvidence, GenerationProposal,
-    ImplementationOutcome, ImplementationStatus, PublicationEvidence, ReturnReason, ReturnedRole,
-    RoleSubmission, SemanticVersion, SourceEffectProposal, VerificationEvidence, VersionDecision,
-    VersionNoChange, VersionTransition,
+    FinalizationProposal, GenerationProposal, PublicationEvidence, SemanticVersion,
+    SourceEffectProposal,
 };
-pub use prerequisite::{EffectPrerequisite, PrerequisiteEvidence, RolePrerequisite};
-pub use record::{EffectRecord, LifecycleProjection, LiveLifecycleOwner, RoleAttemptRecord};
+#[cfg(test)]
+pub(crate) use outcome::{FinalizationEvidence, GenerationEvidence, VersionDecision};
+pub use outcome::{
+    ImplementationOutcome, ImplementationStatus, ReturnReason, ReturnedRole, RoleSubmission,
+    VerificationEvidence,
+};
+pub use prerequisite::{PrerequisiteEvidence, RolePrerequisite};
+pub use record::RoleAttemptRecord;
+pub(crate) use record::{EffectRecord, LifecycleProjection, LiveLifecycleOwner};
 pub(crate) use state::CompatibilityExecutionIdentity;
 pub use target::{ActionTarget, ReturnContract};
 
-pub(crate) use assignment::{PreparedEffectAssignment, PreparedRoleAssignment};
+#[cfg(test)]
+pub(crate) use assignment::PreparedEffectAssignment;
+pub(crate) use assignment::PreparedRoleAssignment;
+pub(crate) use attestation::{AttestationAssignment, AttestationRecord};
+pub(crate) use context::validate_authorized_basis_transition_for_contract;
 pub(crate) use execution::{
     CompletionPayload, CompletionRecord, ExecutionAssignment, ExecutionRecord, PersistedCompletion,
     PersistedExecution,

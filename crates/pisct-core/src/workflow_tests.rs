@@ -113,6 +113,13 @@ fn completion_registry_owns_the_complete_claim_capability_matrix() {
             false,
         ),
         (
+            Contract::CycleVerificationAttestation,
+            Findings::None,
+            false,
+            Artifact::None,
+            false,
+        ),
+        (
             Contract::CycleReview,
             Findings::Review,
             false,
@@ -127,6 +134,13 @@ fn completion_registry_owns_the_complete_claim_capability_matrix() {
             false,
         ),
         (
+            Contract::CyclePublicationAttestation,
+            Findings::None,
+            false,
+            Artifact::None,
+            false,
+        ),
+        (
             Contract::ManagedCycleCleanup,
             Findings::None,
             false,
@@ -134,10 +148,24 @@ fn completion_registry_owns_the_complete_claim_capability_matrix() {
             false,
         ),
         (
+            Contract::CycleCleanupAttestation,
+            Findings::None,
+            false,
+            Artifact::None,
+            false,
+        ),
+        (
             Contract::ManagedInitiativeVerification,
             Findings::None,
             false,
             Artifact::Verification,
+            false,
+        ),
+        (
+            Contract::InitiativeVerificationAttestation,
+            Findings::None,
+            false,
+            Artifact::None,
             false,
         ),
         (
@@ -162,6 +190,13 @@ fn completion_registry_owns_the_complete_claim_capability_matrix() {
             true,
         ),
         (
+            Contract::ProjectFinalizationAttestation,
+            Findings::None,
+            false,
+            Artifact::None,
+            false,
+        ),
+        (
             Contract::ProjectReview,
             Findings::Review,
             false,
@@ -176,10 +211,24 @@ fn completion_registry_owns_the_complete_claim_capability_matrix() {
             false,
         ),
         (
+            Contract::PlanGenerationAttestation,
+            Findings::None,
+            false,
+            Artifact::None,
+            false,
+        ),
+        (
             Contract::ManagedProjectPublication,
             Findings::None,
             false,
             Artifact::Publication,
+            false,
+        ),
+        (
+            Contract::ProjectPublicationAttestation,
+            Findings::None,
+            false,
+            Artifact::None,
             false,
         ),
         (
@@ -199,6 +248,97 @@ fn completion_registry_owns_the_complete_claim_capability_matrix() {
         assert_eq!(contract.candidate_review(), candidate_review);
         assert_eq!(contract.artifact(), artifact);
         assert_eq!(contract.classifies_version(), classifies_version);
+    }
+}
+
+#[test]
+fn active_attestation_contracts_freeze_exact_guidance_questions_and_observation() {
+    use crate::{AttestationContractRevision, AttestationObservationPolicy, GuidanceId};
+
+    let expected = [
+        (
+            ActionKind::CycleVerification,
+            GuidanceId::Workflow,
+            AttestationObservationPolicy::RequireUnchanged,
+            "Have the affected unit tests and necessary focused integration tests completed successfully?",
+        ),
+        (
+            ActionKind::CyclePublication,
+            GuidanceId::Workflow,
+            AttestationObservationPolicy::RequireUnchanged,
+            "Has the cycle been published and its remote state read back successfully?",
+        ),
+        (
+            ActionKind::CycleCleanup,
+            GuidanceId::Workflow,
+            AttestationObservationPolicy::RequireUnchanged,
+            "Have role-owned processes been closed and applicable cargo clean completed successfully?",
+        ),
+        (
+            ActionKind::InitiativeVerification,
+            GuidanceId::Workflow,
+            AttestationObservationPolicy::RequireUnchanged,
+            "Has the complete repository gate completed successfully for this initiative?",
+        ),
+        (
+            ActionKind::ProjectFinalization,
+            GuidanceId::Versioning,
+            AttestationObservationPolicy::ReconcileDeclaredScopes,
+            "Have project finalization and the source-backed SemVer decision been completed?",
+        ),
+        (
+            ActionKind::PlanGeneration,
+            GuidanceId::Workflow,
+            AttestationObservationPolicy::ReconcileDeclaredScopes,
+            "Has the accepted project plan been generated and checked successfully?",
+        ),
+        (
+            ActionKind::ProjectPublication,
+            GuidanceId::Workflow,
+            AttestationObservationPolicy::RequireUnchanged,
+            "Has the project been published and its remote state read back successfully?",
+        ),
+    ];
+
+    for (action, guidance, observation, question) in expected {
+        let spec = action_spec(action).expect("active action");
+        let definition = spec
+            .completion_contract()
+            .resolve()
+            .and_then(|contract| contract.attestation())
+            .expect("active attestation provider");
+        let target = match spec.target() {
+            TargetKind::Cycle => crate::ActionTarget::Revision(crate::RevisionPath::new(
+                crate::PlanningPath::parse("P01/I01/S01/C01").expect("cycle path"),
+                crate::PathVersion::INITIAL,
+            )),
+            TargetKind::Initiative => crate::ActionTarget::Revision(crate::RevisionPath::new(
+                crate::PlanningPath::parse("P01/I01").expect("initiative path"),
+                crate::PathVersion::INITIAL,
+            )),
+            TargetKind::Project => crate::ActionTarget::Revision(crate::RevisionPath::new(
+                crate::PlanningPath::parse("P01").expect("project path"),
+                crate::PathVersion::INITIAL,
+            )),
+            _ => panic!("unexpected attestation target"),
+        };
+        let prompt = definition.prompt(action, target).expect("canonical prompt");
+        assert_eq!(prompt.guidance(), guidance);
+        assert_eq!(prompt.question(), question);
+        assert_eq!(
+            prompt.contract_revision(),
+            AttestationContractRevision::INITIAL
+        );
+        assert_eq!(prompt.observation_policy(), observation);
+        assert_eq!(prompt.action(), action);
+        assert_eq!(prompt.target(), target);
+        assert_eq!(spec.executor(), ExecutorKind::Coordinator);
+        assert_eq!(
+            spec.completion_contract()
+                .resolve()
+                .and_then(|contract| contract.host_capability()),
+            Some(crate::HostCapabilityId::Attestation)
+        );
     }
 }
 

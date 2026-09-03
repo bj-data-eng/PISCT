@@ -95,8 +95,6 @@ impl CoreOwner {
             }
             Query::ProjectInspection(request) => {
                 self.guard_epoch(request.project(), request.epoch())?;
-                self.observed_accepted_source_basis(request.project())
-                    .await?;
                 let lifecycle = self.lifecycle(request.project())?;
                 let authorities = match lifecycle_context_for(
                     request.project(),
@@ -142,7 +140,7 @@ impl CoreOwner {
                     self.project_snapshot(request.project())?,
                     page,
                     next,
-                    lifecycle.live_owners(),
+                    lifecycle.live_execution_references()?,
                 )?))
             }
             Query::DraftDocument(request) => {
@@ -273,7 +271,7 @@ impl CoreOwner {
             }
             Query::ConfirmationPreview(request) => {
                 self.guard_epoch(request.project(), request.epoch())?;
-                let live_owners = self.authoritative_live_owners(request.project());
+                let live_owners = self.authoritative_live_owners(request.project())?;
                 let preview = self
                     .project(request.project())?
                     .preview_confirmation(request.candidate(), &live_owners)?;
@@ -340,10 +338,7 @@ impl CoreOwner {
                 Ok(QueryResult::AcceptedPlanning(projection))
             }
             Query::Lifecycle(request) => {
-                self.observed_accepted_source_basis(request.project())
-                    .await?;
                 let lifecycle = self.lifecycle(request.project())?;
-                let projection = lifecycle.to_projection(self.domain.limits())?;
                 let authorities = match lifecycle_context_for(
                     request.project(),
                     self.project(request.project())?,
@@ -366,14 +361,12 @@ impl CoreOwner {
                 Ok(QueryResult::Lifecycle(LifecycleSnapshot::new(
                     request.project().clone(),
                     self.current_epoch(request.project())?,
-                    projection,
+                    lifecycle.basis_state().clone(),
                     authorities,
-                    lifecycle.live_owners(),
+                    lifecycle.live_execution_references()?,
                 )?))
             }
             Query::ActionAuthority(request) => {
-                self.observed_accepted_source_basis(request.project())
-                    .await?;
                 let context = self.lifecycle_context(request.project())?;
                 let authority = self.lifecycle(request.project())?.authority(
                     request.project(),
@@ -383,10 +376,19 @@ impl CoreOwner {
                 )?;
                 Ok(QueryResult::ActionAuthority(authority))
             }
+            Query::Execution(request) => Ok(QueryResult::Execution(
+                projection::execution_inspection(&self.domain, request.reference())?
+                    .ok_or_else(|| not_found("lifecycle execution was not found"))?,
+            )),
+            Query::Completion(request) => Ok(QueryResult::Completion(
+                projection::completion_inspection(&self.domain, request.reference())?
+                    .ok_or_else(|| not_found("lifecycle completion was not found"))?,
+            )),
             Query::RoleAttempt(request) => Ok(QueryResult::RoleAttempt(Box::new(
                 self.role_record(request.project(), request.attempt())?
                     .ok_or_else(|| not_found("role attempt was not found"))?,
             ))),
+            #[cfg(test)]
             Query::Effect(request) => Ok(QueryResult::Effect(Box::new(
                 self.effect_record(request.project(), request.checkout())?
                     .ok_or_else(|| not_found("external effect was not found"))?,

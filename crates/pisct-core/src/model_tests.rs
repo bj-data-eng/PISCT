@@ -328,7 +328,7 @@ fn review_verdicts_cannot_contradict_findings() {
 }
 
 #[test]
-fn architectural_review_and_effects_enforce_their_target_kinds() {
+fn architectural_review_enforces_its_target_kind() {
     let initiative_review = reviewer("P01/I01/V01/R01");
     assert!(
         ArchitecturalReviewDecision::new(
@@ -345,22 +345,6 @@ fn architectural_review_and_effects_enforce_their_target_kinds() {
             ArchitecturalReviewVerdict::Clean,
             Vec::<ArchitecturalFinding>::new(),
             &CoreLimits::default()
-        )
-        .is_err()
-    );
-    assert!(
-        EffectCheckout::new(
-            revision("P01/I01/S01/C01/V01"),
-            ActionKind::CycleCleanup,
-            EffectAttemptNumber::INITIAL
-        )
-        .is_ok()
-    );
-    assert!(
-        EffectCheckout::new(
-            revision("P01/I01/V01"),
-            ActionKind::CycleCleanup,
-            EffectAttemptNumber::INITIAL
         )
         .is_err()
     );

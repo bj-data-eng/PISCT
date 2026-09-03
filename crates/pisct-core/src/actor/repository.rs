@@ -101,7 +101,7 @@ impl CoreOwner {
                 None,
             )
         };
-        let (affected_projects, blockers) = self.repository_impact(key, &impact);
+        let (affected_projects, blockers) = self.repository_impact(key, &impact)?;
         let head = crate::RepositoryHeadIdentity::new(
             observation.head().reference().clone(),
             observation.head().commit().clone(),
@@ -128,39 +128,49 @@ impl CoreOwner {
         &self,
         key: &RepositoryKey,
         impact: &RepositoryImpact,
-    ) -> (Vec<ProjectKey>, Vec<RepositoryBlockingOwner>) {
+    ) -> Result<(Vec<ProjectKey>, Vec<RepositoryBlockingOwner>)> {
         if matches!(impact, RepositoryImpact::None) {
             // An equivalent reattachment does not invalidate logical source
             // authority, but it does replace the physical worktree captured
             // by a live source-mutating owner. Keep read-only work live while
             // preventing that owner from later returning evidence against a
             // predecessor location that no longer exists.
-            let mut blockers = self
+            let mut blockers = Vec::new();
+            for (project, lifecycle) in self
                 .lifecycles
                 .iter()
                 .filter(|(project, _)| project.workspace() == key.workspace())
-                .flat_map(|(project, lifecycle)| {
-                    let roles = lifecycle.role_attempts().filter_map(|record| {
-                        (record.is_live()
-                            && assignment_physically_owns_repository(record.assignment(), key))
-                        .then_some(RepositoryBlockingOwner::new(
-                            project.clone(),
-                            crate::LiveLifecycleOwner::Role(record.assignment().attempt()),
-                        ))
-                    });
-                    let effects = lifecycle.effects().filter_map(|record| {
-                        (record.is_live()
-                            && effect_physically_owns_repository(record.assignment(), key))
-                        .then_some(RepositoryBlockingOwner::new(
-                            project.clone(),
-                            crate::LiveLifecycleOwner::Effect(record.assignment().checkout()),
-                        ))
-                    });
-                    roles.chain(effects)
-                })
-                .collect::<Vec<_>>();
+            {
+                for record in lifecycle.role_attempts().filter(|record| {
+                    record.is_live()
+                        && assignment_physically_owns_repository(record.assignment(), key)
+                }) {
+                    let reference = lifecycle
+                        .execution_reference(
+                            crate::lifecycle::CompatibilityExecutionIdentity::Role(
+                                record.assignment().attempt(),
+                            ),
+                        )
+                        .cloned()
+                        .ok_or_else(|| corrupt("live repository owner has no execution"))?;
+                    blockers.push(RepositoryBlockingOwner::new(project.clone(), reference));
+                }
+                for record in lifecycle.effects().filter(|record| {
+                    record.is_live() && effect_physically_owns_repository(record.assignment(), key)
+                }) {
+                    let reference = lifecycle
+                        .execution_reference(
+                            crate::lifecycle::CompatibilityExecutionIdentity::ManagedEffect(
+                                record.assignment().checkout(),
+                            ),
+                        )
+                        .cloned()
+                        .ok_or_else(|| corrupt("live repository owner has no execution"))?;
+                    blockers.push(RepositoryBlockingOwner::new(project.clone(), reference));
+                }
+            }
             blockers.sort();
-            return (Vec::new(), blockers);
+            return Ok((Vec::new(), blockers));
         }
 
         // Planning supplies the exact scope-intersection predicate. Until a
@@ -178,42 +188,44 @@ impl CoreOwner {
             })
             .collect::<Vec<_>>();
         affected.sort();
-        let mut blockers = affected
-            .iter()
-            .flat_map(|project| {
-                self.lifecycles
-                    .get(project)
-                    .into_iter()
-                    .flat_map(|lifecycle| {
-                        let roles = lifecycle.role_attempts().filter_map(|record| {
-                            (record.is_live()
-                                && assignment_evidence_intersects(
-                                    record.assignment().evidence(),
-                                    key,
-                                    impact,
-                                ))
-                            .then_some(
-                                crate::LiveLifecycleOwner::Role(record.assignment().attempt()),
-                            )
-                        });
-                        let effects = lifecycle.effects().filter_map(|record| {
-                            (record.is_live()
-                                && evidence_basis_intersects(
-                                    record.assignment().evidence().basis(),
-                                    key,
-                                    impact,
-                                ))
-                            .then_some(
-                                crate::LiveLifecycleOwner::Effect(record.assignment().checkout()),
-                            )
-                        });
-                        roles.chain(effects)
-                    })
-                    .map(|owner| RepositoryBlockingOwner::new(project.clone(), owner))
-            })
-            .collect::<Vec<_>>();
+        let mut blockers = Vec::new();
+        for project in &affected {
+            let Some(lifecycle) = self.lifecycles.get(project) else {
+                continue;
+            };
+            for record in lifecycle.role_attempts().filter(|record| {
+                record.is_live()
+                    && assignment_evidence_intersects(record.assignment().evidence(), key, impact)
+            }) {
+                let reference = lifecycle
+                    .execution_reference(crate::lifecycle::CompatibilityExecutionIdentity::Role(
+                        record.assignment().attempt(),
+                    ))
+                    .cloned()
+                    .ok_or_else(|| corrupt("live repository owner has no execution"))?;
+                blockers.push(RepositoryBlockingOwner::new(project.clone(), reference));
+            }
+            for record in lifecycle.effects().filter(|record| {
+                record.is_live()
+                    && evidence_basis_intersects(
+                        record.assignment().evidence().basis(),
+                        key,
+                        impact,
+                    )
+            }) {
+                let reference = lifecycle
+                    .execution_reference(
+                        crate::lifecycle::CompatibilityExecutionIdentity::ManagedEffect(
+                            record.assignment().checkout(),
+                        ),
+                    )
+                    .cloned()
+                    .ok_or_else(|| corrupt("live repository owner has no execution"))?;
+                blockers.push(RepositoryBlockingOwner::new(project.clone(), reference));
+            }
+        }
         blockers.sort();
-        (affected, blockers)
+        Ok((affected, blockers))
     }
 
     pub(super) async fn confirm_repository(

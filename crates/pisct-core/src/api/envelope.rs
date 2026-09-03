@@ -21,7 +21,10 @@ pub enum Command {
     EstablishLifecycleBasis(EstablishLifecycleBasis),
     CheckoutRole(CheckoutRole),
     SubmitRole(SubmitRole),
+    SubmitAttestation(SubmitAttestation),
+    #[cfg(test)]
     CheckoutEffect(CheckoutEffect),
+    #[cfg(test)]
     SubmitEffect(Box<SubmitEffect>),
     ResolveFinding(ResolveFinding),
     ConfirmCandidate(ConfirmCandidate),
@@ -58,7 +61,10 @@ pub enum Query {
     AcceptedPlanning(AcceptedPlanningQuery),
     Lifecycle(LifecycleQuery),
     ActionAuthority(ActionAuthorityQuery),
+    Execution(ExecutionQuery),
+    Completion(CompletionQuery),
     RoleAttempt(RoleAttemptQuery),
+    #[cfg(test)]
     Effect(EffectQuery),
     FindingResolution(FindingResolutionQuery),
     PlanningPurgePreview(PlanningPurgePreviewQuery),
@@ -83,7 +89,10 @@ pub enum CommandResult {
     LifecycleBasisEstablished(LifecycleBasisEstablished),
     RoleCheckedOut(RoleCheckedOut),
     RoleSubmitted(RoleSubmitted),
+    AttestationSubmitted(AttestationSubmitted),
+    #[cfg(test)]
     EffectCheckedOut(EffectCheckedOut),
+    #[cfg(test)]
     EffectSubmitted(Box<EffectSubmitted>),
     FindingResolved(FindingResolved),
     DraftProjectDeleted,
@@ -118,7 +127,10 @@ pub enum QueryResult {
     AcceptedPlanning(AcceptedPlanning),
     Lifecycle(LifecycleSnapshot),
     ActionAuthority(crate::ActionAuthority),
+    Execution(ExecutionInspection),
+    Completion(CompletionInspection),
     RoleAttempt(Box<crate::RoleAttemptRecord>),
+    #[cfg(test)]
     Effect(Box<crate::EffectRecord>),
     FindingResolution(crate::FindingResolution),
     PlanningPurgePreview(Box<PlanningPurgePreview>),

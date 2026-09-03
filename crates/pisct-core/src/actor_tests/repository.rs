@@ -1,5 +1,137 @@
 use super::*;
 
+fn attestation_assignment(
+    action: crate::ActionKind,
+    target: crate::RevisionPath,
+    source: SourceBasis,
+    declared_scopes: Vec<crate::GitScope>,
+) -> crate::lifecycle::AttestationAssignment {
+    let spec = *crate::workflow::action_spec(action).expect("active attestation action");
+    let contract = spec.completion_contract();
+    let definition = contract
+        .resolve()
+        .and_then(|contract| contract.attestation())
+        .expect("attestation completion contract");
+    let prompt = definition
+        .prompt(action, crate::ActionTarget::Revision(target))
+        .expect("attestation prompt");
+    let evidence = EvidenceBasis::new(
+        vec![target],
+        crate::ProjectRevision::INITIAL,
+        crate::CheckPolicyBasis::new("checks-v1").expect("check policy"),
+        crate::ToolchainBasis::new("toolchain-v1").expect("toolchain"),
+        crate::ConfigurationBasis::new("configuration-v1").expect("configuration"),
+        source,
+        None,
+    )
+    .expect("attestation evidence basis");
+    crate::lifecycle::AttestationAssignment::new(
+        prompt,
+        crate::EvidencePackage::new(evidence, Vec::new()).expect("attestation evidence package"),
+        declared_scopes,
+        contract,
+        spec.target(),
+    )
+    .expect("attestation assignment")
+}
+
+async fn attestation_repository_fixture(
+    action: crate::ActionKind,
+    target: crate::RevisionPath,
+) -> (
+    tempfile::TempDir,
+    tempfile::TempDir,
+    CoreOwner,
+    ProjectKey,
+    std::path::PathBuf,
+    crate::lifecycle::AttestationAssignment,
+    crate::CompletionReference,
+    LifecycleBasisAuthority,
+) {
+    attestation_repository_fixture_with_scopes(action, target, &["tracked.txt"], &["tracked.txt"])
+        .await
+}
+
+async fn attestation_repository_fixture_with_scopes(
+    action: crate::ActionKind,
+    target: crate::RevisionPath,
+    evidence_paths: &[&str],
+    declared_paths: &[&str],
+) -> (
+    tempfile::TempDir,
+    tempfile::TempDir,
+    CoreOwner,
+    ProjectKey,
+    std::path::PathBuf,
+    crate::lifecycle::AttestationAssignment,
+    crate::CompletionReference,
+    LifecycleBasisAuthority,
+) {
+    let (database_directory, mut owner) = owner().await;
+    let repository_directory = repository();
+    let repository_path = repository_path(&repository_directory);
+    let key = repository_key();
+    let attach = owner
+        .preview_repository(&key, &repository_path)
+        .await
+        .expect("attachment preview");
+    owner
+        .confirm_repository(attach, &repository_path)
+        .await
+        .expect("attach repository");
+    let scope = |path: &str| {
+        crate::GitScope::new(
+            key.repository().clone(),
+            crate::GitSelector::Exact(RepoPath::parse(path).expect("repository path")),
+        )
+    };
+    let source = SourceBasis::new(
+        evidence_paths
+            .iter()
+            .map(|path| SourceRevision::new(scope(path), RepositoryRevision::INITIAL))
+            .collect(),
+    )
+    .expect("source basis");
+    let declared_scopes = declared_paths.iter().map(|path| scope(path)).collect();
+    let authority = LifecycleBasisAuthority::new(
+        crate::CheckPolicyBasis::new("checks-v1").expect("check policy"),
+        crate::ToolchainBasis::new("toolchain-v1").expect("toolchain"),
+        crate::ConfigurationBasis::new("configuration-v1").expect("configuration"),
+        source.clone(),
+        None,
+    );
+    let projection = crate::LifecycleProjection::new(
+        target.path().project(),
+        LifecycleBasisState::Current(authority.clone()),
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+        &crate::CoreLimits::default(),
+    )
+    .expect("lifecycle projection");
+    let project = ProjectKey::new(key.workspace().clone(), target.path().project());
+    owner.lifecycles.insert(
+        project.clone(),
+        LifecycleState::from_projection(&projection, &crate::CoreLimits::default())
+            .expect("lifecycle state"),
+    );
+    let assignment = attestation_assignment(action, target, source, declared_scopes);
+    let completion = crate::CompletionReference::new(crate::ExecutionReference::new(
+        project.clone(),
+        ProjectEpoch::INITIAL,
+    ));
+    (
+        database_directory,
+        repository_directory,
+        owner,
+        project,
+        repository_path,
+        assignment,
+        completion,
+        authority,
+    )
+}
+
 #[tokio::test]
 async fn repository_preview_confirmation_and_explicit_reads_are_exact() {
     let (_database_directory, owner) = owner().await;
@@ -747,7 +879,7 @@ async fn completed_multi_repository_worker_retains_only_changed_span_evidence() 
     .expect("frozen basis");
     let package = crate::EvidencePackage::new(frozen_basis.clone(), vec![planning_prerequisite])
         .expect("base evidence package")
-        .with_repository_spans(assignment_spans.clone())
+        .with_repository_spans(assignment_spans)
         .expect("package with two repository spans");
     let attempt =
         crate::RoleAttemptPath::new(target, crate::RoleKind::Worker, AttemptNumber::INITIAL);
@@ -804,7 +936,7 @@ async fn completed_multi_repository_worker_retains_only_changed_span_evidence() 
         attempt,
         ImplementationStatus::Completed,
         Some(verification),
-        vec![evidence.clone()],
+        vec![evidence],
     )
     .expect("completed outcome");
     let authority = LifecycleBasisAuthority::new(
@@ -866,75 +998,6 @@ async fn completed_multi_repository_worker_retains_only_changed_span_evidence() 
     let private_payload = String::from_utf8(private_payload).expect("canonical UTF-8 JSON");
     assert_eq!(private_payload.matches("\"commits\":").count(), 1);
 
-    let effect_checkout = crate::EffectCheckout::new(
-        project_revision,
-        crate::ActionKind::PlanGeneration,
-        crate::EffectAttemptNumber::INITIAL,
-    )
-    .expect("source-changing effect checkout");
-    let effect_assignment = crate::EffectAssignment::new(
-        effect_checkout,
-        crate::EvidencePackage::new(frozen_basis.clone(), vec![planning_prerequisite])
-            .expect("effect evidence package")
-            .with_repository_spans(assignment_spans)
-            .expect("effect repository span bases"),
-    )
-    .expect("source-changing effect assignment");
-    let effect_result_basis = EvidenceBasis::new(
-        frozen_basis.revisions().to_vec(),
-        frozen_basis.target_impact_generation(),
-        frozen_basis.check_policy().clone(),
-        frozen_basis.toolchain().clone(),
-        frozen_basis.configuration().clone(),
-        before.clone(),
-        Some(current_source.clone()),
-    )
-    .expect("effect result basis");
-    let effect_submission = crate::EffectSubmission::with_repository_spans(
-        crate::EffectOutcome::new(effect_checkout, crate::EffectStatus::Succeeded),
-        Some(crate::EffectResult::Generation(
-            crate::GenerationEvidence::new(
-                effect_result_basis,
-                crate::ArtifactIdentity::new("generated-plan").expect("artifact"),
-            ),
-        )),
-        vec![evidence],
-    )
-    .expect("source-changing effect submission");
-    let effect_authority = LifecycleBasisAuthority::new(
-        frozen_basis.check_policy().clone(),
-        frozen_basis.toolchain().clone(),
-        frozen_basis.configuration().clone(),
-        before.clone(),
-        Some(current_source.clone()),
-    );
-    let effect_record = crate::EffectRecord::new(
-        effect_assignment,
-        Some(effect_submission.clone()),
-        Some(BasisObservation::Known(effect_authority.clone())),
-    )
-    .expect("completed source-changing effect record");
-    let effect_query = crate::QueryResult::Effect(Box::new(effect_record));
-    assert_eq!(
-        serde_json::from_slice::<crate::QueryResult>(
-            &serde_json::to_vec(&effect_query).expect("serialize effect record query result")
-        )
-        .expect("effect record query result remains readable"),
-        effect_query
-    );
-    let effect_result =
-        crate::CommandResult::EffectSubmitted(Box::new(crate::EffectSubmitted::new(
-            ProjectEpoch::new(3).expect("effect completion epoch"),
-            effect_submission,
-            BasisObservation::Known(effect_authority),
-        )));
-    assert_eq!(
-        serde_json::from_slice::<crate::CommandResult>(
-            &serde_json::to_vec(&effect_result).expect("serialize effect command result")
-        )
-        .expect("effect command result remains readable"),
-        effect_result
-    );
     let record = crate::RoleAttemptRecord::new(
         assignment,
         Some(submission),
@@ -1507,19 +1570,24 @@ async fn equivalent_reattachment_blocks_a_live_physical_worker_owner() {
         &crate::CoreLimits::default(),
     )
     .expect("lifecycle projection");
-    owner.lifecycles.insert(
-        ProjectKey::new(key.workspace().clone(), revision.path().project()),
-        LifecycleState::from_projection(&projection, &crate::CoreLimits::default())
-            .expect("lifecycle state"),
-    );
+    let project = ProjectKey::new(key.workspace().clone(), revision.path().project());
+    let execution = crate::ExecutionReference::new(project.clone(), ProjectEpoch::INITIAL);
+    let mut lifecycle = LifecycleState::from_projection(&projection, &crate::CoreLimits::default())
+        .expect("lifecycle state");
+    lifecycle
+        .bind_execution_reference(
+            crate::lifecycle::CompatibilityExecutionIdentity::Role(attempt),
+            execution.clone(),
+        )
+        .expect("bind provider-neutral execution identity");
+    owner.lifecycles.insert(project, lifecycle);
 
-    let (affected, blockers) = owner.repository_impact(&key, &RepositoryImpact::None);
+    let (affected, blockers) = owner
+        .repository_impact(&key, &RepositoryImpact::None)
+        .expect("repository impact");
     assert!(affected.is_empty());
     assert_eq!(blockers.len(), 1);
-    assert_eq!(
-        blockers[0].owner(),
-        crate::LiveLifecycleOwner::Role(attempt)
-    );
+    assert_eq!(blockers[0].execution(), &execution);
     RepositoryChangePreview::new(RepositoryChangePreviewParts {
         repository: key,
         guard: WorkspaceGuard::Exact(WorkspaceEpoch::INITIAL),
@@ -1542,7 +1610,309 @@ async fn equivalent_reattachment_blocks_a_live_physical_worker_owner() {
 }
 
 #[tokio::test]
-async fn effect_owned_git_basis_retires_and_reopens_without_the_purged_identity() {
+async fn require_unchanged_attestation_accepts_exact_source_and_rejects_physical_changes() {
+    let target = "P01/I01/S01/C01/V01"
+        .parse::<crate::RevisionPath>()
+        .expect("cycle revision");
+    let (
+        _database_directory,
+        repository,
+        owner,
+        project,
+        repository_path,
+        assignment,
+        completion,
+        authority,
+    ) = attestation_repository_fixture(crate::ActionKind::CycleVerification, target).await;
+
+    let exact = owner
+        .prepare_attestation_observation(&project, &assignment, &completion)
+        .await
+        .expect("unchanged source satisfies the attestation policy");
+    assert!(exact.repository_updates.is_empty());
+    assert_eq!(exact.basis_after, Some(BasisObservation::Known(authority)));
+
+    std::fs::write(repository.path().join("tracked.txt"), b"dirty\n").expect("dirty tracked file");
+    let Err(dirty) = owner
+        .prepare_attestation_observation(&project, &assignment, &completion)
+        .await
+    else {
+        panic!("dirty source cannot satisfy require-unchanged");
+    };
+    assert_eq!(dirty.kind(), ErrorKind::Stale);
+
+    commit_all(&repository_path, "committed source change");
+    let Err(changed) = owner
+        .prepare_attestation_observation(&project, &assignment, &completion)
+        .await
+    else {
+        panic!("committed source change cannot satisfy require-unchanged");
+    };
+    assert_eq!(changed.kind(), ErrorKind::Stale);
+
+    owner.git.shutdown().await.expect("Git shutdown");
+}
+
+#[tokio::test]
+async fn reconcile_attestation_rejects_recursive_evidence_outside_exact_action_scopes() {
+    let target = "P01/V01"
+        .parse::<crate::RevisionPath>()
+        .expect("project revision");
+    let (
+        _database_directory,
+        repository,
+        owner,
+        project,
+        repository_path,
+        assignment,
+        completion,
+        _authority,
+    ) = attestation_repository_fixture_with_scopes(
+        crate::ActionKind::ProjectFinalization,
+        target,
+        &["finalization.txt", "tracked.txt"],
+        &["finalization.txt"],
+    )
+    .await;
+
+    let finalization_scope = crate::GitScope::new(
+        repository_key().repository().clone(),
+        crate::GitSelector::Exact(RepoPath::parse("finalization.txt").expect("finalization path")),
+    );
+    let tracked_scope = crate::GitScope::new(
+        repository_key().repository().clone(),
+        crate::GitSelector::Exact(RepoPath::parse("tracked.txt").expect("tracked path")),
+    );
+    assert_eq!(assignment.declared_scopes(), &[finalization_scope]);
+    let recursive_source = assignment.evidence().basis().implementation_source();
+    assert_eq!(
+        recursive_source.revision_for(&tracked_scope),
+        Some(RepositoryRevision::INITIAL),
+        "recursive evidence retains the descendant/prerequisite scope"
+    );
+    assert_eq!(recursive_source.revisions().len(), 2);
+
+    let repository_revision = owner
+        .repository(&repository_key())
+        .expect("repository ledger")
+        .attachment()
+        .current_revision();
+    std::fs::write(repository.path().join("tracked.txt"), b"recursive only\n")
+        .expect("write recursively evidenced change");
+    commit_all(
+        &repository_path,
+        "recursive evidence is not action authority",
+    );
+    let Err(out_of_scope) = owner
+        .prepare_attestation_observation(&project, &assignment, &completion)
+        .await
+    else {
+        panic!("recursive evidence outside the action's exact scope cannot be adopted");
+    };
+    assert_eq!(out_of_scope.kind(), ErrorKind::Stale);
+    let repository_ledger = owner
+        .repository(&repository_key())
+        .expect("repository ledger remains available");
+    assert_eq!(
+        repository_ledger.attachment().current_revision(),
+        repository_revision,
+        "failed preparation cannot adopt a repository basis"
+    );
+    assert_eq!(repository_ledger.history().len(), 1);
+
+    owner.git.shutdown().await.expect("Git shutdown");
+}
+
+#[tokio::test]
+async fn reconcile_attestation_adopts_exact_action_scope_with_span_proof() {
+    let target = "P01/V01"
+        .parse::<crate::RevisionPath>()
+        .expect("project revision");
+    let (
+        _database_directory,
+        repository,
+        owner,
+        project,
+        repository_path,
+        assignment,
+        completion,
+        authority,
+    ) = attestation_repository_fixture_with_scopes(
+        crate::ActionKind::ProjectFinalization,
+        target,
+        &["finalization.txt", "tracked.txt"],
+        &["finalization.txt"],
+    )
+    .await;
+
+    let finalization_scope = crate::GitScope::new(
+        repository_key().repository().clone(),
+        crate::GitSelector::Exact(RepoPath::parse("finalization.txt").expect("finalization path")),
+    );
+    let tracked_scope = crate::GitScope::new(
+        repository_key().repository().clone(),
+        crate::GitSelector::Exact(RepoPath::parse("tracked.txt").expect("tracked path")),
+    );
+    assert_eq!(
+        assignment.declared_scopes(),
+        std::slice::from_ref(&finalization_scope)
+    );
+    assert_eq!(
+        assignment
+            .evidence()
+            .basis()
+            .implementation_source()
+            .scopes()
+            .cloned()
+            .collect::<Vec<_>>(),
+        vec![finalization_scope.clone(), tracked_scope.clone()],
+        "recursive evidence is broader than the exact action scope"
+    );
+
+    let predecessor = owner
+        .repository(&repository_key())
+        .expect("repository ledger")
+        .current_basis()
+        .clone();
+    std::fs::write(
+        repository.path().join("finalization.txt"),
+        b"finalization\n",
+    )
+    .expect("write exact finalization change");
+    commit_all(&repository_path, "exact finalization change");
+
+    let reconciled = owner
+        .prepare_attestation_observation(&project, &assignment, &completion)
+        .await
+        .expect("exact action-scoped source change is reconcilable");
+    assert_eq!(reconciled.repository_updates.len(), 1);
+    let adopted = &reconciled.repository_updates[0];
+    assert_eq!(
+        adopted.provenance(),
+        Some(&RepositoryChangeProvenance::new(completion.clone()))
+    );
+    assert_eq!(
+        adopted.impact(),
+        &RepositoryImpact::Paths(
+            crate::RepositoryPaths::new(vec![
+                RepoPath::parse("finalization.txt").expect("finalization path"),
+            ])
+            .expect("path impact"),
+        )
+    );
+    assert!(
+        !serde_json::to_value(adopted).expect("repository basis wire")["span_proof"].is_null(),
+        "attestation-owned adoption retains its whole-repository span proof"
+    );
+    let Some(BasisObservation::Known(after)) = reconciled.basis_after else {
+        panic!("reconciliation must return known lifecycle authority");
+    };
+    assert_eq!(
+        after.implementation_source(),
+        authority.implementation_source()
+    );
+    let finalization = after
+        .finalization_source()
+        .expect("reconciliation advances finalization source only");
+    assert_eq!(finalization.revisions().len(), 2);
+    let adopted_revision = RepositoryRevision::INITIAL
+        .checked_next()
+        .expect("next repository revision");
+    assert_eq!(
+        finalization.revision_for(&finalization_scope),
+        Some(adopted_revision)
+    );
+    assert_eq!(
+        finalization.revision_for(&tracked_scope),
+        Some(RepositoryRevision::INITIAL),
+        "recursive evidence outside the exact action scope remains on its prior basis"
+    );
+
+    let ledger = RepositoryLedger::new(
+        crate::RepositoryAttachment::from_basis(adopted),
+        vec![predecessor.clone(), adopted.clone()],
+    )
+    .expect("attestation repository history");
+    assert_eq!(
+        ledger
+            .validate_attestation_completion(
+                assignment.evidence().basis().implementation_source(),
+                finalization,
+                assignment.declared_scopes(),
+                &completion,
+            )
+            .expect("exact attestation transition validates"),
+        Some(adopted_revision)
+    );
+
+    let wrong_completion = crate::CompletionReference::new(crate::ExecutionReference::new(
+        project,
+        ProjectEpoch::new(2).expect("different completion epoch"),
+    ));
+    assert_eq!(
+        ledger
+            .validate_attestation_completion(
+                assignment.evidence().basis().implementation_source(),
+                finalization,
+                assignment.declared_scopes(),
+                &wrong_completion,
+            )
+            .expect_err("another completion cannot claim the adopted basis")
+            .kind(),
+        ErrorKind::CorruptState,
+    );
+    assert_eq!(
+        ledger
+            .validate_attestation_completion(
+                assignment.evidence().basis().implementation_source(),
+                assignment.evidence().basis().implementation_source(),
+                assignment.declared_scopes(),
+                &completion,
+            )
+            .expect_err("an adopted basis requires its exact post-source transition")
+            .kind(),
+        ErrorKind::CorruptState,
+    );
+
+    let observation = owner
+        .git
+        .inspect_worktree(&repository_path)
+        .await
+        .expect("post-attestation observation");
+    let no_proof = RepositoryBasis::new(RepositoryBasisParts {
+        repository: adopted.repository().clone(),
+        revision: adopted.revision(),
+        predecessor: adopted.predecessor(),
+        established_workspace_epoch: adopted.established_workspace_epoch(),
+        kind: RepositoryChangeKind::Adopt,
+        observation,
+        impact: adopted.impact().clone(),
+        provenance: adopted.provenance().cloned(),
+    })
+    .expect("intrinsically valid owner basis without a span proof");
+    let no_proof_ledger = RepositoryLedger::new(
+        crate::RepositoryAttachment::from_basis(&no_proof),
+        vec![predecessor, no_proof],
+    )
+    .expect("owner history without an attestation proof");
+    assert_eq!(
+        no_proof_ledger
+            .validate_attestation_completion(
+                assignment.evidence().basis().implementation_source(),
+                finalization,
+                assignment.declared_scopes(),
+                &completion,
+            )
+            .expect_err("attestation completion cannot omit its span proof")
+            .kind(),
+        ErrorKind::CorruptState,
+    );
+
+    owner.git.shutdown().await.expect("Git shutdown");
+}
+
+#[tokio::test]
+async fn completion_owned_git_basis_retires_and_reopens_without_the_purged_identity() {
     let (database_directory, mut owner) = owner().await;
     let repository_directory = repository();
     let repository_path = repository_path(&repository_directory);
@@ -1556,22 +1926,22 @@ async fn effect_owned_git_basis_retires_and_reopens_without_the_purged_identity(
         .await
         .expect("attach repository");
 
-    std::fs::write(repository_directory.path().join("tracked.txt"), b"effect\n")
-        .expect("write effect change");
-    commit_all(repository_directory.path(), "effect-owned change");
+    std::fs::write(
+        repository_directory.path().join("tracked.txt"),
+        b"completion\n",
+    )
+    .expect("write completion change");
+    commit_all(repository_directory.path(), "completion-owned change");
     let observation = owner
         .git
         .inspect_worktree(&repository_path)
         .await
         .expect("changed observation");
-    let checkout = crate::EffectCheckout::new(
-        "P01/V01".parse().expect("project revision"),
-        crate::ActionKind::ProjectFinalization,
-        crate::EffectAttemptNumber::INITIAL,
-    )
-    .expect("effect checkout identity");
     let completion = crate::CompletionReference::new(crate::ExecutionReference::new(
-        ProjectKey::new(key.workspace().clone(), checkout.target().path().project()),
+        ProjectKey::new(
+            key.workspace().clone(),
+            "P01".parse().expect("project path"),
+        ),
         ProjectEpoch::INITIAL,
     ));
     let adopted = RepositoryBasis::new(RepositoryBasisParts {
@@ -1593,19 +1963,19 @@ async fn effect_owned_git_basis_retires_and_reopens_without_the_purged_identity(
         ),
         provenance: Some(RepositoryChangeProvenance::new(completion.clone())),
     })
-    .expect("effect-owned basis");
+    .expect("completion-owned basis");
     let prepared =
         crate::projection::prepare_repository_update(&owner.persistence, &owner.domain, &adopted)
-            .expect("prepare effect-owned basis");
+            .expect("prepare completion-owned basis");
     let (mutation, expected) = prepared.into_parts();
     let committed = owner
         .persistence
         .commit(&owner.domain, mutation)
         .await
-        .expect("commit effect-owned basis");
+        .expect("commit completion-owned basis");
     owner.domain = committed.into_state();
-    owner.repositories =
-        crate::projection::rebuild_repositories(&owner.domain).expect("rebuild effect-owned basis");
+    owner.repositories = crate::projection::rebuild_repositories(&owner.domain)
+        .expect("rebuild completion-owned basis");
     assert_eq!(owner.repositories, expected);
 
     let owner_fact = owner
@@ -1639,16 +2009,16 @@ async fn effect_owned_git_basis_retires_and_reopens_without_the_purged_identity(
         &owner.domain,
         &BTreeSet::from([completion]),
     )
-    .expect("prepare effect-owner retirement");
+    .expect("prepare completion-owner retirement");
     let (mutation, expected) = prepared.into_parts();
     let committed = owner
         .persistence
         .commit(&owner.domain, mutation)
         .await
-        .expect("commit effect-owner retirement");
+        .expect("commit completion-owner retirement");
     owner.domain = committed.into_state();
     owner.repositories = crate::projection::rebuild_repositories(&owner.domain)
-        .expect("rebuild retired effect owner");
+        .expect("rebuild retired completion owner");
     assert_eq!(owner.repositories, expected);
     let retired = owner
         .repository(&key)
@@ -1666,7 +2036,7 @@ async fn effect_owned_git_basis_retires_and_reopens_without_the_purged_identity(
     let git = GitRuntime::new(GitLimits::default()).expect("reopen Git runtime");
     let reopened = CoreOwner::open(database, git, CoreConfig::default())
         .await
-        .expect("cold reopen retired effect owner");
+        .expect("cold reopen retired completion owner");
     let retired = reopened
         .repository(&key)
         .expect("reopened repository ledger")
@@ -2085,16 +2455,31 @@ async fn foreign_current_attachment_reattaches_through_public_core_flow() {
         panic!("unexpected accepted-planning result");
     };
     assert_eq!(foreign_planning, initial_planning);
-    assert_eq!(
-        handle
-            .query(Query::Lifecycle(crate::LifecycleQuery::new(
+    let QueryResult::Lifecycle(foreign_lifecycle) = handle
+        .query(Query::Lifecycle(crate::LifecycleQuery::new(
+            project.clone(),
+        )))
+        .await
+        .expect("lifecycle query uses persisted authority without probing physical Git")
+    else {
+        panic!("unexpected lifecycle result");
+    };
+    assert_eq!(foreign_lifecycle, initial_lifecycle);
+    let QueryResult::ActionAuthority(foreign_authority) = handle
+        .query(Query::ActionAuthority(
+            crate::ActionAuthorityQuery::new(
                 project.clone(),
-            )))
-            .await
-            .expect_err("foreign physical authority requires explicit reattachment")
-            .kind(),
-        ErrorKind::Unavailable
-    );
+                crate::ActionKind::TaskImplementation,
+                crate::ActionTarget::Revision(task_revision),
+            )
+            .expect("task authority request"),
+        ))
+        .await
+        .expect("action authority query uses persisted authority without probing physical Git")
+    else {
+        panic!("unexpected action-authority result");
+    };
+    assert_eq!(foreign_authority, initial_authority);
 
     let QueryResult::RepositoryPreview(equivalent) = handle
         .query(Query::RepositoryPreview(
@@ -2246,8 +2631,8 @@ async fn foreign_current_attachment_reattaches_through_public_core_flow() {
         panic!("unexpected lifecycle result");
     };
     assert_eq!(
-        stale_lifecycle.projection().basis(),
-        initial_lifecycle.projection().basis(),
+        stale_lifecycle.basis(),
+        initial_lifecycle.basis(),
         "adoption records new repository authority without fabricating lifecycle evidence"
     );
 

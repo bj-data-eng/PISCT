@@ -27,6 +27,7 @@ impl CoreOwner {
             .cloned())
     }
 
+    #[cfg(test)]
     pub(super) fn effect_record(
         &self,
         key: &ProjectKey,
@@ -94,12 +95,16 @@ impl CoreOwner {
             .lifecycles
             .iter()
             .filter(|(key, _)| key.workspace() == workspace)
-            .flat_map(|(key, lifecycle)| {
-                lifecycle
-                    .live_owners()
-                    .into_iter()
-                    .map(move |owner| crate::WorkspaceLiveOwner::new(key.project(), owner))
+            .map(|(key, lifecycle)| {
+                lifecycle.live_execution_references().map(|references| {
+                    references.into_iter().map(move |reference| {
+                        crate::WorkspaceLiveOwner::new(key.project(), reference)
+                    })
+                })
             })
+            .collect::<Result<Vec<_>>>()?
+            .into_iter()
+            .flatten()
             .collect::<Result<Vec<_>>>()?;
         owners.sort_unstable();
         Ok(owners)
@@ -196,16 +201,29 @@ impl CoreOwner {
     pub(super) fn authoritative_live_owners(
         &self,
         key: &ProjectKey,
-    ) -> Vec<crate::LivePlanningOwner> {
-        self.lifecycles
-            .get(key)
+    ) -> Result<Vec<crate::LivePlanningOwner>> {
+        let Some(lifecycle) = self.lifecycles.get(key) else {
+            return Ok(Vec::new());
+        };
+        lifecycle
+            .live_owners()
             .into_iter()
-            .flat_map(LifecycleState::live_owners)
-            .map(|owner| match owner {
-                crate::LiveLifecycleOwner::Role(attempt) => crate::LivePlanningOwner::role(attempt),
-                crate::LiveLifecycleOwner::Effect(checkout) => {
-                    crate::LivePlanningOwner::effect(checkout)
-                }
+            .map(|owner| {
+                let (identity, revision) = match owner {
+                    crate::LiveLifecycleOwner::Role(attempt) => (
+                        crate::lifecycle::CompatibilityExecutionIdentity::Role(attempt),
+                        attempt.revision(),
+                    ),
+                    crate::LiveLifecycleOwner::Effect(checkout) => (
+                        crate::lifecycle::CompatibilityExecutionIdentity::ManagedEffect(checkout),
+                        checkout.target(),
+                    ),
+                };
+                let execution = lifecycle
+                    .execution_reference(identity)
+                    .cloned()
+                    .ok_or_else(|| corrupt("live planning owner has no execution reference"))?;
+                crate::LivePlanningOwner::new(execution, revision)
             })
             .collect()
     }

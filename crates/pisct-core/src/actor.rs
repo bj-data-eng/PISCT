@@ -12,26 +12,26 @@ use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    AssignmentEvidence, BasisObservation, CandidateLifecycleContext, CandidateReference, Command,
-    CommandResult, CoreConfig, CoreError, ErrorKind, EvidenceBasis, ImplementationOutcome,
-    ImplementationStatus, LifecycleBasisAuthority, LifecycleBasisState, LifecycleContext, Phase,
-    PlanningPathPurged, PlanningPurgeGuard, PlanningPurgePreview, ProjectEpoch, ProjectKey,
-    ProjectPlanning, ProjectSnapshot, PurgePlanningPath, Query, QueryResult, RepositoryChangeKind,
-    RepositoryImpact, RepositoryKey, RepositoryRevision, Result, RoleAssignment, RoleSubmission,
-    SourceBasis, SourceRevision, VerificationEvidence, WorkspaceEpoch, WorkspaceQuiescence,
+    AssignmentEvidence, AttestationAnswer, AttestationReceipt, AttestationSubmitted,
+    BasisObservation, CandidateLifecycleContext, CandidateReference, Command, CommandResult,
+    CompletionReference, CoreConfig, CoreError, ErrorKind, EvidenceBasis, ExecutionReference,
+    ImplementationOutcome, ImplementationStatus, LifecycleBasisAuthority, LifecycleBasisState,
+    LifecycleContext, Phase, PlanningPathPurged, PlanningPurgeGuard, PlanningPurgePreview,
+    ProjectEpoch, ProjectKey, ProjectPlanning, ProjectSnapshot, PurgePlanningPath, Query,
+    QueryResult, RepositoryChangeKind, RepositoryImpact, RepositoryKey, RepositoryRevision, Result,
+    RoleAssignment, RoleSubmission, SourceBasis, SourceRevision, VerificationEvidence,
+    WorkspaceEpoch, WorkspaceQuiescence,
     api::{
         AcceptedPlanning, AcceptedPlanningContent, ActionCursor, ArchiveChanged,
         CandidateAbandoned, CandidateConfirmed, CandidatePublished, DraftAbandoned, DraftClause,
-        DraftCurrent, DraftDocument, EffectCheckedOut, EffectSubmitted, FindingResolved,
-        LifecycleBasisEstablished, LifecycleSnapshot, PlanningOutlineEntry, PlanningOutlinePage,
-        PlanningOutlineSource, ProjectGuard, ProjectInspection, PublishedClause,
-        RepositoryBlockingOwner, RepositoryChangePreview, RepositoryChangePreviewParts,
-        RepositoryConfirmed, RoleCheckedOut, RoleSubmitted, WorkspaceGuard, WorkspaceNamesPage,
-        WorkspaceProjectsPage,
+        DraftCurrent, DraftDocument, FindingResolved, LifecycleBasisEstablished, LifecycleSnapshot,
+        PlanningOutlineEntry, PlanningOutlinePage, PlanningOutlineSource, ProjectGuard,
+        ProjectInspection, PublishedClause, RepositoryBlockingOwner, RepositoryChangePreview,
+        RepositoryChangePreviewParts, RepositoryConfirmed, RoleCheckedOut, RoleSubmitted,
+        WorkspaceGuard, WorkspaceNamesPage, WorkspaceProjectsPage,
     },
     lifecycle::{
-        LifecycleState, PreparedEffectAssignment, PreparedRoleAssignment,
-        effect_submission_semantically_accepted, role_submission_claims,
+        AttestationRecord, LifecycleState, PreparedRoleAssignment, role_submission_claims,
         role_submission_semantically_accepted, validate_role_submission_shape,
     },
     persistence::{CommitDisposition, Persistence},
@@ -42,6 +42,11 @@ use crate::{
     },
     state::DomainState,
 };
+
+#[cfg(test)]
+use crate::api::{EffectCheckedOut, EffectSubmitted};
+#[cfg(test)]
+use crate::lifecycle::{PreparedEffectAssignment, effect_submission_semantically_accepted};
 
 /// Successful reason the owned core loop stopped.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -103,7 +108,8 @@ pub enum HostExecutionContext {
     Coordinator,
     /// One exact worker or reviewer attempt.
     Role(ProjectKey, crate::RoleAttemptPath),
-    /// One exact externally executed effect checkout.
+    #[cfg(test)]
+    /// Test-only compatibility authority for a retired managed effect.
     Effect(ProjectKey, crate::EffectCheckout),
 }
 
@@ -120,7 +126,7 @@ impl HostExecutionContext {
         Ok(Self::Role(project, attempt))
     }
 
-    /// Binds one exact effect checkout to its workspace-scoped project authority.
+    #[cfg(test)]
     pub fn effect(project: ProjectKey, checkout: crate::EffectCheckout) -> Result<Self> {
         if project.project() != checkout.target().path().project() {
             return Err(CoreError::message(
@@ -162,6 +168,7 @@ impl CoreHandle {
                 request.submission().attempt(),
             )
             .expect("role submission request already validates its project"),
+            #[cfg(test)]
             Command::SubmitEffect(request) => HostExecutionContext::effect(
                 request.project().clone(),
                 request.submission().outcome().checkout(),
@@ -234,6 +241,17 @@ impl CoreOwner {
         let (persistence, domain) = Persistence::open(database, config.limits().clone()).await?;
         let projects = projection::rebuild(&domain)?;
         let lifecycles = projection::rebuild_lifecycle(&domain, &projects)?;
+        if lifecycles
+            .values()
+            .flat_map(LifecycleState::effects)
+            .any(crate::EffectRecord::is_live)
+        {
+            return Err(CoreError::message(
+                ErrorKind::Unsupported,
+                Phase::Decode,
+                "live managed-effect history has no active completion authority",
+            ));
+        }
         let repositories = projection::rebuild_repositories(&domain)?;
         let machine_inputs = MachineInputs::from_authority(
             &domain,
