@@ -228,6 +228,7 @@ impl CoreOwner {
         project: &ProjectKey,
         assignment: &RoleAssignment,
         submission: &RoleSubmission,
+        completion: &crate::CompletionReference,
     ) -> Result<PreparedRoleReturn> {
         if !assignment_owns_source_mutation(assignment) {
             return Err(CoreError::message(
@@ -265,11 +266,7 @@ impl CoreOwner {
         }
 
         let transition = self
-            .derive_repository_transition(
-                project,
-                package.repository_spans(),
-                RepositoryChangeProvenance::Role(assignment.attempt()),
-            )
+            .derive_repository_transition(project, package.repository_spans(), completion)
             .await?;
         if transition.repository_updates.is_empty() {
             return Err(CoreError::message(
@@ -334,7 +331,7 @@ impl CoreOwner {
         &self,
         project: &ProjectKey,
         assignment_spans: &[RepositorySpanBasis],
-        provenance: RepositoryChangeProvenance,
+        completion: &crate::CompletionReference,
     ) -> Result<DerivedRepositoryTransition> {
         let result_workspace_epoch = self.workspace_guard(project.workspace())?.result_epoch()?;
         let mut repository_updates = Vec::new();
@@ -404,7 +401,7 @@ impl CoreOwner {
                 kind: RepositoryChangeKind::Adopt,
                 observation: observation.clone(),
                 impact,
-                provenance: Some(provenance),
+                provenance: Some(RepositoryChangeProvenance::new(completion.clone())),
             })?);
             expected_observations
                 .push((basis.identity().worktree_root().to_path_buf(), observation));
@@ -434,6 +431,7 @@ impl CoreOwner {
         project: &ProjectKey,
         assignment: &crate::EffectAssignment,
         submission: &crate::EffectSubmission,
+        completion: &crate::CompletionReference,
     ) -> Result<PreparedEffectReturn> {
         if !submission.repository_spans().is_empty() {
             return Err(CoreError::message(
@@ -468,7 +466,7 @@ impl CoreOwner {
             .derive_repository_transition(
                 project,
                 assignment.evidence().repository_spans(),
-                RepositoryChangeProvenance::Effect(assignment.checkout()),
+                completion,
             )
             .await?;
         let current = match self.lifecycle(project)?.basis_state() {
@@ -721,15 +719,14 @@ pub(super) fn rebuild_source_effect_result(
 }
 
 pub(super) fn assignment_owns_source_mutation(assignment: &RoleAssignment) -> bool {
-    action_owns_source_mutation(assignment.action())
-}
-
-pub(super) fn action_owns_source_mutation(action: crate::ActionKind) -> bool {
-    crate::workflow::known_action_spec(action).is_some_and(|spec| {
-        spec.executor() == crate::ExecutorKind::Worker
-            && spec.basis_transition()
-                == crate::workflow::BasisTransitionPolicy::ImplementationSource
-    })
+    assignment
+        .completion_contract()
+        .resolve()
+        .is_some_and(|contract| {
+            contract.executor() == crate::ExecutorKind::Worker
+                && contract.basis_transition()
+                    == crate::workflow::BasisTransitionPolicy::ImplementationSource
+        })
 }
 
 pub(super) fn source_mutation_transition(
@@ -761,14 +758,17 @@ pub(super) fn effect_physically_owns_repository(
     assignment: &crate::EffectAssignment,
     repository: &RepositoryKey,
 ) -> bool {
-    crate::workflow::known_action_spec(assignment.action()).is_some_and(|spec| {
-        spec.basis_transition() != crate::workflow::BasisTransitionPolicy::ReadOnly
-            && assignment
-                .evidence()
-                .repository_spans()
-                .iter()
-                .any(|span| span.repository() == repository)
-    })
+    assignment
+        .completion_contract()
+        .resolve()
+        .is_some_and(|contract| {
+            contract.basis_transition() != crate::workflow::BasisTransitionPolicy::ReadOnly
+                && assignment
+                    .evidence()
+                    .repository_spans()
+                    .iter()
+                    .any(|span| span.repository() == repository)
+        })
 }
 
 pub(super) fn assignment_evidence_intersects(
@@ -893,7 +893,14 @@ pub(super) fn effect_submission_retry_matches(
     if !effect_submission_semantically_accepted(Some(caller)) {
         return stored == caller && record.basis_after() == Some(&BasisObservation::Unknown);
     }
-    if source_mutation_transition(record.assignment().action()).is_none() {
+    if record
+        .assignment()
+        .completion_contract()
+        .resolve()
+        .is_none_or(|contract| {
+            contract.basis_transition() == crate::workflow::BasisTransitionPolicy::ReadOnly
+        })
+    {
         return stored == caller;
     }
     if !caller.repository_spans().is_empty() || stored.outcome() != caller.outcome() {

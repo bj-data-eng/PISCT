@@ -14,6 +14,8 @@ pub struct RolePrerequisite {
     action: ActionKind,
     target: ActionTarget,
     attempt: RoleAttemptPath,
+    completion_contract: CompletionContractReference,
+    target_kind: TargetKind,
 }
 
 /// Private-field payload identifying one exact external-effect prerequisite.
@@ -22,6 +24,8 @@ pub struct EffectPrerequisite {
     action: ActionKind,
     target: RevisionPath,
     checkout: EffectCheckout,
+    completion_contract: CompletionContractReference,
+    target_kind: TargetKind,
 }
 
 impl PrerequisiteEvidence {
@@ -58,6 +62,8 @@ impl PrerequisiteEvidence {
             action,
             target,
             attempt,
+            completion_contract: spec.completion_contract(),
+            target_kind: spec.target(),
         }))
     }
 
@@ -75,6 +81,8 @@ impl PrerequisiteEvidence {
         if spec.executor() != crate::ExecutorKind::ExternalEffect
             || checkout.action() != action
             || checkout.target() != target
+            || checkout.completion_contract() != Some(spec.completion_contract())
+            || checkout.target_kind() != Some(spec.target())
         {
             return Err(invalid(
                 Phase::Normalize,
@@ -85,6 +93,40 @@ impl PrerequisiteEvidence {
             action,
             target,
             checkout,
+            completion_contract: spec.completion_contract(),
+            target_kind: spec.target(),
+        }))
+    }
+
+    /// Reconstructs compatibility evidence from an already validated frozen
+    /// execution. Unlike the public constructor, replay must not consult the
+    /// binary's current action declaration.
+    pub(in crate::lifecycle) fn from_role_assignment(assignment: &RoleAssignment) -> Result<Self> {
+        if assignment.attempt().revision() != assignment.target().revision() {
+            return Err(corrupt(
+                "frozen role prerequisite owner contradicts its target",
+            ));
+        }
+        Ok(Self::Role(RolePrerequisite {
+            action: assignment.action(),
+            target: assignment.target(),
+            attempt: assignment.attempt(),
+            completion_contract: assignment.completion_contract(),
+            target_kind: assignment.target_kind(),
+        }))
+    }
+
+    /// Reconstructs compatibility evidence from an already validated frozen
+    /// execution without reinterpreting its action under the current binary.
+    pub(in crate::lifecycle) fn from_effect_assignment(
+        assignment: &EffectAssignment,
+    ) -> Result<Self> {
+        Ok(Self::Effect(EffectPrerequisite {
+            action: assignment.action(),
+            target: assignment.checkout().target(),
+            checkout: assignment.checkout(),
+            completion_contract: assignment.completion_contract(),
+            target_kind: assignment.target_kind(),
         }))
     }
 
@@ -119,6 +161,13 @@ impl PrerequisiteEvidence {
             Self::Effect(value) => Some(value.checkout),
         }
     }
+
+    pub(crate) const fn completion_contract(self) -> CompletionContractReference {
+        match self {
+            Self::Role(value) => value.completion_contract,
+            Self::Effect(value) => value.completion_contract,
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -128,11 +177,15 @@ enum PrerequisiteEvidenceWire {
         action: ActionKind,
         target: ActionTarget,
         attempt: RoleAttemptPath,
+        completion_contract: CompletionContractReference,
+        target_kind: TargetKind,
     },
     Effect {
         action: ActionKind,
         target: RevisionPath,
         checkout: EffectCheckout,
+        completion_contract: CompletionContractReference,
+        target_kind: TargetKind,
     },
 }
 
@@ -146,13 +199,58 @@ impl<'de> Deserialize<'de> for PrerequisiteEvidence {
                 action,
                 target,
                 attempt,
-            } => Self::role(action, target, attempt),
+                completion_contract,
+                target_kind,
+            } => {
+                let contract = completion_contract.resolve().ok_or_else(|| {
+                    de::Error::custom("role prerequisite completion contract is not registered")
+                })?;
+                if contract.executor().role() != Some(attempt.role())
+                    || target.revision() != attempt.revision()
+                {
+                    return Err(de::Error::custom(
+                        "role prerequisite owner contradicts its frozen contract",
+                    ));
+                }
+                validate_target(target_kind, target).map_err(de::Error::custom)?;
+                Ok(Self::Role(RolePrerequisite {
+                    action,
+                    target,
+                    attempt,
+                    completion_contract,
+                    target_kind,
+                }))
+            }
             PrerequisiteEvidenceWire::Effect {
                 action,
                 target,
                 checkout,
-            } => Self::effect(action, target, checkout),
+                completion_contract,
+                target_kind,
+            } => {
+                let contract = completion_contract.resolve().ok_or_else(|| {
+                    de::Error::custom("effect prerequisite completion contract is not registered")
+                })?;
+                if contract.executor() != crate::ExecutorKind::ExternalEffect
+                    || checkout.action() != action
+                    || checkout.target() != target
+                    || checkout.completion_contract() != Some(completion_contract)
+                    || checkout.target_kind() != Some(target_kind)
+                {
+                    return Err(de::Error::custom(
+                        "effect prerequisite owner contradicts its frozen contract",
+                    ));
+                }
+                validate_target(target_kind, ActionTarget::Revision(target))
+                    .map_err(de::Error::custom)?;
+                Ok(Self::Effect(EffectPrerequisite {
+                    action,
+                    target,
+                    checkout,
+                    completion_contract,
+                    target_kind,
+                }))
+            }
         }
-        .map_err(de::Error::custom)
     }
 }

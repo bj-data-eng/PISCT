@@ -210,7 +210,7 @@ async fn unknown_owned_relation_fails_closed_without_harming_foreign_facts() {
     unknown
         .assert_fact(InputFact::new(
             FactKey::new(
-                RelationName::new("pisct.core.v2.unknown").expect("relation"),
+                RelationName::new("pisct.core.v3.unknown").expect("relation"),
                 FactTuple::new(Value::Tuple(vec![Value::U64(1)]).encode()),
             ),
             None,

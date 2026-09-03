@@ -88,7 +88,6 @@ pub struct ImplementationOutcome {
     attempt: RoleAttemptPath,
     status: ImplementationStatus,
     verification: Option<VerificationEvidence>,
-    #[serde(skip_serializing)]
     repository_spans: Box<[RepositorySpanEvidence]>,
 }
 
@@ -98,6 +97,8 @@ struct ImplementationOutcomeWire {
     attempt: RoleAttemptPath,
     status: ImplementationStatus,
     verification: Option<VerificationEvidence>,
+    #[serde(default)]
+    repository_spans: Box<[RepositorySpanEvidence]>,
 }
 
 impl<'de> Deserialize<'de> for ImplementationOutcome {
@@ -106,8 +107,13 @@ impl<'de> Deserialize<'de> for ImplementationOutcome {
         D: Deserializer<'de>,
     {
         let wire = ImplementationOutcomeWire::deserialize(deserializer)?;
-        Self::with_repository_spans(wire.attempt, wire.status, wire.verification, Vec::new())
-            .map_err(de::Error::custom)
+        Self::with_repository_spans(
+            wire.attempt,
+            wire.status,
+            wire.verification,
+            wire.repository_spans.into_vec(),
+        )
+        .map_err(de::Error::custom)
     }
 }
 
@@ -220,41 +226,6 @@ impl RoleSubmission {
             Self::ArchitecturalReview(decision) => decision.attempt(),
             Self::Adjudication(decision) => decision.attempt(),
             Self::Returned(value) => value.attempt,
-        }
-    }
-
-    #[must_use]
-    pub(crate) fn repository_spans(&self) -> &[RepositorySpanEvidence] {
-        match self {
-            Self::Implementation(outcome) => outcome.repository_spans(),
-            Self::Review(_)
-            | Self::ArchitecturalReview(_)
-            | Self::Adjudication(_)
-            | Self::Returned(_) => &[],
-        }
-    }
-
-    pub(crate) fn with_repository_spans(
-        self,
-        repository_spans: Vec<RepositorySpanEvidence>,
-    ) -> Result<Self> {
-        match self {
-            Self::Implementation(outcome) => Ok(Self::Implementation(
-                ImplementationOutcome::with_repository_spans(
-                    outcome.attempt(),
-                    outcome.status(),
-                    outcome.verification().cloned(),
-                    repository_spans,
-                )?,
-            )),
-            submission if repository_spans.is_empty() => Ok(submission),
-            Self::Review(_)
-            | Self::ArchitecturalReview(_)
-            | Self::Adjudication(_)
-            | Self::Returned(_) => Err(invalid(
-                Phase::Normalize,
-                "only implementation outcomes may carry operational repository spans",
-            )),
         }
     }
 }
@@ -796,12 +767,11 @@ impl EffectResult {
 }
 
 /// Terminal submission for an exact effect checkout.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct EffectSubmission {
     outcome: EffectOutcome,
     result: Option<EffectResult>,
     proposal: Option<SourceEffectProposal>,
-    #[serde(skip_serializing)]
     repository_spans: Box<[RepositorySpanEvidence]>,
 }
 
@@ -828,12 +798,151 @@ impl EffectSubmission {
         proposal: Option<SourceEffectProposal>,
         repository_spans: Vec<RepositorySpanEvidence>,
     ) -> Result<Self> {
+        let checkout = outcome.checkout();
+        let completion_contract = match (checkout.completion_contract(), checkout.target_kind()) {
+            (Some(completion_contract), Some(_)) => Some(completion_contract),
+            (None, None) => {
+                known_action_spec(checkout.action()).map(|spec| spec.completion_contract())
+            }
+            _ => {
+                return Err(invalid(
+                    Phase::Normalize,
+                    "effect checkout contract metadata must be complete",
+                ));
+            }
+        };
+        let contract = completion_contract
+            .and_then(CompletionContractReference::resolve)
+            .ok_or_else(|| invalid(Phase::Normalize, "effect action is not declared"))?;
+        Self::from_parts_for_contract(outcome, result, proposal, repository_spans, contract)
+    }
+
+    fn from_wire(
+        outcome: EffectOutcome,
+        result: Option<EffectResult>,
+        proposal: Option<SourceEffectProposal>,
+        repository_spans: Vec<RepositorySpanEvidence>,
+    ) -> Result<Self> {
+        if outcome.status() != EffectStatus::Succeeded {
+            if result.is_some() || proposal.is_some() || !repository_spans.is_empty() {
+                return Err(invalid(
+                    Phase::Normalize,
+                    "an unsuccessful external effect cannot claim evidence, a proposal, or repository spans",
+                ));
+            }
+            return Ok(Self {
+                outcome,
+                result: None,
+                proposal: None,
+                repository_spans: Box::new([]),
+            });
+        }
+        Self::from_parts(outcome, result, proposal, repository_spans)
+    }
+
+    pub(super) fn from_frozen_wire(
+        wire: EffectSubmissionWire,
+        completion_contract: CompletionContractReference,
+        target_kind: TargetKind,
+    ) -> Result<Self> {
+        if wire
+            .outcome
+            .checkout
+            .contract_metadata()?
+            .is_some_and(|metadata| metadata != (completion_contract, target_kind))
+        {
+            return Err(invalid(
+                Phase::Normalize,
+                "effect submission and assignment contract metadata disagree",
+            ));
+        }
+        let contract = completion_contract.resolve().ok_or_else(|| {
+            invalid_transition(
+                Phase::Effect,
+                "effect submission completion contract is not registered",
+            )
+        })?;
+        let checkout = EffectCheckout::from_frozen_contract(
+            wire.outcome.checkout.target,
+            wire.outcome.checkout.action,
+            wire.outcome.checkout.attempt,
+            completion_contract,
+            target_kind,
+        )?;
+        Self::from_parts_for_contract(
+            EffectOutcome::new(checkout, wire.outcome.status),
+            wire.result,
+            wire.proposal,
+            wire.repository_spans.into_vec(),
+            contract,
+        )
+    }
+
+    pub(crate) fn canonicalize_for_assignment(
+        &self,
+        assignment: &EffectAssignment,
+    ) -> Result<Self> {
+        let submitted_checkout = self.outcome.checkout();
+        let assigned_checkout = assignment.checkout();
+        if submitted_checkout != assigned_checkout {
+            return Err(invalid(
+                Phase::Effect,
+                "effect submission belongs to a different checkout",
+            ));
+        }
+        match (
+            submitted_checkout.completion_contract(),
+            submitted_checkout.target_kind(),
+        ) {
+            (Some(contract), Some(target_kind))
+                if contract == assignment.completion_contract()
+                    && target_kind == assignment.target_kind() => {}
+            (None, None) if self.outcome.status() != EffectStatus::Succeeded => {}
+            (Some(_), Some(_)) => {
+                return Err(invalid(
+                    Phase::Effect,
+                    "effect submission and assignment contract metadata disagree",
+                ));
+            }
+            (None, None) => {
+                return Err(invalid(
+                    Phase::Effect,
+                    "successful effect submission lacks frozen contract metadata",
+                ));
+            }
+            _ => {
+                return Err(invalid(
+                    Phase::Effect,
+                    "effect submission contract metadata must be complete",
+                ));
+            }
+        }
+        let contract = assignment
+            .completion_contract()
+            .resolve()
+            .ok_or_else(|| corrupt("effect completion contract is unsupported"))?;
+        Self::from_parts_for_contract(
+            EffectOutcome::new(assigned_checkout, self.outcome.status()),
+            self.result.clone(),
+            self.proposal.clone(),
+            self.repository_spans.to_vec(),
+            contract,
+        )
+    }
+
+    pub(in crate::lifecycle) fn from_parts_for_contract(
+        outcome: EffectOutcome,
+        result: Option<EffectResult>,
+        proposal: Option<SourceEffectProposal>,
+        repository_spans: Vec<RepositorySpanEvidence>,
+        contract: CompletionContract,
+    ) -> Result<Self> {
         match (outcome.status(), result.as_ref(), proposal.as_ref()) {
             (EffectStatus::Succeeded, Some(result), None) => {
-                validate_effect_result(outcome.checkout().action(), result)?;
+                validate_effect_result_for_contract(contract, result)?;
             }
             (EffectStatus::Succeeded, None, Some(proposal)) => {
-                validate_source_effect_proposal(outcome.checkout().action(), proposal)?;
+                validate_source_effect_proposal_for_contract(contract, proposal)?;
             }
             (EffectStatus::Succeeded, None, None) => {
                 return Err(invalid(
@@ -910,21 +1019,73 @@ impl EffectSubmission {
     pub(crate) fn repository_spans(&self) -> &[RepositorySpanEvidence] {
         &self.repository_spans
     }
+}
 
-    pub(crate) fn restore_repository_spans(
-        self,
-        repository_spans: Vec<RepositorySpanEvidence>,
-    ) -> Result<Self> {
-        Self::from_parts(self.outcome, self.result, self.proposal, repository_spans)
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct EffectSubmissionCheckoutWire {
+    target: RevisionPath,
+    action: ActionKind,
+    attempt: EffectAttemptNumber,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    completion_contract: Option<CompletionContractReference>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    target_kind: Option<TargetKind>,
+}
+
+impl EffectSubmissionCheckoutWire {
+    fn contract_metadata(&self) -> Result<Option<(CompletionContractReference, TargetKind)>> {
+        match (self.completion_contract, self.target_kind) {
+            (Some(contract), Some(target_kind)) => Ok(Some((contract, target_kind))),
+            (None, None) => Ok(None),
+            _ => Err(invalid(
+                Phase::Normalize,
+                "effect checkout contract metadata must be complete",
+            )),
+        }
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct EffectSubmissionWire {
-    outcome: EffectOutcome,
+struct EffectSubmissionOutcomeWire {
+    checkout: EffectSubmissionCheckoutWire,
+    status: EffectStatus,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct EffectSubmissionWire {
+    outcome: EffectSubmissionOutcomeWire,
     result: Option<EffectResult>,
     proposal: Option<SourceEffectProposal>,
+    #[serde(default)]
+    repository_spans: Box<[RepositorySpanEvidence]>,
+}
+
+impl Serialize for EffectSubmission {
+    fn serialize<S>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        let checkout = self.outcome.checkout();
+        EffectSubmissionWire {
+            outcome: EffectSubmissionOutcomeWire {
+                checkout: EffectSubmissionCheckoutWire {
+                    target: checkout.target(),
+                    action: checkout.action(),
+                    attempt: checkout.attempt(),
+                    completion_contract: checkout.completion_contract(),
+                    target_kind: checkout.target_kind(),
+                },
+                status: self.outcome.status(),
+            },
+            result: self.result.clone(),
+            proposal: self.proposal.clone(),
+            repository_spans: self.repository_spans.clone(),
+        }
+        .serialize(serializer)
+    }
 }
 
 impl<'de> Deserialize<'de> for EffectSubmission {
@@ -933,8 +1094,53 @@ impl<'de> Deserialize<'de> for EffectSubmission {
         D: Deserializer<'de>,
     {
         let wire = EffectSubmissionWire::deserialize(deserializer)?;
-        Self::from_parts(wire.outcome, wire.result, wire.proposal, Vec::new())
-            .map_err(de::Error::custom)
+        let metadata = wire
+            .outcome
+            .checkout
+            .contract_metadata()
+            .map_err(de::Error::custom)?;
+        let checkout = match metadata {
+            Some((contract, target_kind)) => EffectCheckout::from_frozen_contract(
+                wire.outcome.checkout.target,
+                wire.outcome.checkout.action,
+                wire.outcome.checkout.attempt,
+                contract,
+                target_kind,
+            ),
+            None if wire.outcome.status == EffectStatus::Succeeded => EffectCheckout::new(
+                wire.outcome.checkout.target,
+                wire.outcome.checkout.action,
+                wire.outcome.checkout.attempt,
+            ),
+            None => Ok(EffectCheckout::from_structural_wire(
+                wire.outcome.checkout.target,
+                wire.outcome.checkout.action,
+                wire.outcome.checkout.attempt,
+            )),
+        }
+        .map_err(de::Error::custom)?;
+        let outcome = EffectOutcome::new(checkout, wire.outcome.status);
+        match metadata {
+            Some((contract, _)) if wire.outcome.status == EffectStatus::Succeeded => {
+                let contract = contract.resolve().ok_or_else(|| {
+                    de::Error::custom("effect submission completion contract is unsupported")
+                })?;
+                Self::from_parts_for_contract(
+                    outcome,
+                    wire.result,
+                    wire.proposal,
+                    wire.repository_spans.into_vec(),
+                    contract,
+                )
+            }
+            Some(_) | None => Self::from_wire(
+                outcome,
+                wire.result,
+                wire.proposal,
+                wire.repository_spans.into_vec(),
+            ),
+        }
+        .map_err(de::Error::custom)
     }
 }
 
@@ -945,6 +1151,8 @@ pub struct EffectAssignment {
     action: ActionKind,
     evidence: EvidencePackage,
     outcome: EffectOutcomeKind,
+    completion_contract: CompletionContractReference,
+    target_kind: TargetKind,
 }
 
 impl EffectAssignment {
@@ -977,12 +1185,49 @@ impl EffectAssignment {
                 "the requested effect is not active in the compiled workflow",
             ));
         }
-        if spec.executor() != crate::ExecutorKind::ExternalEffect {
+        Self::from_completion_contract(
+            checkout,
+            action,
+            evidence,
+            spec.completion_contract(),
+            spec.target(),
+        )
+    }
+
+    pub(in crate::lifecycle) fn from_completion_contract(
+        checkout: EffectCheckout,
+        action: ActionKind,
+        evidence: EvidencePackage,
+        completion_contract: CompletionContractReference,
+        target_kind: TargetKind,
+    ) -> Result<Self> {
+        let contract = completion_contract.resolve().ok_or_else(|| {
+            invalid_transition(
+                Phase::Effect,
+                "effect assignment completion contract is not registered",
+            )
+        })?;
+        if checkout.action() != action {
+            return Err(invalid(
+                Phase::Normalize,
+                "effect checkout and frozen action disagree",
+            ));
+        }
+        if checkout.completion_contract() != Some(completion_contract)
+            || checkout.target_kind() != Some(target_kind)
+        {
+            return Err(invalid(
+                Phase::Normalize,
+                "effect checkout and assignment contract metadata disagree",
+            ));
+        }
+        if contract.executor() != crate::ExecutorKind::ExternalEffect {
             return Err(invalid(
                 Phase::Normalize,
                 "the effect does not match an external-effect action",
             ));
         }
+        validate_target(target_kind, ActionTarget::Revision(checkout.target()))?;
         if !evidence.basis().revisions().contains(&checkout.target()) {
             return Err(invalid(
                 Phase::Normalize,
@@ -995,17 +1240,23 @@ impl EffectAssignment {
                 "external effects cannot claim role-review provenance",
             ));
         }
-        validate_repository_span_contract(&evidence, spec.executor(), spec.basis_transition())?;
+        validate_repository_span_contract(
+            &evidence,
+            contract.executor(),
+            contract.basis_transition(),
+        )?;
         Ok(Self {
             checkout,
             action,
             evidence,
-            outcome: EffectOutcomeKind::from_policy(spec.outcome()).ok_or_else(|| {
+            outcome: EffectOutcomeKind::from_policy(contract.outcome()).ok_or_else(|| {
                 invalid(
                     Phase::Normalize,
                     "the declared action does not accept an external-effect outcome",
                 )
             })?,
+            completion_contract,
+            target_kind,
         })
     }
 
@@ -1029,6 +1280,22 @@ impl EffectAssignment {
         self.outcome
     }
 
+    pub(crate) const fn completion_contract(&self) -> CompletionContractReference {
+        self.completion_contract
+    }
+
+    pub(in crate::lifecycle) const fn target_kind(&self) -> TargetKind {
+        self.target_kind
+    }
+
+    pub(crate) fn contract_is_current(&self) -> bool {
+        known_action_spec(self.action).is_some_and(|spec| {
+            spec.active()
+                && spec.completion_contract() == self.completion_contract
+                && spec.target() == self.target_kind
+        })
+    }
+
     /// Operational Git bases are stored in a private persistence sidecar and
     /// deliberately omitted from the public assignment wire.
     #[must_use]
@@ -1036,15 +1303,18 @@ impl EffectAssignment {
         self.evidence.repository_spans()
     }
 
-    pub(crate) fn with_repository_spans(
+    pub(in crate::lifecycle) fn with_repository_spans_for_contract(
         self,
         repository_spans: Vec<RepositorySpanBasis>,
+        completion_contract: CompletionContractReference,
+        target_kind: TargetKind,
     ) -> Result<Self> {
-        Self::from_frozen(
+        Self::from_completion_contract(
             self.checkout,
             self.action,
             self.evidence.with_repository_spans(repository_spans)?,
-            false,
+            completion_contract,
+            target_kind,
         )
     }
 }
@@ -1083,6 +1353,8 @@ struct EffectAssignmentWire {
     action: ActionKind,
     evidence: EvidencePackage,
     outcome: EffectOutcomeKind,
+    completion_contract: CompletionContractReference,
+    target_kind: TargetKind,
 }
 
 impl<'de> Deserialize<'de> for EffectAssignment {
@@ -1091,8 +1363,29 @@ impl<'de> Deserialize<'de> for EffectAssignment {
         D: Deserializer<'de>,
     {
         let wire = EffectAssignmentWire::deserialize(deserializer)?;
-        let value = Self::from_frozen(wire.checkout, wire.action, wire.evidence, false)
-            .map_err(de::Error::custom)?;
+        if wire.checkout.completion_contract() != Some(wire.completion_contract)
+            || wire.checkout.target_kind() != Some(wire.target_kind)
+        {
+            return Err(de::Error::custom(
+                "effect checkout and assignment contract metadata disagree",
+            ));
+        }
+        let checkout = EffectCheckout::from_frozen_contract(
+            wire.checkout.target(),
+            wire.checkout.action(),
+            wire.checkout.attempt(),
+            wire.completion_contract,
+            wire.target_kind,
+        )
+        .map_err(de::Error::custom)?;
+        let value = Self::from_completion_contract(
+            checkout,
+            wire.action,
+            wire.evidence,
+            wire.completion_contract,
+            wire.target_kind,
+        )
+        .map_err(de::Error::custom)?;
         if value.action != wire.action || value.outcome != wire.outcome {
             return Err(de::Error::custom("noncanonical external-effect contract"));
         }
@@ -1100,12 +1393,11 @@ impl<'de> Deserialize<'de> for EffectAssignment {
     }
 }
 
-pub(in crate::lifecycle) fn validate_effect_result(
-    action: ActionKind,
+pub(in crate::lifecycle) fn validate_effect_result_for_contract(
+    contract: CompletionContract,
     result: &EffectResult,
 ) -> Result<()> {
-    let expected = crate::workflow::known_action_spec(action)
-        .and_then(|spec| EffectOutcomeKind::from_policy(spec.outcome()))
+    let expected = EffectOutcomeKind::from_policy(contract.outcome())
         .ok_or_else(|| invalid(Phase::Normalize, "effect action is not declared"))?;
     let actual = match result {
         EffectResult::Verification(_) => EffectOutcomeKind::Verification,
@@ -1128,9 +1420,7 @@ pub(in crate::lifecycle) fn validate_effect_result(
         }
     };
     if let Some(verification) = verification {
-        let declared = crate::workflow::known_action_spec(action)
-            .expect("the action was resolved above")
-            .verification();
+        let declared = contract.verification();
         if verification.profile() != declared {
             return Err(invalid(
                 Phase::Normalize,
@@ -1141,19 +1431,17 @@ pub(in crate::lifecycle) fn validate_effect_result(
     Ok(())
 }
 
-pub(in crate::lifecycle) fn validate_source_effect_proposal(
-    action: ActionKind,
+pub(in crate::lifecycle) fn validate_source_effect_proposal_for_contract(
+    contract: CompletionContract,
     proposal: &SourceEffectProposal,
 ) -> Result<()> {
-    let spec = crate::workflow::known_action_spec(action)
-        .ok_or_else(|| invalid(Phase::Normalize, "effect action is not declared"))?;
-    if spec.basis_transition() != BasisTransitionPolicy::FinalizationSource {
+    if contract.basis_transition() != BasisTransitionPolicy::FinalizationSource {
         return Err(invalid(
             Phase::Normalize,
             "read-only external effect cannot carry a source proposal",
         ));
     }
-    let expected = EffectOutcomeKind::from_policy(spec.outcome()).ok_or_else(|| {
+    let expected = EffectOutcomeKind::from_policy(contract.outcome()).ok_or_else(|| {
         invalid(
             Phase::Normalize,
             "source-mutating action lacks an effect outcome contract",
@@ -1161,7 +1449,7 @@ pub(in crate::lifecycle) fn validate_source_effect_proposal(
     })?;
     let actual = match proposal {
         SourceEffectProposal::Finalization(value) => {
-            if value.verification().profile() != spec.verification() {
+            if value.verification().profile() != contract.verification() {
                 return Err(invalid(
                     Phase::Normalize,
                     "finalization proposal uses the wrong declared gate profile",

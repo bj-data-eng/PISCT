@@ -1,6 +1,6 @@
 use super::dispatch::validate_submission_findings;
 use super::*;
-use crate::lifecycle::assignment::validate_exact_assignment_spans;
+use crate::lifecycle::assignment::validate_exact_assignment_spans_for_contract;
 
 impl LifecycleState {
     #[must_use]
@@ -11,6 +11,7 @@ impl LifecycleState {
             role_attempts: BTreeMap::new(),
             effects: BTreeMap::new(),
             resolutions: BTreeMap::new(),
+            execution_references: BTreeMap::new(),
         }
     }
 
@@ -29,6 +30,7 @@ impl LifecycleState {
         self.resolutions.values()
     }
 
+    #[cfg(test)]
     pub(crate) fn from_projection(
         projection: &LifecycleProjection,
         limits: &CoreLimits,
@@ -41,9 +43,7 @@ impl LifecycleState {
         Ok(state)
     }
 
-    pub(in crate::lifecycle) fn from_projection_unchecked(
-        projection: &LifecycleProjection,
-    ) -> Result<Self> {
+    pub(crate) fn from_projection_unchecked(projection: &LifecycleProjection) -> Result<Self> {
         let role_attempts = projection
             .role_attempts()
             .iter()
@@ -68,7 +68,60 @@ impl LifecycleState {
             role_attempts,
             effects,
             resolutions,
+            execution_references: BTreeMap::new(),
         })
+    }
+
+    pub(crate) fn bind_execution_reference(
+        &mut self,
+        identity: CompatibilityExecutionIdentity,
+        reference: ExecutionReference,
+    ) -> Result<()> {
+        if reference.project().project() != self.project {
+            return Err(corrupt(
+                "lifecycle execution reference crosses project boundaries",
+            ));
+        }
+        let identity_exists = match identity {
+            CompatibilityExecutionIdentity::Role(attempt) => {
+                self.role_attempts.contains_key(&attempt)
+            }
+            CompatibilityExecutionIdentity::ManagedEffect(checkout) => {
+                self.effects.contains_key(&checkout)
+            }
+        };
+        if !identity_exists {
+            return Err(corrupt(
+                "lifecycle execution reference has no compatibility record",
+            ));
+        }
+        if self
+            .execution_references
+            .iter()
+            .any(|(existing_identity, existing)| {
+                existing_identity != &identity && existing == &reference
+            })
+        {
+            return Err(corrupt(
+                "multiple compatibility records claim one execution reference",
+            ));
+        }
+        match self
+            .execution_references
+            .insert(identity, reference.clone())
+        {
+            Some(existing) if existing != reference => Err(corrupt(
+                "one compatibility record names multiple execution references",
+            )),
+            Some(_) | None => Ok(()),
+        }
+    }
+
+    pub(crate) fn execution_reference(
+        &self,
+        identity: CompatibilityExecutionIdentity,
+    ) -> Option<&ExecutionReference> {
+        self.execution_references.get(&identity)
     }
 
     pub(crate) fn to_projection(&self, limits: &CoreLimits) -> Result<LifecycleProjection> {
@@ -373,6 +426,17 @@ impl LifecycleState {
                     .filter(|(finding, _)| !removed_resolutions.contains(finding))
                     .map(|(finding, resolution)| (*finding, resolution.clone()))
                     .collect(),
+                execution_references: self
+                    .execution_references
+                    .iter()
+                    .filter(|(identity, _)| match identity {
+                        CompatibilityExecutionIdentity::Role(attempt) => !removed.contains(attempt),
+                        CompatibilityExecutionIdentity::ManagedEffect(checkout) => {
+                            !removed_effects.contains(checkout)
+                        }
+                    })
+                    .map(|(identity, reference)| (*identity, reference.clone()))
+                    .collect(),
             },
             removed_role_attempts: removed.into_iter().collect(),
             removed_effects: removed_effects.into_iter().collect(),
@@ -398,7 +462,7 @@ impl LifecycleState {
         locked
     }
 
-    pub(in crate::lifecycle) fn validate_history(&self, limits: &CoreLimits) -> Result<()> {
+    pub(crate) fn validate_history(&self, limits: &CoreLimits) -> Result<()> {
         if self.role_attempts.len() + self.effects.len() + self.resolutions.len()
             > max_lifecycle_records(limits)
         {
@@ -408,18 +472,47 @@ impl LifecycleState {
                 "lifecycle history exceeds its persisted bound",
             ));
         }
+        let mut execution_references = BTreeSet::new();
+        for (identity, reference) in &self.execution_references {
+            let identity_exists = match identity {
+                CompatibilityExecutionIdentity::Role(attempt) => {
+                    self.role_attempts.contains_key(attempt)
+                }
+                CompatibilityExecutionIdentity::ManagedEffect(checkout) => {
+                    self.effects.contains_key(checkout)
+                }
+            };
+            if !identity_exists
+                || reference.project().project() != self.project
+                || !execution_references.insert(reference)
+            {
+                return Err(corrupt(
+                    "lifecycle execution-reference index is dangling or nonunique",
+                ));
+            }
+        }
         for record in self.role_attempts.values() {
-            RoleAttemptRecord::new(
+            RoleAttemptRecord::from_completion_contract(
                 record.assignment().clone(),
                 record.submission().cloned(),
                 record.basis_after().cloned(),
+                record
+                    .assignment()
+                    .completion_contract()
+                    .resolve()
+                    .ok_or_else(|| corrupt("role completion contract is unsupported"))?,
             )?;
         }
         for record in self.effects.values() {
-            EffectRecord::new(
+            EffectRecord::from_completion_contract(
                 record.assignment().clone(),
                 record.submission().cloned(),
                 record.basis_after().cloned(),
+                record
+                    .assignment()
+                    .completion_contract()
+                    .resolve()
+                    .ok_or_else(|| corrupt("effect completion contract is unsupported"))?,
             )?;
         }
         let mut version_anchors =
@@ -480,7 +573,10 @@ impl LifecycleState {
                     if source_attempt != finding.review()
                         || source_owner.action() != source.assignment().action()
                         || source_owner.target() != source.assignment().target()
+                        || source_owner.completion_contract()
+                            != source.assignment().completion_contract()
                         || evidence.frozen() != source.assignment().evidence()
+                        || Some(evidence.source_submission()) != source.submission()
                         || source_outcome != Some(evidence.source_outcome())
                         || evidence.finding_reference() != finding
                         || findings.get(&finding) != Some(evidence.finding())
@@ -501,24 +597,29 @@ impl LifecycleState {
                 }
             }
         }
-        for (action, target, evidence) in self
+        for (target, evidence, completion_contract, target_kind) in self
             .role_attempts
             .values()
             .map(|record| {
                 (
-                    record.assignment().action(),
                     record.assignment().target(),
                     record.assignment().evidence().rework_findings(),
+                    record.assignment().completion_contract(),
+                    record.assignment().target_kind(),
                 )
             })
             .chain(self.effects.values().map(|record| {
                 (
-                    record.assignment().action(),
                     ActionTarget::Revision(record.assignment().checkout().target()),
                     record.assignment().evidence().rework_findings(),
+                    record.assignment().completion_contract(),
+                    record.assignment().target_kind(),
                 )
             }))
         {
+            let contract = completion_contract
+                .resolve()
+                .ok_or_else(|| corrupt("assignment completion contract is unsupported"))?;
             for reference in evidence {
                 let resolution = self
                     .resolutions
@@ -532,19 +633,17 @@ impl LifecycleState {
                         .role_attempts
                         .get(&reference.review())
                         .is_some_and(|origin| {
-                            known_action_spec(action).is_some_and(|spec| {
-                                spec.assignment_basis() == AssignmentBasisMode::CandidatePackage
-                            }) && origin.assignment().target() == ActionTarget::Candidate(candidate)
+                            contract.assignment_basis() == AssignmentBasisMode::CandidatePackage
+                                && origin.assignment().target()
+                                    == ActionTarget::Candidate(candidate)
                                 && matches!(origin.submission(), Some(RoleSubmission::Review(
                                     decision
                                 )) if decision.verdict() == ReviewVerdict::ChangesRequested)
                         }),
                     ActionTarget::Revision(revision) => {
-                        known_action_spec(action).is_some_and(|spec| {
-                            spec.assignment_basis() == AssignmentBasisMode::Lifecycle
-                                && spec.target().matches(revision.path().kind())
-                                && revision == finding.subject()
-                        })
+                        contract.assignment_basis() == AssignmentBasisMode::Lifecycle
+                            && target_kind.matches(revision.path().kind())
+                            && revision == finding.subject()
                     }
                     ActionTarget::Finding(_) => false,
                 };
@@ -577,48 +676,58 @@ impl LifecycleState {
                         ActionTarget::Revision(finding.subject())
                     }
                 };
-                let role_chain = self
-                    .role_attempts
-                    .values()
-                    .filter(|record| {
-                        record
-                            .assignment()
-                            .evidence()
-                            .rework_findings()
-                            .contains(&resolution.finding())
-                    })
-                    .map(|record| {
-                        (
+                let mut chains = BTreeMap::<
+                    CompletionContractReference,
+                    Vec<(CompatibilityExecutionIdentity, ActionTarget, bool)>,
+                >::new();
+                for record in self.role_attempts.values().filter(|record| {
+                    record
+                        .assignment()
+                        .evidence()
+                        .rework_findings()
+                        .contains(&resolution.finding())
+                }) {
+                    chains
+                        .entry(record.assignment().completion_contract())
+                        .or_default()
+                        .push((
+                            CompatibilityExecutionIdentity::Role(record.assignment().attempt()),
                             record.assignment().target(),
                             role_submission_semantically_accepted(record.submission()),
-                        )
-                    })
-                    .collect::<Vec<_>>();
-                let effect_chain = self
-                    .effects
-                    .values()
-                    .filter(|record| {
-                        record
-                            .assignment()
-                            .evidence()
-                            .rework_findings()
-                            .contains(&resolution.finding())
-                    })
-                    .map(|record| {
-                        (
+                        ));
+                }
+                for record in self.effects.values().filter(|record| {
+                    record
+                        .assignment()
+                        .evidence()
+                        .rework_findings()
+                        .contains(&resolution.finding())
+                }) {
+                    chains
+                        .entry(record.assignment().completion_contract())
+                        .or_default()
+                        .push((
+                            CompatibilityExecutionIdentity::ManagedEffect(
+                                record.assignment().checkout(),
+                            ),
                             ActionTarget::Revision(record.assignment().checkout().target()),
                             effect_submission_semantically_accepted(record.submission()),
-                        )
-                    })
-                    .collect::<Vec<_>>();
-                if !role_chain.is_empty() && !effect_chain.is_empty() {
-                    return Err(corrupt(
-                        "same-version retry cannot change executor family in one binding",
-                    ));
+                        ));
                 }
-                for chain in [&role_chain, &effect_chain] {
+                for chain in chains.values_mut() {
+                    chain.sort_by(|(left, _, _), (right, _, _)| {
+                        match (
+                            self.execution_reference(*left),
+                            self.execution_reference(*right),
+                        ) {
+                            (Some(left), Some(right)) => left.opened_at().cmp(&right.opened_at()),
+                            (Some(_), None) => std::cmp::Ordering::Less,
+                            (None, Some(_)) => std::cmp::Ordering::Greater,
+                            (None, None) => left.cmp(right),
+                        }
+                    });
                     let mut accepted = false;
-                    for (target, terminal_accepted) in chain {
+                    for (_, target, terminal_accepted) in chain {
                         if *target != expected_target {
                             return Err(corrupt(
                                 "same-version retry carrier targets the wrong frozen revision",
@@ -680,12 +789,16 @@ impl LifecycleState {
                 }
                 AssignmentEvidence::Lifecycle(package) => {
                     package.validate_limits(limits)?;
-                    validate_exact_assignment_spans(
+                    validate_exact_assignment_spans_for_contract(
                         context,
                         record.assignment().target().revision(),
-                        record.assignment().action(),
                         Some(package),
                         package.repository_spans(),
+                        record
+                            .assignment()
+                            .completion_contract()
+                            .resolve()
+                            .ok_or_else(|| corrupt("role completion contract is unsupported"))?,
                     )?;
                     self.validate_reviewed_spans(package, limits)?;
                     for revision in package.basis().revisions() {
@@ -733,12 +846,16 @@ impl LifecycleState {
         for record in self.effects.values() {
             require_revision(record.assignment().checkout().target())?;
             record.assignment().evidence().validate_limits(limits)?;
-            validate_exact_assignment_spans(
+            validate_exact_assignment_spans_for_contract(
                 context,
                 record.assignment().checkout().target(),
-                record.assignment().action(),
                 Some(record.assignment().evidence()),
                 record.assignment().evidence().repository_spans(),
+                record
+                    .assignment()
+                    .completion_contract()
+                    .resolve()
+                    .ok_or_else(|| corrupt("effect completion contract is unsupported"))?,
             )?;
             self.validate_reviewed_spans(record.assignment().evidence(), limits)?;
             for revision in record.assignment().evidence().basis().revisions() {
@@ -814,6 +931,14 @@ impl LifecycleState {
                 let record = self.role_attempts.get(&attempt).ok_or_else(|| {
                     corrupt("implementation closure references a missing role attempt")
                 })?;
+                if record.assignment().action() != owner.action()
+                    || record.assignment().target() != owner.target()
+                    || record.assignment().completion_contract() != owner.completion_contract()
+                {
+                    return Err(corrupt(
+                        "implementation closure prerequisite contradicts its frozen role execution",
+                    ));
+                }
                 if !role_submission_semantically_accepted(record.submission()) {
                     return Err(corrupt(
                         "implementation closure crosses a nonaccepted role outcome",
@@ -842,6 +967,15 @@ impl LifecycleState {
                 let record = self.effects.get(&checkout).ok_or_else(|| {
                     corrupt("implementation closure references a missing external effect")
                 })?;
+                if record.assignment().action() != owner.action()
+                    || ActionTarget::Revision(record.assignment().checkout().target())
+                        != owner.target()
+                    || record.assignment().completion_contract() != owner.completion_contract()
+                {
+                    return Err(corrupt(
+                        "implementation closure prerequisite contradicts its frozen effect execution",
+                    ));
+                }
                 if !effect_submission_semantically_accepted(record.submission()) {
                     return Err(corrupt(
                         "implementation closure crosses a nonaccepted external effect",

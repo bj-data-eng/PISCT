@@ -427,16 +427,32 @@ impl CoreOwner {
                     .ok_or_else(|| not_found("role assignment was not found"))?
                     .assignment()
                     .clone();
+                if !assignment.contract_is_current()
+                    && !matches!(request.submission(), RoleSubmission::Returned(_))
+                {
+                    return Err(CoreError::message(
+                        ErrorKind::InvalidTransition,
+                        Phase::Attempt,
+                        "an action removed or changed in the declaration is return-only",
+                    ));
+                }
                 let context = self.lifecycle_context(request.project())?;
                 let prepared = if matches!(
                     request.submission(),
                     RoleSubmission::Implementation(outcome)
                         if outcome.status() == ImplementationStatus::Completed
                 ) {
+                    let completion = projection::role_completion_reference(
+                        &self.domain,
+                        request.project(),
+                        assignment.attempt(),
+                    )?
+                    .ok_or_else(|| corrupt("role assignment has no frozen execution"))?;
                     self.derive_implementation_return(
                         request.project(),
                         &assignment,
                         request.submission(),
+                        &completion,
                     )
                     .await?
                 } else {
@@ -576,8 +592,17 @@ impl CoreOwner {
                 let stored_epoch =
                     projection::effect_outcome_epoch(&self.domain, request.project(), checkout)?;
                 let stored = self.effect_record(request.project(), checkout)?;
+                let canonical_submission = stored
+                    .as_ref()
+                    .map(|record| {
+                        request
+                            .submission()
+                            .canonicalize_for_assignment(record.assignment())
+                    })
+                    .transpose()?
+                    .unwrap_or_else(|| request.submission().clone());
                 let same = stored.as_ref().is_some_and(|record| {
-                    effect_submission_retry_matches(record, request.submission())
+                    effect_submission_retry_matches(record, &canonical_submission)
                 });
                 if let Some(epoch) = self.lifecycle_retry_epoch(
                     request.project(),
@@ -611,14 +636,32 @@ impl CoreOwner {
                     .assignment()
                     .clone();
                 let semantically_accepted =
-                    effect_submission_semantically_accepted(Some(request.submission()));
+                    effect_submission_semantically_accepted(Some(&canonical_submission));
+                if semantically_accepted && !assignment.contract_is_current() {
+                    return Err(CoreError::message(
+                        ErrorKind::InvalidTransition,
+                        Phase::Effect,
+                        "an action removed or changed in the declaration is return-only",
+                    ));
+                }
                 let prepared = if semantically_accepted
                     && source_mutation_transition(assignment.action()).is_some()
                 {
-                    self.derive_effect_return(request.project(), &assignment, request.submission())
-                        .await?
+                    let completion = projection::effect_completion_reference(
+                        &self.domain,
+                        request.project(),
+                        assignment.checkout(),
+                    )?
+                    .ok_or_else(|| corrupt("effect assignment has no frozen execution"))?;
+                    self.derive_effect_return(
+                        request.project(),
+                        &assignment,
+                        &canonical_submission,
+                        &completion,
+                    )
+                    .await?
                 } else {
-                    if !request.submission().repository_spans().is_empty() {
+                    if !canonical_submission.repository_spans().is_empty() {
                         return Err(CoreError::message(
                             ErrorKind::InvalidInput,
                             Phase::Repository,
@@ -626,7 +669,7 @@ impl CoreOwner {
                         ));
                     }
                     PreparedEffectReturn {
-                        submission: request.submission().clone(),
+                        submission: canonical_submission,
                         basis_after: if semantically_accepted {
                             BasisObservation::Known(
                                 self.observe_current_lifecycle_authority(request.project())

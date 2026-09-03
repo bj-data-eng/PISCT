@@ -4,13 +4,15 @@ use std::{
 };
 
 use pisct_state_machine::Value;
+use serde::{Deserialize, Serialize};
 
 use crate::{
-    CandidateDisposition, CandidateHistory, CandidateReference, Dependency, DraftRevision, Lineage,
-    LineageKind, NamedReference, NamedReferenceSet, PlanningReviewEvidence, ProjectDraft,
-    ProjectKey, ProjectPath, ProjectPlanning, ProjectRevision, ReferenceName, Result,
-    RevisionLocator, RevisionPath, RoleSubmission, WorkspaceName,
+    CandidateDisposition, CandidateHistory, CandidateReference, CompletionReference, Dependency,
+    DraftRevision, Lineage, LineageKind, NamedReference, NamedReferenceSet, PlanningReviewEvidence,
+    ProjectDraft, ProjectEpoch, ProjectKey, ProjectPath, ProjectPlanning, ProjectRevision,
+    ReferenceName, Result, RevisionLocator, RevisionPath, RoleSubmission, WorkspaceName,
     codec::Relation,
+    lifecycle::{CompletionPayload, ExecutionAssignment},
     persistence::{Persistence, PreparedDocument},
     planning::{
         DraftDisposition, DraftHistory, PlanningProjection, PlanningProjectionParts,
@@ -23,16 +25,20 @@ use crate::{
 use super::{
     common::{
         boolean, conflict, corrupt, document_reference, draft_revision, enum_variant,
-        insert_unique, optional_project_revision, project_key, project_revision, record_fields,
-        resolve_document, revision_path, text, workspace, workspace_value,
+        insert_unique, next_project_epoch, optional_project_revision, project_epoch, project_key,
+        project_revision, record_fields, resolve_document, revision_path, text, workspace,
+        workspace_value,
     },
-    lifecycle::{DecodedLifecycleRows, decode_lifecycle_rows, lifecycle_locked_prefixes},
+    lifecycle::{
+        DecodedLifecycleRows, decode_lifecycle_rows, decode_lifecycle_rows_for_proposal,
+        lifecycle_locked_prefixes,
+    },
 };
 
-const DRAFT_STATE_TYPE: &str = "pisct.core.v2.draft_state";
-const CANDIDATE_STATE_TYPE: &str = "pisct.core.v2.candidate_state";
-const LINEAGE_KIND_TYPE: &str = "pisct.core.v2.lineage_kind";
-const PURGE_BASELINE_TYPE: &str = "pisct.core.v2.purge_baseline";
+const DRAFT_STATE_TYPE: &str = "pisct.core.v3.draft_state";
+const CANDIDATE_STATE_TYPE: &str = "pisct.core.v3.candidate_state";
+const LINEAGE_KIND_TYPE: &str = "pisct.core.v3.lineage_kind";
+const PURGE_BASELINE_TYPE: &str = "pisct.core.v3.purge_baseline";
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum DraftState {
     Open,
@@ -44,7 +50,7 @@ pub(crate) enum DraftState {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum CandidateState {
     Pending,
-    Confirmed,
+    Confirmed(ProjectEpoch),
     Abandoned,
     SupersededBy(CandidateReference),
 }
@@ -87,6 +93,81 @@ pub(crate) struct PlanningDocumentRow {
     pub(crate) fact: AuthoritativeFact,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CandidateConfirmation {
+    revision: ProjectRevision,
+    confirmed_at: ProjectEpoch,
+}
+
+impl CandidateConfirmation {
+    pub(crate) const fn new(revision: ProjectRevision, confirmed_at: ProjectEpoch) -> Self {
+        Self {
+            revision,
+            confirmed_at,
+        }
+    }
+
+    pub(crate) const fn revision(self) -> ProjectRevision {
+        self.revision
+    }
+
+    pub(crate) const fn confirmed_at(self) -> ProjectEpoch {
+        self.confirmed_at
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+struct PersistedPlanningPurgeBaseline {
+    baseline: PlanningPurgeBaseline,
+    confirmations: Vec<CandidateConfirmation>,
+}
+
+impl PersistedPlanningPurgeBaseline {
+    fn new(
+        baseline: PlanningPurgeBaseline,
+        confirmations: Vec<CandidateConfirmation>,
+    ) -> Result<Self> {
+        let value = Self {
+            baseline,
+            confirmations,
+        };
+        value.validate()?;
+        Ok(value)
+    }
+
+    fn validate(&self) -> Result<()> {
+        self.baseline.validate()?;
+        if self.confirmations.windows(2).any(|pair| {
+            pair[0].revision >= pair[1].revision || pair[0].confirmed_at >= pair[1].confirmed_at
+        }) {
+            return Err(corrupt(
+                "purge-baseline confirmations are not strictly generation- and epoch-ordered",
+            ));
+        }
+        let reviewed = purge_baseline_review_revisions(&self.baseline);
+        if self
+            .confirmations
+            .iter()
+            .any(|confirmation| !reviewed.contains(&confirmation.revision))
+        {
+            return Err(corrupt(
+                "purge-baseline confirmation has no retained accepted review",
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct PurgeBaselineRow {
+    pub(crate) baseline: PlanningPurgeBaseline,
+    pub(crate) confirmations: Vec<CandidateConfirmation>,
+    pub(crate) document: DocumentReference,
+    pub(crate) fact: AuthoritativeFact,
+}
+
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(crate) struct DecodedRows {
     pub(crate) projects: BTreeMap<ProjectKey, ProjectStateRow>,
@@ -97,17 +178,43 @@ pub(crate) struct DecodedRows {
     pub(crate) references: BTreeMap<ProjectKey, BTreeMap<ReferenceName, RevisionLocator>>,
     pub(crate) dependencies: BTreeMap<ProjectKey, BTreeSet<Dependency>>,
     pub(crate) lineage: BTreeMap<ProjectKey, BTreeSet<Lineage>>,
-    pub(crate) purge_baselines:
-        BTreeMap<ProjectKey, (PlanningPurgeBaseline, DocumentReference, AuthoritativeFact)>,
+    pub(crate) purge_baselines: BTreeMap<ProjectKey, PurgeBaselineRow>,
+}
+
+impl DecodedRows {
+    pub(crate) fn candidate_confirmations(&self, key: &ProjectKey) -> Vec<CandidateConfirmation> {
+        let mut confirmations = self
+            .purge_baselines
+            .get(key)
+            .into_iter()
+            .flat_map(|row| row.confirmations.iter().copied())
+            .chain(
+                self.candidates
+                    .iter()
+                    .filter_map(|((candidate_key, revision), row)| match row.state {
+                        CandidateState::Confirmed(confirmed_at) if candidate_key == key => {
+                            Some(CandidateConfirmation::new(*revision, confirmed_at))
+                        }
+                        CandidateState::Pending
+                        | CandidateState::Confirmed(_)
+                        | CandidateState::Abandoned
+                        | CandidateState::SupersededBy(_) => None,
+                    }),
+            )
+            .collect::<Vec<_>>();
+        confirmations.sort_unstable_by_key(|confirmation| confirmation.revision());
+        confirmations
+    }
 }
 
 pub(crate) fn decode_rows(domain: &DomainState) -> Result<DecodedRows> {
-    decode_rows_with_epoch_policy(domain, true)
+    decode_rows_with_epoch_policy(domain, true, None)
 }
 
 pub(super) fn decode_rows_with_epoch_policy(
     domain: &DomainState,
     require_epochs: bool,
+    proposed_project: Option<&ProjectKey>,
 ) -> Result<DecodedRows> {
     let mut rows = DecodedRows::default();
     for fact in domain.facts() {
@@ -124,15 +231,9 @@ pub(super) fn decode_rows_with_epoch_policy(
             Relation::StorageContract | Relation::WorkspaceEpoch | Relation::ProjectEpoch => {}
             Relation::LifecycleBasis
             | Relation::LifecycleBasisRevision
-            | Relation::Attempt
-            | Relation::AttemptOutcome
-            | Relation::Effect
-            | Relation::EffectOutcome
-            | Relation::LifecycleReview
-            | Relation::LifecycleFinding
-            | Relation::Adjudication
-            | Relation::FindingResolution
-            | Relation::VersionDecision => {}
+            | Relation::Execution
+            | Relation::Completion
+            | Relation::FindingResolution => {}
             Relation::RepositoryAttachment
             | Relation::GitBasis
             | Relation::GitBasisOwner
@@ -158,23 +259,110 @@ pub(super) fn decode_rows_with_epoch_policy(
             }
         }
     }
+    validate_confirmation_epochs(domain, &rows, proposed_project)?;
     ensure_no_orphan_project_rows(&rows)?;
     Ok(rows)
+}
+
+fn validate_confirmation_epochs(
+    domain: &DomainState,
+    rows: &DecodedRows,
+    proposed_project: Option<&ProjectKey>,
+) -> Result<()> {
+    for key in rows.projects.keys() {
+        let history = rows.candidate_confirmations(key);
+        if let Some(row) = rows.purge_baselines.get(key) {
+            let confirmed_revisions = history
+                .iter()
+                .map(|confirmation| confirmation.revision())
+                .collect::<BTreeSet<_>>();
+            if purge_baseline_review_revisions(&row.baseline)
+                .iter()
+                .any(|revision| !confirmed_revisions.contains(revision))
+            {
+                return Err(corrupt(
+                    "purge-baseline accepted review has no confirmation chronology",
+                ));
+            }
+        }
+        let current = domain.project_epoch(key).map(|anchor| anchor.epoch());
+        let maximum = if proposed_project == Some(key) {
+            current.and_then(|epoch| epoch.checked_add(1))
+        } else {
+            current
+        };
+        if history.iter().any(|confirmation| {
+            maximum.is_none_or(|maximum| confirmation.confirmed_at().get() > maximum)
+        }) {
+            return Err(corrupt(
+                "candidate confirmation is later than its authoritative project epoch",
+            ));
+        }
+        if history.windows(2).any(|pair| {
+            pair[0].revision() >= pair[1].revision()
+                || pair[0].confirmed_at() >= pair[1].confirmed_at()
+        }) {
+            return Err(corrupt(
+                "candidate confirmations are not strictly generation- and epoch-ordered",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn purge_baseline_review_revisions(baseline: &PlanningPurgeBaseline) -> BTreeSet<ProjectRevision> {
+    baseline
+        .replay_roots()
+        .iter()
+        .chain(std::iter::once(baseline))
+        .flat_map(PlanningPurgeBaseline::planning_reviews)
+        .map(|(revision, _)| *revision)
+        .collect()
+}
+
+fn planning_review_completion_epoch(
+    rows: &DecodedLifecycleRows,
+    key: &ProjectKey,
+    attempt: crate::RoleAttemptPath,
+) -> Result<Option<ProjectEpoch>> {
+    let mut result = None;
+    for (reference, (execution, _, _)) in &rows.executions {
+        let ExecutionAssignment::Role(assignment) = execution.assignment() else {
+            continue;
+        };
+        if reference.project() != key || assignment.attempt() != attempt {
+            continue;
+        }
+        let completed_at = rows
+            .completions
+            .get(&CompletionReference::new(reference.clone()))
+            .map(|(completion, _, _)| completion.completed_at());
+        if result.replace(completed_at).is_some() {
+            return Err(corrupt(
+                "planning-review attempt has multiple execution chronologies",
+            ));
+        }
+    }
+    Ok(result.flatten())
 }
 
 /// Rebuilds every planning aggregate from normalized natural-key rows and
 /// exact immutable documents. No derived readiness or whole aggregate cache is
 /// consulted.
 pub(crate) fn rebuild(domain: &DomainState) -> Result<BTreeMap<ProjectKey, ProjectPlanning>> {
-    rebuild_with_epoch_policy(domain, true)
+    rebuild_with_epoch_policy(domain, true, None)
 }
 
 pub(super) fn rebuild_with_epoch_policy(
     domain: &DomainState,
     require_epochs: bool,
+    proposed_project: Option<&ProjectKey>,
 ) -> Result<BTreeMap<ProjectKey, ProjectPlanning>> {
-    let rows = decode_rows_with_epoch_policy(domain, require_epochs)?;
-    let lifecycle_rows = decode_lifecycle_rows(domain)?;
+    let rows = decode_rows_with_epoch_policy(domain, require_epochs, proposed_project)?;
+    let lifecycle_rows = match proposed_project {
+        Some(project) => decode_lifecycle_rows_for_proposal(domain, project)?,
+        None => decode_lifecycle_rows(domain)?,
+    };
     let mut projects = BTreeMap::new();
     for key in rows.projects.keys() {
         let planning = rebuild_project(domain, &rows, &lifecycle_rows, key)?;
@@ -233,7 +421,12 @@ pub(super) fn rebuild_project(
         decoded_candidates.insert(*revision, candidate);
     }
 
-    ensure_lifecycle_review_ownership(lifecycle_rows, key, &decoded_candidates)?;
+    ensure_lifecycle_review_ownership(
+        lifecycle_rows,
+        key,
+        &decoded_candidates,
+        rows.purge_baselines.get(key),
+    )?;
     let mut current_candidate = None;
     let mut candidate_history = Vec::new();
     for ((candidate_key, revision), row) in &rows.candidates {
@@ -249,10 +442,28 @@ pub(super) fn rebuild_project(
                     return Err(corrupt("project has more than one pending candidate"));
                 }
             }
-            CandidateState::Confirmed => candidate_history.push(CandidateHistory::new(
-                candidate,
-                CandidateDisposition::Confirmed,
-            )),
+            CandidateState::Confirmed(confirmed_at) => {
+                let review = candidate.latest_review().ok_or_else(|| {
+                    corrupt("confirmed candidate has no accepted planning-review evidence")
+                })?;
+                let reviewed_at = planning_review_completion_epoch(
+                    lifecycle_rows,
+                    key,
+                    review.decision().attempt(),
+                )?
+                .ok_or_else(|| {
+                    corrupt("confirmed candidate review has no completion chronology")
+                })?;
+                if reviewed_at >= confirmed_at {
+                    return Err(corrupt(
+                        "candidate confirmation does not follow its planning review",
+                    ));
+                }
+                candidate_history.push(CandidateHistory::new(
+                    candidate,
+                    CandidateDisposition::Confirmed,
+                ));
+            }
             CandidateState::Abandoned => candidate_history.push(CandidateHistory::new(
                 candidate,
                 CandidateDisposition::Abandoned,
@@ -335,7 +546,7 @@ pub(super) fn rebuild_project(
         purge_baseline: rows
             .purge_baselines
             .get(key)
-            .map(|(baseline, _, _)| Box::new(baseline.clone())),
+            .map(|row| Box::new(row.baseline.clone())),
     });
     ProjectPlanning::from_projection(projection, domain.limits().clone())?
         .with_derived_locked_prefixes(locked_prefixes)
@@ -360,14 +571,15 @@ pub(super) fn desired_project(
         projection.is_archived(),
     )?);
     if let Some(baseline) = projection.purge_baseline() {
-        let expected = crate::codec::canonical_json(PURGE_BASELINE_TYPE, baseline)?;
+        let persisted = persisted_purge_baseline(rows, key, &projection, baseline)?;
+        let expected = crate::codec::canonical_json(PURGE_BASELINE_TYPE, &persisted)?;
         let document = match rows.purge_baselines.get(key) {
-            Some((_, reference, _)) => {
+            Some(row) => {
                 let stored = domain
-                    .document(*reference)
+                    .document(row.document)
                     .ok_or_else(|| corrupt("purge baseline document is missing"))?;
                 if stored == &expected {
-                    *reference
+                    row.document
                 } else {
                     let replacement = persistence.prepare_document(expected)?;
                     let reference = replacement.reference();
@@ -444,7 +656,28 @@ pub(super) fn desired_project(
             &mut prepared,
         )?;
         let state = match history.disposition() {
-            CandidateDisposition::Confirmed => CandidateState::Confirmed,
+            CandidateDisposition::Confirmed => match rows
+                .candidates
+                .get(&(key.clone(), reference.revision()))
+                .map(|row| row.state)
+            {
+                Some(CandidateState::Confirmed(confirmed_at)) => {
+                    CandidateState::Confirmed(confirmed_at)
+                }
+                Some(CandidateState::Pending) => {
+                    CandidateState::Confirmed(next_project_epoch(domain, key)?)
+                }
+                Some(CandidateState::Abandoned | CandidateState::SupersededBy(_)) => {
+                    return Err(conflict(
+                        "candidate cannot transition from its persisted disposition to confirmed",
+                    ));
+                }
+                None => {
+                    return Err(conflict(
+                        "confirmed candidate has no persisted pending identity",
+                    ));
+                }
+            },
             CandidateDisposition::Abandoned => CandidateState::Abandoned,
             CandidateDisposition::Superseded(value) => CandidateState::SupersededBy(value.by()),
         };
@@ -526,6 +759,58 @@ pub(super) fn desired_project(
     Ok((facts, prepared))
 }
 
+fn persisted_purge_baseline(
+    rows: &DecodedRows,
+    key: &ProjectKey,
+    projection: &PlanningProjection,
+    baseline: &PlanningPurgeBaseline,
+) -> Result<PersistedPlanningPurgeBaseline> {
+    let retained_candidates = projection
+        .candidate()
+        .map(crate::PlanningCandidate::reference)
+        .into_iter()
+        .chain(
+            projection
+                .candidate_history()
+                .iter()
+                .map(CandidateHistory::reference),
+        )
+        .map(|candidate| candidate.revision())
+        .collect::<BTreeSet<_>>();
+    let reviewed = purge_baseline_review_revisions(baseline);
+    let mut confirmations = rows
+        .purge_baselines
+        .get(key)
+        .into_iter()
+        .flat_map(|row| row.confirmations.iter().copied())
+        .filter(|confirmation| reviewed.contains(&confirmation.revision()))
+        .map(|confirmation| (confirmation.revision(), confirmation.confirmed_at()))
+        .collect::<BTreeMap<_, _>>();
+    for ((candidate_key, revision), row) in &rows.candidates {
+        if candidate_key != key
+            || retained_candidates.contains(revision)
+            || !reviewed.contains(revision)
+        {
+            continue;
+        }
+        let CandidateState::Confirmed(confirmed_at) = row.state else {
+            continue;
+        };
+        if confirmations.insert(*revision, confirmed_at).is_some() {
+            return Err(corrupt(
+                "candidate confirmation is duplicated across live and purge-baseline history",
+            ));
+        }
+    }
+    PersistedPlanningPurgeBaseline::new(
+        baseline.clone(),
+        confirmations
+            .into_iter()
+            .map(|(revision, confirmed_at)| CandidateConfirmation::new(revision, confirmed_at))
+            .collect(),
+    )
+}
+
 pub(super) fn document_allocators(
     projection: &PlanningProjection,
 ) -> Result<BTreeMap<RevisionPath, ProjectRevision>> {
@@ -566,22 +851,25 @@ pub(super) fn rebuild_planning_reviews(
 ) -> Result<Vec<PlanningReviewEvidence>> {
     let candidate_action = crate::workflow::candidate_package_action();
     let mut reviews = Vec::new();
-    for ((review_key, attempt), (assignment, _, _, _)) in &rows.attempts {
-        if review_key != key
+    for (reference, (execution, _, _)) in &rows.executions {
+        let ExecutionAssignment::Role(assignment) = execution.assignment() else {
+            continue;
+        };
+        if reference.project() != key
             || assignment.action() != candidate_action
             || assignment.target() != crate::ActionTarget::Candidate(candidate)
         {
             continue;
         }
         match rows
-            .attempt_outcomes
-            .get(&(key.clone(), *attempt))
-            .map(|(submission, _, _, _, _)| submission)
+            .completions
+            .get(&CompletionReference::new(reference.clone()))
+            .map(|(completion, _, _)| completion.payload())
         {
-            Some(RoleSubmission::Review(decision)) => {
+            Some(CompletionPayload::Role(RoleSubmission::Review(decision))) => {
                 reviews.push(PlanningReviewEvidence::new(candidate, decision.clone())?);
             }
-            Some(RoleSubmission::Returned(_)) | None => {}
+            Some(CompletionPayload::Role(RoleSubmission::Returned(_))) | None => {}
             Some(_) => {
                 return Err(corrupt(
                     "planning-review assignment has an incompatible terminal outcome",
@@ -596,10 +884,14 @@ pub(super) fn ensure_lifecycle_review_ownership(
     rows: &DecodedLifecycleRows,
     key: &ProjectKey,
     candidates: &BTreeMap<ProjectRevision, crate::PlanningCandidate>,
+    purge_baseline: Option<&PurgeBaselineRow>,
 ) -> Result<()> {
     let candidate_action = crate::workflow::candidate_package_action();
-    for ((review_key, _), (assignment, _, _, _)) in &rows.attempts {
-        if review_key != key || assignment.action() != candidate_action {
+    for (reference, (execution, _, _)) in &rows.executions {
+        let ExecutionAssignment::Role(assignment) = execution.assignment() else {
+            continue;
+        };
+        if reference.project() != key || assignment.action() != candidate_action {
             continue;
         }
         let crate::ActionTarget::Candidate(candidate) = assignment.target() else {
@@ -608,6 +900,18 @@ pub(super) fn ensure_lifecycle_review_ownership(
             ));
         };
         let Some(planning_candidate) = candidates.get(&candidate.revision()) else {
+            if purge_baseline.is_some_and(|row| {
+                row.baseline
+                    .replay_roots()
+                    .iter()
+                    .chain(std::iter::once(&row.baseline))
+                    .flat_map(PlanningPurgeBaseline::planning_reviews)
+                    .any(|(revision, attempt)| {
+                        *revision == candidate.revision() && *attempt == assignment.attempt()
+                    })
+            }) {
+                continue;
+            }
             return Err(corrupt(
                 "planning-review assignment targets an unknown candidate",
             ));
@@ -636,7 +940,7 @@ pub(super) fn validate_document_allocators(
         .purge_baselines
         .get(key)
         .into_iter()
-        .flat_map(|(baseline, _, _)| baseline.document_allocators().iter().copied())
+        .flat_map(|row| row.baseline.document_allocators().iter().copied())
         .collect::<BTreeMap<_, _>>();
     for candidate in current
         .into_iter()
@@ -818,16 +1122,21 @@ fn decode_purge_baseline(
     let body = domain
         .document(document)
         .ok_or_else(|| corrupt("purge baseline document is missing"))?;
-    let baseline = crate::codec::decode_canonical_json::<PlanningPurgeBaseline>(
+    let persisted = crate::codec::decode_canonical_json::<PersistedPlanningPurgeBaseline>(
         body,
         PURGE_BASELINE_TYPE,
         "purge baseline",
     )?;
-    baseline.validate()?;
+    persisted.validate()?;
     insert_unique(
         &mut rows.purge_baselines,
         key,
-        (baseline, document, fact.clone()),
+        PurgeBaselineRow {
+            baseline: persisted.baseline,
+            confirmations: persisted.confirmations,
+            document,
+            fact: fact.clone(),
+        },
         "purge baseline",
     )
 }
@@ -1036,18 +1345,12 @@ fn fact_belongs_to_project(fact: &AuthoritativeFact, key: &ProjectKey) -> Result
         | Relation::RepositoryAttachment
         | Relation::LifecycleBasis
         | Relation::LifecycleBasisRevision
-        | Relation::Attempt
-        | Relation::AttemptOutcome
-        | Relation::Effect
-        | Relation::EffectOutcome
-        | Relation::LifecycleReview
-        | Relation::LifecycleFinding
-        | Relation::Adjudication
+        | Relation::Execution
+        | Relation::Completion
         | Relation::FindingResolution
         | Relation::GitBasis
         | Relation::GitBasisOwner
-        | Relation::GitBasisRetired
-        | Relation::VersionDecision => Ok(false),
+        | Relation::GitBasisRetired => Ok(false),
         Relation::PurgeBaseline => Ok(workspace(&fields[0], "fact workspace")? == *key.workspace()
             && ProjectPath::from_str(text(&fields[1], "fact project")?)
                 .map_err(|error| corrupt(format!("invalid fact project: {error}")))?
@@ -1076,7 +1379,10 @@ pub(super) fn decode_candidate_state(
     let fields = record_fields(value, CANDIDATE_STATE_TYPE, "candidate state")?;
     match fields {
         [Value::U64(0)] => Ok(CandidateState::Pending),
-        [Value::U64(1)] => Ok(CandidateState::Confirmed),
+        [Value::U64(1), confirmed_at] => Ok(CandidateState::Confirmed(project_epoch(
+            confirmed_at,
+            "candidate confirmation epoch",
+        )?)),
         [Value::U64(2)] => Ok(CandidateState::Abandoned),
         [Value::U64(3), revision] => Ok(CandidateState::SupersededBy(CandidateReference::new(
             project,
@@ -1114,7 +1420,9 @@ pub(super) fn encode_draft_state(state: DraftState) -> Value {
 pub(super) fn encode_candidate_state(state: CandidateState) -> Value {
     let fields = match state {
         CandidateState::Pending => vec![Value::U64(0)],
-        CandidateState::Confirmed => vec![Value::U64(1)],
+        CandidateState::Confirmed(confirmed_at) => {
+            vec![Value::U64(1), Value::U64(confirmed_at.get())]
+        }
         CandidateState::Abandoned => vec![Value::U64(2)],
         CandidateState::SupersededBy(candidate) => vec![
             Value::U64(3),

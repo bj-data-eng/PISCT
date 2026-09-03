@@ -302,8 +302,12 @@ async fn manual_repository_retry_does_not_alias_owner_provenance() {
         .cloned()
         .expect("prepared preview");
     let attempt = "P01/I01/S01/C01/T01/V01/W01"
-        .parse()
+        .parse::<crate::RoleAttemptPath>()
         .expect("worker attempt");
+    let completion = crate::CompletionReference::new(crate::ExecutionReference::new(
+        ProjectKey::new(key.workspace().clone(), attempt.revision().path().project()),
+        ProjectEpoch::INITIAL,
+    ));
     let owned = RepositoryBasis::new(RepositoryBasisParts {
         repository: key.clone(),
         revision: preview.next_revision(),
@@ -312,7 +316,7 @@ async fn manual_repository_retry_does_not_alias_owner_provenance() {
         kind: preview.kind(),
         observation: prepared.observation,
         impact: preview.impact().clone(),
-        provenance: Some(RepositoryChangeProvenance::Role(attempt)),
+        provenance: Some(RepositoryChangeProvenance::new(completion)),
     })
     .expect("owner-provenanced basis");
     let mut history = owner
@@ -743,7 +747,7 @@ async fn completed_multi_repository_worker_retains_only_changed_span_evidence() 
     .expect("frozen basis");
     let package = crate::EvidencePackage::new(frozen_basis.clone(), vec![planning_prerequisite])
         .expect("base evidence package")
-        .with_repository_spans(assignment_spans)
+        .with_repository_spans(assignment_spans.clone())
         .expect("package with two repository spans");
     let attempt =
         crate::RoleAttemptPath::new(target, crate::RoleKind::Worker, AttemptNumber::INITIAL);
@@ -800,7 +804,7 @@ async fn completed_multi_repository_worker_retains_only_changed_span_evidence() 
         attempt,
         ImplementationStatus::Completed,
         Some(verification),
-        vec![evidence],
+        vec![evidence.clone()],
     )
     .expect("completed outcome");
     let authority = LifecycleBasisAuthority::new(
@@ -812,9 +816,41 @@ async fn completed_multi_repository_worker_retains_only_changed_span_evidence() 
     );
     let submission = RoleSubmission::Implementation(outcome);
     let public_submission = serde_json::to_string(&submission).expect("public submission wire");
-    assert!(!public_submission.contains("repository_spans"));
-    assert!(!public_submission.contains("commits"));
-    assert!(!public_submission.contains(first_path.to_str().expect("UTF-8 path")));
+    assert!(public_submission.contains("repository_spans"));
+    assert!(public_submission.contains("commits"));
+    assert!(public_submission.contains(first_path.to_str().expect("UTF-8 path")));
+    assert_eq!(
+        serde_json::from_str::<RoleSubmission>(&public_submission)
+            .expect("completed implementation output remains readable"),
+        submission
+    );
+    let completed_record = crate::RoleAttemptRecord::new(
+        assignment.clone(),
+        Some(submission.clone()),
+        Some(BasisObservation::Known(authority.clone())),
+    )
+    .expect("completed implementation record");
+    let query_result = crate::QueryResult::RoleAttempt(Box::new(completed_record));
+    assert_eq!(
+        serde_json::from_slice::<crate::QueryResult>(
+            &serde_json::to_vec(&query_result)
+                .expect("serialize implementation record query result")
+        )
+        .expect("implementation record query result remains readable"),
+        query_result
+    );
+    let command_result = crate::CommandResult::RoleSubmitted(crate::RoleSubmitted::new(
+        ProjectEpoch::new(2).expect("completion epoch"),
+        submission.clone(),
+        Some(BasisObservation::Known(authority.clone())),
+    ));
+    assert_eq!(
+        serde_json::from_slice::<crate::CommandResult>(
+            &serde_json::to_vec(&command_result).expect("serialize implementation command result")
+        )
+        .expect("implementation command result remains readable"),
+        command_result
+    );
     let private_payload = crate::projection::encode_role_outcome_document(
         &submission,
         Some(&BasisObservation::Known(authority.clone())),
@@ -829,6 +865,76 @@ async fn completed_multi_repository_worker_retains_only_changed_span_evidence() 
     let private_payload = private_payload.clone();
     let private_payload = String::from_utf8(private_payload).expect("canonical UTF-8 JSON");
     assert_eq!(private_payload.matches("\"commits\":").count(), 1);
+
+    let effect_checkout = crate::EffectCheckout::new(
+        project_revision,
+        crate::ActionKind::PlanGeneration,
+        crate::EffectAttemptNumber::INITIAL,
+    )
+    .expect("source-changing effect checkout");
+    let effect_assignment = crate::EffectAssignment::new(
+        effect_checkout,
+        crate::EvidencePackage::new(frozen_basis.clone(), vec![planning_prerequisite])
+            .expect("effect evidence package")
+            .with_repository_spans(assignment_spans)
+            .expect("effect repository span bases"),
+    )
+    .expect("source-changing effect assignment");
+    let effect_result_basis = EvidenceBasis::new(
+        frozen_basis.revisions().to_vec(),
+        frozen_basis.target_impact_generation(),
+        frozen_basis.check_policy().clone(),
+        frozen_basis.toolchain().clone(),
+        frozen_basis.configuration().clone(),
+        before.clone(),
+        Some(current_source.clone()),
+    )
+    .expect("effect result basis");
+    let effect_submission = crate::EffectSubmission::with_repository_spans(
+        crate::EffectOutcome::new(effect_checkout, crate::EffectStatus::Succeeded),
+        Some(crate::EffectResult::Generation(
+            crate::GenerationEvidence::new(
+                effect_result_basis,
+                crate::ArtifactIdentity::new("generated-plan").expect("artifact"),
+            ),
+        )),
+        vec![evidence],
+    )
+    .expect("source-changing effect submission");
+    let effect_authority = LifecycleBasisAuthority::new(
+        frozen_basis.check_policy().clone(),
+        frozen_basis.toolchain().clone(),
+        frozen_basis.configuration().clone(),
+        before.clone(),
+        Some(current_source.clone()),
+    );
+    let effect_record = crate::EffectRecord::new(
+        effect_assignment,
+        Some(effect_submission.clone()),
+        Some(BasisObservation::Known(effect_authority.clone())),
+    )
+    .expect("completed source-changing effect record");
+    let effect_query = crate::QueryResult::Effect(Box::new(effect_record));
+    assert_eq!(
+        serde_json::from_slice::<crate::QueryResult>(
+            &serde_json::to_vec(&effect_query).expect("serialize effect record query result")
+        )
+        .expect("effect record query result remains readable"),
+        effect_query
+    );
+    let effect_result =
+        crate::CommandResult::EffectSubmitted(Box::new(crate::EffectSubmitted::new(
+            ProjectEpoch::new(3).expect("effect completion epoch"),
+            effect_submission,
+            BasisObservation::Known(effect_authority),
+        )));
+    assert_eq!(
+        serde_json::from_slice::<crate::CommandResult>(
+            &serde_json::to_vec(&effect_result).expect("serialize effect command result")
+        )
+        .expect("effect command result remains readable"),
+        effect_result
+    );
     let record = crate::RoleAttemptRecord::new(
         assignment,
         Some(submission),
@@ -1297,6 +1403,10 @@ async fn reload_rejects_an_unclaimed_role_owned_repository_basis() {
     let attempt = "P01/I01/S01/C01/T01/V01/W01"
         .parse::<crate::RoleAttemptPath>()
         .expect("worker attempt");
+    let completion = crate::CompletionReference::new(crate::ExecutionReference::new(
+        ProjectKey::new(key.workspace().clone(), attempt.revision().path().project()),
+        ProjectEpoch::INITIAL,
+    ));
     let adopted = RepositoryBasis::new(RepositoryBasisParts {
         repository: key.clone(),
         revision: next_revision,
@@ -1310,7 +1420,7 @@ async fn reload_rejects_an_unclaimed_role_owned_repository_basis() {
             ])
             .expect("path impact"),
         ),
-        provenance: Some(RepositoryChangeProvenance::Role(attempt)),
+        provenance: Some(RepositoryChangeProvenance::new(completion)),
     })
     .expect("role-owned basis");
     let ledger = RepositoryLedger::new(
@@ -1320,7 +1430,7 @@ async fn reload_rejects_an_unclaimed_role_owned_repository_basis() {
     .expect("repository ledger");
     let repositories = BTreeMap::from([(key, ledger)]);
 
-    let error = validate_repository_span_bijection(&BTreeMap::new(), &repositories)
+    let error = validate_repository_span_bijection(&owner.domain, &BTreeMap::new(), &repositories)
         .expect_err("role-owned basis must be claimed by lifecycle span evidence");
     assert_eq!(error.kind(), ErrorKind::CorruptState);
 
@@ -1460,6 +1570,10 @@ async fn effect_owned_git_basis_retires_and_reopens_without_the_purged_identity(
         crate::EffectAttemptNumber::INITIAL,
     )
     .expect("effect checkout identity");
+    let completion = crate::CompletionReference::new(crate::ExecutionReference::new(
+        ProjectKey::new(key.workspace().clone(), checkout.target().path().project()),
+        ProjectEpoch::INITIAL,
+    ));
     let adopted = RepositoryBasis::new(RepositoryBasisParts {
         repository: key.clone(),
         revision: RepositoryRevision::INITIAL
@@ -1477,7 +1591,7 @@ async fn effect_owned_git_basis_retires_and_reopens_without_the_purged_identity(
             ])
             .expect("path impact"),
         ),
-        provenance: Some(RepositoryChangeProvenance::Effect(checkout)),
+        provenance: Some(RepositoryChangeProvenance::new(completion.clone())),
     })
     .expect("effect-owned basis");
     let prepared =
@@ -1494,10 +1608,36 @@ async fn effect_owned_git_basis_retires_and_reopens_without_the_purged_identity(
         crate::projection::rebuild_repositories(&owner.domain).expect("rebuild effect-owned basis");
     assert_eq!(owner.repositories, expected);
 
+    let owner_fact = owner
+        .domain
+        .facts()
+        .find(|fact| fact.relation() == crate::codec::Relation::GitBasisOwner)
+        .expect("Git-basis owner fact");
+    let owner_document =
+        crate::state::DocumentReference::from_value(&owner_fact.fields()[3], "Git-basis owner")
+            .expect("owner document reference");
+    let pisct_state_machine::Value::Record { fields, .. } = owner
+        .domain
+        .document(owner_document)
+        .expect("owner document")
+    else {
+        panic!("owner document is a record");
+    };
+    let [pisct_state_machine::Value::Bytes(owner_json)] = fields.as_slice() else {
+        panic!("owner document has one byte field");
+    };
+    let owner_wire: serde_json::Value = serde_json::from_slice(owner_json).expect("owner JSON");
+    assert_eq!(
+        owner_wire,
+        serde_json::to_value(&completion).expect("completion JSON")
+    );
+    let owner_json = String::from_utf8(owner_json.clone()).expect("owner JSON is UTF-8");
+    assert!(!owner_json.contains("role"));
+    assert!(!owner_json.contains("effect"));
+
     let prepared = crate::projection::prepare_repository_owner_purge(
         &owner.domain,
-        &BTreeSet::new(),
-        &BTreeSet::from([checkout]),
+        &BTreeSet::from([completion]),
     )
     .expect("prepare effect-owner retirement");
     let (mutation, expected) = prepared.into_parts();

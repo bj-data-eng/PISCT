@@ -3,7 +3,7 @@ use std::{fmt, num::NonZeroU64};
 use pisct_git::{ChangeScope, RepositoryObservation, SpanBasis, SpanEvidence};
 use serde::{Deserialize, Deserializer, Serialize, de};
 
-use crate::{CoreError, EffectCheckout, ErrorKind, Phase, RepositoryKey, Result, RoleAttemptPath};
+use crate::{CompletionReference, CoreError, ErrorKind, Phase, RepositoryKey, Result};
 
 use super::{
     GitScope, PortableRepositorySnapshot, PortableSpanBasis, PortableSpanEvidence,
@@ -21,15 +21,22 @@ pub enum RepositoryChangeKind {
     Reattach,
 }
 
-/// Exact lifecycle owner whose terminal return established a revision.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum RepositoryChangeProvenance {
-    Role(RoleAttemptPath),
-    Effect(EffectCheckout),
+/// Exact lifecycle completion whose terminal return established a revision.
+#[derive(Clone, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(transparent)]
+pub(crate) struct RepositoryChangeProvenance(CompletionReference);
+
+impl RepositoryChangeProvenance {
+    pub(crate) const fn new(completion: CompletionReference) -> Self {
+        Self(completion)
+    }
+
+    pub(crate) const fn completion(&self) -> &CompletionReference {
+        &self.0
+    }
 }
 
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Clone, Eq, PartialEq)]
 enum RepositoryOwnership {
     Active(RepositoryChangeProvenance),
     Retired,
@@ -113,7 +120,14 @@ impl RepositoryBasis {
                 "repository basis predecessor must be the exact prior revision",
             ));
         }
-        let shape_is_valid = match (kind, &impact, revision, provenance, &span_proof) {
+        if provenance.as_ref().is_some_and(|owner| {
+            owner.completion().execution().project().workspace() != repository.workspace()
+        }) {
+            return Err(invalid(
+                "repository owner completion belongs to another workspace",
+            ));
+        }
+        let shape_is_valid = match (kind, &impact, revision, &provenance, &span_proof) {
             (
                 RepositoryChangeKind::Attach,
                 RepositoryImpact::EntireRepository,
@@ -241,8 +255,8 @@ impl RepositoryBasis {
     }
 
     #[must_use]
-    pub const fn provenance(&self) -> Option<RepositoryChangeProvenance> {
-        match self.ownership {
+    pub fn provenance(&self) -> Option<&RepositoryChangeProvenance> {
+        match &self.ownership {
             Some(RepositoryOwnership::Active(provenance)) => Some(provenance),
             Some(RepositoryOwnership::Retired) | None => None,
         }
@@ -257,6 +271,8 @@ impl RepositoryBasis {
             || !matches!(self.impact, RepositoryImpact::Paths(_))
             || self.span_proof.is_some()
             || self.revision == RepositoryRevision::INITIAL
+            || provenance.completion().execution().project().workspace()
+                != self.repository.workspace()
         {
             return Err(corrupt(
                 "repository owner provenance contradicts its Git-basis revision",
@@ -282,8 +298,10 @@ impl RepositoryBasis {
     }
 
     pub(crate) fn retire_provenance(&mut self) -> Result<()> {
-        if !matches!(self.ownership, Some(RepositoryOwnership::Active(_)))
-            || self.kind != RepositoryChangeKind::Adopt
+        if !matches!(
+            self.ownership.as_ref(),
+            Some(RepositoryOwnership::Active(_))
+        ) || self.kind != RepositoryChangeKind::Adopt
             || !matches!(self.impact, RepositoryImpact::Paths(_))
             || self.span_proof.is_some()
             || self.revision == RepositoryRevision::INITIAL
@@ -298,7 +316,7 @@ impl RepositoryBasis {
 
     #[must_use]
     pub(crate) const fn owner_retired(&self) -> bool {
-        matches!(self.ownership, Some(RepositoryOwnership::Retired))
+        matches!(self.ownership.as_ref(), Some(RepositoryOwnership::Retired))
     }
 
     const fn span_proof(&self) -> Option<&PortableSpanEvidence> {
@@ -712,29 +730,16 @@ impl RepositoryLedger {
     /// span. The lifecycle assignment and result are immutable, but only the
     /// repository ledger can prove that their logical successor was adopted
     /// with the exact physical start/end and path impact.
-    pub(crate) fn validate_role_span(
+    pub(crate) fn validate_completion_span(
         &self,
         assignment: &RepositorySpanBasis,
         evidence: &RepositorySpanEvidence,
-        attempt: RoleAttemptPath,
+        completion: &CompletionReference,
     ) -> Result<()> {
         self.validate_owner_span(
             assignment,
             evidence,
-            RepositoryChangeProvenance::Role(attempt),
-        )
-    }
-
-    pub(crate) fn validate_effect_span(
-        &self,
-        assignment: &RepositorySpanBasis,
-        evidence: &RepositorySpanEvidence,
-        checkout: EffectCheckout,
-    ) -> Result<()> {
-        self.validate_owner_span(
-            assignment,
-            evidence,
-            RepositoryChangeProvenance::Effect(checkout),
+            &RepositoryChangeProvenance::new(completion.clone()),
         )
     }
 
@@ -742,7 +747,7 @@ impl RepositoryLedger {
         &self,
         assignment: &RepositorySpanBasis,
         evidence: &RepositorySpanEvidence,
-        provenance: RepositoryChangeProvenance,
+        provenance: &RepositoryChangeProvenance,
     ) -> Result<()> {
         let assignment_basis = assignment.portable_basis();
         let span = evidence.portable_evidence();

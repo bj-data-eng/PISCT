@@ -22,6 +22,8 @@ pub struct ActionAuthority {
     executor: crate::ExecutorKind,
     verification: VerificationProfile,
     blockers: Box<[LifecycleBlocker]>,
+    completion_contract: CompletionContractReference,
+    target_kind: TargetKind,
 }
 
 impl ActionAuthority {
@@ -38,11 +40,64 @@ impl ActionAuthority {
                 "derived authority references an unknown action",
             )
         })?;
-        validate_target(spec.target(), target)?;
-        if executor != spec.executor() || verification != spec.verification() {
+        Self::from_completion_contract(
+            action,
+            target,
+            executor,
+            verification,
+            blockers,
+            spec.completion_contract(),
+            spec.target(),
+            false,
+        )
+    }
+
+    pub(in crate::lifecycle) fn return_only(
+        action: ActionKind,
+        target: ActionTarget,
+        completion_contract: CompletionContractReference,
+        target_kind: TargetKind,
+    ) -> Result<Self> {
+        let contract = completion_contract.resolve().ok_or_else(|| {
+            invalid_transition(
+                Phase::Derive,
+                "return-only authority completion contract is not registered",
+            )
+        })?;
+        Self::from_completion_contract(
+            action,
+            target,
+            contract.executor(),
+            contract.verification(),
+            vec![LifecycleBlocker::ActionRemoved],
+            completion_contract,
+            target_kind,
+            true,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn from_completion_contract(
+        action: ActionKind,
+        target: ActionTarget,
+        executor: crate::ExecutorKind,
+        verification: VerificationProfile,
+        blockers: impl Into<Box<[LifecycleBlocker]>>,
+        completion_contract: CompletionContractReference,
+        target_kind: TargetKind,
+        require_return_only: bool,
+    ) -> Result<Self> {
+        let contract = completion_contract.resolve().ok_or_else(|| {
+            invalid_transition(
+                Phase::Derive,
+                "derived authority completion contract is not registered",
+            )
+        })?;
+        validate_target(target_kind, target)?;
+        if executor != contract.executor() || verification != contract.verification() {
             return Err(invalid(
                 Phase::Derive,
-                "derived authority contradicts the compiled action contract",
+                "derived authority contradicts its frozen completion contract",
             ));
         }
         let blockers = blockers.into();
@@ -53,7 +108,13 @@ impl ActionAuthority {
             ));
         }
         let reports_removed = blockers.contains(&LifecycleBlocker::ActionRemoved);
-        if reports_removed == spec.active() {
+        let exact_return_only = blockers.as_ref() == [LifecycleBlocker::ActionRemoved];
+        let current_active = action_spec(action).is_some_and(|spec| {
+            spec.completion_contract() == completion_contract && spec.target() == target_kind
+        });
+        if (require_return_only && (!exact_return_only || current_active))
+            || (!require_return_only && (reports_removed || !current_active))
+        {
             return Err(invalid(
                 Phase::Derive,
                 "derived authority has a noncanonical removed-action disposition",
@@ -65,6 +126,8 @@ impl ActionAuthority {
             executor,
             verification,
             blockers,
+            completion_contract,
+            target_kind,
         })
     }
 
@@ -114,6 +177,8 @@ struct ActionAuthorityWire {
     executor: crate::ExecutorKind,
     verification: VerificationProfile,
     blockers: Box<[LifecycleBlocker]>,
+    completion_contract: CompletionContractReference,
+    target_kind: TargetKind,
 }
 
 impl<'de> Deserialize<'de> for ActionAuthority {
@@ -122,12 +187,16 @@ impl<'de> Deserialize<'de> for ActionAuthority {
         D: Deserializer<'de>,
     {
         let wire = ActionAuthorityWire::deserialize(deserializer)?;
-        Self::new(
+        let require_return_only = wire.blockers.contains(&LifecycleBlocker::ActionRemoved);
+        Self::from_completion_contract(
             wire.action,
             wire.target,
             wire.executor,
             wire.verification,
             wire.blockers,
+            wire.completion_contract,
+            wire.target_kind,
+            require_return_only,
         )
         .map_err(de::Error::custom)
     }

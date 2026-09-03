@@ -10,7 +10,10 @@ use crate::{
 
 use super::{
     common::{conflict, corrupt},
-    lifecycle::{decode_lifecycle_rows, desired_lifecycle, lifecycle_facts, rebuild_lifecycle},
+    lifecycle::{
+        decode_lifecycle_rows, desired_lifecycle, lifecycle_facts, rebuild_lifecycle,
+        rebuild_lifecycle_for_proposal,
+    },
     planning::{decode_rows, desired_project, project_facts, rebuild, rebuild_with_epoch_policy},
 };
 
@@ -49,14 +52,19 @@ impl PreparedAuthorityProjection {
     pub(crate) fn retire_repository_owners(
         &mut self,
         domain: &DomainState,
+        project: &ProjectKey,
         removed_roles: &BTreeSet<RoleAttemptPath>,
         removed_effects: &BTreeSet<EffectCheckout>,
     ) -> Result<()> {
-        let prepared = super::repository::prepare_repository_owner_purge(
-            domain,
-            removed_roles,
-            removed_effects,
-        )?;
+        let removed_completions =
+            super::lifecycle::completion_references_for_compatibility_identities(
+                domain,
+                project,
+                removed_roles,
+                removed_effects,
+            )?;
+        let prepared =
+            super::repository::prepare_repository_owner_purge(domain, &removed_completions)?;
         let (mutation, repositories) = prepared.into_parts();
         self.mutation.merge(mutation)?;
         self.repositories = Some(repositories);
@@ -162,8 +170,8 @@ fn prepare_authority_project_with_transition(
     let referenced = referenced_documents_in_facts(&facts)?;
     values.retain(|reference, _| referenced.contains(reference));
     let proposed = DomainState::from_parts(domain.limits().clone(), facts, values)?;
-    let rebuilt_projects = rebuild_with_epoch_policy(&proposed, false)?;
-    let rebuilt_lifecycles = rebuild_lifecycle(&proposed, &rebuilt_projects)?;
+    let rebuilt_projects = rebuild_with_epoch_policy(&proposed, false, Some(key))?;
+    let rebuilt_lifecycles = rebuild_lifecycle_for_proposal(&proposed, &rebuilt_projects, key)?;
 
     let mut expected_projects = current_projects;
     let mut expected_lifecycles = current_lifecycles;
@@ -178,7 +186,17 @@ fn prepare_authority_project_with_transition(
         }
         _ => unreachable!("coupled authority checked above"),
     }
-    if rebuilt_projects != expected_projects || rebuilt_lifecycles != expected_lifecycles {
+    let rebuilt_lifecycle_projections = rebuilt_lifecycles
+        .iter()
+        .map(|(key, state)| Ok((key, state.to_projection(domain.limits())?)))
+        .collect::<Result<BTreeMap<_, _>>>()?;
+    let expected_lifecycle_projections = expected_lifecycles
+        .iter()
+        .map(|(key, state)| Ok((key, state.to_projection(domain.limits())?)))
+        .collect::<Result<BTreeMap<_, _>>>()?;
+    if rebuilt_projects != expected_projects
+        || rebuilt_lifecycle_projections != expected_lifecycle_projections
+    {
         return Err(corrupt(
             "normalized planning+lifecycle rows do not rebuild proposed authority exactly",
         ));
@@ -186,7 +204,10 @@ fn prepare_authority_project_with_transition(
     Ok(PreparedAuthorityProjection {
         mutation,
         projects: expected_projects,
-        lifecycles: expected_lifecycles,
+        // Persisted execution epochs are private derivation metadata. Return
+        // the normalized rebuild so subsequent mutations preserve their exact
+        // provider-neutral history ordering.
+        lifecycles: rebuilt_lifecycles,
         repositories: None,
     })
 }

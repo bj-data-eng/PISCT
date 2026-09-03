@@ -5,16 +5,16 @@ use std::collections::{BTreeMap, BTreeSet};
 use pisct_state_machine::Value;
 
 use crate::{
-    CoreError, EffectCheckout, ErrorKind, Phase, RepositoryAttachment, RepositoryKey,
-    RepositoryName, RepositoryRevision, Result, RoleAttemptPath, WorkspaceEpoch, WorkspaceName,
+    CompletionReference, CoreError, ErrorKind, Phase, RepositoryAttachment, RepositoryKey,
+    RepositoryName, RepositoryRevision, Result, WorkspaceEpoch, WorkspaceName,
     codec::{self, Relation},
     persistence::{Persistence, StateMutation},
     repository::{RepositoryBasis, RepositoryChangeProvenance, RepositoryLedger},
     state::{AuthoritativeFact, DocumentReference, DomainState, referenced_documents_in_facts},
 };
 
-const GIT_BASIS_DOCUMENT: &str = "pisct.core.v2.git_basis";
-const GIT_BASIS_OWNER_DOCUMENT: &str = "pisct.core.v2.git_basis_owner";
+const GIT_BASIS_DOCUMENT: &str = "pisct.core.v3.git_basis";
+const GIT_BASIS_OWNER_DOCUMENT: &str = "pisct.core.v3.git_basis_owner";
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 struct DecodedRepositoryRows {
@@ -159,7 +159,7 @@ pub(crate) fn prepare_repository_updates(
             .provenance()
             .map(|owner| {
                 persistence
-                    .prepare_document(codec::canonical_json(GIT_BASIS_OWNER_DOCUMENT, &owner)?)
+                    .prepare_document(codec::canonical_json(GIT_BASIS_OWNER_DOCUMENT, owner)?)
             })
             .transpose()?;
         if let Some((_, _, previous)) = rows.attachments.get(key) {
@@ -235,8 +235,7 @@ pub(crate) fn prepare_repository_updates(
 /// the history shape explicit without retaining the purged path identity.
 pub(crate) fn prepare_repository_owner_purge(
     domain: &DomainState,
-    removed_roles: &BTreeSet<RoleAttemptPath>,
-    removed_effects: &BTreeSet<EffectCheckout>,
+    removed_completions: &BTreeSet<CompletionReference>,
 ) -> Result<PreparedRepositoryProjection> {
     let current = rebuild_repositories(domain)?;
     let rows = decode_repository_rows(domain, true)?;
@@ -245,11 +244,7 @@ pub(crate) fn prepare_repository_owner_purge(
     let mut expected = current.clone();
 
     for ((key, revision), (owner, _, owner_fact)) in &rows.owners {
-        let removed = match owner {
-            RepositoryChangeProvenance::Role(attempt) => removed_roles.contains(attempt),
-            RepositoryChangeProvenance::Effect(checkout) => removed_effects.contains(checkout),
-        };
-        if !removed {
+        if !removed_completions.contains(owner.completion()) {
             continue;
         }
         let retired_fact = git_basis_retired_fact(key, *revision)?;
@@ -384,7 +379,7 @@ fn decode_repository_rows(
             .get_mut(identity)
             .ok_or_else(|| corrupt("Git-basis owner references a missing basis"))?
             .0
-            .attach_provenance(*owner)?;
+            .attach_provenance(owner.clone())?;
     }
     for identity in rows.retired.keys() {
         rows.bases

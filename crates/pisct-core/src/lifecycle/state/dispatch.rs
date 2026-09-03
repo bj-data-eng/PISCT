@@ -5,7 +5,7 @@ use crate::lifecycle::{
     context::{
         assignment_source_planes, validate_effect_observation, validate_terminal_observation,
     },
-    outcome::validate_effect_result,
+    outcome::validate_effect_result_for_contract,
 };
 
 impl LifecycleState {
@@ -222,6 +222,9 @@ impl LifecycleState {
         action: ActionKind,
         target: ActionTarget,
     ) -> Result<ActionAuthority> {
+        if let Some(authority) = self.return_only_authorities()?.remove(&(action, target)) {
+            return Ok(authority);
+        }
         let facts = self.machine_facts(project, context)?;
         let machine = facts.machine()?;
         self.authority_from_machine(project, &facts, &machine, action, target)
@@ -236,6 +239,7 @@ impl LifecycleState {
         let machine = facts.machine()?;
         let findings = self.findings();
         let mut authorities = Vec::new();
+        let mut return_only = self.return_only_authorities()?;
         for spec in declaration() {
             let targets = match spec.target() {
                 TargetKind::Candidate => context
@@ -256,42 +260,65 @@ impl LifecycleState {
                     .collect(),
             };
             for target in targets {
-                authorities.push(self.authority_from_machine(
-                    project,
-                    &facts,
-                    &machine,
-                    spec.action(),
-                    target,
-                )?);
+                if let Some(authority) = return_only.remove(&(spec.action(), target)) {
+                    authorities.push(authority);
+                } else {
+                    authorities.push(self.authority_from_machine(
+                        project,
+                        &facts,
+                        &machine,
+                        spec.action(),
+                        target,
+                    )?);
+                }
             }
         }
-        for record in self.role_attempts.values().filter(|record| {
-            record.is_live() && action_spec(record.assignment().action()).is_none()
-        }) {
-            let spec = known_action_spec(record.assignment().action())
-                .ok_or_else(|| corrupt("live role assignment references an unknown action"))?;
-            authorities.push(ActionAuthority::new(
-                spec.action(),
-                record.assignment().target(),
-                spec.executor(),
-                spec.verification(),
-                vec![LifecycleBlocker::ActionRemoved],
-            )?);
-        }
-        for record in self.effects.values().filter(|record| {
-            record.is_live() && action_spec(record.assignment().action()).is_none()
-        }) {
-            let spec = known_action_spec(record.assignment().action())
-                .ok_or_else(|| corrupt("live effect assignment references an unknown action"))?;
-            authorities.push(ActionAuthority::new(
-                spec.action(),
-                ActionTarget::Revision(record.assignment().checkout().target()),
-                spec.executor(),
-                spec.verification(),
-                vec![LifecycleBlocker::ActionRemoved],
-            )?);
-        }
+        authorities.extend(return_only.into_values());
         authorities.sort_by_key(ActionAuthority::canonical_sort_key);
+        Ok(authorities)
+    }
+
+    fn return_only_authorities(
+        &self,
+    ) -> Result<BTreeMap<(ActionKind, ActionTarget), ActionAuthority>> {
+        let mut authorities = BTreeMap::new();
+        for record in self
+            .role_attempts
+            .values()
+            .filter(|record| record.is_live() && !record.assignment().contract_is_current())
+        {
+            let key = (record.assignment().action(), record.assignment().target());
+            let authority = ActionAuthority::return_only(
+                record.assignment().action(),
+                record.assignment().target(),
+                record.assignment().completion_contract(),
+                record.assignment().target_kind(),
+            )?;
+            if authorities.insert(key, authority).is_some() {
+                return Err(corrupt(
+                    "multiple live historical executions own one action target",
+                ));
+            }
+        }
+        for record in self
+            .effects
+            .values()
+            .filter(|record| record.is_live() && !record.assignment().contract_is_current())
+        {
+            let target = ActionTarget::Revision(record.assignment().checkout().target());
+            let key = (record.assignment().action(), target);
+            let authority = ActionAuthority::return_only(
+                record.assignment().action(),
+                target,
+                record.assignment().completion_contract(),
+                record.assignment().target_kind(),
+            )?;
+            if authorities.insert(key, authority).is_some() {
+                return Err(corrupt(
+                    "multiple live historical executions own one action target",
+                ));
+            }
+        }
         Ok(authorities)
     }
 
@@ -447,23 +474,25 @@ impl LifecycleState {
                         "adjudication finding evidence is unavailable",
                     ));
                 }
-                let owner = PrerequisiteEvidence::role(
-                    source.assignment().action(),
-                    source.assignment().target(),
-                    source.assignment().attempt(),
-                )?;
+                let owner = PrerequisiteEvidence::from_role_assignment(source.assignment())?;
                 let source_submission = source.submission().cloned().ok_or_else(|| {
                     invalid_transition(
                         Phase::Attempt,
                         "adjudication source review has not returned",
                     )
                 })?;
+                let source_contract = source
+                    .assignment()
+                    .completion_contract()
+                    .resolve()
+                    .ok_or_else(|| corrupt("source-review completion contract is unsupported"))?;
                 Ok(AssignmentEvidence::SourceReview(
-                    SourceReviewAssignmentEvidence::new(
+                    SourceReviewAssignmentEvidence::from_frozen_completion(
                         owner,
                         source.assignment().evidence().clone(),
                         source_submission,
                         finding,
+                        source_contract,
                     )?,
                 ))
             }
@@ -699,8 +728,8 @@ impl LifecycleState {
                 "role assignment already has a terminal return",
             ));
         }
-        if action_spec(record.assignment().action()).is_none()
-            && role_submission_semantically_accepted(Some(&submission))
+        if !record.assignment().contract_is_current()
+            && !matches!(submission, RoleSubmission::Returned(_))
         {
             return Err(invalid_transition(
                 Phase::Attempt,
@@ -729,10 +758,15 @@ impl LifecycleState {
         let mut proposed = self.clone();
         proposed.role_attempts.insert(
             attempt,
-            RoleAttemptRecord::new(
+            RoleAttemptRecord::from_completion_contract(
                 record.assignment().clone(),
                 Some(submission.clone()),
                 basis_after.clone(),
+                record
+                    .assignment()
+                    .completion_contract()
+                    .resolve()
+                    .ok_or_else(|| corrupt("role completion contract is unsupported"))?,
             )?,
         );
         proposed.apply_terminal_observation(basis_after);
@@ -828,7 +862,8 @@ impl LifecycleState {
                 "effect checkout already has a terminal return",
             ));
         }
-        if action_spec(record.assignment().action()).is_none()
+        let submission = submission.canonicalize_for_assignment(record.assignment())?;
+        if !record.assignment().contract_is_current()
             && effect_submission_semantically_accepted(Some(&submission))
         {
             return Err(invalid_transition(
@@ -839,7 +874,7 @@ impl LifecycleState {
         let return_only = !effect_submission_semantically_accepted(Some(&submission));
         if return_only {
             self.validate_recovery_observation(Some(&basis_after))?;
-        } else if action_spec(record.assignment().action()).is_some() {
+        } else if record.assignment().contract_is_current() {
             let facts = self.machine_facts(project, context)?;
             let machine = facts.machine()?;
             let instance = facts
@@ -868,15 +903,13 @@ impl LifecycleState {
                 ));
             }
         }
-        if submission.outcome().checkout() != record.assignment().checkout() {
-            return Err(invalid(
-                Phase::Effect,
-                "effect submission belongs to a different checkout",
-            ));
-        }
         if submission.outcome().status() == EffectStatus::Succeeded {
-            validate_effect_result(
-                record.assignment().action(),
+            validate_effect_result_for_contract(
+                record
+                    .assignment()
+                    .completion_contract()
+                    .resolve()
+                    .ok_or_else(|| corrupt("effect completion contract is unsupported"))?,
                 submission.result().ok_or_else(|| {
                     invalid(Phase::Effect, "successful effect requires typed evidence")
                 })?,
@@ -893,10 +926,15 @@ impl LifecycleState {
         let mut proposed = self.clone();
         proposed.effects.insert(
             checkout,
-            EffectRecord::new(
+            EffectRecord::from_completion_contract(
                 record.assignment().clone(),
                 Some(submission.clone()),
                 Some(basis_after.clone()),
+                record
+                    .assignment()
+                    .completion_contract()
+                    .resolve()
+                    .ok_or_else(|| corrupt("effect completion contract is unsupported"))?,
             )?,
         );
         proposed.apply_terminal_observation(Some(basis_after));

@@ -12,6 +12,15 @@ pub(crate) struct LifecycleState {
     pub(in crate::lifecycle) role_attempts: BTreeMap<RoleAttemptPath, RoleAttemptRecord>,
     pub(in crate::lifecycle) effects: BTreeMap<EffectCheckout, EffectRecord>,
     pub(in crate::lifecycle) resolutions: BTreeMap<FindingReference, FindingResolution>,
+    pub(in crate::lifecycle) execution_references:
+        BTreeMap<CompatibilityExecutionIdentity, ExecutionReference>,
+}
+
+/// Private compatibility identity for locating a generic persisted execution.
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub(crate) enum CompatibilityExecutionIdentity {
+    Role(RoleAttemptPath),
+    ManagedEffect(EffectCheckout),
 }
 
 pub(crate) struct LifecyclePurgeChange {

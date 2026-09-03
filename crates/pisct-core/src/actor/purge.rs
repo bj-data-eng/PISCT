@@ -168,6 +168,7 @@ impl CoreOwner {
         )?;
         projection.retire_repository_owners(
             &self.domain,
+            project,
             &attempts.iter().copied().collect(),
             &effects.iter().copied().collect(),
         )?;

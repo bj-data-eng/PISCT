@@ -130,6 +130,11 @@ impl PlanningPurgeBaseline {
             .first()
             .map(|(path, _)| path.project())
             .or_else(|| {
+                self.document_allocators
+                    .first()
+                    .map(|(revision, _)| revision.path().project())
+            })
+            .or_else(|| {
                 self.confirmed_source_bases
                     .first()
                     .map(|(candidate, _)| candidate.project())
@@ -148,6 +153,12 @@ impl PlanningPurgeBaseline {
                             .lineage
                             .iter()
                             .flat_map(|edge| [edge.source(), edge.target()]),
+                    )
+                    .chain(
+                        baseline
+                            .document_allocators
+                            .iter()
+                            .map(|(revision, _)| *revision),
                     )
             })
             .collect::<BTreeSet<_>>();
@@ -168,10 +179,10 @@ impl PlanningPurgeBaseline {
                 .iter()
                 .map(|(path, _)| *path)
                 .ne(self.selection.iter().map(|(path, _)| *path))
-            || self
-                .document_allocators
-                .iter()
-                .any(|(revision, _)| !retained_documents.contains(revision))
+            || self.document_allocators.iter().any(|(_, allocated_by)| {
+                self.last_project_revision
+                    .is_none_or(|last| *allocated_by > last)
+            })
             || retained_documents.iter().any(|revision| {
                 self.path_versions
                     .binary_search_by_key(&revision.path(), |(path, _)| *path)
@@ -192,6 +203,10 @@ impl PlanningPurgeBaseline {
                 .selection
                 .iter()
                 .any(|(path, _)| path.project() != project)
+                || self
+                    .document_allocators
+                    .iter()
+                    .any(|(revision, _)| revision.path().project() != project)
                 || self.lineage.iter().any(|edge| {
                     edge.source().path().project() != project
                         || edge.target().path().project() != project
@@ -204,12 +219,15 @@ impl PlanningPurgeBaseline {
             .iter()
             .map(|(_, revision)| *revision)
             .collect::<BTreeSet<_>>();
-        if self
+        let retained_reviews = self
             .planning_reviews
             .iter()
             .map(|(revision, _)| *revision)
-            .collect::<BTreeSet<_>>()
-            != required_reviews
+            .collect::<BTreeSet<_>>();
+        if !required_reviews.is_subset(&retained_reviews)
+            || self
+                .accepted_revision
+                .is_none_or(|accepted| retained_reviews.iter().any(|revision| *revision > accepted))
         {
             return Err(corrupt("purge baseline review provenance is incomplete"));
         }

@@ -631,13 +631,11 @@ pub(in crate::lifecycle) fn revision_scope_matches(
         })
 }
 
-pub(in crate::lifecycle) fn validate_authorized_basis_transition(
-    action: ActionKind,
+pub(in crate::lifecycle) fn validate_authorized_basis_transition_for_contract(
+    contract: CompletionContract,
     before: &EvidenceBasis,
     after: &LifecycleBasisAuthority,
 ) -> Result<()> {
-    let spec = known_action_spec(action)
-        .ok_or_else(|| invalid(Phase::Normalize, "basis transition action is not declared"))?;
     if after.check_policy() != before.check_policy()
         || after.toolchain() != before.toolchain()
         || after.configuration() != before.configuration()
@@ -647,7 +645,7 @@ pub(in crate::lifecycle) fn validate_authorized_basis_transition(
             "an action cannot rewrite check-policy, toolchain, or configuration authority",
         ));
     }
-    let valid = match spec.basis_transition() {
+    let valid = match contract.basis_transition() {
         BasisTransitionPolicy::ReadOnly => authority_matches_evidence(after, before),
         BasisTransitionPolicy::ImplementationSource => {
             after
@@ -683,6 +681,21 @@ pub(in crate::lifecycle) fn validate_terminal_observation(
     submission: Option<&RoleSubmission>,
     observation: Option<&BasisObservation>,
 ) -> Result<()> {
+    let contract = assignment.completion_contract().resolve().ok_or_else(|| {
+        invalid(
+            Phase::Normalize,
+            "role assignment completion contract is not registered",
+        )
+    })?;
+    validate_terminal_observation_for_contract(assignment, submission, observation, contract)
+}
+
+pub(in crate::lifecycle) fn validate_terminal_observation_for_contract(
+    assignment: &RoleAssignment,
+    submission: Option<&RoleSubmission>,
+    observation: Option<&BasisObservation>,
+    contract: CompletionContract,
+) -> Result<()> {
     match (submission, assignment.evidence(), observation) {
         (None, _, None) => Ok(()),
         (None, _, Some(_)) => Err(invalid(
@@ -690,10 +703,8 @@ pub(in crate::lifecycle) fn validate_terminal_observation(
             "a live role assignment cannot have a post-basis observation",
         )),
         (Some(_), AssignmentEvidence::Candidate(package), None)
-            if known_action_spec(assignment.action()).is_some_and(|spec| {
-                spec.assignment_basis() == AssignmentBasisMode::CandidatePackage
-                    && assignment.target() == ActionTarget::Candidate(package.candidate())
-            }) =>
+            if contract.assignment_basis() == AssignmentBasisMode::CandidatePackage
+                && assignment.target() == ActionTarget::Candidate(package.candidate()) =>
         {
             Ok(())
         }
@@ -728,8 +739,8 @@ pub(in crate::lifecycle) fn validate_terminal_observation(
                             "an unaccepted role outcome must record unknown post-basis observation",
                         ));
                     }
-                    validate_authorized_basis_transition(
-                        assignment.action(),
+                    validate_authorized_basis_transition_for_contract(
+                        contract,
                         package.basis(),
                         after,
                     )?;
@@ -789,8 +800,23 @@ pub(in crate::lifecycle) fn validate_effect_observation(
     submission: Option<&EffectSubmission>,
     observation: Option<&BasisObservation>,
 ) -> Result<()> {
+    let contract = assignment.completion_contract().resolve().ok_or_else(|| {
+        invalid(
+            Phase::Normalize,
+            "effect assignment completion contract is not registered",
+        )
+    })?;
+    validate_effect_observation_for_contract(assignment, submission, observation, contract)
+}
+
+pub(in crate::lifecycle) fn validate_effect_observation_for_contract(
+    assignment: &EffectAssignment,
+    submission: Option<&EffectSubmission>,
+    observation: Option<&BasisObservation>,
+    contract: CompletionContract,
+) -> Result<()> {
     if let Some(submission) = submission {
-        validate_effect_repository_spans(assignment, submission)?;
+        validate_effect_repository_spans_for_contract(assignment, submission, contract)?;
     }
     match (submission, observation) {
         (None, None) => Ok(()),
@@ -812,8 +838,8 @@ pub(in crate::lifecycle) fn validate_effect_observation(
             ))
         }
         (Some(submission), Some(BasisObservation::Known(after))) => {
-            validate_authorized_basis_transition(
-                assignment.action(),
+            validate_authorized_basis_transition_for_contract(
+                contract,
                 assignment.evidence().basis(),
                 after,
             )?;
@@ -846,14 +872,12 @@ pub(in crate::lifecycle) fn validate_effect_observation(
     }
 }
 
-pub(in crate::lifecycle) fn validate_effect_repository_spans(
+pub(in crate::lifecycle) fn validate_effect_repository_spans_for_contract(
     assignment: &EffectAssignment,
     submission: &EffectSubmission,
+    contract: CompletionContract,
 ) -> Result<()> {
-    let transition = known_action_spec(assignment.action())
-        .map(|spec| spec.basis_transition())
-        .ok_or_else(|| invalid(Phase::Normalize, "effect action is not declared"))?;
-    if transition != BasisTransitionPolicy::FinalizationSource {
+    if contract.basis_transition() != BasisTransitionPolicy::FinalizationSource {
         return if submission.repository_spans().is_empty() {
             Ok(())
         } else {

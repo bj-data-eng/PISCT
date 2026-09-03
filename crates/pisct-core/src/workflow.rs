@@ -6,14 +6,18 @@ use crate::model::{ExecutorKind, VerificationProfile};
 
 mod completion;
 
-pub(crate) use completion::CompletionContractId;
+pub use completion::CompletionContractRevision;
 use completion::completion_contract;
 pub(crate) use completion::{AssignmentBasisMode, BasisTransitionPolicy, OutcomePolicy, ProfileId};
+pub(crate) use completion::{
+    CompletionContract, CompletionContractId, CompletionContractReference,
+};
 
 const MAX_DECLARED_ACTIONS: usize = u64::BITS as usize;
 
 /// The kind of domain object on which an action operates.
-#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub(crate) enum TargetKind {
     Candidate,
     Task,
@@ -108,6 +112,10 @@ impl ActionSpec {
 
     pub(crate) const fn executor(self) -> ExecutorKind {
         completion_contract(self.completion).executor()
+    }
+
+    pub(crate) const fn completion_contract(self) -> CompletionContractReference {
+        CompletionContractReference::current(self.completion)
     }
 
     pub(crate) const fn outcome(self) -> OutcomePolicy {
@@ -302,7 +310,7 @@ declare_workflow! {
     },
     CycleVerification => "cycle_verification" {
         target: Cycle,
-        completion: CycleVerification,
+        completion: ManagedCycleVerification,
         active: true,
         optional: false,
         terminal: false,
@@ -325,7 +333,7 @@ declare_workflow! {
     },
     CyclePublication => "cycle_publication" {
         target: Cycle,
-        completion: CyclePublication,
+        completion: ManagedCyclePublication,
         active: true,
         optional: false,
         terminal: false,
@@ -335,7 +343,7 @@ declare_workflow! {
     },
     CycleCleanup => "cycle_cleanup" {
         target: Cycle,
-        completion: CycleCleanup,
+        completion: ManagedCycleCleanup,
         active: true,
         optional: false,
         terminal: false,
@@ -345,7 +353,7 @@ declare_workflow! {
     },
     InitiativeVerification => "initiative_verification" {
         target: Initiative,
-        completion: InitiativeVerification,
+        completion: ManagedInitiativeVerification,
         active: true,
         optional: false,
         terminal: false,
@@ -383,7 +391,7 @@ declare_workflow! {
     },
     ProjectFinalization => "project_finalization" {
         target: Project,
-        completion: ProjectFinalization,
+        completion: ManagedProjectFinalization,
         active: true,
         optional: false,
         terminal: false,
@@ -408,7 +416,7 @@ declare_workflow! {
     },
     PlanGeneration => "plan_generation" {
         target: Project,
-        completion: PlanGeneration,
+        completion: ManagedPlanGeneration,
         active: true,
         optional: false,
         terminal: false,
@@ -418,7 +426,7 @@ declare_workflow! {
     },
     ProjectPublication => "project_publication" {
         target: Project,
-        completion: ProjectPublication,
+        completion: ManagedProjectPublication,
         active: true,
         optional: false,
         terminal: true,

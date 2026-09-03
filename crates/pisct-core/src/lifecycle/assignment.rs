@@ -9,6 +9,8 @@ pub struct RoleAssignment {
     profile: RoleProfile,
     evidence: AssignmentEvidence,
     return_contract: ReturnContract,
+    completion_contract: CompletionContractReference,
+    target_kind: TargetKind,
 }
 
 /// Transient machine-authorized assignment meaning before operational worker
@@ -123,32 +125,59 @@ impl RoleAssignment {
                 "the requested action is not active in the compiled workflow",
             ));
         }
+        Self::from_completion_contract(
+            attempt,
+            action,
+            target,
+            profile,
+            evidence,
+            spec.completion_contract(),
+            spec.target(),
+        )
+    }
+
+    pub(in crate::lifecycle) fn from_completion_contract(
+        attempt: RoleAttemptPath,
+        action: ActionKind,
+        target: ActionTarget,
+        profile: RoleProfile,
+        evidence: AssignmentEvidence,
+        completion_contract: CompletionContractReference,
+        target_kind: TargetKind,
+    ) -> Result<Self> {
+        let contract = completion_contract.resolve().ok_or_else(|| {
+            invalid_transition(
+                Phase::Attempt,
+                "role assignment completion contract is not registered",
+            )
+        })?;
         if attempt.revision() != target.revision() {
             return Err(invalid(
                 Phase::Normalize,
                 "a role attempt must target its exact frozen revision",
             ));
         }
-        if attempt.role() != profile.role() || spec.executor().role() != Some(attempt.role()) {
+        if attempt.role() != profile.role() || contract.executor().role() != Some(attempt.role()) {
             return Err(invalid(
                 Phase::Normalize,
                 "the role attempt, profile, and declared executor disagree",
             ));
         }
-        if profile.name().as_str() != spec.profile().canonical_name() {
+        if profile.name().as_str() != contract.profile().canonical_name() {
             return Err(invalid(
                 Phase::Normalize,
                 "the role profile does not match the compiled action profile",
             ));
         }
-        validate_target(spec.target(), target)?;
-        let return_contract = ReturnContract::from_outcome(spec.outcome()).ok_or_else(|| {
-            invalid(
-                Phase::Normalize,
-                "an external-effect action cannot be assigned to a role",
-            )
-        })?;
-        match (spec.assignment_basis(), &evidence, target) {
+        validate_target(target_kind, target)?;
+        let return_contract =
+            ReturnContract::from_outcome(contract.outcome()).ok_or_else(|| {
+                invalid(
+                    Phase::Normalize,
+                    "an external-effect action cannot be assigned to a role",
+                )
+            })?;
+        match (contract.assignment_basis(), &evidence, target) {
             (
                 AssignmentBasisMode::CandidatePackage,
                 AssignmentEvidence::Candidate(evidence),
@@ -186,7 +215,11 @@ impl RoleAssignment {
             }
         }
         if let AssignmentEvidence::Lifecycle(package) = &evidence {
-            validate_repository_span_contract(package, spec.executor(), spec.basis_transition())?;
+            validate_repository_span_contract(
+                package,
+                contract.executor(),
+                contract.basis_transition(),
+            )?;
         }
         Ok(Self {
             attempt,
@@ -195,6 +228,8 @@ impl RoleAssignment {
             profile,
             evidence,
             return_contract,
+            completion_contract,
+            target_kind,
         })
     }
 
@@ -228,6 +263,22 @@ impl RoleAssignment {
         self.return_contract
     }
 
+    pub(crate) const fn completion_contract(&self) -> CompletionContractReference {
+        self.completion_contract
+    }
+
+    pub(in crate::lifecycle) const fn target_kind(&self) -> TargetKind {
+        self.target_kind
+    }
+
+    pub(crate) fn contract_is_current(&self) -> bool {
+        known_action_spec(self.action).is_some_and(|spec| {
+            spec.active()
+                && spec.completion_contract() == self.completion_contract
+                && spec.target() == self.target_kind
+        })
+    }
+
     /// Operational Git bases are stored in a private persistence sidecar and
     /// deliberately omitted from the public assignment wire.
     #[must_use]
@@ -238,9 +289,11 @@ impl RoleAssignment {
         }
     }
 
-    pub(crate) fn with_repository_spans(
+    pub(in crate::lifecycle) fn with_repository_spans_for_contract(
         self,
         repository_spans: Vec<RepositorySpanBasis>,
+        completion_contract: CompletionContractReference,
+        target_kind: TargetKind,
     ) -> Result<Self> {
         let evidence = match self.evidence {
             AssignmentEvidence::Lifecycle(package) => {
@@ -258,13 +311,14 @@ impl RoleAssignment {
                 ));
             }
         };
-        Self::from_frozen(
+        Self::from_completion_contract(
             self.attempt,
             self.action,
             self.target,
             self.profile,
             evidence,
-            false,
+            completion_contract,
+            target_kind,
         )
     }
 }
@@ -344,8 +398,29 @@ pub(in crate::lifecycle) fn validate_exact_assignment_spans(
 ) -> Result<()> {
     let spec = known_action_spec(action)
         .ok_or_else(|| invalid_transition(Phase::Derive, "assignment action is not declared"))?;
+    validate_exact_assignment_spans_for_contract(
+        context,
+        target,
+        package,
+        spans,
+        spec.completion_contract().resolve().ok_or_else(|| {
+            invalid_transition(
+                Phase::Derive,
+                "assignment completion contract is not registered",
+            )
+        })?,
+    )
+}
+
+pub(in crate::lifecycle) fn validate_exact_assignment_spans_for_contract(
+    context: &LifecycleContext,
+    target: RevisionPath,
+    package: Option<&EvidencePackage>,
+    spans: &[RepositorySpanBasis],
+    contract: CompletionContract,
+) -> Result<()> {
     let owns_source = matches!(
-        (spec.executor(), spec.basis_transition()),
+        (contract.executor(), contract.basis_transition()),
         (
             crate::ExecutorKind::Worker,
             BasisTransitionPolicy::ImplementationSource
@@ -373,7 +448,7 @@ pub(in crate::lifecycle) fn validate_exact_assignment_spans(
     let target_scopes = context.git_scopes_for(target.path()).ok_or_else(|| {
         invalid_transition(Phase::Derive, "target authored Git scopes are unavailable")
     })?;
-    let source = match spec.basis_transition() {
+    let source = match contract.basis_transition() {
         BasisTransitionPolicy::ImplementationSource => package.basis().implementation_source(),
         BasisTransitionPolicy::FinalizationSource => package
             .basis()
@@ -411,6 +486,8 @@ struct RoleAssignmentWire {
     profile: RoleProfile,
     evidence: AssignmentEvidence,
     return_contract: ReturnContract,
+    completion_contract: CompletionContractReference,
+    target_kind: TargetKind,
 }
 
 impl<'de> Deserialize<'de> for RoleAssignment {
@@ -419,13 +496,14 @@ impl<'de> Deserialize<'de> for RoleAssignment {
         D: Deserializer<'de>,
     {
         let wire = RoleAssignmentWire::deserialize(deserializer)?;
-        let value = Self::from_frozen(
+        let value = Self::from_completion_contract(
             wire.attempt,
             wire.action,
             wire.target,
             wire.profile,
             wire.evidence,
-            false,
+            wire.completion_contract,
+            wire.target_kind,
         )
         .map_err(de::Error::custom)?;
         if value.return_contract != wire.return_contract {

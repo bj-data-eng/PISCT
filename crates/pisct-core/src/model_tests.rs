@@ -367,6 +367,35 @@ fn architectural_review_and_effects_enforce_their_target_kinds() {
 }
 
 #[test]
+fn old_effect_return_wire_defers_provider_validation_to_frozen_history() {
+    use crate::EffectSubmission;
+
+    let value = serde_json::json!({
+        "outcome": {
+            "checkout": {
+                "target": "P01/I01/S01/C01/T01/V01",
+                "action": "task_implementation",
+                "attempt": 1
+            },
+            "status": "interrupted"
+        },
+        "result": null,
+        "proposal": null
+    });
+    assert!(
+        serde_json::from_value::<EffectCheckout>(value["outcome"]["checkout"].clone()).is_err(),
+        "ordinary effect checkout decoding must remain declaration-strict"
+    );
+    let submission = serde_json::from_value::<EffectSubmission>(value)
+        .expect("return-only ingress is structural");
+    assert_eq!(
+        submission.outcome().checkout().action(),
+        ActionKind::TaskImplementation
+    );
+    assert_eq!(submission.outcome().status(), EffectStatus::Interrupted);
+}
+
+#[test]
 fn adjudication_requires_the_disputed_reviews_exact_revision() {
     let source_review = reviewer("P01/I01/S01/C01/T01/V01/R01");
     let finding =

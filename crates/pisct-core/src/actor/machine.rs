@@ -11,10 +11,12 @@ pub(super) struct MachineInputs {
 }
 
 pub(super) fn validate_repository_span_bijection(
+    domain: &DomainState,
     lifecycles: &BTreeMap<ProjectKey, LifecycleState>,
     repositories: &BTreeMap<RepositoryKey, RepositoryLedger>,
 ) -> Result<()> {
     let mut claimed = BTreeSet::<(RepositoryKey, RepositoryRevision)>::new();
+    let completion_references = projection::compatibility_completion_references(domain)?;
 
     for (project, lifecycle) in lifecycles {
         for record in lifecycle.role_attempts() {
@@ -50,6 +52,9 @@ pub(super) fn validate_repository_span_bijection(
                     "completed worker repository spans lack lifecycle assignment evidence",
                 ));
             };
+            let completion = completion_references
+                .role(project, record.assignment().attempt())
+                .ok_or_else(|| corrupt("worker repository evidence has no frozen execution"))?;
             for evidence in outcome.repository_spans() {
                 if evidence.repository().workspace() != project.workspace() {
                     return Err(corrupt(
@@ -70,10 +75,9 @@ pub(super) fn validate_repository_span_bijection(
                     .history()
                     .iter()
                     .filter(|basis| {
-                        basis.provenance()
-                            == Some(RepositoryChangeProvenance::Role(
-                                record.assignment().attempt(),
-                            ))
+                        basis
+                            .provenance()
+                            .is_some_and(|provenance| provenance.completion() == completion)
                     })
                     .collect::<Vec<_>>();
                 let [adopted] = adopted.as_slice() else {
@@ -81,7 +85,7 @@ pub(super) fn validate_repository_span_bijection(
                         "worker repository evidence must claim exactly one adopted basis",
                     ));
                 };
-                ledger.validate_role_span(assignment, evidence, record.assignment().attempt())?;
+                ledger.validate_completion_span(assignment, evidence, completion)?;
                 if !claimed.insert((evidence.repository().clone(), adopted.revision())) {
                     return Err(corrupt(
                         "an adopted repository basis is claimed by multiple worker spans",
@@ -106,6 +110,9 @@ pub(super) fn validate_repository_span_bijection(
             let Some(submission) = record.submission() else {
                 continue;
             };
+            let completion = completion_references
+                .effect(project, record.assignment().checkout())
+                .ok_or_else(|| corrupt("effect repository evidence has no frozen execution"))?;
             for evidence in submission.repository_spans() {
                 if evidence.repository().workspace() != project.workspace() {
                     return Err(corrupt(
@@ -128,10 +135,9 @@ pub(super) fn validate_repository_span_bijection(
                     .history()
                     .iter()
                     .filter(|basis| {
-                        basis.provenance()
-                            == Some(RepositoryChangeProvenance::Effect(
-                                record.assignment().checkout(),
-                            ))
+                        basis
+                            .provenance()
+                            .is_some_and(|provenance| provenance.completion() == completion)
                     })
                     .collect::<Vec<_>>();
                 let [adopted] = adopted.as_slice() else {
@@ -139,11 +145,7 @@ pub(super) fn validate_repository_span_bijection(
                         "effect repository evidence must claim exactly one adopted basis",
                     ));
                 };
-                ledger.validate_effect_span(
-                    assignment,
-                    evidence,
-                    record.assignment().checkout(),
-                )?;
+                ledger.validate_completion_span(assignment, evidence, completion)?;
                 if !claimed.insert((evidence.repository().clone(), adopted.revision())) {
                     return Err(corrupt(
                         "an adopted repository basis is claimed by multiple spans",
@@ -183,7 +185,7 @@ impl MachineInputs {
             ));
         }
         projection::validate_lifecycle_basis_history_sources(domain, repositories)?;
-        validate_repository_span_bijection(lifecycles, repositories)?;
+        validate_repository_span_bijection(domain, lifecycles, repositories)?;
         let mut inputs = Self {
             basis: MachineSourceBasis::from_bytes(&[]),
             candidates: BTreeSet::new(),

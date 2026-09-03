@@ -1,8 +1,12 @@
-use super::context::{validate_effect_observation, validate_terminal_observation};
+use super::context::{
+    validate_effect_observation, validate_effect_observation_for_contract,
+    validate_terminal_observation, validate_terminal_observation_for_contract,
+};
+use super::outcome::EffectSubmissionWire;
 use super::*;
 
 /// One persisted role assignment and its optional immutable terminal return.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RoleAttemptRecord {
     assignment: RoleAssignment,
     submission: Option<RoleSubmission>,
@@ -35,6 +39,37 @@ impl RoleAttemptRecord {
         })
     }
 
+    pub(crate) fn from_completion_contract(
+        assignment: RoleAssignment,
+        submission: Option<RoleSubmission>,
+        basis_after: Option<BasisObservation>,
+        contract: CompletionContract,
+    ) -> Result<Self> {
+        if submission
+            .as_ref()
+            .is_some_and(|submission| submission.attempt() != assignment.attempt())
+        {
+            return Err(invalid(
+                Phase::Normalize,
+                "a role submission belongs to a different assignment",
+            ));
+        }
+        if let Some(submission) = submission.as_ref() {
+            validate_role_submission(&assignment, submission)?;
+        }
+        validate_terminal_observation_for_contract(
+            &assignment,
+            submission.as_ref(),
+            basis_after.as_ref(),
+            contract,
+        )?;
+        Ok(Self {
+            assignment,
+            submission,
+            basis_after,
+        })
+    }
+
     #[must_use]
     pub const fn assignment(&self) -> &RoleAssignment {
         &self.assignment
@@ -56,10 +91,34 @@ impl RoleAttemptRecord {
     }
 }
 
+#[derive(Serialize)]
+struct RoleAttemptRecordRef<'a> {
+    assignment: &'a RoleAssignment,
+    assignment_repository_spans: &'a [RepositorySpanBasis],
+    submission: Option<&'a RoleSubmission>,
+    basis_after: Option<&'a BasisObservation>,
+}
+
+impl Serialize for RoleAttemptRecord {
+    fn serialize<S>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        RoleAttemptRecordRef {
+            assignment: &self.assignment,
+            assignment_repository_spans: self.assignment.repository_spans(),
+            submission: self.submission.as_ref(),
+            basis_after: self.basis_after.as_ref(),
+        }
+        .serialize(serializer)
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RoleAttemptRecordWire {
     assignment: RoleAssignment,
+    assignment_repository_spans: Box<[RepositorySpanBasis]>,
     submission: Option<RoleSubmission>,
     basis_after: Option<BasisObservation>,
 }
@@ -70,12 +129,26 @@ impl<'de> Deserialize<'de> for RoleAttemptRecord {
         D: Deserializer<'de>,
     {
         let wire = RoleAttemptRecordWire::deserialize(deserializer)?;
-        Self::new(wire.assignment, wire.submission, wire.basis_after).map_err(de::Error::custom)
+        let completion_contract = wire.assignment.completion_contract();
+        let target_kind = wire.assignment.target_kind();
+        let contract = completion_contract
+            .resolve()
+            .ok_or_else(|| de::Error::custom("role record completion contract is unsupported"))?;
+        let assignment = wire
+            .assignment
+            .with_repository_spans_for_contract(
+                wire.assignment_repository_spans.into_vec(),
+                completion_contract,
+                target_kind,
+            )
+            .map_err(de::Error::custom)?;
+        Self::from_completion_contract(assignment, wire.submission, wire.basis_after, contract)
+            .map_err(de::Error::custom)
     }
 }
 
 /// One persisted effect checkout and its optional immutable terminal return.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct EffectRecord {
     assignment: EffectAssignment,
     submission: Option<EffectSubmission>,
@@ -88,16 +161,38 @@ impl EffectRecord {
         submission: Option<EffectSubmission>,
         basis_after: Option<BasisObservation>,
     ) -> Result<Self> {
-        if submission
-            .as_ref()
-            .is_some_and(|submission| submission.outcome().checkout() != assignment.checkout())
-        {
+        let submission = submission
+            .map(|submission| submission.canonicalize_for_assignment(&assignment))
+            .transpose()?;
+        validate_effect_observation(&assignment, submission.as_ref(), basis_after.as_ref())?;
+        Ok(Self {
+            assignment,
+            submission,
+            basis_after,
+        })
+    }
+
+    pub(crate) fn from_completion_contract(
+        assignment: EffectAssignment,
+        submission: Option<EffectSubmission>,
+        basis_after: Option<BasisObservation>,
+        contract: CompletionContract,
+    ) -> Result<Self> {
+        if assignment.completion_contract().resolve() != Some(contract) {
             return Err(invalid(
                 Phase::Normalize,
-                "an effect submission belongs to a different checkout",
+                "effect record contract contradicts its frozen assignment",
             ));
         }
-        validate_effect_observation(&assignment, submission.as_ref(), basis_after.as_ref())?;
+        let submission = submission
+            .map(|submission| submission.canonicalize_for_assignment(&assignment))
+            .transpose()?;
+        validate_effect_observation_for_contract(
+            &assignment,
+            submission.as_ref(),
+            basis_after.as_ref(),
+            contract,
+        )?;
         Ok(Self {
             assignment,
             submission,
@@ -126,11 +221,35 @@ impl EffectRecord {
     }
 }
 
+#[derive(Serialize)]
+struct EffectRecordRef<'a> {
+    assignment: &'a EffectAssignment,
+    assignment_repository_spans: &'a [RepositorySpanBasis],
+    submission: Option<&'a EffectSubmission>,
+    basis_after: Option<&'a BasisObservation>,
+}
+
+impl Serialize for EffectRecord {
+    fn serialize<S>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        EffectRecordRef {
+            assignment: &self.assignment,
+            assignment_repository_spans: self.assignment.repository_spans(),
+            submission: self.submission.as_ref(),
+            basis_after: self.basis_after.as_ref(),
+        }
+        .serialize(serializer)
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct EffectRecordWire {
     assignment: EffectAssignment,
-    submission: Option<EffectSubmission>,
+    assignment_repository_spans: Box<[RepositorySpanBasis]>,
+    submission: Option<EffectSubmissionWire>,
     basis_after: Option<BasisObservation>,
 }
 
@@ -140,7 +259,28 @@ impl<'de> Deserialize<'de> for EffectRecord {
         D: Deserializer<'de>,
     {
         let wire = EffectRecordWire::deserialize(deserializer)?;
-        Self::new(wire.assignment, wire.submission, wire.basis_after).map_err(de::Error::custom)
+        let completion_contract = wire.assignment.completion_contract();
+        let target_kind = wire.assignment.target_kind();
+        let contract = completion_contract
+            .resolve()
+            .ok_or_else(|| de::Error::custom("effect record completion contract is unsupported"))?;
+        let assignment = wire
+            .assignment
+            .with_repository_spans_for_contract(
+                wire.assignment_repository_spans.into_vec(),
+                completion_contract,
+                target_kind,
+            )
+            .map_err(de::Error::custom)?;
+        let submission = wire
+            .submission
+            .map(|submission| {
+                EffectSubmission::from_frozen_wire(submission, completion_contract, target_kind)
+            })
+            .transpose()
+            .map_err(de::Error::custom)?;
+        Self::from_completion_contract(assignment, submission, wire.basis_after, contract)
+            .map_err(de::Error::custom)
     }
 }
 
@@ -164,6 +304,30 @@ pub struct LifecycleProjection {
 
 impl LifecycleProjection {
     pub fn new(
+        project: ProjectPath,
+        basis: LifecycleBasisState,
+        role_attempts: impl Into<Box<[RoleAttemptRecord]>>,
+        effects: impl Into<Box<[EffectRecord]>>,
+        resolutions: impl Into<Box<[FindingResolution]>>,
+        limits: &CoreLimits,
+    ) -> Result<Self> {
+        let value = Self::from_parts(project, basis, role_attempts, effects, resolutions, limits)?;
+        LifecycleState::from_projection_unchecked(&value)?.validate_history(limits)?;
+        Ok(value)
+    }
+
+    pub(crate) fn from_storage_parts(
+        project: ProjectPath,
+        basis: LifecycleBasisState,
+        role_attempts: impl Into<Box<[RoleAttemptRecord]>>,
+        effects: impl Into<Box<[EffectRecord]>>,
+        resolutions: impl Into<Box<[FindingResolution]>>,
+        limits: &CoreLimits,
+    ) -> Result<Self> {
+        Self::from_parts(project, basis, role_attempts, effects, resolutions, limits)
+    }
+
+    fn from_parts(
         project: ProjectPath,
         basis: LifecycleBasisState,
         role_attempts: impl Into<Box<[RoleAttemptRecord]>>,
@@ -221,7 +385,6 @@ impl LifecycleProjection {
             effects,
             resolutions,
         };
-        LifecycleState::from_projection_unchecked(&value)?.validate_history(limits)?;
         Ok(value)
     }
 

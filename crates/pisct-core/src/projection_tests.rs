@@ -2,9 +2,11 @@ use pisct_db::{DocumentId, Revision};
 
 use super::*;
 use crate::{
-    CheckPolicyBasis, ConfigurationBasis, EffectOutcome, EffectStatus, GitScope, GitSelector,
-    LifecycleBasisAuthority, RepositoryName, RepositoryRevision, ReturnReason, SourceBasis,
-    SourceRevision, ToolchainBasis, state::storage_contract_fact,
+    CheckPolicyBasis, CompletionReference, ConfigurationBasis, EffectOutcome, EffectStatus,
+    ExecutionReference, GitScope, GitSelector, LifecycleBasisAuthority, RepositoryName,
+    RepositoryRevision, ReturnReason, SourceBasis, SourceRevision, ToolchainBasis,
+    lifecycle::{CompletionPayload, CompletionRecord},
+    state::storage_contract_fact,
 };
 
 fn key() -> ProjectKey {
@@ -78,19 +80,12 @@ fn tamper_basis_transition(
 ) {
     let key = key();
     let producer = rows
-        .attempt_outcomes
+        .completions
         .iter()
-        .find_map(|((candidate, attempt), (_, _, epoch, _, _))| {
-            (candidate == &key && *epoch == producing_epoch)
-                .then_some(LifecycleBasisProducer::Role(*attempt))
-        })
-        .or_else(|| {
-            rows.effect_outcomes
-                .iter()
-                .find_map(|((candidate, checkout), (_, _, epoch, _, _))| {
-                    (candidate == &key && *epoch == producing_epoch)
-                        .then_some(LifecycleBasisProducer::Effect(*checkout))
-                })
+        .find_map(|(reference, (completion, _, _))| {
+            (reference.execution().project() == &key
+                && completion.completed_at() == producing_epoch)
+                .then_some(LifecycleBasisProducer::Completion(reference.clone()))
         })
         .expect("transition test installs one producing outcome");
     rows.basis_current
@@ -169,22 +164,28 @@ fn normalized_reload_rejects_returned_role_that_advances_basis() {
         .expect("worker attempt");
     let outcome_epoch = epoch(3);
     let mut rows = rows_with_basis(&initial);
-    rows.attempt_outcomes.insert(
-        (key(), attempt),
+    let completion = CompletionReference::new(ExecutionReference::new(key(), epoch(2)));
+    rows.completions.insert(
+        completion.clone(),
         (
-            RoleSubmission::returned(attempt, ReturnReason::Returned),
-            Some(BasisObservation::Unknown),
-            outcome_epoch,
+            CompletionRecord::for_basis_test(
+                completion,
+                outcome_epoch,
+                CompletionPayload::Role(RoleSubmission::returned(attempt, ReturnReason::Returned)),
+                Some(BasisObservation::Unknown),
+            ),
             document(4),
             fact(5),
         ),
     );
     validate_basis_history(&rows).expect("an unknown recovery observation is valid");
 
-    rows.attempt_outcomes
-        .get_mut(&(key(), attempt))
-        .expect("outcome")
-        .1 = Some(BasisObservation::Known(next.clone()));
+    rows.completions.values_mut().next().expect("outcome").0 = CompletionRecord::for_basis_test(
+        CompletionReference::new(ExecutionReference::new(key(), epoch(2))),
+        outcome_epoch,
+        CompletionPayload::Role(RoleSubmission::returned(attempt, ReturnReason::Returned)),
+        Some(BasisObservation::Known(next.clone())),
+    );
     tamper_basis_transition(&mut rows, &next, outcome_epoch);
 
     assert_eq!(
@@ -214,22 +215,28 @@ fn normalized_reload_rejects_interrupted_effect_that_advances_basis() {
     .expect("interrupted effect");
     let outcome_epoch = epoch(3);
     let mut rows = rows_with_basis(&initial);
-    rows.effect_outcomes.insert(
-        (key(), checkout),
+    let completion = CompletionReference::new(ExecutionReference::new(key(), epoch(2)));
+    rows.completions.insert(
+        completion.clone(),
         (
-            submission,
-            BasisObservation::Unknown,
-            outcome_epoch,
+            CompletionRecord::for_basis_test(
+                completion,
+                outcome_epoch,
+                CompletionPayload::ManagedEffect(Box::new(submission.clone())),
+                Some(BasisObservation::Unknown),
+            ),
             document(5),
             fact(6),
         ),
     );
     validate_basis_history(&rows).expect("an unknown recovery observation is valid");
 
-    rows.effect_outcomes
-        .get_mut(&(key(), checkout))
-        .expect("outcome")
-        .1 = BasisObservation::Known(next.clone());
+    rows.completions.values_mut().next().expect("outcome").0 = CompletionRecord::for_basis_test(
+        CompletionReference::new(ExecutionReference::new(key(), epoch(2))),
+        outcome_epoch,
+        CompletionPayload::ManagedEffect(Box::new(submission)),
+        Some(BasisObservation::Known(next.clone())),
+    );
     tamper_basis_transition(&mut rows, &next, outcome_epoch);
 
     assert_eq!(

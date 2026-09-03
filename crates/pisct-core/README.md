@@ -92,10 +92,11 @@ blocked.
 
 The database contains authoritative inputs and immutable history: planning
 drafts and candidates, selected revisions, documents, dependencies, lineage,
-attempts, outcomes, findings and resolutions, repository bases, and project or
-workspace epochs. Readiness, closure, prompts, dashboards, and other derived
-projections are not persisted; `CoreOwner::open` rebuilds them under the
-compiled rules.
+executions, completions, finding resolutions, repository bases, and project or
+workspace epochs. Completion payloads retain authoritative review, finding,
+adjudication, and version-decision meaning. Their secondary indexes, together
+with readiness, closure, prompts, dashboards, and other projections, are not
+persisted separately; `CoreOwner::open` rebuilds them under the compiled rules.
 
 Every project mutation advances a project epoch through compare-and-swap.
 Repository attachment changes similarly advance a workspace epoch. A
@@ -106,8 +107,9 @@ equal retries recover the existing result, while divergent meaning fails
 closed. The exact `CoreLimits` value is a persisted storage contract, so a
 different limit set cannot silently reinterpret an existing database.
 
-The standalone core currently uses the fresh `pisct.core.v2` storage family.
-It rejects v1 data and provides no migration or compatibility aliases.
+The standalone core currently uses the fresh `pisct.core.v3` storage family.
+It rejects every prior family, including v1 and v2, and provides no migration
+or compatibility aliases.
 Coordinator-only semantic purge removes one P/I/S/C/T path and its descendants
 after an exact bounded preview and workspace-wide quiescence check. It retracts
 dangling cross-relations, retains independently replayable pre-target history,

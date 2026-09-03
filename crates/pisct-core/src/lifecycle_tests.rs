@@ -408,6 +408,139 @@ fn same_version_retry_carries_until_one_attempt_is_accepted() {
 }
 
 #[test]
+fn obsolete_accepted_retry_does_not_consume_current_contract_retry_after_reload() {
+    use crate::workflow::{CompletionContractId, CompletionContractReference, TargetKind};
+
+    let (project, task, _) = paths();
+    let review = RoleAttemptPath::new(task, RoleKind::Reviewer, AttemptNumber::INITIAL);
+    let finding = Finding::new(
+        FindingNumber::INITIAL,
+        FindingKind::Correctness,
+        FindingSeverity::Blocking,
+        task,
+        FindingText::new("Retry under the replacement provider").expect("finding text"),
+    );
+    let finding_reference =
+        FindingReference::new(review, FindingNumber::INITIAL).expect("finding reference");
+    let review_record = RoleAttemptRecord::new(
+        assignment(ActionKind::TaskReview, review, &[]),
+        Some(RoleSubmission::Review(
+            ReviewDecision::new(
+                review,
+                ReviewVerdict::ChangesRequested,
+                vec![finding],
+                &CoreLimits::default(),
+            )
+            .expect("source review"),
+        )),
+        Some(BasisObservation::Unknown),
+    )
+    .expect("source review record");
+
+    let obsolete_attempt = RoleAttemptPath::new(
+        task,
+        RoleKind::Reviewer,
+        AttemptNumber::new(2).expect("obsolete attempt"),
+    );
+    let obsolete_contract = CompletionContractReference::current(CompletionContractId::TaskReview);
+    let obsolete_provider = obsolete_contract.resolve().expect("obsolete provider");
+    let obsolete_assignment = RoleAssignment::from_completion_contract(
+        obsolete_attempt,
+        ActionKind::TaskImplementation,
+        ActionTarget::Revision(task),
+        RoleProfile::new(
+            ProfileName::new(obsolete_provider.profile().canonical_name()).expect("profile"),
+            RoleKind::Reviewer,
+        ),
+        AssignmentEvidence::Lifecycle(
+            EvidencePackage::with_metadata(
+                scope_free_basis(task),
+                Vec::new(),
+                Vec::new(),
+                vec![finding_reference],
+                Vec::new(),
+                Vec::new(),
+            )
+            .expect("obsolete evidence"),
+        ),
+        obsolete_contract,
+        TargetKind::Task,
+    )
+    .expect("obsolete retry assignment");
+    let obsolete_record = RoleAttemptRecord::from_completion_contract(
+        obsolete_assignment,
+        Some(RoleSubmission::Review(
+            ReviewDecision::new(
+                obsolete_attempt,
+                ReviewVerdict::Accepted,
+                Vec::new(),
+                &CoreLimits::default(),
+            )
+            .expect("obsolete accepted completion"),
+        )),
+        Some(BasisObservation::Known(authority("source-a"))),
+        obsolete_provider,
+    )
+    .expect("obsolete accepted retry");
+
+    let current_attempt = RoleAttemptPath::new(task, RoleKind::Worker, AttemptNumber::INITIAL);
+    let current_basis = scope_free_basis(task);
+    let current_record = RoleAttemptRecord::new(
+        assignment(
+            ActionKind::TaskImplementation,
+            current_attempt,
+            &[finding_reference],
+        ),
+        Some(RoleSubmission::Implementation(
+            ImplementationOutcome::new(
+                current_attempt,
+                ImplementationStatus::Completed,
+                Some(
+                    VerificationEvidence::new(
+                        VerificationProfile::Task,
+                        current_basis,
+                        EvidenceIdentity::new("replacement-green").expect("evidence"),
+                    )
+                    .expect("verification"),
+                ),
+            )
+            .expect("current completion"),
+        )),
+        Some(BasisObservation::Known(authority("source-a"))),
+    )
+    .expect("current accepted retry");
+    let resolution = FindingResolution::new(
+        finding_reference,
+        ResolutionKind::SameVersionRetry,
+        vec![task],
+        &CoreLimits::default(),
+    )
+    .expect("resolution");
+
+    let mut state = LifecycleState::new(project);
+    state.basis = LifecycleBasisState::Current(authority("source-a"));
+    state.role_attempts.insert(review, review_record);
+    state
+        .role_attempts
+        .insert(obsolete_attempt, obsolete_record);
+    state.role_attempts.insert(current_attempt, current_record);
+    state.resolutions.insert(finding_reference, resolution);
+    state
+        .validate_history(&CoreLimits::default())
+        .expect("accepted retry is scoped to its frozen contract");
+
+    let projection = state
+        .to_projection(&CoreLimits::default())
+        .expect("projection");
+    let projection: LifecycleProjection = serde_json::from_slice(
+        &serde_json::to_vec(&projection).expect("serialize lifecycle history"),
+    )
+    .expect("reload frozen lifecycle history");
+    LifecycleState::from_projection(&projection, &CoreLimits::default())
+        .expect("replacement retry survives reload");
+}
+
+#[test]
 fn historical_retry_carrier_does_not_rebind_to_the_current_route() {
     let (mut state, finding, blocked, completed) = retry_history();
     state.role_attempts.remove(&blocked);
@@ -584,7 +717,7 @@ fn implementation_attempt_closure_is_transitive_compact_and_targeted() {
 }
 
 #[test]
-fn public_lifecycle_wires_reject_operational_repository_fields() {
+fn public_lifecycle_wires_hide_assignment_spans_and_preserve_outcome_spans() {
     let (_, task, _) = paths();
     let package = EvidencePackage::new(scope_free_basis(task), Vec::new()).expect("public package");
     let mut package_wire = serde_json::to_value(package).expect("package wire");
@@ -597,12 +730,13 @@ fn public_lifecycle_wires_reject_operational_repository_fields() {
     let attempt = RoleAttemptPath::new(task, RoleKind::Worker, AttemptNumber::INITIAL);
     let outcome = ImplementationOutcome::new(attempt, ImplementationStatus::Blocked, None)
         .expect("public outcome");
-    let mut outcome_wire = serde_json::to_value(outcome).expect("outcome wire");
-    outcome_wire
-        .as_object_mut()
-        .expect("outcome object")
-        .insert("repository_spans".to_owned(), serde_json::json!([]));
-    assert!(serde_json::from_value::<ImplementationOutcome>(outcome_wire).is_err());
+    let outcome_wire = serde_json::to_value(&outcome).expect("outcome wire");
+    assert_eq!(outcome_wire["repository_spans"], serde_json::json!([]));
+    assert_eq!(
+        serde_json::from_value::<ImplementationOutcome>(outcome_wire)
+            .expect("outcome repository evidence is lossless"),
+        outcome
+    );
 }
 
 #[test]
@@ -1106,6 +1240,2278 @@ fn semantically_unaccepted_returns_release_role_and_effect_ownership_as_unknown(
     .expect("interrupted effect may return after repository drift");
     assert!(!effect.is_live());
     assert_eq!(effect.basis_after(), Some(&BasisObservation::Unknown));
+}
+
+#[test]
+fn frozen_provider_substitution_replays_completion_references_and_is_return_only() {
+    use crate::{
+        lifecycle::{
+            CompletionPayload, CompletionRecord, ExecutionAssignment, ExecutionRecord,
+            PersistedExecution,
+        },
+        workflow::{CompletionContractId, CompletionContractReference, TargetKind},
+    };
+
+    let (project, task, _) = paths();
+    let key = ProjectKey::new(WorkspaceName::new("workspace").expect("workspace"), project);
+    let cycle = RevisionPath::new(
+        task.path().parent().expect("task has cycle"),
+        PathVersion::INITIAL,
+    );
+    let first_checkout = EffectCheckout::new(
+        cycle,
+        ActionKind::CycleVerification,
+        EffectAttemptNumber::INITIAL,
+    )
+    .expect("current verification checkout");
+    let first_basis = basis(cycle, "source-a");
+    let first_assignment = EffectAssignment::new(
+        first_checkout,
+        EvidencePackage::new(first_basis.clone(), Vec::new()).expect("first evidence"),
+    )
+    .expect("first assignment");
+    let first_reference =
+        ExecutionReference::new(key.clone(), ProjectEpoch::new(1).expect("execution epoch"));
+    let first_execution = ExecutionRecord::new(
+        first_reference.clone(),
+        CompletionContractReference::current(CompletionContractId::ManagedCycleVerification),
+        TargetKind::Cycle,
+        ExecutionAssignment::ManagedEffect(first_assignment.clone()),
+    )
+    .expect("first execution");
+    let first_submission = EffectSubmission::new(
+        EffectOutcome::new(first_checkout, EffectStatus::Succeeded),
+        Some(EffectResult::Verification(
+            VerificationEvidence::new(
+                VerificationProfile::Cycle,
+                first_basis,
+                EvidenceIdentity::new("cycle-green").expect("identity"),
+            )
+            .expect("verification"),
+        )),
+    )
+    .expect("first completion");
+    assert_eq!(
+        serde_json::from_slice::<EffectSubmission>(
+            &serde_json::to_vec(&first_submission).expect("serialize current successful effect")
+        )
+        .expect("current successful effect remains readable"),
+        first_submission
+    );
+    let first_completion_reference = CompletionReference::new(first_reference.clone());
+    let first_completion = CompletionRecord::new(
+        first_completion_reference.clone(),
+        ProjectEpoch::new(2).expect("completion epoch"),
+        CompletionPayload::ManagedEffect(Box::new(first_submission.clone())),
+        Some(BasisObservation::Known(authority("source-a"))),
+        &first_execution,
+    )
+    .expect("first completion record");
+
+    // Model the same action identity under a prior/different provider. The
+    // action remains a cycle target, but the frozen provider accepts a
+    // publication outcome rather than today's verification outcome.
+    let historical_contract =
+        CompletionContractReference::current(CompletionContractId::ManagedCyclePublication);
+    let contract = historical_contract.resolve().expect("historical provider");
+    let historical_checkout = EffectCheckout::from_frozen_contract(
+        cycle,
+        ActionKind::CycleVerification,
+        EffectAttemptNumber::new(2).expect("second attempt"),
+        historical_contract,
+        TargetKind::Cycle,
+    )
+    .expect("historical checkout");
+    assert!(
+        EffectAssignment::from_completion_contract(
+            historical_checkout,
+            ActionKind::CycleVerification,
+            EvidencePackage::new(basis(cycle, "source-a"), Vec::new())
+                .expect("mismatched evidence"),
+            CompletionContractReference::current(CompletionContractId::ManagedCycleVerification,),
+            TargetKind::Cycle,
+        )
+        .is_err(),
+        "an assignment cannot relabel embedded checkout contract metadata"
+    );
+    let prerequisite =
+        PrerequisiteEvidence::effect(ActionKind::CycleVerification, cycle, first_checkout)
+            .expect("first completion prerequisite");
+    let historical_assignment = EffectAssignment::from_completion_contract(
+        historical_checkout,
+        ActionKind::CycleVerification,
+        EvidencePackage::new(basis(cycle, "source-a"), vec![prerequisite])
+            .expect("historical evidence"),
+        historical_contract,
+        TargetKind::Cycle,
+    )
+    .expect("historical assignment");
+    assert!(!historical_assignment.contract_is_current());
+    let historical_assignment_wire =
+        serde_json::to_vec(&historical_assignment).expect("serialize historical assignment");
+    assert_eq!(
+        serde_json::from_slice::<EffectAssignment>(&historical_assignment_wire)
+            .expect("historical effect assignment remains readable"),
+        historical_assignment
+    );
+    let historical_effect_record =
+        EffectRecord::from_completion_contract(historical_assignment.clone(), None, None, contract)
+            .expect("historical effect record");
+    let historical_effect_query =
+        crate::QueryResult::Effect(Box::new(historical_effect_record.clone()));
+    assert_eq!(
+        serde_json::from_slice::<crate::QueryResult>(
+            &serde_json::to_vec(&historical_effect_query)
+                .expect("serialize historical effect query")
+        )
+        .expect("historical effect query remains readable"),
+        historical_effect_query
+    );
+    let historical_reference = ExecutionReference::new(
+        key.clone(),
+        ProjectEpoch::new(3).expect("historical execution epoch"),
+    );
+    let historical_execution = ExecutionRecord::new(
+        historical_reference.clone(),
+        historical_contract,
+        TargetKind::Cycle,
+        ExecutionAssignment::ManagedEffect(historical_assignment.clone()),
+    )
+    .expect("historical execution");
+    let persisted = PersistedExecution::from_record(&historical_execution, &|evidence| {
+        assert_eq!(evidence, prerequisite);
+        Ok(first_completion_reference.clone())
+    })
+    .expect("persist historical execution");
+    let encoded = serde_json::to_vec(&persisted).expect("encode historical execution");
+    let persisted: PersistedExecution =
+        serde_json::from_slice(&encoded).expect("decode historical execution");
+    let rebuilt = persisted
+        .into_record(historical_reference, &|reference| {
+            assert_eq!(reference, &first_completion_reference);
+            Ok((&first_execution, &first_completion))
+        })
+        .expect("rebuild under the current declaration");
+    let ExecutionAssignment::ManagedEffect(rebuilt_assignment) = rebuilt.assignment() else {
+        panic!("historical execution changed provider family");
+    };
+    assert_eq!(rebuilt_assignment, &historical_assignment);
+    assert!(!rebuilt_assignment.contract_is_current());
+    let reencoded = serde_json::to_vec(
+        &PersistedExecution::from_record(&rebuilt, &|evidence| {
+            assert_eq!(evidence, prerequisite);
+            Ok(first_completion_reference.clone())
+        })
+        .expect("re-persist historical execution"),
+    )
+    .expect("re-encode historical execution");
+    assert_eq!(encoded, reencoded);
+
+    let mut state = LifecycleState::new(project);
+    state
+        .establish_basis(authority("source-a"))
+        .expect("lifecycle basis");
+    state.effects.insert(
+        first_checkout,
+        EffectRecord::new(
+            first_assignment,
+            Some(first_submission),
+            Some(BasisObservation::Known(authority("source-a"))),
+        )
+        .expect("accepted prerequisite effect record"),
+    );
+    state
+        .effects
+        .insert(historical_checkout, historical_effect_record.clone());
+    let mut forged_prerequisite_wire =
+        serde_json::to_value(prerequisite).expect("serialize frozen prerequisite");
+    *forged_prerequisite_wire
+        .pointer_mut("/effect/completion_contract/id")
+        .expect("outer completion contract id") = serde_json::json!("managed_cycle_publication");
+    assert!(
+        serde_json::from_value::<PrerequisiteEvidence>(forged_prerequisite_wire.clone()).is_err(),
+        "a prerequisite wire cannot contradict its nested checkout contract"
+    );
+    *forged_prerequisite_wire
+        .pointer_mut("/effect/checkout/completion_contract/id")
+        .expect("checkout completion contract id") = serde_json::json!("managed_cycle_publication");
+    let forged_prerequisite =
+        serde_json::from_value::<PrerequisiteEvidence>(forged_prerequisite_wire)
+            .expect("independently valid frozen prerequisite under another contract");
+    assert_eq!(forged_prerequisite.effect_checkout(), Some(first_checkout));
+    assert_eq!(forged_prerequisite.action(), prerequisite.action());
+    assert_eq!(forged_prerequisite.target(), prerequisite.target());
+    assert_eq!(
+        crate::projection::validate_evidence_execution_for_test(
+            &first_execution,
+            forged_prerequisite,
+        )
+        .expect_err("projection ingress checks the frozen completion contract")
+        .kind(),
+        ErrorKind::CorruptState
+    );
+    let forged_historical_assignment = EffectAssignment::from_completion_contract(
+        historical_checkout,
+        ActionKind::CycleVerification,
+        EvidencePackage::new(basis(cycle, "source-a"), vec![forged_prerequisite])
+            .expect("forged downstream evidence"),
+        historical_contract,
+        TargetKind::Cycle,
+    )
+    .expect("downstream assignment is locally well formed");
+    let mut forged_state = state.clone();
+    forged_state.effects.insert(
+        historical_checkout,
+        EffectRecord::from_completion_contract(forged_historical_assignment, None, None, contract)
+            .expect("downstream record is locally well formed"),
+    );
+    assert_eq!(
+        forged_state
+            .implementation_attempt_closure(&[forged_prerequisite], &CoreLimits::default(),)
+            .expect_err("history checks prerequisite frozen contract provenance")
+            .kind(),
+        ErrorKind::CorruptState
+    );
+    let structural_return = serde_json::from_value::<EffectSubmission>(serde_json::json!({
+        "outcome": {
+            "checkout": {
+                "target": cycle,
+                "action": "cycle_verification",
+                "attempt": 2
+            },
+            "status": "interrupted"
+        },
+        "result": null,
+        "proposal": null
+    }))
+    .expect("metadata-less historical return ingress");
+    let mut return_state = state.clone();
+    let canonical_return = return_state
+        .submit_effect(
+            &key,
+            &accepted_context(project),
+            structural_return.clone(),
+            BasisObservation::Unknown,
+            &CoreLimits::default(),
+        )
+        .expect("exact metadata-less historical return is canonicalized");
+    assert_eq!(
+        canonical_return.outcome().checkout().completion_contract(),
+        Some(historical_contract)
+    );
+    assert_eq!(
+        serde_json::from_slice::<EffectSubmission>(
+            &serde_json::to_vec(&canonical_return).expect("serialize canonicalized return")
+        )
+        .expect("canonicalized return remains readable"),
+        canonical_return
+    );
+    let returned_record = return_state
+        .effects
+        .get(&historical_checkout)
+        .expect("returned historical record");
+    assert_eq!(
+        structural_return
+            .canonicalize_for_assignment(returned_record.assignment())
+            .expect("lost-ack retry is canonicalized against frozen assignment"),
+        canonical_return
+    );
+    assert_eq!(
+        serde_json::from_slice::<EffectRecord>(
+            &serde_json::to_vec(returned_record).expect("serialize returned historical record")
+        )
+        .expect("returned historical record remains readable"),
+        *returned_record
+    );
+    let accepted = EffectSubmission::new(
+        EffectOutcome::new(historical_checkout, EffectStatus::Succeeded),
+        Some(EffectResult::Publication(PublicationEvidence::new(
+            basis(cycle, "source-a"),
+            ArtifactIdentity::new("cycle-artifact").expect("artifact"),
+            ReadbackIdentity::new("cycle-readback").expect("readback"),
+        ))),
+    )
+    .expect("public constructor honors the checkout's frozen completion contract");
+    assert_eq!(
+        serde_json::from_slice::<EffectSubmission>(
+            &serde_json::to_vec(&accepted).expect("serialize historical successful effect")
+        )
+        .expect("historical successful effect uses its frozen contract"),
+        accepted
+    );
+    let completed_historical = EffectRecord::from_completion_contract(
+        historical_effect_record.assignment().clone(),
+        Some(accepted.clone()),
+        Some(BasisObservation::Known(authority("source-a"))),
+        contract,
+    )
+    .expect("completed historical effect record");
+    let completed_query = crate::QueryResult::Effect(Box::new(completed_historical.clone()));
+    assert_eq!(
+        serde_json::from_slice::<crate::QueryResult>(
+            &serde_json::to_vec(&completed_query).expect("serialize completed historical query")
+        )
+        .expect("completed historical query remains readable"),
+        completed_query
+    );
+    let completed_result =
+        crate::CommandResult::EffectSubmitted(Box::new(crate::EffectSubmitted::new(
+            ProjectEpoch::new(4).expect("historical completion epoch"),
+            accepted.clone(),
+            BasisObservation::Known(authority("source-a")),
+        )));
+    assert_eq!(
+        serde_json::from_slice::<crate::CommandResult>(
+            &serde_json::to_vec(&completed_result)
+                .expect("serialize historical completed command result")
+        )
+        .expect("historical completed command result remains readable"),
+        completed_result
+    );
+    let live_owner = LiveLifecycleOwner::Effect(historical_checkout);
+    assert_eq!(
+        serde_json::from_slice::<LiveLifecycleOwner>(
+            &serde_json::to_vec(&live_owner).expect("serialize historical live owner")
+        )
+        .expect("historical live owner retains its frozen provider"),
+        live_owner
+    );
+    let interrupted = EffectSubmission::from_parts_for_contract(
+        EffectOutcome::new(historical_checkout, EffectStatus::Interrupted),
+        None,
+        None,
+        Vec::new(),
+        contract,
+    )
+    .expect("historical interrupted return");
+    let mismatched_checkout = EffectCheckout::from_frozen_contract(
+        cycle,
+        ActionKind::CycleVerification,
+        EffectAttemptNumber::new(2).expect("second attempt"),
+        CompletionContractReference::current(CompletionContractId::ManagedCycleCleanup),
+        TargetKind::Cycle,
+    )
+    .expect("mismatched checkout");
+    let mismatched_return = EffectSubmission::new(
+        EffectOutcome::new(mismatched_checkout, EffectStatus::Interrupted),
+        None,
+    )
+    .expect("independently valid mismatched return");
+    assert!(
+        mismatched_return
+            .canonicalize_for_assignment(returned_record.assignment())
+            .is_err(),
+        "lost-ack retry rejects changed frozen contract metadata before equality"
+    );
+    assert!(
+        EffectRecord::from_completion_contract(
+            historical_effect_record.assignment().clone(),
+            Some(mismatched_return),
+            Some(BasisObservation::Unknown),
+            contract,
+        )
+        .is_err(),
+        "effect record cannot accept another frozen contract with the same natural checkout"
+    );
+    assert_eq!(
+        serde_json::from_slice::<EffectSubmission>(
+            &serde_json::to_vec(&interrupted).expect("serialize historical interrupted effect")
+        )
+        .expect("historical interrupted effect remains readable"),
+        interrupted
+    );
+    let interrupted_record = EffectRecord::from_completion_contract(
+        historical_effect_record.assignment().clone(),
+        Some(interrupted.clone()),
+        Some(BasisObservation::Unknown),
+        contract,
+    )
+    .expect("historical interrupted record");
+    assert_eq!(
+        serde_json::from_slice::<EffectRecord>(
+            &serde_json::to_vec(&interrupted_record)
+                .expect("serialize historical interrupted record")
+        )
+        .expect("historical interrupted record remains readable"),
+        interrupted_record
+    );
+    let interrupted_result =
+        crate::CommandResult::EffectSubmitted(Box::new(crate::EffectSubmitted::new(
+            ProjectEpoch::new(4).expect("historical return epoch"),
+            interrupted,
+            BasisObservation::Unknown,
+        )));
+    assert_eq!(
+        serde_json::from_slice::<crate::CommandResult>(
+            &serde_json::to_vec(&interrupted_result)
+                .expect("serialize historical effect command result")
+        )
+        .expect("historical effect command result remains readable"),
+        interrupted_result
+    );
+    assert_eq!(
+        state
+            .submit_effect(
+                &key,
+                &accepted_context(project),
+                accepted,
+                BasisObservation::Known(authority("source-a")),
+                &CoreLimits::default(),
+            )
+            .expect_err("changed provider is return-only")
+            .kind(),
+        ErrorKind::InvalidTransition
+    );
+}
+
+#[test]
+fn mixed_provider_history_uses_one_deterministic_instance_sequence() {
+    use crate::workflow::{CompletionContractId, CompletionContractReference, TargetKind};
+
+    let (project, task, _) = paths();
+    let key = ProjectKey::new(WorkspaceName::new("workspace").expect("workspace"), project);
+    let cycle = RevisionPath::new(
+        task.path().parent().expect("task has cycle"),
+        PathVersion::INITIAL,
+    );
+    let historical_contract =
+        CompletionContractReference::current(CompletionContractId::CycleReview);
+    let historical_provider = historical_contract
+        .resolve()
+        .expect("historical role provider");
+    let historical_attempt =
+        RoleAttemptPath::new(cycle, RoleKind::Reviewer, AttemptNumber::INITIAL);
+    let historical_assignment = RoleAssignment::from_completion_contract(
+        historical_attempt,
+        ActionKind::CycleVerification,
+        ActionTarget::Revision(cycle),
+        RoleProfile::new(
+            ProfileName::new(historical_provider.profile().canonical_name()).expect("profile"),
+            RoleKind::Reviewer,
+        ),
+        AssignmentEvidence::Lifecycle(
+            EvidencePackage::new(basis(cycle, "source-a"), Vec::new()).expect("role evidence"),
+        ),
+        historical_contract,
+        TargetKind::Cycle,
+    )
+    .expect("historical role assignment");
+    assert!(!historical_assignment.contract_is_current());
+    let historical_assignment_wire =
+        serde_json::to_vec(&historical_assignment).expect("serialize historical role assignment");
+    assert_eq!(
+        serde_json::from_slice::<RoleAssignment>(&historical_assignment_wire)
+            .expect("historical role assignment remains readable"),
+        historical_assignment
+    );
+    let historical_record = RoleAttemptRecord::from_completion_contract(
+        historical_assignment,
+        Some(RoleSubmission::returned(
+            historical_attempt,
+            ReturnReason::ActionRemoved,
+        )),
+        Some(BasisObservation::Unknown),
+        historical_provider,
+    )
+    .expect("historical role return");
+    let historical_role_query =
+        crate::QueryResult::RoleAttempt(Box::new(historical_record.clone()));
+    assert_eq!(
+        serde_json::from_slice::<crate::QueryResult>(
+            &serde_json::to_vec(&historical_role_query).expect("serialize historical role query")
+        )
+        .expect("historical role query remains readable"),
+        historical_role_query
+    );
+
+    let current_checkout = EffectCheckout::new(
+        cycle,
+        ActionKind::CycleVerification,
+        EffectAttemptNumber::INITIAL,
+    )
+    .expect("current effect checkout");
+    let current_record = EffectRecord::new(
+        EffectAssignment::new(
+            current_checkout,
+            EvidencePackage::new(basis(cycle, "source-a"), Vec::new()).expect("effect evidence"),
+        )
+        .expect("current effect assignment"),
+        None,
+        None,
+    )
+    .expect("current live effect");
+
+    let mut state = LifecycleState::new(project);
+    state
+        .role_attempts
+        .insert(historical_attempt, historical_record);
+    state.effects.insert(current_checkout, current_record);
+    state
+        .validate_history(&CoreLimits::default())
+        .expect("provider substitution history remains valid");
+    let projection = state
+        .to_projection(&CoreLimits::default())
+        .expect("compatibility projection");
+    assert_eq!(
+        serde_json::from_slice::<LifecycleProjection>(
+            &serde_json::to_vec(&projection).expect("serialize mixed-provider projection")
+        )
+        .expect("mixed-provider projection remains readable"),
+        projection
+    );
+    let result = crate::QueryResult::Lifecycle(
+        crate::LifecycleSnapshot::new(
+            key.clone(),
+            ProjectEpoch::new(2).expect("snapshot epoch"),
+            projection,
+            Vec::new(),
+            vec![LiveLifecycleOwner::Effect(current_checkout)],
+        )
+        .expect("mixed-provider snapshot"),
+    );
+    assert_eq!(
+        serde_json::from_slice::<crate::QueryResult>(
+            &serde_json::to_vec(&result).expect("serialize mixed-provider query")
+        )
+        .expect("mixed-provider query remains readable"),
+        result
+    );
+    let facts = state
+        .machine_facts(&key, &accepted_context(project))
+        .expect("mixed provider history derives");
+    let role_instance = facts
+        .role_instances
+        .get(&historical_attempt)
+        .expect("historical role instance");
+    let effect_instance = facts
+        .effect_instances
+        .get(&current_checkout)
+        .expect("current effect instance");
+    assert_ne!(role_instance, effect_instance);
+    assert_eq!(
+        facts
+            .current_instances
+            .get(&(ActionKind::CycleVerification, ActionTarget::Revision(cycle))),
+        Some(effect_instance)
+    );
+}
+
+#[test]
+fn live_historical_providers_have_one_return_only_authority_and_round_trip() {
+    use crate::workflow::{CompletionContractId, CompletionContractReference, TargetKind};
+
+    let (project, task, _) = paths();
+    let key = ProjectKey::new(WorkspaceName::new("workspace").expect("workspace"), project);
+    let cycle = RevisionPath::new(
+        task.path().parent().expect("task has cycle"),
+        PathVersion::INITIAL,
+    );
+
+    let role_contract = CompletionContractReference::current(CompletionContractId::TaskReview);
+    let role_provider = role_contract.resolve().expect("historical role provider");
+    let role_attempt = RoleAttemptPath::new(task, RoleKind::Reviewer, AttemptNumber::INITIAL);
+    let role_assignment = RoleAssignment::from_completion_contract(
+        role_attempt,
+        ActionKind::TaskImplementation,
+        ActionTarget::Revision(task),
+        RoleProfile::new(
+            ProfileName::new(role_provider.profile().canonical_name()).expect("profile"),
+            RoleKind::Reviewer,
+        ),
+        AssignmentEvidence::Lifecycle(
+            EvidencePackage::new(basis(task, "source-a"), Vec::new()).expect("role evidence"),
+        ),
+        role_contract,
+        TargetKind::Task,
+    )
+    .expect("live historical role assignment");
+
+    let effect_contract =
+        CompletionContractReference::current(CompletionContractId::ManagedCyclePublication);
+    let effect_provider = effect_contract
+        .resolve()
+        .expect("historical effect provider");
+    let effect_checkout = EffectCheckout::from_frozen_contract(
+        cycle,
+        ActionKind::CycleVerification,
+        EffectAttemptNumber::INITIAL,
+        effect_contract,
+        TargetKind::Cycle,
+    )
+    .expect("live historical effect checkout");
+    let effect_assignment = EffectAssignment::from_completion_contract(
+        effect_checkout,
+        ActionKind::CycleVerification,
+        EvidencePackage::new(basis(cycle, "source-a"), Vec::new()).expect("effect evidence"),
+        effect_contract,
+        TargetKind::Cycle,
+    )
+    .expect("live historical effect assignment");
+
+    let mut state = LifecycleState::new(project);
+    state.basis = LifecycleBasisState::Current(authority("source-a"));
+    state.role_attempts.insert(
+        role_attempt,
+        RoleAttemptRecord::from_completion_contract(role_assignment, None, None, role_provider)
+            .expect("historical role record"),
+    );
+    state.effects.insert(
+        effect_checkout,
+        EffectRecord::from_completion_contract(effect_assignment, None, None, effect_provider)
+            .expect("historical effect record"),
+    );
+
+    let context = accepted_context(project);
+    let authorities = state
+        .authorities(&key, &context)
+        .expect("derive historical return-only authorities");
+    let role_authorities = authorities
+        .iter()
+        .filter(|authority| {
+            authority.action() == ActionKind::TaskImplementation
+                && authority.target() == ActionTarget::Revision(task)
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(role_authorities.len(), 1);
+    assert_eq!(
+        role_authorities[0].executor(),
+        crate::ExecutorKind::Reviewer
+    );
+    assert_eq!(
+        role_authorities[0].blockers(),
+        &[LifecycleBlocker::ActionRemoved]
+    );
+    let effect_authorities = authorities
+        .iter()
+        .filter(|authority| {
+            authority.action() == ActionKind::CycleVerification
+                && authority.target() == ActionTarget::Revision(cycle)
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(effect_authorities.len(), 1);
+    assert_eq!(
+        effect_authorities[0].blockers(),
+        &[LifecycleBlocker::ActionRemoved]
+    );
+
+    let snapshot = crate::LifecycleSnapshot::new(
+        key,
+        ProjectEpoch::new(3).expect("snapshot epoch"),
+        state
+            .to_projection(&CoreLimits::default())
+            .expect("historical lifecycle projection"),
+        authorities,
+        state.live_owners(),
+    )
+    .expect("historical lifecycle snapshot");
+    let result = crate::QueryResult::Lifecycle(snapshot);
+    assert_eq!(
+        serde_json::from_slice::<crate::QueryResult>(
+            &serde_json::to_vec(&result).expect("serialize historical lifecycle query")
+        )
+        .expect("historical lifecycle query remains readable"),
+        result
+    );
+}
+
+#[test]
+fn current_authority_cannot_be_forged_as_action_removed() {
+    use crate::workflow::{CompletionContractId, CompletionContractReference, TargetKind};
+
+    let (_, task, _) = paths();
+    let spec = known_action_spec(ActionKind::TaskImplementation).expect("active action");
+    let current = ActionAuthority::new(
+        ActionKind::TaskImplementation,
+        ActionTarget::Revision(task),
+        spec.executor(),
+        spec.verification(),
+        Vec::new(),
+    )
+    .expect("current authority");
+    let mut wire = serde_json::to_value(&current).expect("serialize current authority");
+    wire["blockers"] = serde_json::json!(["action_removed"]);
+    assert!(serde_json::from_value::<ActionAuthority>(wire).is_err());
+    let historical = ActionAuthority::return_only(
+        ActionKind::TaskImplementation,
+        ActionTarget::Revision(task),
+        CompletionContractReference::current(CompletionContractId::TaskReview),
+        TargetKind::Task,
+    )
+    .expect("historical return-only authority");
+    let mut wire = serde_json::to_value(historical).expect("serialize historical authority");
+    wire["blockers"] = serde_json::json!(["missing_prerequisite", "action_removed"]);
+    assert!(serde_json::from_value::<ActionAuthority>(wire).is_err());
+}
+
+#[test]
+fn provider_a_b_a_history_retains_opened_epoch_instance_order() {
+    use crate::{
+        lifecycle::state::CompatibilityExecutionIdentity,
+        workflow::{CompletionContractId, CompletionContractReference, TargetKind},
+    };
+
+    let (project, task, _) = paths();
+    let key = ProjectKey::new(WorkspaceName::new("workspace").expect("workspace"), project);
+    let worker_contract =
+        CompletionContractReference::current(CompletionContractId::TaskImplementation);
+    let reviewer_contract = CompletionContractReference::current(CompletionContractId::TaskReview);
+    let worker_provider = worker_contract.resolve().expect("worker provider");
+    let reviewer_provider = reviewer_contract.resolve().expect("reviewer provider");
+    let first_worker = RoleAttemptPath::new(task, RoleKind::Worker, AttemptNumber::INITIAL);
+    let middle_reviewer = RoleAttemptPath::new(task, RoleKind::Reviewer, AttemptNumber::INITIAL);
+    let final_worker = RoleAttemptPath::new(
+        task,
+        RoleKind::Worker,
+        AttemptNumber::new(2).expect("second worker"),
+    );
+    let make_assignment = |attempt: RoleAttemptPath, contract: CompletionContractReference| {
+        let provider = contract.resolve().expect("provider");
+        RoleAssignment::from_completion_contract(
+            attempt,
+            ActionKind::TaskImplementation,
+            ActionTarget::Revision(task),
+            RoleProfile::new(
+                ProfileName::new(provider.profile().canonical_name()).expect("profile"),
+                attempt.role(),
+            ),
+            AssignmentEvidence::Lifecycle(
+                EvidencePackage::new(scope_free_basis(task), Vec::new())
+                    .expect("assignment evidence"),
+            ),
+            contract,
+            TargetKind::Task,
+        )
+        .expect("frozen provider assignment")
+    };
+    let first_record = RoleAttemptRecord::from_completion_contract(
+        make_assignment(first_worker, worker_contract),
+        Some(RoleSubmission::returned(
+            first_worker,
+            ReturnReason::ActionRemoved,
+        )),
+        Some(BasisObservation::Unknown),
+        worker_provider,
+    )
+    .expect("first A return");
+    let middle_record = RoleAttemptRecord::from_completion_contract(
+        make_assignment(middle_reviewer, reviewer_contract),
+        Some(RoleSubmission::returned(
+            middle_reviewer,
+            ReturnReason::ActionRemoved,
+        )),
+        Some(BasisObservation::Unknown),
+        reviewer_provider,
+    )
+    .expect("B return");
+    let final_record = RoleAttemptRecord::from_completion_contract(
+        make_assignment(final_worker, worker_contract),
+        None,
+        None,
+        worker_provider,
+    )
+    .expect("final A live record");
+
+    let mut state = LifecycleState::new(project);
+    state.role_attempts.insert(first_worker, first_record);
+    state.role_attempts.insert(middle_reviewer, middle_record);
+    state.role_attempts.insert(final_worker, final_record);
+    for (identity, epoch) in [
+        (CompatibilityExecutionIdentity::Role(first_worker), 1),
+        (CompatibilityExecutionIdentity::Role(middle_reviewer), 2),
+        (CompatibilityExecutionIdentity::Role(final_worker), 3),
+    ] {
+        state
+            .bind_execution_reference(
+                identity,
+                ExecutionReference::new(
+                    key.clone(),
+                    ProjectEpoch::new(epoch).expect("execution epoch"),
+                ),
+            )
+            .expect("bind execution order");
+    }
+    let facts = state
+        .machine_facts(&key, &accepted_context(project))
+        .expect("A-B-A history derives");
+    for (attempt, generation) in [(first_worker, 1), (middle_reviewer, 2), (final_worker, 3)] {
+        assert_eq!(
+            facts.role_instances.get(&attempt),
+            Some(&machine_instance_key(
+                &key,
+                ActionKind::TaskImplementation,
+                ActionTarget::Revision(task),
+                generation,
+            ))
+        );
+    }
+    assert_eq!(
+        facts
+            .current_instances
+            .get(&(ActionKind::TaskImplementation, ActionTarget::Revision(task))),
+        facts.role_instances.get(&final_worker)
+    );
+}
+
+#[test]
+fn v3_storage_rebuild_retains_a_b_a_opened_epoch_order() {
+    use crate::{
+        lifecycle::{
+            CompletionPayload, CompletionRecord, ExecutionAssignment, ExecutionRecord,
+            PersistedCompletion, PersistedExecution, state::CompatibilityExecutionIdentity,
+        },
+        projection::{
+            completion_fact, encode_initial_lifecycle_basis_document, execution_fact,
+            lifecycle_basis_pointer_fact, lifecycle_basis_revision_fact,
+            rebuild_lifecycle_state_for_test,
+        },
+        state::{
+            DocumentReference, DomainState, project_epoch_body, project_epoch_fact,
+            storage_contract_body, storage_contract_fact,
+        },
+        workflow::{CompletionContractId, CompletionContractReference, TargetKind},
+    };
+    use pisct_db::{DocumentId, Revision};
+
+    let (project, task, _) = paths();
+    let key = ProjectKey::new(WorkspaceName::new("workspace").expect("workspace"), project);
+    let worker_contract =
+        CompletionContractReference::current(CompletionContractId::TaskImplementation);
+    let reviewer_contract = CompletionContractReference::current(CompletionContractId::TaskReview);
+    let first_worker = RoleAttemptPath::new(task, RoleKind::Worker, AttemptNumber::INITIAL);
+    let middle_reviewer = RoleAttemptPath::new(task, RoleKind::Reviewer, AttemptNumber::INITIAL);
+    let final_worker = RoleAttemptPath::new(
+        task,
+        RoleKind::Worker,
+        AttemptNumber::new(2).expect("second worker"),
+    );
+    let make_assignment = |attempt: RoleAttemptPath, contract: CompletionContractReference| {
+        let provider = contract.resolve().expect("registered provider");
+        RoleAssignment::from_completion_contract(
+            attempt,
+            ActionKind::TaskImplementation,
+            ActionTarget::Revision(task),
+            RoleProfile::new(
+                ProfileName::new(provider.profile().canonical_name()).expect("profile"),
+                attempt.role(),
+            ),
+            AssignmentEvidence::Lifecycle(
+                EvidencePackage::new(scope_free_basis(task), Vec::new())
+                    .expect("assignment evidence"),
+            ),
+            contract,
+            TargetKind::Task,
+        )
+        .expect("frozen provider assignment")
+    };
+    let first_reference = ExecutionReference::new(
+        key.clone(),
+        ProjectEpoch::new(2).expect("first execution epoch"),
+    );
+    let middle_reference = ExecutionReference::new(
+        key.clone(),
+        ProjectEpoch::new(4).expect("middle execution epoch"),
+    );
+    let final_reference = ExecutionReference::new(
+        key.clone(),
+        ProjectEpoch::new(6).expect("final execution epoch"),
+    );
+    let first_execution = ExecutionRecord::new(
+        first_reference.clone(),
+        worker_contract,
+        TargetKind::Task,
+        ExecutionAssignment::Role(make_assignment(first_worker, worker_contract)),
+    )
+    .expect("first A execution");
+    let middle_execution = ExecutionRecord::new(
+        middle_reference.clone(),
+        reviewer_contract,
+        TargetKind::Task,
+        ExecutionAssignment::Role(make_assignment(middle_reviewer, reviewer_contract)),
+    )
+    .expect("B execution");
+    let final_execution = ExecutionRecord::new(
+        final_reference.clone(),
+        worker_contract,
+        TargetKind::Task,
+        ExecutionAssignment::Role(make_assignment(final_worker, worker_contract)),
+    )
+    .expect("final A execution");
+    let first_submission = RoleSubmission::returned(first_worker, ReturnReason::ActionRemoved);
+    let middle_submission = RoleSubmission::returned(middle_reviewer, ReturnReason::ActionRemoved);
+    CompletionRecord::new(
+        CompletionReference::new(first_reference.clone()),
+        ProjectEpoch::new(3).expect("first completion epoch"),
+        CompletionPayload::Role(first_submission.clone()),
+        Some(BasisObservation::Unknown),
+        &first_execution,
+    )
+    .expect("first completion is intrinsically valid");
+    CompletionRecord::new(
+        CompletionReference::new(middle_reference.clone()),
+        ProjectEpoch::new(5).expect("middle completion epoch"),
+        CompletionPayload::Role(middle_submission.clone()),
+        Some(BasisObservation::Unknown),
+        &middle_execution,
+    )
+    .expect("middle completion is intrinsically valid");
+
+    let document = |value| {
+        DocumentReference::new(
+            DocumentId::new(value).expect("positive document id"),
+            Revision::new(1).expect("positive revision"),
+        )
+    };
+    let contract_document = document(1);
+    let basis_document = document(2);
+    let first_execution_document = document(3);
+    let middle_execution_document = document(4);
+    let final_execution_document = document(5);
+    let first_completion_document = document(6);
+    let middle_completion_document = document(7);
+    let epoch_document = document(8);
+    let limits = CoreLimits::default();
+    let no_prerequisites = |_: PrerequisiteEvidence| -> Result<CompletionReference> {
+        panic!("test executions have no prerequisite owners")
+    };
+    let facts = BTreeSet::from([
+        storage_contract_fact(contract_document),
+        project_epoch_fact(&key, 6, epoch_document),
+        lifecycle_basis_pointer_fact(&key, 1, ProjectEpoch::new(1).expect("basis epoch"))
+            .expect("basis pointer fact"),
+        lifecycle_basis_revision_fact(
+            &key,
+            1,
+            ProjectEpoch::new(1).expect("basis epoch"),
+            basis_document,
+        )
+        .expect("basis revision fact"),
+        execution_fact(&first_reference, first_execution_document).expect("first execution fact"),
+        execution_fact(&middle_reference, middle_execution_document)
+            .expect("middle execution fact"),
+        execution_fact(&final_reference, final_execution_document).expect("final execution fact"),
+        completion_fact(
+            &CompletionReference::new(first_reference.clone()),
+            ProjectEpoch::new(3).expect("first completion epoch"),
+            first_completion_document,
+        )
+        .expect("first completion fact"),
+        completion_fact(
+            &CompletionReference::new(middle_reference.clone()),
+            ProjectEpoch::new(5).expect("middle completion epoch"),
+            middle_completion_document,
+        )
+        .expect("middle completion fact"),
+    ]);
+    let documents = BTreeMap::from([
+        (contract_document, storage_contract_body(&limits)),
+        (epoch_document, project_epoch_body(&key, 6)),
+        (
+            basis_document,
+            encode_initial_lifecycle_basis_document(authority("source-a"))
+                .expect("initial basis document"),
+        ),
+        (
+            first_execution_document,
+            crate::codec::canonical_json(
+                "pisct.core.v3.execution",
+                &PersistedExecution::from_record(&first_execution, &no_prerequisites)
+                    .expect("first persisted execution"),
+            )
+            .expect("first execution document"),
+        ),
+        (
+            middle_execution_document,
+            crate::codec::canonical_json(
+                "pisct.core.v3.execution",
+                &PersistedExecution::from_record(&middle_execution, &no_prerequisites)
+                    .expect("middle persisted execution"),
+            )
+            .expect("middle execution document"),
+        ),
+        (
+            final_execution_document,
+            crate::codec::canonical_json(
+                "pisct.core.v3.execution",
+                &PersistedExecution::from_record(&final_execution, &no_prerequisites)
+                    .expect("final persisted execution"),
+            )
+            .expect("final execution document"),
+        ),
+        (
+            first_completion_document,
+            crate::codec::canonical_json(
+                "pisct.core.v3.completion",
+                &PersistedCompletion::from_role(
+                    &first_submission,
+                    Some(&BasisObservation::Unknown),
+                ),
+            )
+            .expect("first completion document"),
+        ),
+        (
+            middle_completion_document,
+            crate::codec::canonical_json(
+                "pisct.core.v3.completion",
+                &PersistedCompletion::from_role(
+                    &middle_submission,
+                    Some(&BasisObservation::Unknown),
+                ),
+            )
+            .expect("middle completion document"),
+        ),
+    ]);
+    let domain = DomainState::from_parts(limits.clone(), facts, documents)
+        .expect("canonical v3 storage image");
+    let mut future_epoch_facts = domain.cloned_facts();
+    future_epoch_facts.remove(&project_epoch_fact(&key, 6, epoch_document));
+    let earlier_epoch_document = document(9);
+    future_epoch_facts.insert(project_epoch_fact(&key, 5, earlier_epoch_document));
+    let mut future_epoch_documents = domain.cloned_documents();
+    future_epoch_documents.remove(&epoch_document);
+    future_epoch_documents.insert(earlier_epoch_document, project_epoch_body(&key, 5));
+    let future_epoch_domain =
+        DomainState::from_parts(limits.clone(), future_epoch_facts, future_epoch_documents)
+            .expect("structurally valid storage with a future lifecycle epoch");
+    assert_eq!(
+        rebuild_lifecycle_state_for_test(&future_epoch_domain, &key)
+            .expect_err("lifecycle epochs cannot exceed the authoritative project epoch")
+            .kind(),
+        ErrorKind::CorruptState
+    );
+
+    let mut future_completion_facts = domain.cloned_facts();
+    future_completion_facts.remove(
+        &completion_fact(
+            &CompletionReference::new(first_reference.clone()),
+            ProjectEpoch::new(3).expect("first completion epoch"),
+            first_completion_document,
+        )
+        .expect("first completion fact"),
+    );
+    future_completion_facts.insert(
+        completion_fact(
+            &CompletionReference::new(first_reference.clone()),
+            ProjectEpoch::new(7).expect("future completion epoch"),
+            first_completion_document,
+        )
+        .expect("future completion fact"),
+    );
+    let future_completion_domain = DomainState::from_parts(
+        limits.clone(),
+        future_completion_facts,
+        domain.cloned_documents(),
+    )
+    .expect("structurally valid storage with a future completion epoch");
+    assert_eq!(
+        rebuild_lifecycle_state_for_test(&future_completion_domain, &key)
+            .expect_err("completion epochs cannot exceed the authoritative project epoch")
+            .kind(),
+        ErrorKind::CorruptState
+    );
+
+    let mut overlapping_role_facts = domain.cloned_facts();
+    overlapping_role_facts.remove(
+        &completion_fact(
+            &CompletionReference::new(first_reference.clone()),
+            ProjectEpoch::new(3).expect("first completion epoch"),
+            first_completion_document,
+        )
+        .expect("first completion fact"),
+    );
+    overlapping_role_facts.insert(
+        completion_fact(
+            &CompletionReference::new(first_reference.clone()),
+            ProjectEpoch::new(6).expect("overlapping completion epoch"),
+            first_completion_document,
+        )
+        .expect("overlapping completion fact"),
+    );
+    let overlapping_role_domain = DomainState::from_parts(
+        limits.clone(),
+        overlapping_role_facts,
+        domain.cloned_documents(),
+    )
+    .expect("structurally valid storage with overlapping worker attempts");
+    assert_eq!(
+        rebuild_lifecycle_state_for_test(&overlapping_role_domain, &key)
+            .expect_err("a worker attempt must complete before its successor opens")
+            .kind(),
+        ErrorKind::CorruptState
+    );
+
+    let mut cross_provider_overlap_facts = domain.cloned_facts();
+    assert!(
+        cross_provider_overlap_facts.remove(
+            &completion_fact(
+                &CompletionReference::new(middle_reference.clone()),
+                ProjectEpoch::new(5).expect("middle completion epoch"),
+                middle_completion_document,
+            )
+            .expect("middle completion fact")
+        )
+    );
+    let mut cross_provider_overlap_documents = domain.cloned_documents();
+    cross_provider_overlap_documents.remove(&middle_completion_document);
+    let cross_provider_overlap_domain = DomainState::from_parts(
+        limits.clone(),
+        cross_provider_overlap_facts,
+        cross_provider_overlap_documents,
+    )
+    .expect("structurally valid storage with cross-provider overlap");
+    assert_eq!(
+        rebuild_lifecycle_state_for_test(&cross_provider_overlap_domain, &key)
+            .expect_err("one action target cannot overlap provider executions")
+            .kind(),
+        ErrorKind::CorruptState
+    );
+
+    let mut gapped_role_facts = domain.cloned_facts();
+    for fact in [
+        execution_fact(&first_reference, first_execution_document).expect("first execution fact"),
+        completion_fact(
+            &CompletionReference::new(first_reference.clone()),
+            ProjectEpoch::new(3).expect("first completion epoch"),
+            first_completion_document,
+        )
+        .expect("first completion fact"),
+    ] {
+        assert!(gapped_role_facts.remove(&fact));
+    }
+    let mut gapped_role_documents = domain.cloned_documents();
+    gapped_role_documents.remove(&first_execution_document);
+    gapped_role_documents.remove(&first_completion_document);
+    let gapped_role_domain =
+        DomainState::from_parts(limits.clone(), gapped_role_facts, gapped_role_documents)
+            .expect("structurally valid storage beginning at worker attempt two");
+    assert_eq!(
+        rebuild_lifecycle_state_for_test(&gapped_role_domain, &key)
+            .expect_err("worker attempts must begin at one without gaps")
+            .kind(),
+        ErrorKind::CorruptState
+    );
+
+    let mut inverted_role_facts = domain.cloned_facts();
+    for fact in [
+        completion_fact(
+            &CompletionReference::new(first_reference.clone()),
+            ProjectEpoch::new(3).expect("first completion epoch"),
+            first_completion_document,
+        )
+        .expect("first completion fact"),
+        completion_fact(
+            &CompletionReference::new(middle_reference.clone()),
+            ProjectEpoch::new(5).expect("middle completion epoch"),
+            middle_completion_document,
+        )
+        .expect("middle completion fact"),
+        execution_fact(&first_reference, first_execution_document).expect("first execution fact"),
+        execution_fact(&final_reference, final_execution_document).expect("final execution fact"),
+    ] {
+        assert!(inverted_role_facts.remove(&fact));
+    }
+    let inverted_first_reference = ExecutionReference::new(
+        key.clone(),
+        ProjectEpoch::new(6).expect("inverted first-worker epoch"),
+    );
+    let inverted_final_reference = ExecutionReference::new(
+        key.clone(),
+        ProjectEpoch::new(2).expect("inverted second-worker epoch"),
+    );
+    inverted_role_facts.insert(
+        execution_fact(&inverted_first_reference, first_execution_document)
+            .expect("inverted first execution fact"),
+    );
+    inverted_role_facts.insert(
+        execution_fact(&inverted_final_reference, final_execution_document)
+            .expect("inverted final execution fact"),
+    );
+    let mut inverted_role_documents = domain.cloned_documents();
+    inverted_role_documents.remove(&first_completion_document);
+    inverted_role_documents.remove(&middle_completion_document);
+    let inverted_role_domain =
+        DomainState::from_parts(limits.clone(), inverted_role_facts, inverted_role_documents)
+            .expect("structurally valid storage with inverted worker epochs");
+    assert_eq!(
+        rebuild_lifecycle_state_for_test(&inverted_role_domain, &key)
+            .expect_err("worker attempt epochs cannot run backwards")
+            .kind(),
+        ErrorKind::CorruptState
+    );
+
+    let cycle = RevisionPath::new(
+        task.path().parent().expect("task has cycle"),
+        PathVersion::INITIAL,
+    );
+    let effect_contract =
+        CompletionContractReference::current(CompletionContractId::ManagedCycleVerification);
+    let make_effect_execution = |attempt, opened_at| {
+        let checkout = EffectCheckout::from_frozen_contract(
+            cycle,
+            ActionKind::CycleVerification,
+            attempt,
+            effect_contract,
+            TargetKind::Cycle,
+        )
+        .expect("effect checkout");
+        let assignment = EffectAssignment::from_completion_contract(
+            checkout,
+            ActionKind::CycleVerification,
+            EvidencePackage::new(basis(cycle, "source-a"), Vec::new()).expect("effect evidence"),
+            effect_contract,
+            TargetKind::Cycle,
+        )
+        .expect("effect assignment");
+        ExecutionRecord::new(
+            ExecutionReference::new(key.clone(), opened_at),
+            effect_contract,
+            TargetKind::Cycle,
+            ExecutionAssignment::ManagedEffect(assignment),
+        )
+        .expect("effect execution")
+    };
+    let first_effect_execution = make_effect_execution(
+        EffectAttemptNumber::INITIAL,
+        ProjectEpoch::new(4).expect("later first-effect epoch"),
+    );
+    let second_effect_execution = make_effect_execution(
+        EffectAttemptNumber::new(2).expect("second effect attempt"),
+        ProjectEpoch::new(2).expect("earlier second-effect epoch"),
+    );
+    let mut inverted_effect_facts = domain.cloned_facts();
+    for fact in [
+        completion_fact(
+            &CompletionReference::new(first_reference.clone()),
+            ProjectEpoch::new(3).expect("first completion epoch"),
+            first_completion_document,
+        )
+        .expect("first completion fact"),
+        completion_fact(
+            &CompletionReference::new(middle_reference.clone()),
+            ProjectEpoch::new(5).expect("middle completion epoch"),
+            middle_completion_document,
+        )
+        .expect("middle completion fact"),
+        execution_fact(&first_reference, first_execution_document).expect("first execution fact"),
+        execution_fact(&middle_reference, middle_execution_document)
+            .expect("middle execution fact"),
+        execution_fact(&final_reference, final_execution_document).expect("final execution fact"),
+    ] {
+        assert!(inverted_effect_facts.remove(&fact));
+    }
+    inverted_effect_facts.insert(
+        execution_fact(first_effect_execution.reference(), first_execution_document)
+            .expect("first effect execution fact"),
+    );
+    inverted_effect_facts.insert(
+        execution_fact(
+            second_effect_execution.reference(),
+            middle_execution_document,
+        )
+        .expect("second effect execution fact"),
+    );
+    let mut inverted_effect_documents = domain.cloned_documents();
+    inverted_effect_documents.remove(&final_execution_document);
+    inverted_effect_documents.remove(&first_completion_document);
+    inverted_effect_documents.remove(&middle_completion_document);
+    inverted_effect_documents.insert(
+        first_execution_document,
+        crate::codec::canonical_json(
+            "pisct.core.v3.execution",
+            &PersistedExecution::from_record(&first_effect_execution, &no_prerequisites)
+                .expect("persist first effect execution"),
+        )
+        .expect("first effect execution document"),
+    );
+    inverted_effect_documents.insert(
+        middle_execution_document,
+        crate::codec::canonical_json(
+            "pisct.core.v3.execution",
+            &PersistedExecution::from_record(&second_effect_execution, &no_prerequisites)
+                .expect("persist second effect execution"),
+        )
+        .expect("second effect execution document"),
+    );
+    let inverted_effect_domain = DomainState::from_parts(
+        limits.clone(),
+        inverted_effect_facts,
+        inverted_effect_documents,
+    )
+    .expect("structurally valid storage with inverted effect epochs");
+    assert_eq!(
+        rebuild_lifecycle_state_for_test(&inverted_effect_domain, &key)
+            .expect_err("effect attempt epochs cannot run backwards")
+            .kind(),
+        ErrorKind::CorruptState
+    );
+    let mut overlapping_effect_facts = inverted_effect_domain.cloned_facts();
+    assert!(
+        overlapping_effect_facts.remove(
+            &execution_fact(first_effect_execution.reference(), first_execution_document)
+                .expect("inverted first effect fact")
+        )
+    );
+    assert!(
+        overlapping_effect_facts.remove(
+            &execution_fact(
+                second_effect_execution.reference(),
+                middle_execution_document,
+            )
+            .expect("inverted second effect fact")
+        )
+    );
+    let sequential_first_effect = ExecutionReference::new(
+        key.clone(),
+        ProjectEpoch::new(2).expect("first effect epoch"),
+    );
+    let sequential_second_effect = ExecutionReference::new(
+        key.clone(),
+        ProjectEpoch::new(4).expect("second effect epoch"),
+    );
+    overlapping_effect_facts.insert(
+        execution_fact(&sequential_first_effect, first_execution_document)
+            .expect("sequential first effect fact"),
+    );
+    overlapping_effect_facts.insert(
+        execution_fact(&sequential_second_effect, middle_execution_document)
+            .expect("sequential second effect fact"),
+    );
+    let overlapping_effect_domain = DomainState::from_parts(
+        limits.clone(),
+        overlapping_effect_facts,
+        inverted_effect_domain.cloned_documents(),
+    )
+    .expect("structurally valid storage with a live prior effect");
+    assert_eq!(
+        rebuild_lifecycle_state_for_test(&overlapping_effect_domain, &key)
+            .expect_err("a live effect cannot have a later natural attempt")
+            .kind(),
+        ErrorKind::CorruptState
+    );
+    let mut gapped_effect_facts = overlapping_effect_domain.cloned_facts();
+    assert!(
+        gapped_effect_facts.remove(
+            &execution_fact(&sequential_first_effect, first_execution_document)
+                .expect("first sequential effect fact")
+        )
+    );
+    let mut gapped_effect_documents = overlapping_effect_domain.cloned_documents();
+    gapped_effect_documents.remove(&first_execution_document);
+    let gapped_effect_domain =
+        DomainState::from_parts(limits.clone(), gapped_effect_facts, gapped_effect_documents)
+            .expect("structurally valid storage beginning at effect attempt two");
+    assert_eq!(
+        rebuild_lifecycle_state_for_test(&gapped_effect_domain, &key)
+            .expect_err("effect attempts must begin at one without gaps")
+            .kind(),
+        ErrorKind::CorruptState
+    );
+
+    let state = rebuild_lifecycle_state_for_test(&domain, &key)
+        .expect("v3 storage rebuild preserves generic executions");
+    for (attempt, opened_at) in [(first_worker, 2), (middle_reviewer, 4), (final_worker, 6)] {
+        assert_eq!(
+            state
+                .execution_reference(CompatibilityExecutionIdentity::Role(attempt))
+                .expect("rebuilt execution reference")
+                .opened_at(),
+            ProjectEpoch::new(opened_at).expect("expected execution epoch")
+        );
+    }
+    let facts = state
+        .machine_facts(&key, &accepted_context(project))
+        .expect("rebuilt A-B-A history derives");
+    for (attempt, generation) in [(first_worker, 1), (middle_reviewer, 2), (final_worker, 3)] {
+        assert_eq!(
+            facts.role_instances.get(&attempt),
+            Some(&machine_instance_key(
+                &key,
+                ActionKind::TaskImplementation,
+                ActionTarget::Revision(task),
+                generation,
+            ))
+        );
+    }
+}
+
+#[test]
+fn v3_storage_rejects_resolution_time_travel() {
+    use crate::{
+        lifecycle::{
+            ExecutionAssignment, ExecutionRecord, PersistedCompletion, PersistedExecution,
+        },
+        projection::{
+            completion_fact, encode_finding_resolution_document,
+            encode_initial_lifecycle_basis_document, execution_fact, finding_resolution_fact,
+            lifecycle_basis_pointer_fact, lifecycle_basis_revision_fact,
+            rebuild_lifecycle_state_for_test,
+        },
+        state::{
+            DocumentReference, DomainState, project_epoch_body, project_epoch_fact,
+            storage_contract_body, storage_contract_fact,
+        },
+        workflow::{CompletionContractId, CompletionContractReference, TargetKind},
+    };
+    use pisct_db::{DocumentId, Revision};
+
+    let (project, task, _) = paths();
+    let key = ProjectKey::new(WorkspaceName::new("workspace").expect("workspace"), project);
+    let review_contract = CompletionContractReference::current(CompletionContractId::TaskReview);
+    let review_provider = review_contract.resolve().expect("review provider");
+    let reviewer = RoleAttemptPath::new(task, RoleKind::Reviewer, AttemptNumber::INITIAL);
+    let finding = Finding::new(
+        FindingNumber::INITIAL,
+        FindingKind::Correctness,
+        FindingSeverity::Blocking,
+        task,
+        FindingText::new("retry the exact task").expect("finding text"),
+    );
+    let finding_reference =
+        FindingReference::new(reviewer, FindingNumber::INITIAL).expect("finding reference");
+    let review_submission = RoleSubmission::Review(
+        ReviewDecision::new(
+            reviewer,
+            ReviewVerdict::ChangesRequested,
+            vec![finding],
+            &CoreLimits::default(),
+        )
+        .expect("changes-requested review"),
+    );
+    let review_assignment = RoleAssignment::from_completion_contract(
+        reviewer,
+        ActionKind::TaskReview,
+        ActionTarget::Revision(task),
+        RoleProfile::new(
+            ProfileName::new(review_provider.profile().canonical_name()).expect("profile"),
+            RoleKind::Reviewer,
+        ),
+        AssignmentEvidence::Lifecycle(
+            EvidencePackage::new(basis(task, "source-a"), Vec::new()).expect("review evidence"),
+        ),
+        review_contract,
+        TargetKind::Task,
+    )
+    .expect("review assignment");
+    let review_reference = ExecutionReference::new(
+        key.clone(),
+        ProjectEpoch::new(2).expect("review execution epoch"),
+    );
+    let review_execution = ExecutionRecord::new(
+        review_reference.clone(),
+        review_contract,
+        TargetKind::Task,
+        ExecutionAssignment::Role(review_assignment),
+    )
+    .expect("review execution");
+    let resolution = FindingResolution::new(
+        finding_reference,
+        ResolutionKind::SameVersionRetry,
+        vec![task],
+        &CoreLimits::default(),
+    )
+    .expect("finding resolution");
+
+    let worker_contract =
+        CompletionContractReference::current(CompletionContractId::TaskImplementation);
+    let worker_provider = worker_contract.resolve().expect("worker provider");
+    let worker = RoleAttemptPath::new(task, RoleKind::Worker, AttemptNumber::INITIAL);
+    let worker_assignment = RoleAssignment::from_completion_contract(
+        worker,
+        ActionKind::TaskImplementation,
+        ActionTarget::Revision(task),
+        RoleProfile::new(
+            ProfileName::new(worker_provider.profile().canonical_name()).expect("profile"),
+            RoleKind::Worker,
+        ),
+        AssignmentEvidence::Lifecycle(
+            EvidencePackage::with_metadata(
+                basis(task, "source-a"),
+                Vec::new(),
+                Vec::new(),
+                vec![finding_reference],
+                Vec::new(),
+                Vec::new(),
+            )
+            .expect("retry evidence"),
+        ),
+        worker_contract,
+        TargetKind::Task,
+    )
+    .expect("worker retry assignment");
+    let worker_reference = ExecutionReference::new(
+        key.clone(),
+        ProjectEpoch::new(5).expect("worker execution epoch"),
+    );
+    let worker_execution = ExecutionRecord::new(
+        worker_reference.clone(),
+        worker_contract,
+        TargetKind::Task,
+        ExecutionAssignment::Role(worker_assignment),
+    )
+    .expect("worker execution");
+
+    let document = |value| {
+        DocumentReference::new(
+            DocumentId::new(value).expect("positive document id"),
+            Revision::INITIAL,
+        )
+    };
+    let contract_document = document(1);
+    let epoch_document = document(2);
+    let basis_document = document(3);
+    let review_execution_document = document(4);
+    let review_completion_document = document(5);
+    let resolution_document = document(6);
+    let worker_execution_document = document(7);
+    let limits = CoreLimits::default();
+    let no_prerequisites = |_: PrerequisiteEvidence| -> Result<CompletionReference> {
+        panic!("test executions have no prerequisite owners")
+    };
+    let canonical_facts = BTreeSet::from([
+        storage_contract_fact(contract_document),
+        project_epoch_fact(&key, 5, epoch_document),
+        lifecycle_basis_pointer_fact(&key, 1, ProjectEpoch::INITIAL).expect("basis pointer fact"),
+        lifecycle_basis_revision_fact(&key, 1, ProjectEpoch::INITIAL, basis_document)
+            .expect("basis revision fact"),
+        execution_fact(&review_reference, review_execution_document)
+            .expect("review execution fact"),
+        completion_fact(
+            &CompletionReference::new(review_reference.clone()),
+            ProjectEpoch::new(3).expect("review completion epoch"),
+            review_completion_document,
+        )
+        .expect("review completion fact"),
+        finding_resolution_fact(
+            &key,
+            &resolution,
+            ProjectRevision::INITIAL,
+            ProjectEpoch::new(4).expect("resolution epoch"),
+            resolution_document,
+        )
+        .expect("resolution fact"),
+        execution_fact(&worker_reference, worker_execution_document)
+            .expect("worker execution fact"),
+    ]);
+    let canonical_documents = BTreeMap::from([
+        (contract_document, storage_contract_body(&limits)),
+        (epoch_document, project_epoch_body(&key, 5)),
+        (
+            basis_document,
+            encode_initial_lifecycle_basis_document(authority("source-a")).expect("basis document"),
+        ),
+        (
+            review_execution_document,
+            crate::codec::canonical_json(
+                "pisct.core.v3.execution",
+                &PersistedExecution::from_record(&review_execution, &no_prerequisites)
+                    .expect("persist review execution"),
+            )
+            .expect("review execution document"),
+        ),
+        (
+            review_completion_document,
+            crate::codec::canonical_json(
+                "pisct.core.v3.completion",
+                &PersistedCompletion::from_role(
+                    &review_submission,
+                    Some(&BasisObservation::Unknown),
+                ),
+            )
+            .expect("review completion document"),
+        ),
+        (
+            resolution_document,
+            encode_finding_resolution_document(resolution.clone(), ProjectRevision::INITIAL)
+                .expect("resolution document"),
+        ),
+        (
+            worker_execution_document,
+            crate::codec::canonical_json(
+                "pisct.core.v3.execution",
+                &PersistedExecution::from_record(&worker_execution, &no_prerequisites)
+                    .expect("persist worker execution"),
+            )
+            .expect("worker execution document"),
+        ),
+    ]);
+    let domain = DomainState::from_parts(
+        limits.clone(),
+        canonical_facts.clone(),
+        canonical_documents.clone(),
+    )
+    .expect("canonical resolution chronology storage");
+    rebuild_lifecycle_state_for_test(&domain, &key).expect("canonical chronology rebuilds");
+
+    let mut early_resolution_facts = canonical_facts.clone();
+    assert!(
+        early_resolution_facts.remove(
+            &finding_resolution_fact(
+                &key,
+                &resolution,
+                ProjectRevision::INITIAL,
+                ProjectEpoch::new(4).expect("resolution epoch"),
+                resolution_document,
+            )
+            .expect("resolution fact")
+        )
+    );
+    early_resolution_facts.insert(
+        finding_resolution_fact(
+            &key,
+            &resolution,
+            ProjectRevision::INITIAL,
+            ProjectEpoch::new(3).expect("early resolution epoch"),
+            resolution_document,
+        )
+        .expect("early resolution fact"),
+    );
+    let early_resolution_domain = DomainState::from_parts(
+        limits.clone(),
+        early_resolution_facts,
+        canonical_documents.clone(),
+    )
+    .expect("structurally valid early resolution storage");
+    assert_eq!(
+        rebuild_lifecycle_state_for_test(&early_resolution_domain, &key)
+            .expect_err("resolution must follow its source review completion")
+            .kind(),
+        ErrorKind::CorruptState
+    );
+
+    let mut early_retry_facts = canonical_facts;
+    assert!(
+        early_retry_facts.remove(
+            &execution_fact(&worker_reference, worker_execution_document)
+                .expect("worker execution fact")
+        )
+    );
+    let early_worker_reference = ExecutionReference::new(
+        key.clone(),
+        ProjectEpoch::new(4).expect("early worker execution epoch"),
+    );
+    early_retry_facts.insert(
+        execution_fact(&early_worker_reference, worker_execution_document)
+            .expect("early worker execution fact"),
+    );
+    let early_retry_domain =
+        DomainState::from_parts(limits, early_retry_facts, canonical_documents)
+            .expect("structurally valid early retry storage");
+    assert_eq!(
+        rebuild_lifecycle_state_for_test(&early_retry_domain, &key)
+            .expect_err("retry execution must follow its finding resolution")
+            .kind(),
+        ErrorKind::CorruptState
+    );
+}
+
+#[test]
+fn provider_reversion_after_obsolete_return_creates_the_next_real_instance() {
+    use crate::{
+        lifecycle::state::CompatibilityExecutionIdentity,
+        workflow::{CompletionContractId, CompletionContractReference, TargetKind},
+    };
+
+    let (project, task, _) = paths();
+    let key = ProjectKey::new(WorkspaceName::new("workspace").expect("workspace"), project);
+    let cycle = RevisionPath::new(
+        task.path().parent().expect("task has cycle"),
+        PathVersion::INITIAL,
+    );
+    let current_contract =
+        CompletionContractReference::current(CompletionContractId::ManagedCycleVerification);
+    let obsolete_contract =
+        CompletionContractReference::current(CompletionContractId::ManagedCyclePublication);
+    let current_checkout = EffectCheckout::new(
+        cycle,
+        ActionKind::CycleVerification,
+        EffectAttemptNumber::INITIAL,
+    )
+    .expect("current A checkout");
+    let current_basis = basis(cycle, "source-a");
+    let current_assignment = EffectAssignment::new(
+        current_checkout,
+        EvidencePackage::new(current_basis.clone(), Vec::new()).expect("current evidence"),
+    )
+    .expect("current assignment");
+    let current_submission = EffectSubmission::new(
+        EffectOutcome::new(current_checkout, EffectStatus::Succeeded),
+        Some(EffectResult::Verification(
+            VerificationEvidence::new(
+                VerificationProfile::Cycle,
+                current_basis,
+                EvidenceIdentity::new("cycle-green").expect("identity"),
+            )
+            .expect("verification"),
+        )),
+    )
+    .expect("accepted A completion");
+    let obsolete_checkout = EffectCheckout::from_frozen_contract(
+        cycle,
+        ActionKind::CycleVerification,
+        EffectAttemptNumber::new(2).expect("obsolete attempt"),
+        obsolete_contract,
+        TargetKind::Cycle,
+    )
+    .expect("obsolete B checkout");
+    let obsolete_assignment = EffectAssignment::from_completion_contract(
+        obsolete_checkout,
+        ActionKind::CycleVerification,
+        EvidencePackage::new(basis(cycle, "source-a"), Vec::new()).expect("obsolete evidence"),
+        obsolete_contract,
+        TargetKind::Cycle,
+    )
+    .expect("obsolete assignment");
+    let obsolete_submission = EffectSubmission::from_parts_for_contract(
+        EffectOutcome::new(obsolete_checkout, EffectStatus::Interrupted),
+        None,
+        None,
+        Vec::new(),
+        obsolete_contract.resolve().expect("obsolete provider"),
+    )
+    .expect("returned B completion");
+
+    let mut state = LifecycleState::new(project);
+    state.basis = LifecycleBasisState::Current(authority("source-a"));
+    state.effects.insert(
+        current_checkout,
+        EffectRecord::from_completion_contract(
+            current_assignment,
+            Some(current_submission),
+            Some(BasisObservation::Known(authority("source-a"))),
+            current_contract.resolve().expect("current provider"),
+        )
+        .expect("accepted A record"),
+    );
+    state.effects.insert(
+        obsolete_checkout,
+        EffectRecord::from_completion_contract(
+            obsolete_assignment,
+            Some(obsolete_submission),
+            Some(BasisObservation::Unknown),
+            obsolete_contract.resolve().expect("obsolete provider"),
+        )
+        .expect("returned B record"),
+    );
+    for (identity, opened_at) in [
+        (
+            CompatibilityExecutionIdentity::ManagedEffect(current_checkout),
+            1,
+        ),
+        (
+            CompatibilityExecutionIdentity::ManagedEffect(obsolete_checkout),
+            2,
+        ),
+    ] {
+        state
+            .bind_execution_reference(
+                identity,
+                ExecutionReference::new(
+                    key.clone(),
+                    ProjectEpoch::new(opened_at).expect("execution epoch"),
+                ),
+            )
+            .expect("bind provider chronology");
+    }
+    let facts = state
+        .machine_facts(&key, &accepted_context(project))
+        .expect("provider reversion derives");
+    assert_eq!(
+        facts.current_instance(ActionKind::CycleVerification, ActionTarget::Revision(cycle)),
+        Some(&machine_instance_key(
+            &key,
+            ActionKind::CycleVerification,
+            ActionTarget::Revision(cycle),
+            3,
+        ))
+    );
+}
+
+#[test]
+fn structural_old_effect_return_requires_an_exact_frozen_execution() {
+    let (project, _, _) = paths();
+    let key = ProjectKey::new(WorkspaceName::new("workspace").expect("workspace"), project);
+    let submission = serde_json::from_value::<EffectSubmission>(serde_json::json!({
+        "outcome": {
+            "checkout": {
+                "target": "P01/I01/S01/C01/T01/V01",
+                "action": "task_implementation",
+                "attempt": 1
+            },
+            "status": "interrupted"
+        },
+        "result": null,
+        "proposal": null
+    }))
+    .expect("private return-only wire accepts structural identity");
+    assert_eq!(
+        LifecycleState::new(project)
+            .submit_effect(
+                &key,
+                &accepted_context(project),
+                submission,
+                BasisObservation::Unknown,
+                &CoreLimits::default(),
+            )
+            .expect_err("fabricated effect has no frozen execution")
+            .kind(),
+        ErrorKind::InvalidInput
+    );
+}
+
+#[test]
+fn noncurrent_role_contracts_accept_only_explicit_returns() {
+    use crate::workflow::{CompletionContractId, CompletionContractReference, TargetKind};
+
+    let (project, task, _) = paths();
+    let key = ProjectKey::new(WorkspaceName::new("workspace").expect("workspace"), project);
+    let context = accepted_context(project);
+
+    let worker_contract =
+        CompletionContractReference::current(CompletionContractId::TaskImplementation);
+    let worker_provider = worker_contract.resolve().expect("worker provider");
+    let worker = RoleAttemptPath::new(task, RoleKind::Worker, AttemptNumber::INITIAL);
+    let worker_assignment = RoleAssignment::from_completion_contract(
+        worker,
+        ActionKind::TaskReview,
+        ActionTarget::Revision(task),
+        RoleProfile::new(
+            ProfileName::new(worker_provider.profile().canonical_name()).expect("profile"),
+            RoleKind::Worker,
+        ),
+        AssignmentEvidence::Lifecycle(
+            EvidencePackage::new(scope_free_basis(task), Vec::new()).expect("worker evidence"),
+        ),
+        worker_contract,
+        TargetKind::Task,
+    )
+    .expect("historical worker assignment");
+    let mut worker_state = LifecycleState::new(project);
+    worker_state.basis = LifecycleBasisState::Current(authority("source-a"));
+    worker_state.role_attempts.insert(
+        worker,
+        RoleAttemptRecord::from_completion_contract(worker_assignment, None, None, worker_provider)
+            .expect("live historical worker"),
+    );
+    assert_eq!(
+        worker_state
+            .submit_role(
+                &key,
+                &context,
+                RoleSubmission::Implementation(
+                    ImplementationOutcome::new(worker, ImplementationStatus::Blocked, None)
+                        .expect("blocked implementation"),
+                ),
+                Some(BasisObservation::Unknown),
+                &CoreLimits::default(),
+            )
+            .expect_err("typed outcome cannot complete a replaced worker contract")
+            .kind(),
+        ErrorKind::InvalidTransition
+    );
+    assert!(worker_state.role_attempts[&worker].is_live());
+
+    let review_contract = CompletionContractReference::current(CompletionContractId::TaskReview);
+    let review_provider = review_contract.resolve().expect("review provider");
+    let reviewer = RoleAttemptPath::new(task, RoleKind::Reviewer, AttemptNumber::INITIAL);
+    let review_assignment = RoleAssignment::from_completion_contract(
+        reviewer,
+        ActionKind::TaskImplementation,
+        ActionTarget::Revision(task),
+        RoleProfile::new(
+            ProfileName::new(review_provider.profile().canonical_name()).expect("profile"),
+            RoleKind::Reviewer,
+        ),
+        AssignmentEvidence::Lifecycle(
+            EvidencePackage::new(basis(task, "source-a"), Vec::new()).expect("review evidence"),
+        ),
+        review_contract,
+        TargetKind::Task,
+    )
+    .expect("historical review assignment");
+    let mut review_state = LifecycleState::new(project);
+    review_state.basis = LifecycleBasisState::Current(authority("source-a"));
+    review_state.role_attempts.insert(
+        reviewer,
+        RoleAttemptRecord::from_completion_contract(review_assignment, None, None, review_provider)
+            .expect("live historical review"),
+    );
+    let finding = Finding::new(
+        FindingNumber::INITIAL,
+        FindingKind::Correctness,
+        FindingSeverity::Blocking,
+        task,
+        FindingText::new("obsolete typed finding").expect("finding"),
+    );
+    for decision in [
+        ReviewDecision::new(
+            reviewer,
+            ReviewVerdict::ChangesRequested,
+            vec![finding],
+            &CoreLimits::default(),
+        )
+        .expect("changes-requested decision"),
+        ReviewDecision::new(
+            reviewer,
+            ReviewVerdict::Blocked,
+            Vec::new(),
+            &CoreLimits::default(),
+        )
+        .expect("blocked decision"),
+    ] {
+        assert_eq!(
+            review_state
+                .submit_role(
+                    &key,
+                    &context,
+                    RoleSubmission::Review(decision),
+                    Some(BasisObservation::Unknown),
+                    &CoreLimits::default(),
+                )
+                .expect_err("typed outcome cannot complete a replaced review contract")
+                .kind(),
+            ErrorKind::InvalidTransition
+        );
+        assert!(review_state.role_attempts[&reviewer].is_live());
+    }
+    assert_eq!(
+        review_state
+            .submit_role(
+                &key,
+                &context,
+                RoleSubmission::returned(reviewer, ReturnReason::ActionRemoved),
+                Some(BasisObservation::Unknown),
+                &CoreLimits::default(),
+            )
+            .expect("explicit historical return is accepted"),
+        RoleSubmission::returned(reviewer, ReturnReason::ActionRemoved)
+    );
+}
+
+#[test]
+fn frozen_nested_source_review_evidence_round_trips() {
+    use crate::workflow::{CompletionContractId, CompletionContractReference, TargetKind};
+
+    let (_, task, _) = paths();
+    let cycle = RevisionPath::new(
+        task.path().parent().expect("task has cycle"),
+        PathVersion::INITIAL,
+    );
+    let effect_contract =
+        CompletionContractReference::current(CompletionContractId::ManagedCyclePublication);
+    let old_checkout = EffectCheckout::from_frozen_contract(
+        cycle,
+        ActionKind::CycleVerification,
+        EffectAttemptNumber::INITIAL,
+        effect_contract,
+        TargetKind::Cycle,
+    )
+    .expect("historical effect checkout");
+    let old_effect = EffectAssignment::from_completion_contract(
+        old_checkout,
+        ActionKind::CycleVerification,
+        EvidencePackage::new(basis(cycle, "source-a"), Vec::new())
+            .expect("historical effect evidence"),
+        effect_contract,
+        TargetKind::Cycle,
+    )
+    .expect("historical effect assignment");
+    let nested = PrerequisiteEvidence::from_effect_assignment(&old_effect)
+        .expect("frozen effect prerequisite");
+    assert_eq!(
+        serde_json::from_slice::<PrerequisiteEvidence>(
+            &serde_json::to_vec(&nested).expect("serialize frozen effect prerequisite")
+        )
+        .expect("frozen effect prerequisite remains readable"),
+        nested
+    );
+
+    let source_contract = CompletionContractReference::current(CompletionContractId::TaskReview);
+    let source_provider = source_contract
+        .resolve()
+        .expect("historical review provider");
+    let source_attempt = RoleAttemptPath::new(task, RoleKind::Reviewer, AttemptNumber::INITIAL);
+    let frozen = AssignmentEvidence::Lifecycle(
+        EvidencePackage::new(basis(task, "source-a"), vec![nested])
+            .expect("nested source-review evidence"),
+    );
+    let source_assignment = RoleAssignment::from_completion_contract(
+        source_attempt,
+        ActionKind::TaskImplementation,
+        ActionTarget::Revision(task),
+        RoleProfile::new(
+            ProfileName::new(source_provider.profile().canonical_name()).expect("profile"),
+            RoleKind::Reviewer,
+        ),
+        frozen.clone(),
+        source_contract,
+        TargetKind::Task,
+    )
+    .expect("historical source-review assignment");
+    let finding = Finding::new(
+        FindingNumber::INITIAL,
+        FindingKind::Correctness,
+        FindingSeverity::Blocking,
+        task,
+        FindingText::new("disputed historical finding").expect("finding"),
+    );
+    let finding_reference =
+        FindingReference::new(source_attempt, FindingNumber::INITIAL).expect("finding reference");
+    let source_review = SourceReviewAssignmentEvidence::new(
+        PrerequisiteEvidence::from_role_assignment(&source_assignment)
+            .expect("frozen role prerequisite"),
+        frozen,
+        RoleSubmission::Review(
+            ReviewDecision::new(
+                source_attempt,
+                ReviewVerdict::ChangesRequested,
+                vec![finding],
+                &CoreLimits::default(),
+            )
+            .expect("source review decision"),
+        ),
+        finding_reference,
+    )
+    .expect("public constructor honors frozen source-review provenance");
+    let envelope = AssignmentEvidence::SourceReview(source_review);
+    assert_eq!(
+        serde_json::from_slice::<AssignmentEvidence>(
+            &serde_json::to_vec(&envelope).expect("serialize source-review provenance")
+        )
+        .expect("source-review provenance remains readable"),
+        envelope
+    );
+}
+
+#[test]
+fn source_review_witness_preserves_aggregate_verdict_context() {
+    use crate::workflow::{CompletionContractId, CompletionContractReference};
+
+    let (_, task, _) = paths();
+    let review = RoleAttemptPath::new(task, RoleKind::Reviewer, AttemptNumber::INITIAL);
+    let review_contract = CompletionContractReference::current(CompletionContractId::TaskReview);
+    let review_provider = review_contract.resolve().expect("review provider");
+    let review_assignment = assignment(ActionKind::TaskReview, review, &[]);
+    let advisory = Finding::new(
+        FindingNumber::INITIAL,
+        FindingKind::Correctness,
+        FindingSeverity::Advisory,
+        task,
+        FindingText::new("advisory disputed finding").expect("finding"),
+    );
+    let blocking = Finding::new(
+        FindingNumber::new(2).expect("second finding"),
+        FindingKind::Correctness,
+        FindingSeverity::Blocking,
+        task,
+        FindingText::new("separate blocking finding").expect("finding"),
+    );
+    let decision = RoleSubmission::Review(
+        ReviewDecision::new(
+            review,
+            ReviewVerdict::ChangesRequested,
+            vec![advisory, blocking],
+            &CoreLimits::default(),
+        )
+        .expect("aggregate review decision"),
+    );
+    let evidence = AssignmentEvidence::SourceReview(
+        SourceReviewAssignmentEvidence::from_frozen_completion(
+            PrerequisiteEvidence::from_role_assignment(&review_assignment)
+                .expect("review prerequisite"),
+            review_assignment.evidence().clone(),
+            decision,
+            FindingReference::new(review, FindingNumber::INITIAL).expect("advisory reference"),
+            review_provider,
+        )
+        .expect("ordinary aggregate source review"),
+    );
+    assert_eq!(
+        serde_json::from_slice::<AssignmentEvidence>(
+            &serde_json::to_vec(&evidence).expect("serialize ordinary aggregate evidence")
+        )
+        .expect("ordinary aggregate evidence remains readable"),
+        evidence
+    );
+
+    let initiative = RevisionPath::new(
+        task.path()
+            .parent()
+            .and_then(PlanningPath::parent)
+            .and_then(PlanningPath::parent)
+            .expect("task has initiative"),
+        PathVersion::INITIAL,
+    );
+    let architectural =
+        RoleAttemptPath::new(initiative, RoleKind::Reviewer, AttemptNumber::INITIAL);
+    let architectural_assignment = assignment(ActionKind::ArchitecturalReview, architectural, &[]);
+    let architectural_contract =
+        CompletionContractReference::current(CompletionContractId::ArchitecturalReview);
+    let architectural_provider = architectural_contract
+        .resolve()
+        .expect("architectural provider");
+    let advisory = Finding::new(
+        FindingNumber::INITIAL,
+        FindingKind::Architecture,
+        FindingSeverity::Advisory,
+        initiative,
+        FindingText::new("advisory consolidation").expect("finding"),
+    );
+    let blocking = Finding::new(
+        FindingNumber::new(2).expect("second finding"),
+        FindingKind::Architecture,
+        FindingSeverity::Blocking,
+        initiative,
+        FindingText::new("separate blocking decomposition").expect("finding"),
+    );
+    let decision = RoleSubmission::ArchitecturalReview(
+        ArchitecturalReviewDecision::new(
+            architectural,
+            ArchitecturalReviewVerdict::ReportWithEscalations,
+            vec![
+                ArchitecturalFinding::new(ArchitecturalChangeKind::Consolidation, advisory),
+                ArchitecturalFinding::new(ArchitecturalChangeKind::Decomposition, blocking),
+            ],
+            &CoreLimits::default(),
+        )
+        .expect("aggregate architectural decision"),
+    );
+    let evidence = AssignmentEvidence::SourceReview(
+        SourceReviewAssignmentEvidence::from_frozen_completion(
+            PrerequisiteEvidence::from_role_assignment(&architectural_assignment)
+                .expect("architectural prerequisite"),
+            architectural_assignment.evidence().clone(),
+            decision,
+            FindingReference::new(architectural, FindingNumber::INITIAL)
+                .expect("architectural advisory reference"),
+            architectural_provider,
+        )
+        .expect("architectural aggregate source review"),
+    );
+    assert_eq!(
+        serde_json::from_slice::<AssignmentEvidence>(
+            &serde_json::to_vec(&evidence).expect("serialize architectural aggregate evidence")
+        )
+        .expect("architectural aggregate evidence remains readable"),
+        evidence
+    );
+}
+
+#[test]
+fn adjudication_assignment_uses_the_source_reviews_frozen_contract() {
+    use crate::workflow::{CompletionContractId, CompletionContractReference, TargetKind};
+
+    let (project, task, _) = paths();
+    let key = ProjectKey::new(WorkspaceName::new("workspace").expect("workspace"), project);
+    let context = accepted_context(project);
+    let source_contract = CompletionContractReference::current(CompletionContractId::TaskReview);
+    let source_provider = source_contract
+        .resolve()
+        .expect("historical review provider");
+    let source_attempt = RoleAttemptPath::new(task, RoleKind::Reviewer, AttemptNumber::INITIAL);
+    let source_assignment = RoleAssignment::from_completion_contract(
+        source_attempt,
+        ActionKind::TaskImplementation,
+        ActionTarget::Revision(task),
+        RoleProfile::new(
+            ProfileName::new(source_provider.profile().canonical_name()).expect("profile"),
+            RoleKind::Reviewer,
+        ),
+        AssignmentEvidence::Lifecycle(
+            EvidencePackage::new(basis(task, "source-a"), Vec::new()).expect("review evidence"),
+        ),
+        source_contract,
+        TargetKind::Task,
+    )
+    .expect("historical source assignment");
+    let decision = ReviewDecision::new(
+        source_attempt,
+        ReviewVerdict::ChangesRequested,
+        vec![Finding::new(
+            FindingNumber::INITIAL,
+            FindingKind::Correctness,
+            FindingSeverity::Blocking,
+            task,
+            FindingText::new("historical disputed finding").expect("finding"),
+        )],
+        &CoreLimits::default(),
+    )
+    .expect("historical review decision");
+    let finding =
+        FindingReference::new(source_attempt, FindingNumber::INITIAL).expect("finding reference");
+    let mut state = LifecycleState::new(project);
+    state.basis = LifecycleBasisState::Current(authority("source-a"));
+    state.role_attempts.insert(
+        source_attempt,
+        RoleAttemptRecord::from_completion_contract(
+            source_assignment,
+            Some(RoleSubmission::Review(decision)),
+            Some(BasisObservation::Unknown),
+            source_provider,
+        )
+        .expect("historical source record"),
+    );
+    let prepared = state
+        .prepare_role_assignment(
+            &key,
+            &context,
+            ActionKind::Adjudication,
+            ActionTarget::Finding(finding),
+            AttemptNumber::new(2).expect("adjudicator attempt"),
+            &CoreLimits::default(),
+        )
+        .expect("production adjudication preparation uses frozen source contract");
+    let assignment = state
+        .checkout_role_with_spans(&key, &context, prepared, Vec::new(), &CoreLimits::default())
+        .expect("adjudication assignment");
+    assert_eq!(
+        serde_json::from_slice::<RoleAssignment>(
+            &serde_json::to_vec(&assignment).expect("serialize adjudication assignment")
+        )
+        .expect("adjudication assignment remains readable"),
+        assignment
+    );
+
+    fn add_unrelated_source_finding(value: &mut serde_json::Value, task: RevisionPath) -> bool {
+        match value {
+            serde_json::Value::Array(values) => values
+                .iter_mut()
+                .any(|value| add_unrelated_source_finding(value, task)),
+            serde_json::Value::Object(fields) => {
+                if let Some(source_submission) = fields.get_mut("source_submission") {
+                    let findings = source_submission
+                        .get_mut("review")
+                        .and_then(|review| review.get_mut("findings"))
+                        .and_then(serde_json::Value::as_array_mut)
+                        .expect("source review findings");
+                    findings.push(
+                        serde_json::to_value(Finding::new(
+                            FindingNumber::new(2).expect("second finding"),
+                            FindingKind::Correctness,
+                            FindingSeverity::Advisory,
+                            task,
+                            FindingText::new("tampered unrelated finding").expect("finding"),
+                        ))
+                        .expect("serialize tampered finding"),
+                    );
+                    true
+                } else {
+                    fields
+                        .values_mut()
+                        .any(|value| add_unrelated_source_finding(value, task))
+                }
+            }
+            serde_json::Value::Null
+            | serde_json::Value::Bool(_)
+            | serde_json::Value::Number(_)
+            | serde_json::Value::String(_) => false,
+        }
+    }
+
+    let projection = state
+        .to_projection(&CoreLimits::default())
+        .expect("adjudication projection");
+    let mut wire = serde_json::to_value(projection).expect("serialize adjudication projection");
+    assert!(add_unrelated_source_finding(&mut wire, task));
+    assert!(serde_json::from_value::<LifecycleProjection>(wire).is_err());
 }
 
 #[test]

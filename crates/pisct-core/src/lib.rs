@@ -52,17 +52,18 @@ pub use identity::{ProjectKey, RepositoryKey};
 pub use lifecycle::{
     ActionAuthority, ActionTarget, ArtifactIdentity, AssignmentEvidence, BasisObservation,
     CandidateAssignmentEvidence, CandidateLifecycleContext, CheckPolicyBasis, CleanupEvidence,
-    ConfigurationBasis, EffectAssignment, EffectOutcomeKind, EffectPrerequisite, EffectRecord,
-    EffectResult, EffectSubmission, EvidenceBasis, EvidenceIdentity, EvidencePackage,
-    FinalizationEvidence, FinalizationProposal, GenerationEvidence, GenerationProposal,
-    ImplementationOutcome, ImplementationSpanEvidence, ImplementationStatus,
-    LifecycleBasisAuthority, LifecycleBasisState, LifecycleBlocker, LifecycleContext,
-    LifecyclePlanningContext, LifecycleProjection, LiveLifecycleOwner, ManifestBasis,
-    PrerequisiteEvidence, ProcessCleanupIdentity, PublicationEvidence, ReadbackIdentity,
-    ReturnContract, ReturnReason, ReturnedRole, RoleAssignment, RoleAttemptRecord,
-    RolePrerequisite, RoleSubmission, SemanticVersion, SourceEffectProposal,
-    SourceReviewAssignmentEvidence, SourceReviewOutcome, ToolchainBasis, VerificationEvidence,
-    VersionDecision, VersionNoChange, VersionTransition, WorkspaceCleanupIdentity,
+    CompletionReference, ConfigurationBasis, EffectAssignment, EffectOutcomeKind,
+    EffectPrerequisite, EffectRecord, EffectResult, EffectSubmission, EvidenceBasis,
+    EvidenceIdentity, EvidencePackage, ExecutionReference, FinalizationEvidence,
+    FinalizationProposal, GenerationEvidence, GenerationProposal, ImplementationOutcome,
+    ImplementationSpanEvidence, ImplementationStatus, LifecycleBasisAuthority, LifecycleBasisState,
+    LifecycleBlocker, LifecycleContext, LifecyclePlanningContext, LifecycleProjection,
+    LiveLifecycleOwner, ManifestBasis, PrerequisiteEvidence, ProcessCleanupIdentity,
+    PublicationEvidence, ReadbackIdentity, ReturnContract, ReturnReason, ReturnedRole,
+    RoleAssignment, RoleAttemptRecord, RolePrerequisite, RoleSubmission, SemanticVersion,
+    SourceEffectProposal, SourceReviewAssignmentEvidence, SourceReviewOutcome, ToolchainBasis,
+    VerificationEvidence, VersionDecision, VersionNoChange, VersionTransition,
+    WorkspaceCleanupIdentity,
 };
 pub use limits::CoreLimits;
 pub use model::{
@@ -91,3 +92,4 @@ pub use repository::{
     RepositoryFileReference, RepositoryHeadIdentity, RepositoryImpact, RepositoryPaths,
     RepositoryRevision, SourceBasis, SourceRevision, WorkspaceEpoch,
 };
+pub use workflow::CompletionContractRevision;

@@ -17,10 +17,18 @@ pub(crate) use authority::{
 };
 #[allow(unused_imports)]
 pub(crate) use lifecycle::{
-    DecodedLifecycleRows, effect_checkout_epoch, effect_outcome_epoch,
-    encode_role_outcome_document, finding_resolution_epoch, initial_lifecycle_basis,
-    rebuild_lifecycle, role_checkout_epoch, role_outcome_epoch,
-    validate_lifecycle_basis_history_sources,
+    DecodedLifecycleRows, compatibility_completion_references,
+    completion_references_for_compatibility_identities, effect_checkout_epoch,
+    effect_completion_reference, effect_outcome_epoch, finding_resolution_epoch,
+    initial_lifecycle_basis, rebuild_lifecycle, role_checkout_epoch, role_completion_reference,
+    role_outcome_epoch, validate_lifecycle_basis_history_sources,
+};
+#[cfg(test)]
+pub(crate) use lifecycle::{
+    completion_fact, encode_finding_resolution_document, encode_initial_lifecycle_basis_document,
+    encode_role_outcome_document, execution_fact, finding_resolution_fact,
+    lifecycle_basis_pointer_fact, lifecycle_basis_revision_fact, rebuild_lifecycle_state_for_test,
+    validate_evidence_execution_for_test,
 };
 #[allow(unused_imports)]
 pub(crate) use planning::{

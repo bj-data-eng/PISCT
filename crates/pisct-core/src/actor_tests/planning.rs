@@ -1,5 +1,48 @@
 use super::*;
 
+type StoredLifecycleRow = (Box<str>, Box<[u8]>, Vec<(i64, i64, Box<[u8]>)>);
+
+async fn stored_execution_and_completion_rows(database: &Database) -> Vec<StoredLifecycleRow> {
+    let mut rows = Vec::new();
+    for fact in database.input_facts().await.expect("load input facts") {
+        let Some((relation, tuple)) = crate::codec::decode_fact(&fact).expect("decode core fact")
+        else {
+            continue;
+        };
+        if !matches!(
+            relation,
+            crate::codec::Relation::Execution | crate::codec::Relation::Completion
+        ) {
+            continue;
+        }
+        let authority = crate::state::AuthoritativeFact::decode(relation, tuple)
+            .expect("decode lifecycle authority");
+        let mut documents = Vec::new();
+        for reference in authority
+            .document_references()
+            .expect("execution document references")
+        {
+            let record = database
+                .document_revision(reference.document_id(), reference.revision())
+                .await
+                .expect("load execution document")
+                .expect("execution document exists");
+            documents.push((
+                record.document_id().get(),
+                record.revision().get(),
+                record.body().as_bytes().to_vec().into_boxed_slice(),
+            ));
+        }
+        rows.push((
+            relation.name().into_boxed_str(),
+            fact.key().tuple().as_bytes().to_vec().into_boxed_slice(),
+            documents,
+        ));
+    }
+    rows.sort();
+    rows
+}
+
 #[tokio::test]
 async fn retained_draft_history_recovers_an_exact_replacement_retry() {
     let directory = tempfile::tempdir().expect("temporary directory");
@@ -88,6 +131,7 @@ async fn planning_review_uses_one_frozen_role_assignment_and_recovers_after_rest
     let directory = tempfile::tempdir().expect("temporary directory");
     let path = directory.path().join("core.db");
     let database = Database::open(&path).await.expect("database");
+    let observer = database.clone();
     let git = GitRuntime::new(GitLimits::default()).expect("git runtime");
     let owner = CoreOwner::open(database, git, CoreConfig::default())
         .await
@@ -162,6 +206,8 @@ async fn planning_review_uses_one_frozen_role_assignment_and_recovers_after_rest
     else {
         panic!("unexpected submission result");
     };
+    let frozen_storage = stored_execution_and_completion_rows(&observer).await;
+    assert_eq!(frozen_storage.len(), 2);
     let confirm = Command::ConfirmCandidate(
         ConfirmCandidate::new(project.clone(), submitted.epoch(), published.candidate())
             .expect("confirmation request"),
@@ -175,6 +221,7 @@ async fn planning_review_uses_one_frozen_role_assignment_and_recovers_after_rest
     serving.await.expect("owner task").expect("shutdown");
 
     let database = Database::open(&path).await.expect("reopened database");
+    let observer = database.clone();
     let git = GitRuntime::new(GitLimits::default()).expect("reopened git runtime");
     let owner = CoreOwner::open(database, git, CoreConfig::default())
         .await
@@ -204,7 +251,7 @@ async fn planning_review_uses_one_frozen_role_assignment_and_recovers_after_rest
     assert_eq!(record.submission(), Some(submitted.submission()));
     let QueryResult::AcceptedPlanning(accepted) = handle
         .query(Query::AcceptedPlanning(AcceptedPlanningQuery::new(
-            project,
+            project.clone(),
             confirmed.epoch(),
         )))
         .await
@@ -213,6 +260,24 @@ async fn planning_review_uses_one_frozen_role_assignment_and_recovers_after_rest
         panic!("unexpected accepted-planning result");
     };
     assert_eq!(accepted.accepted(), confirmed.accepted());
+    let CommandResult::ArchiveChanged(archived) = handle
+        .command(Command::SetProjectArchived(crate::SetProjectArchived::new(
+            project,
+            confirmed.epoch(),
+            confirmed.accepted(),
+            true,
+        )))
+        .await
+        .expect("archive project after rebuilding generic history")
+    else {
+        panic!("unexpected archive result");
+    };
+    assert!(archived.is_archived());
+    assert_eq!(
+        stored_execution_and_completion_rows(&observer).await,
+        frozen_storage,
+        "an unrelated mutation must preserve frozen execution identities, contracts, epochs, references, and document bytes"
+    );
     shutdown.cancel();
     serving.await.expect("owner task").expect("shutdown");
 }

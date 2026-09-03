@@ -35,6 +35,7 @@ pub enum SourceReviewOutcome {
 pub struct SourceReviewAssignmentEvidence {
     source: PrerequisiteEvidence,
     frozen: Box<AssignmentEvidence>,
+    source_submission: Box<RoleSubmission>,
     source_outcome: SourceReviewOutcome,
     finding_reference: FindingReference,
     finding: Finding,
@@ -49,12 +50,48 @@ impl SourceReviewAssignmentEvidence {
         source_submission: RoleSubmission,
         finding_reference: FindingReference,
     ) -> Result<Self> {
-        let spec = known_action_spec(source.action()).ok_or_else(|| {
+        let contract = source.completion_contract().resolve().ok_or_else(|| {
             invalid(
                 Phase::Normalize,
-                "source-review evidence references an unknown action",
+                "source-review evidence references an unsupported completion contract",
             )
         })?;
+        Self::from_parts(
+            source,
+            frozen,
+            source_submission,
+            finding_reference,
+            contract.executor(),
+            contract.outcome(),
+        )
+    }
+
+    pub(in crate::lifecycle) fn from_frozen_completion(
+        source: PrerequisiteEvidence,
+        frozen: AssignmentEvidence,
+        source_submission: RoleSubmission,
+        finding_reference: FindingReference,
+        source_contract: CompletionContract,
+    ) -> Result<Self> {
+        Self::from_parts(
+            source,
+            frozen,
+            source_submission,
+            finding_reference,
+            source_contract.executor(),
+            source_contract.outcome(),
+        )
+        .map_err(|error| corrupt(format!("frozen source-review evidence is invalid: {error}")))
+    }
+
+    fn from_parts(
+        source: PrerequisiteEvidence,
+        frozen: AssignmentEvidence,
+        source_submission: RoleSubmission,
+        finding_reference: FindingReference,
+        source_executor: crate::ExecutorKind,
+        source_policy: OutcomePolicy,
+    ) -> Result<Self> {
         let source_attempt = source.role_attempt().ok_or_else(|| {
             invalid(
                 Phase::Normalize,
@@ -105,9 +142,9 @@ impl SourceReviewAssignmentEvidence {
             )
         })?;
         if finding_reference.review() != source_attempt
-            || spec.executor() != crate::ExecutorKind::Reviewer
+            || source_executor != crate::ExecutorKind::Reviewer
             || !matches!(
-                spec.outcome(),
+                source_policy,
                 OutcomePolicy::Review | OutcomePolicy::ArchitecturalReview
             )
             || matches!(frozen, AssignmentEvidence::SourceReview(_))
@@ -120,6 +157,7 @@ impl SourceReviewAssignmentEvidence {
         Ok(Self {
             source,
             frozen: Box::new(frozen),
+            source_submission: Box::new(source_submission),
             source_outcome,
             finding_reference,
             finding,
@@ -140,6 +178,10 @@ impl SourceReviewAssignmentEvidence {
     #[must_use]
     pub const fn source_outcome(&self) -> SourceReviewOutcome {
         self.source_outcome
+    }
+
+    pub(in crate::lifecycle) const fn source_submission(&self) -> &RoleSubmission {
+        &self.source_submission
     }
 
     #[must_use]
@@ -163,6 +205,7 @@ impl SourceReviewAssignmentEvidence {
 struct SourceReviewAssignmentEvidenceWire {
     source: PrerequisiteEvidence,
     frozen: Box<AssignmentEvidence>,
+    source_submission: Box<RoleSubmission>,
     source_outcome: SourceReviewOutcome,
     finding_reference: FindingReference,
     finding: Finding,
@@ -175,40 +218,19 @@ impl<'de> Deserialize<'de> for SourceReviewAssignmentEvidence {
         D: Deserializer<'de>,
     {
         let wire = SourceReviewAssignmentEvidenceWire::deserialize(deserializer)?;
-        let value = Self::new(
+        let source_contract = wire.source.completion_contract().resolve().ok_or_else(|| {
+            de::Error::custom("source-review completion contract is not registered")
+        })?;
+        let value = Self::from_frozen_completion(
             wire.source,
             *wire.frozen,
-            match wire.source_outcome {
-                SourceReviewOutcome::Review(verdict) => RoleSubmission::Review(
-                    ReviewDecision::new(
-                        wire.finding_reference.review(),
-                        verdict,
-                        vec![wire.finding.clone()],
-                        &CoreLimits::intrinsic_decode(),
-                    )
-                    .map_err(de::Error::custom)?,
-                ),
-                SourceReviewOutcome::ArchitecturalReview(verdict) => {
-                    let change_kind = wire.architectural_change_kind.ok_or_else(|| {
-                        de::Error::custom(
-                            "architectural-review source evidence requires a change kind",
-                        )
-                    })?;
-                    RoleSubmission::ArchitecturalReview(
-                        ArchitecturalReviewDecision::new(
-                            wire.finding_reference.review(),
-                            verdict,
-                            vec![ArchitecturalFinding::new(change_kind, wire.finding.clone())],
-                            &CoreLimits::intrinsic_decode(),
-                        )
-                        .map_err(de::Error::custom)?,
-                    )
-                }
-            },
+            *wire.source_submission,
             wire.finding_reference,
+            source_contract,
         )
         .map_err(de::Error::custom)?;
-        if value.finding != wire.finding
+        if value.source_outcome != wire.source_outcome
+            || value.finding != wire.finding
             || value.architectural_change_kind != wire.architectural_change_kind
         {
             return Err(de::Error::custom(

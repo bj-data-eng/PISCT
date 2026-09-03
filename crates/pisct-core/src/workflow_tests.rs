@@ -1,4 +1,7 @@
-use super::completion::{CompletionContractError, contract_for_test, validate_completion_contract};
+use super::completion::{
+    CompletionContractError, CompletionContractId, CompletionContractReference, contract_for_test,
+    validate_completion_contract,
+};
 use super::*;
 
 #[test]
@@ -25,6 +28,44 @@ fn invocation_generates_identity_serde_and_complete_active_matrix() {
             .expect("active")
             .assignment_basis(),
         AssignmentBasisMode::CandidatePackage
+    );
+}
+
+#[test]
+fn completion_contract_revisions_and_identities_fail_closed() {
+    assert_eq!(
+        CompletionContractRevision::new(0)
+            .expect_err("zero cannot identify a contract revision")
+            .kind(),
+        crate::ErrorKind::InvalidInput
+    );
+    assert_eq!(
+        CompletionContractRevision::new(1).expect("initial revision"),
+        CompletionContractRevision::INITIAL
+    );
+
+    let current = CompletionContractReference::current(CompletionContractId::PlanningReview);
+    assert!(current.resolve().is_some());
+    let future = serde_json::from_value::<CompletionContractReference>(serde_json::json!({
+        "id": "planning_review",
+        "revision": 2
+    }))
+    .expect("a positive historical revision has a canonical wire form");
+    assert!(future.resolve().is_none());
+    assert!(
+        serde_json::from_value::<CompletionContractReference>(serde_json::json!({
+            "id": "unknown_provider",
+            "revision": 1
+        }))
+        .is_err()
+    );
+    assert!(
+        serde_json::from_value::<CompletionContractReference>(serde_json::json!({
+            "id": "planning_review",
+            "revision": 1,
+            "extra": true
+        }))
+        .is_err()
     );
 }
 

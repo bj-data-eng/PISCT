@@ -181,6 +181,12 @@ impl ProjectPlanning {
                             .iter()
                             .flat_map(|edge| [edge.source(), edge.target()]),
                     )
+                    .chain(
+                        baseline
+                            .document_allocators()
+                            .iter()
+                            .map(|(revision, _)| *revision),
+                    )
             })
             .collect::<BTreeSet<_>>();
         for (index, entries) in archival_history.iter().enumerate() {
@@ -500,6 +506,12 @@ fn install_replay_root(
                 .lineage()
                 .iter()
                 .flat_map(|edge| [edge.source(), edge.target()]),
+        )
+        .chain(
+            baseline
+                .document_allocators()
+                .iter()
+                .map(|(revision, _)| *revision),
         )
         .map(|revision| {
             documents

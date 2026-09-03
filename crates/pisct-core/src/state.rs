@@ -23,12 +23,12 @@ use crate::{
     path::ProjectPath,
 };
 
-const STORAGE_FAMILY_VERSION: u64 = 2;
-const DOCUMENT_REFERENCE_TYPE: &str = "pisct.core.v2.document_ref";
-const STORAGE_CONTRACT_TYPE: &str = "pisct.core.v2.storage_contract";
-const WORKSPACE_EPOCH_TYPE: &str = "pisct.core.v2.workspace_epoch";
-const PROJECT_EPOCH_TYPE: &str = "pisct.core.v2.project_epoch";
-const PURGE_MARKER_TYPE: &str = "pisct.core.v2.planning_purge_marker";
+const STORAGE_FAMILY_VERSION: u64 = 3;
+const DOCUMENT_REFERENCE_TYPE: &str = "pisct.core.v3.document_ref";
+const STORAGE_CONTRACT_TYPE: &str = "pisct.core.v3.storage_contract";
+const WORKSPACE_EPOCH_TYPE: &str = "pisct.core.v3.workspace_epoch";
+const PROJECT_EPOCH_TYPE: &str = "pisct.core.v3.project_epoch";
+const PURGE_MARKER_TYPE: &str = "pisct.core.v3.planning_purge_marker";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct PlanningPurgeMarker {
@@ -474,13 +474,9 @@ fn validate_relation_shape(relation: Relation, fields: &[Value]) -> Result<()> {
         Relation::Lineage => 6,
         Relation::LifecycleBasis => 4,
         Relation::LifecycleBasisRevision => 5,
-        Relation::Attempt | Relation::AttemptOutcome => 5,
-        Relation::Effect | Relation::EffectOutcome => 7,
-        Relation::LifecycleReview => 5,
-        Relation::LifecycleFinding => 5,
-        Relation::Adjudication => 6,
-        Relation::FindingResolution => 6,
-        Relation::VersionDecision => 5,
+        Relation::Execution => 4,
+        Relation::Completion => 5,
+        Relation::FindingResolution => 7,
         Relation::PurgeBaseline => 3,
         Relation::RepositoryAttachment => 4,
         Relation::GitBasis => 5,

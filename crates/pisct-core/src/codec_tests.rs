@@ -14,8 +14,19 @@ fn relation_codec_is_closed_and_canonical() {
             .expect("foreign")
             .is_none()
     );
-    assert!(Relation::parse("pisct.core.v2.future").is_err());
-    assert!(Relation::parse("pisct.core.v1.project_epoch").is_err());
+    assert!(Relation::parse("pisct.core.v3.future").is_err());
+    for prior in [
+        "pisct.core.v1.project_epoch",
+        "pisct.core.v2.project_epoch",
+        "pisct.core.v2.attempt",
+    ] {
+        assert_eq!(
+            Relation::parse(prior)
+                .expect_err("prior core storage family is unsupported")
+                .kind(),
+            ErrorKind::Unsupported,
+        );
+    }
 }
 
 #[test]

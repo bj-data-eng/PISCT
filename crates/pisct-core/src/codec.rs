@@ -6,7 +6,7 @@ use serde::{Serialize, de::DeserializeOwned};
 
 use crate::error::{CoreError, ErrorKind, Phase};
 
-const RELATION_PREFIX: &str = "pisct.core.v2.";
+const RELATION_PREFIX: &str = "pisct.core.v3.";
 
 /// Every authoritative relation owned by this version of the core.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -25,23 +25,17 @@ pub(crate) enum Relation {
     Lineage,
     LifecycleBasis,
     LifecycleBasisRevision,
-    Attempt,
-    AttemptOutcome,
-    Effect,
-    EffectOutcome,
-    LifecycleReview,
-    LifecycleFinding,
-    Adjudication,
+    Execution,
+    Completion,
     FindingResolution,
     GitBasis,
     GitBasisOwner,
     GitBasisRetired,
-    VersionDecision,
     PurgeBaseline,
 }
 
 impl Relation {
-    pub(crate) const ALL: [Self; 27] = [
+    pub(crate) const ALL: [Self; 21] = [
         Self::StorageContract,
         Self::WorkspaceEpoch,
         Self::RepositoryAttachment,
@@ -56,18 +50,12 @@ impl Relation {
         Self::Lineage,
         Self::LifecycleBasis,
         Self::LifecycleBasisRevision,
-        Self::Attempt,
-        Self::AttemptOutcome,
-        Self::Effect,
-        Self::EffectOutcome,
-        Self::LifecycleReview,
-        Self::LifecycleFinding,
-        Self::Adjudication,
+        Self::Execution,
+        Self::Completion,
         Self::FindingResolution,
         Self::GitBasis,
         Self::GitBasisOwner,
         Self::GitBasisRetired,
-        Self::VersionDecision,
         Self::PurgeBaseline,
     ];
 
@@ -87,18 +75,12 @@ impl Relation {
             Self::Lineage => "lineage",
             Self::LifecycleBasis => "lifecycle_basis",
             Self::LifecycleBasisRevision => "lifecycle_basis_revision",
-            Self::Attempt => "attempt",
-            Self::AttemptOutcome => "attempt_outcome",
-            Self::Effect => "effect",
-            Self::EffectOutcome => "effect_outcome",
-            Self::LifecycleReview => "lifecycle_review",
-            Self::LifecycleFinding => "lifecycle_finding",
-            Self::Adjudication => "adjudication",
+            Self::Execution => "execution",
+            Self::Completion => "completion",
             Self::FindingResolution => "finding_resolution",
             Self::GitBasis => "git_basis",
             Self::GitBasisOwner => "git_basis_owner",
             Self::GitBasisRetired => "git_basis_retired",
-            Self::VersionDecision => "version_decision",
             Self::PurgeBaseline => "purge_baseline",
         }
     }

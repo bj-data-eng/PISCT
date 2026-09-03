@@ -13,11 +13,11 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 
 use crate::{
     ArchitecturalChangeKind, ArchitecturalFinding, ArchitecturalReviewDecision,
-    ArchitecturalReviewVerdict, CandidateReference, CoreError, CoreLimits, EffectCheckout,
-    EffectOutcome, EffectStatus, EntityKind, ErrorKind, Finding, FindingReference,
-    FindingResolution, Phase, PlanningPath, ProfileName, ProjectPath, ProjectRevision,
-    ResolutionKind, Result, ReviewDecision, ReviewVerdict, RoleAttemptPath, RoleKind, RoleProfile,
-    VerificationProfile,
+    ArchitecturalReviewVerdict, CandidateReference, CoreError, CoreLimits, EffectAttemptNumber,
+    EffectCheckout, EffectOutcome, EffectStatus, EntityKind, ErrorKind, Finding, FindingReference,
+    FindingResolution, Phase, PlanningPath, ProfileName, ProjectEpoch, ProjectKey, ProjectPath,
+    ProjectRevision, ResolutionKind, Result, ReviewDecision, ReviewVerdict, RoleAttemptPath,
+    RoleKind, RoleProfile, VerificationProfile,
     model::{
         ActionKind, AdjudicationDecision, AdjudicationVerdict, AttemptNumber,
         lineage_is_contextually_valid, revision_graph_is_acyclic,
@@ -28,7 +28,8 @@ use crate::{
         normalize_scopes,
     },
     workflow::{
-        AssignmentBasisMode, BasisTransitionPolicy, OutcomePolicy, PrerequisiteScope, TargetKind,
+        AssignmentBasisMode, BasisTransitionPolicy, CompletionContract,
+        CompletionContractReference, OutcomePolicy, PrerequisiteScope, TargetKind,
         action_precedence_in, action_spec, candidate_package_action, declaration,
         declaration_specs, known_action_spec,
     },
@@ -67,6 +68,7 @@ mod authority;
 mod basis;
 mod context;
 mod evidence;
+mod execution;
 mod identity;
 mod outcome;
 mod prerequisite;
@@ -85,6 +87,7 @@ pub use evidence::{
     AssignmentEvidence, CandidateAssignmentEvidence, EvidencePackage,
     SourceReviewAssignmentEvidence, SourceReviewOutcome,
 };
+pub use execution::{CompletionReference, ExecutionReference};
 pub use identity::{
     ArtifactIdentity, CheckPolicyBasis, ConfigurationBasis, EvidenceIdentity, ManifestBasis,
     ProcessCleanupIdentity, ReadbackIdentity, ToolchainBasis, WorkspaceCleanupIdentity,
@@ -98,9 +101,14 @@ pub use outcome::{
 };
 pub use prerequisite::{EffectPrerequisite, PrerequisiteEvidence, RolePrerequisite};
 pub use record::{EffectRecord, LifecycleProjection, LiveLifecycleOwner, RoleAttemptRecord};
+pub(crate) use state::CompatibilityExecutionIdentity;
 pub use target::{ActionTarget, ReturnContract};
 
 pub(crate) use assignment::{PreparedEffectAssignment, PreparedRoleAssignment};
+pub(crate) use execution::{
+    CompletionPayload, CompletionRecord, ExecutionAssignment, ExecutionRecord, PersistedCompletion,
+    PersistedExecution,
+};
 #[allow(unused_imports)]
 pub(crate) use state::{
     LifecycleMachineFacts, LifecyclePurgeChange, LifecycleState,

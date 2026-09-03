@@ -1206,11 +1206,13 @@ impl<'de> Deserialize<'de> for FindingResolution {
 }
 
 /// One explicit checkout of an external operation.
-#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
+#[derive(Clone, Copy, Debug)]
 pub struct EffectCheckout {
     target: RevisionPath,
     action: ActionKind,
     attempt: EffectAttemptNumber,
+    completion_contract: Option<crate::workflow::CompletionContractReference>,
+    target_kind: Option<crate::workflow::TargetKind>,
 }
 
 impl EffectCheckout {
@@ -1238,6 +1240,50 @@ impl EffectCheckout {
         Self::validate(target, action, attempt, spec)
     }
 
+    /// Decodes only a canonical identity for the private return-only ingress.
+    /// The actor must resolve this identity to an exact frozen execution before
+    /// accepting it.
+    pub(crate) const fn from_structural_wire(
+        target: RevisionPath,
+        action: ActionKind,
+        attempt: EffectAttemptNumber,
+    ) -> Self {
+        Self {
+            target,
+            action,
+            attempt,
+            completion_contract: None,
+            target_kind: None,
+        }
+    }
+
+    /// Reconstructs an immutable checkout against its frozen completion
+    /// contract rather than the action's current provider selection.
+    pub(crate) fn from_frozen_contract(
+        target: RevisionPath,
+        action: ActionKind,
+        attempt: EffectAttemptNumber,
+        completion_contract: crate::workflow::CompletionContractReference,
+        expected_target: crate::workflow::TargetKind,
+    ) -> Result<Self> {
+        let executor = completion_contract
+            .resolve()
+            .ok_or_else(|| invalid("external effect completion contract is not registered"))?
+            .executor();
+        if executor != ExecutorKind::ExternalEffect
+            || !expected_target.matches(target.path().kind())
+        {
+            return Err(invalid("external effect has the wrong frozen contract"));
+        }
+        Ok(Self {
+            target,
+            action,
+            attempt,
+            completion_contract: Some(completion_contract),
+            target_kind: Some(expected_target),
+        })
+    }
+
     fn validate(
         target: RevisionPath,
         action: ActionKind,
@@ -1253,6 +1299,8 @@ impl EffectCheckout {
             target,
             action,
             attempt,
+            completion_contract: Some(spec.completion_contract()),
+            target_kind: Some(spec.target()),
         })
     }
 
@@ -1270,14 +1318,77 @@ impl EffectCheckout {
     pub const fn attempt(self) -> EffectAttemptNumber {
         self.attempt
     }
+
+    pub(crate) const fn completion_contract(
+        self,
+    ) -> Option<crate::workflow::CompletionContractReference> {
+        self.completion_contract
+    }
+
+    pub(crate) const fn target_kind(self) -> Option<crate::workflow::TargetKind> {
+        self.target_kind
+    }
 }
 
-#[derive(Deserialize)]
+impl PartialEq for EffectCheckout {
+    fn eq(&self, other: &Self) -> bool {
+        (self.target, self.action, self.attempt) == (other.target, other.action, other.attempt)
+    }
+}
+
+impl Eq for EffectCheckout {}
+
+impl PartialOrd for EffectCheckout {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for EffectCheckout {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        (self.target, self.action, self.attempt).cmp(&(other.target, other.action, other.attempt))
+    }
+}
+
+impl std::hash::Hash for EffectCheckout {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        std::hash::Hash::hash(&self.target, state);
+        std::hash::Hash::hash(&self.action, state);
+        std::hash::Hash::hash(&self.attempt, state);
+    }
+}
+
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct EffectCheckoutWire {
     target: RevisionPath,
     action: ActionKind,
     attempt: EffectAttemptNumber,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    completion_contract: Option<crate::workflow::CompletionContractReference>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    target_kind: Option<crate::workflow::TargetKind>,
+}
+
+impl Serialize for EffectCheckout {
+    fn serialize<S>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        if self.completion_contract.is_none() || self.target_kind.is_none() {
+            return Err(serde::ser::Error::custom(
+                "an unresolved return-only effect checkout cannot be serialized",
+            ));
+        }
+        EffectCheckoutWire {
+            target: self.target,
+            action: self.action,
+            attempt: self.attempt,
+            completion_contract: self.completion_contract,
+            target_kind: self.target_kind,
+        }
+        .serialize(serializer)
+    }
 }
 
 impl<'de> Deserialize<'de> for EffectCheckout {
@@ -1286,7 +1397,20 @@ impl<'de> Deserialize<'de> for EffectCheckout {
         D: Deserializer<'de>,
     {
         let value = EffectCheckoutWire::deserialize(deserializer)?;
-        Self::from_known(value.target, value.action, value.attempt).map_err(de::Error::custom)
+        match (value.completion_contract, value.target_kind) {
+            (Some(contract), Some(target_kind)) => Self::from_frozen_contract(
+                value.target,
+                value.action,
+                value.attempt,
+                contract,
+                target_kind,
+            ),
+            (None, None) => Self::from_known(value.target, value.action, value.attempt),
+            _ => Err(invalid(
+                "external effect checkout contract metadata must be complete",
+            )),
+        }
+        .map_err(de::Error::custom)
     }
 }
 

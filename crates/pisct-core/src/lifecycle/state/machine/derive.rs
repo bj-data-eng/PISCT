@@ -105,16 +105,24 @@ impl LifecycleState {
                 .or_default()
                 .push(record);
         }
+        let (role_generations, effect_generations) =
+            completion_provider_generations(self, &role_groups, &effect_groups)?;
 
         let accepted_rework = self
             .role_attempts
             .values()
-            .filter(|record| role_submission_semantically_accepted(record.submission()))
+            .filter(|record| {
+                record.assignment().contract_is_current()
+                    && role_submission_semantically_accepted(record.submission())
+            })
             .flat_map(|record| record.assignment().evidence().rework_findings())
             .chain(
                 self.effects
                     .values()
-                    .filter(|record| effect_submission_semantically_accepted(record.submission()))
+                    .filter(|record| {
+                        record.assignment().contract_is_current()
+                            && effect_submission_semantically_accepted(record.submission())
+                    })
                     .flat_map(|record| record.assignment().evidence().rework_findings()),
             )
             .copied()
@@ -184,6 +192,9 @@ impl LifecycleState {
             let Some(record) = records.last() else {
                 continue;
             };
+            if !record.assignment().contract_is_current() {
+                continue;
+            }
             let Some(RoleSubmission::Review(decision)) = record.submission() else {
                 continue;
             };
@@ -216,24 +227,33 @@ impl LifecycleState {
         for (action, target) in &active_pairs {
             let role_records = role_groups.get(&(*action, *target));
             let effect_records = effect_groups.get(&(*action, *target));
-            if role_records.is_some() && effect_records.is_some() {
-                return Err(corrupt("one action target mixes role and effect records"));
-            }
             let count = role_records.map_or(0, Vec::len) + effect_records.map_or(0, Vec::len);
+            let latest_generation = u32::try_from(count).map_err(|_| {
+                CoreError::message(
+                    ErrorKind::ResourceLimit,
+                    Phase::Derive,
+                    "action-instance generation is exhausted",
+                )
+            })?;
             let latest_live = role_records
-                .and_then(|records| records.last())
-                .is_some_and(|record| record.is_live())
+                .is_some_and(|records| records.iter().any(|record| record.is_live()))
                 || effect_records
-                    .and_then(|records| records.last())
-                    .is_some_and(|record| record.is_live());
-            let latest_accepted = role_records
-                .and_then(|records| records.last())
-                .is_some_and(|record| role_submission_semantically_accepted(record.submission()))
-                || effect_records
-                    .and_then(|records| records.last())
-                    .is_some_and(|record| {
-                        effect_submission_semantically_accepted(record.submission())
-                    });
+                    .is_some_and(|records| records.iter().any(|record| record.is_live()));
+            let latest_accepted = role_records.is_some_and(|records| {
+                records.iter().any(|record| {
+                    record.assignment().contract_is_current()
+                        && role_generations.get(&record.assignment().attempt())
+                            == Some(&latest_generation)
+                        && role_submission_semantically_accepted(record.submission())
+                })
+            }) || effect_records.is_some_and(|records| {
+                records.iter().any(|record| {
+                    record.assignment().contract_is_current()
+                        && effect_generations.get(&record.assignment().checkout())
+                            == Some(&latest_generation)
+                        && effect_submission_semantically_accepted(record.submission())
+                })
+            });
             let needs_new = count == 0
                 || (!latest_live
                     && (!latest_accepted || forced_rework.contains_key(&(*action, *target))));
@@ -254,13 +274,7 @@ impl LifecycleState {
                         )
                     })?
             } else {
-                u32::try_from(count).map_err(|_| {
-                    CoreError::message(
-                        ErrorKind::ResourceLimit,
-                        Phase::Derive,
-                        "action-instance generation is exhausted",
-                    )
-                })?
+                latest_generation
             };
             current_instances.insert(
                 (*action, *target),
@@ -277,17 +291,16 @@ impl LifecycleState {
         let mut provisional_effect_instances = BTreeMap::new();
         let mut provisional_owner_instances = BTreeMap::new();
         for ((action, target), records) in &role_groups {
-            for (offset, record) in records.iter().enumerate() {
-                let generation = u32::try_from(offset + 1).map_err(|_| {
-                    CoreError::message(
-                        ErrorKind::ResourceLimit,
-                        Phase::Derive,
-                        "role action-instance generation is exhausted",
-                    )
-                })?;
+            for record in records {
+                let generation = role_generations
+                    .get(&record.assignment().attempt())
+                    .copied()
+                    .ok_or_else(|| corrupt("role history lacks its execution generation"))?;
                 let instance = machine_instance_key(project, *action, *target, generation);
                 provisional_role_instances.insert(record.assignment().attempt(), instance.clone());
-                if role_submission_semantically_accepted(record.submission()) {
+                if record.assignment().contract_is_current()
+                    && role_submission_semantically_accepted(record.submission())
+                {
                     let owner = match target {
                         ActionTarget::Candidate(candidate) => {
                             PrerequisiteEvidence::planning_review(
@@ -308,18 +321,17 @@ impl LifecycleState {
             }
         }
         for ((action, target), records) in &effect_groups {
-            for (offset, record) in records.iter().enumerate() {
-                let generation = u32::try_from(offset + 1).map_err(|_| {
-                    CoreError::message(
-                        ErrorKind::ResourceLimit,
-                        Phase::Derive,
-                        "effect action-instance generation is exhausted",
-                    )
-                })?;
+            for record in records {
+                let generation = effect_generations
+                    .get(&record.assignment().checkout())
+                    .copied()
+                    .ok_or_else(|| corrupt("effect history lacks its execution generation"))?;
                 let instance = machine_instance_key(project, *action, *target, generation);
                 provisional_effect_instances
                     .insert(record.assignment().checkout(), instance.clone());
-                if effect_submission_semantically_accepted(record.submission()) {
+                if record.assignment().contract_is_current()
+                    && effect_submission_semantically_accepted(record.submission())
+                {
                     let ActionTarget::Revision(revision) = target else {
                         return Err(corrupt("effect record has a non-revision target"));
                     };
@@ -340,7 +352,7 @@ impl LifecycleState {
             consumed_instances.clear();
             for (pair, records) in &role_groups {
                 for record in records.iter().copied().filter(|record| {
-                    action_spec(record.assignment().action()).is_some()
+                    record.assignment().contract_is_current()
                         && (record.is_live()
                             || role_submission_semantically_accepted(record.submission()))
                         && provisional_role_instances
@@ -363,7 +375,7 @@ impl LifecycleState {
             }
             for (pair, records) in &effect_groups {
                 for record in records.iter().copied().filter(|record| {
-                    action_spec(record.assignment().action()).is_some()
+                    record.assignment().contract_is_current()
                         && (record.is_live()
                             || effect_submission_semantically_accepted(record.submission()))
                         && provisional_effect_instances
@@ -391,13 +403,16 @@ impl LifecycleState {
                 if pending_pairs.contains(pair) {
                     continue;
                 }
-                let role_latest = role_groups.get(pair).and_then(|records| records.last());
-                let effect_latest = effect_groups.get(pair).and_then(|records| records.last());
-                if role_latest.is_some_and(|record| record.is_live())
-                    || effect_latest.is_some_and(|record| record.is_live())
+                let role_records = role_groups.get(pair);
+                let effect_records = effect_groups.get(pair);
+                if role_records.is_some_and(|records| records.iter().any(|record| record.is_live()))
+                    || effect_records
+                        .is_some_and(|records| records.iter().any(|record| record.is_live()))
                 {
                     continue;
                 }
+                let role_latest = latest_current_role(role_records.map(Vec::as_slice));
+                let effect_latest = latest_current_effect(effect_records.map(Vec::as_slice));
                 let exact = if let Some(record) = role_latest {
                     if !role_submission_semantically_accepted(record.submission()) {
                         true
@@ -538,16 +553,17 @@ impl LifecycleState {
         let mut record_instances = BTreeSet::<c::InstanceKey>::new();
         let mut owner_instances = BTreeMap::<PrerequisiteEvidence, c::InstanceKey>::new();
         for ((action, target), records) in &role_groups {
-            for (offset, record) in records.iter().enumerate() {
-                let generation = u32::try_from(offset + 1).map_err(|_| {
-                    CoreError::message(
-                        ErrorKind::ResourceLimit,
-                        Phase::Derive,
-                        "role action-instance generation is exhausted",
-                    )
-                })?;
+            for record in records {
+                let generation = role_generations
+                    .get(&record.assignment().attempt())
+                    .copied()
+                    .ok_or_else(|| corrupt("role history lacks its execution generation"))?;
                 let instance = machine_instance_key(project, *action, *target, generation);
-                record_instances.insert(instance.clone());
+                if !record_instances.insert(instance.clone()) {
+                    return Err(corrupt(
+                        "completion-provider history produced a duplicate action instance",
+                    ));
+                }
                 facts
                     .role_instances
                     .insert(record.assignment().attempt(), instance.clone());
@@ -622,13 +638,15 @@ impl LifecycleState {
                             );
                         }
                     }
-                    if action_spec(*action).is_none() {
+                    if !record.assignment().contract_is_current() {
                         facts.action_return_only.insert(c::action_return_only::Row {
                             instance: instance.clone(),
                         });
                     }
                 }
-                if role_submission_semantically_accepted(record.submission()) {
+                if record.assignment().contract_is_current()
+                    && role_submission_semantically_accepted(record.submission())
+                {
                     facts.action_accepted.insert(c::action_accepted::Row {
                         instance: instance.clone(),
                     });
@@ -653,16 +671,17 @@ impl LifecycleState {
             }
         }
         for ((action, target), records) in &effect_groups {
-            for (offset, record) in records.iter().enumerate() {
-                let generation = u32::try_from(offset + 1).map_err(|_| {
-                    CoreError::message(
-                        ErrorKind::ResourceLimit,
-                        Phase::Derive,
-                        "effect action-instance generation is exhausted",
-                    )
-                })?;
+            for record in records {
+                let generation = effect_generations
+                    .get(&record.assignment().checkout())
+                    .copied()
+                    .ok_or_else(|| corrupt("effect history lacks its execution generation"))?;
                 let instance = machine_instance_key(project, *action, *target, generation);
-                record_instances.insert(instance.clone());
+                if !record_instances.insert(instance.clone()) {
+                    return Err(corrupt(
+                        "completion-provider history produced a duplicate action instance",
+                    ));
+                }
                 facts
                     .effect_instances
                     .insert(record.assignment().checkout(), instance.clone());
@@ -691,13 +710,15 @@ impl LifecycleState {
                             false,
                         ),
                     });
-                    if action_spec(*action).is_none() {
+                    if !record.assignment().contract_is_current() {
                         facts.action_return_only.insert(c::action_return_only::Row {
                             instance: instance.clone(),
                         });
                     }
                 }
-                if effect_submission_semantically_accepted(record.submission()) {
+                if record.assignment().contract_is_current()
+                    && effect_submission_semantically_accepted(record.submission())
+                {
                     facts.action_accepted.insert(c::action_accepted::Row {
                         instance: instance.clone(),
                     });
@@ -843,4 +864,144 @@ impl LifecycleState {
         project_resolutions(self, project, context, &findings, &mut facts)?;
         Ok(facts)
     }
+}
+
+#[derive(Clone, Copy)]
+enum CompatibilityExecutionRecord<'a> {
+    Role(&'a RoleAttemptRecord),
+    ManagedEffect(&'a EffectRecord),
+}
+
+impl CompatibilityExecutionRecord<'_> {
+    fn identity(self) -> CompatibilityExecutionIdentity {
+        match self {
+            Self::Role(record) => {
+                CompatibilityExecutionIdentity::Role(record.assignment().attempt())
+            }
+            Self::ManagedEffect(record) => {
+                CompatibilityExecutionIdentity::ManagedEffect(record.assignment().checkout())
+            }
+        }
+    }
+
+    fn contract_is_current(self) -> bool {
+        match self {
+            Self::Role(record) => record.assignment().contract_is_current(),
+            Self::ManagedEffect(record) => record.assignment().contract_is_current(),
+        }
+    }
+
+    fn fallback_cmp(self, other: Self) -> std::cmp::Ordering {
+        self.contract_is_current()
+            .cmp(&other.contract_is_current())
+            .then_with(|| match (self, other) {
+                (Self::Role(left), Self::Role(right)) => left
+                    .assignment()
+                    .attempt()
+                    .cmp(&right.assignment().attempt()),
+                (Self::ManagedEffect(left), Self::ManagedEffect(right)) => left
+                    .assignment()
+                    .checkout()
+                    .cmp(&right.assignment().checkout()),
+                (Self::Role(_), Self::ManagedEffect(_)) => std::cmp::Ordering::Less,
+                (Self::ManagedEffect(_), Self::Role(_)) => std::cmp::Ordering::Greater,
+            })
+    }
+}
+
+fn completion_provider_generations(
+    state: &LifecycleState,
+    role_groups: &BTreeMap<(ActionKind, ActionTarget), Vec<&RoleAttemptRecord>>,
+    effect_groups: &BTreeMap<(ActionKind, ActionTarget), Vec<&EffectRecord>>,
+) -> Result<(
+    BTreeMap<RoleAttemptPath, u32>,
+    BTreeMap<EffectCheckout, u32>,
+)> {
+    let pairs = role_groups
+        .keys()
+        .chain(effect_groups.keys())
+        .copied()
+        .collect::<BTreeSet<_>>();
+    let mut role_generations = BTreeMap::new();
+    let mut effect_generations = BTreeMap::new();
+    for pair in pairs {
+        let mut records = role_groups
+            .get(&pair)
+            .into_iter()
+            .flatten()
+            .copied()
+            .map(CompatibilityExecutionRecord::Role)
+            .chain(
+                effect_groups
+                    .get(&pair)
+                    .into_iter()
+                    .flatten()
+                    .copied()
+                    .map(CompatibilityExecutionRecord::ManagedEffect),
+            )
+            .collect::<Vec<_>>();
+        records.sort_by(|left, right| {
+            let left_reference = state.execution_reference(left.identity());
+            let right_reference = state.execution_reference(right.identity());
+            match (left_reference, right_reference) {
+                (Some(left), Some(right)) => left.opened_at().cmp(&right.opened_at()),
+                (Some(_), None) => std::cmp::Ordering::Less,
+                (None, Some(_)) => std::cmp::Ordering::Greater,
+                (None, None) => left.fallback_cmp(*right),
+            }
+        });
+        for (offset, record) in records.into_iter().enumerate() {
+            let generation = offset
+                .checked_add(1)
+                .and_then(|generation| u32::try_from(generation).ok())
+                .ok_or_else(|| {
+                    CoreError::message(
+                        ErrorKind::ResourceLimit,
+                        Phase::Derive,
+                        "completion action-instance generation is exhausted",
+                    )
+                })?;
+            match record {
+                CompatibilityExecutionRecord::Role(record) => {
+                    if role_generations
+                        .insert(record.assignment().attempt(), generation)
+                        .is_some()
+                    {
+                        return Err(corrupt("role execution identity is duplicated"));
+                    }
+                }
+                CompatibilityExecutionRecord::ManagedEffect(record) => {
+                    if effect_generations
+                        .insert(record.assignment().checkout(), generation)
+                        .is_some()
+                    {
+                        return Err(corrupt("effect execution identity is duplicated"));
+                    }
+                }
+            }
+        }
+    }
+    Ok((role_generations, effect_generations))
+}
+
+fn latest_current_role<'a>(
+    records: Option<&[&'a RoleAttemptRecord]>,
+) -> Option<&'a RoleAttemptRecord> {
+    records.and_then(|records| {
+        records
+            .iter()
+            .rev()
+            .copied()
+            .find(|record| record.assignment().contract_is_current())
+    })
+}
+
+fn latest_current_effect<'a>(records: Option<&[&'a EffectRecord]>) -> Option<&'a EffectRecord> {
+    records.and_then(|records| {
+        records
+            .iter()
+            .rev()
+            .copied()
+            .find(|record| record.assignment().contract_is_current())
+    })
 }

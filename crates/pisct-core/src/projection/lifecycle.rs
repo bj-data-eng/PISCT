@@ -4,36 +4,37 @@ use pisct_state_machine::Value;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    ActionKind, AdjudicationDecision, AssignmentEvidence, CandidateReference, CoreError,
-    EffectAssignment, EffectAttemptNumber, EffectCheckout, EffectRecord, EffectResult,
-    EffectSubmission, ErrorKind, FindingNumber, FindingResolution, LifecycleProjection, Phase,
-    PlanningPath, ProjectEpoch, ProjectKey, ProjectPlanning, RepositoryKey, Result, RoleAssignment,
-    RoleAttemptPath, RoleAttemptRecord, RoleSubmission, VersionDecision,
+    ActionKind, AssignmentEvidence, CandidateReference, CompletionReference, CoreError,
+    EffectAssignment, EffectAttemptNumber, EffectCheckout, EffectRecord, ErrorKind,
+    ExecutionReference, FindingResolution, LifecycleProjection, Phase, PlanningPath, ProjectEpoch,
+    ProjectKey, ProjectPlanning, RepositoryKey, Result, RoleAssignment, RoleAttemptPath,
+    RoleAttemptRecord,
     codec::Relation,
-    lifecycle::{BasisObservation, LifecycleBasisAuthority, LifecycleBasisState, LifecycleState},
+    lifecycle::{
+        BasisObservation, CompatibilityExecutionIdentity, CompletionPayload, CompletionRecord,
+        ExecutionAssignment, ExecutionRecord, LifecycleBasisAuthority, LifecycleBasisState,
+        LifecycleState, PersistedCompletion, PersistedExecution,
+    },
     persistence::{Persistence, PreparedDocument},
-    repository::{RepositoryLedger, RepositorySpanBasis, RepositorySpanEvidence},
+    repository::RepositoryLedger,
     state::{AuthoritativeFact, DocumentReference, DomainState},
 };
 
 use super::common::{
     conflict, corrupt, document_reference, finding_number, insert_unique, next_project_epoch,
-    project_epoch, project_key, resolve_document, revision_path, role_attempt, unsigned,
+    project_epoch, project_key, project_revision, resolve_document, role_attempt, unsigned,
     workspace_value,
 };
 
-const LIFECYCLE_BASIS_DOCUMENT: &str = "pisct.core.v2.lifecycle_basis";
-const ROLE_ASSIGNMENT_DOCUMENT: &str = "pisct.core.v2.role_assignment";
-const ROLE_SUBMISSION_DOCUMENT: &str = "pisct.core.v2.role_submission";
-const EFFECT_ASSIGNMENT_DOCUMENT: &str = "pisct.core.v2.effect_assignment";
-const EFFECT_SUBMISSION_DOCUMENT: &str = "pisct.core.v2.effect_submission";
-const FINDING_RESOLUTION_DOCUMENT: &str = "pisct.core.v2.finding_resolution";
+const LIFECYCLE_BASIS_DOCUMENT: &str = "pisct.core.v3.lifecycle_basis";
+const EXECUTION_DOCUMENT: &str = "pisct.core.v3.execution";
+const COMPLETION_DOCUMENT: &str = "pisct.core.v3.completion";
+const FINDING_RESOLUTION_DOCUMENT: &str = "pisct.core.v3.finding_resolution";
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum LifecycleBasisProducer {
     Initial,
-    Role(RoleAttemptPath),
-    Effect(EffectCheckout),
+    Completion(CompletionReference),
     Planning(CandidateReference),
     /// A destructive-rewrite checkpoint preserving basis history after the
     /// exact role, effect, or planning producer was purged. It deliberately
@@ -54,59 +55,54 @@ struct PersistedLifecycleBasisRevision {
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
-struct PersistedRoleAssignment {
-    assignment: RoleAssignment,
-    repository_spans: Box<[RepositorySpanBasis]>,
+struct PersistedFindingResolution {
+    resolution: FindingResolution,
+    bound_in: crate::ProjectRevision,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-struct PersistedRoleOutcome {
-    submission: RoleSubmission,
-    basis_after: Option<BasisObservation>,
-    repository_spans: Box<[RepositorySpanEvidence]>,
-}
-
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-struct PersistedEffectAssignment {
-    assignment: EffectAssignment,
-    repository_spans: Box<[RepositorySpanBasis]>,
-}
-
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-struct PersistedEffectOutcome {
-    submission: EffectSubmission,
-    basis_after: BasisObservation,
-    repository_spans: Box<[RepositorySpanEvidence]>,
-}
-
+#[cfg(test)]
 pub(crate) fn encode_role_outcome_document(
-    submission: &RoleSubmission,
+    submission: &crate::RoleSubmission,
     basis_after: Option<&BasisObservation>,
 ) -> Result<Value> {
     crate::codec::canonical_json(
-        ROLE_SUBMISSION_DOCUMENT,
-        &PersistedRoleOutcome {
-            submission: submission.clone(),
-            basis_after: basis_after.cloned(),
-            repository_spans: submission.repository_spans().into(),
+        COMPLETION_DOCUMENT,
+        &PersistedCompletion::from_role(submission, basis_after),
+    )
+}
+
+#[cfg(test)]
+pub(crate) fn encode_initial_lifecycle_basis_document(
+    authority: LifecycleBasisAuthority,
+) -> Result<Value> {
+    crate::codec::canonical_json(
+        LIFECYCLE_BASIS_DOCUMENT,
+        &PersistedLifecycleBasisRevision {
+            state: LifecycleBasisState::Current(authority),
+            producer: LifecycleBasisProducer::Initial,
         },
     )
 }
 
-type AttemptOutcomeRow = (
-    RoleSubmission,
-    Option<BasisObservation>,
-    ProjectEpoch,
-    DocumentReference,
-    AuthoritativeFact,
-);
+#[cfg(test)]
+pub(crate) fn encode_finding_resolution_document(
+    resolution: FindingResolution,
+    bound_in: crate::ProjectRevision,
+) -> Result<Value> {
+    crate::codec::canonical_json(
+        FINDING_RESOLUTION_DOCUMENT,
+        &PersistedFindingResolution {
+            resolution,
+            bound_in,
+        },
+    )
+}
 
-type EffectOutcomeRow = (
-    EffectSubmission,
-    BasisObservation,
+type ExecutionRow = (ExecutionRecord, DocumentReference, AuthoritativeFact);
+type CompletionRow = (CompletionRecord, DocumentReference, AuthoritativeFact);
+type ResolutionRow = (
+    FindingResolution,
+    crate::ProjectRevision,
     ProjectEpoch,
     DocumentReference,
     AuthoritativeFact,
@@ -120,50 +116,13 @@ type LifecycleBasisHistoryRow = (
     AuthoritativeFact,
 );
 
-type LifecycleCrosslinkFacts = (
-    BTreeSet<AuthoritativeFact>,
-    BTreeSet<AuthoritativeFact>,
-    BTreeSet<AuthoritativeFact>,
-    BTreeSet<AuthoritativeFact>,
-);
-
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(crate) struct DecodedLifecycleRows {
     pub(super) basis_current: BTreeMap<ProjectKey, (u64, ProjectEpoch, AuthoritativeFact)>,
     pub(super) basis_history: BTreeMap<(ProjectKey, u64), LifecycleBasisHistoryRow>,
-    pub(super) attempts: BTreeMap<
-        (ProjectKey, RoleAttemptPath),
-        (
-            RoleAssignment,
-            ProjectEpoch,
-            DocumentReference,
-            AuthoritativeFact,
-        ),
-    >,
-    pub(super) attempt_outcomes: BTreeMap<(ProjectKey, RoleAttemptPath), AttemptOutcomeRow>,
-    pub(super) effects: BTreeMap<
-        (ProjectKey, EffectCheckout),
-        (
-            EffectAssignment,
-            ProjectEpoch,
-            DocumentReference,
-            AuthoritativeFact,
-        ),
-    >,
-    pub(super) effect_outcomes: BTreeMap<(ProjectKey, EffectCheckout), EffectOutcomeRow>,
-    pub(super) resolutions: BTreeMap<
-        (ProjectKey, crate::FindingReference),
-        (
-            FindingResolution,
-            ProjectEpoch,
-            DocumentReference,
-            AuthoritativeFact,
-        ),
-    >,
-    pub(super) reviews: BTreeSet<AuthoritativeFact>,
-    pub(super) findings: BTreeSet<AuthoritativeFact>,
-    pub(super) adjudications: BTreeSet<AuthoritativeFact>,
-    pub(super) version_decisions: BTreeSet<AuthoritativeFact>,
+    pub(super) executions: BTreeMap<ExecutionReference, ExecutionRow>,
+    pub(super) completions: BTreeMap<CompletionReference, CompletionRow>,
+    pub(super) resolutions: BTreeMap<(ProjectKey, crate::FindingReference), ResolutionRow>,
     /// Source-plane transitions produced by confirmed planning rather than a
     /// terminal lifecycle owner. Rebuild binds these to immutable confirmed
     /// candidate source selections.
@@ -171,17 +130,93 @@ pub(crate) struct DecodedLifecycleRows {
         BTreeMap<(ProjectKey, u64), (CandidateReference, LifecycleBasisAuthority)>,
 }
 
+/// Provider-neutral completion identities indexed by the compatibility
+/// role/effect keys retained at the public API boundary.
+pub(crate) struct CompatibilityCompletionReferences {
+    roles: BTreeMap<(ProjectKey, RoleAttemptPath), CompletionReference>,
+    effects: BTreeMap<(ProjectKey, EffectCheckout), CompletionReference>,
+}
+
+impl CompatibilityCompletionReferences {
+    pub(crate) fn role(
+        &self,
+        key: &ProjectKey,
+        attempt: RoleAttemptPath,
+    ) -> Option<&CompletionReference> {
+        self.roles.get(&(key.clone(), attempt))
+    }
+
+    pub(crate) fn effect(
+        &self,
+        key: &ProjectKey,
+        checkout: EffectCheckout,
+    ) -> Option<&CompletionReference> {
+        self.effects.get(&(key.clone(), checkout))
+    }
+}
+
+pub(crate) fn compatibility_completion_references(
+    domain: &DomainState,
+) -> Result<CompatibilityCompletionReferences> {
+    let rows = decode_lifecycle_rows(domain)?;
+    let mut roles = BTreeMap::new();
+    let mut effects = BTreeMap::new();
+    for (reference, (record, _, _)) in rows.executions {
+        let completion = CompletionReference::new(reference.clone());
+        match record.assignment() {
+            ExecutionAssignment::Role(assignment) => {
+                if roles
+                    .insert(
+                        (reference.project().clone(), assignment.attempt()),
+                        completion,
+                    )
+                    .is_some()
+                {
+                    return Err(corrupt("multiple executions claim one role attempt"));
+                }
+            }
+            ExecutionAssignment::ManagedEffect(assignment) => {
+                if effects
+                    .insert(
+                        (reference.project().clone(), assignment.checkout()),
+                        completion,
+                    )
+                    .is_some()
+                {
+                    return Err(corrupt("multiple executions claim one effect checkout"));
+                }
+            }
+        }
+    }
+    Ok(CompatibilityCompletionReferences { roles, effects })
+}
+
 /// Exact normalized lifecycle authority reconstructed beside planning.
 pub(crate) fn rebuild_lifecycle(
     domain: &DomainState,
     projects: &BTreeMap<ProjectKey, ProjectPlanning>,
 ) -> Result<BTreeMap<ProjectKey, LifecycleState>> {
-    let rows = decode_lifecycle_rows(domain)?;
+    rebuild_lifecycle_with_epoch_policy(domain, projects, None)
+}
+
+pub(super) fn rebuild_lifecycle_for_proposal(
+    domain: &DomainState,
+    projects: &BTreeMap<ProjectKey, ProjectPlanning>,
+    project: &ProjectKey,
+) -> Result<BTreeMap<ProjectKey, LifecycleState>> {
+    rebuild_lifecycle_with_epoch_policy(domain, projects, Some(project))
+}
+
+fn rebuild_lifecycle_with_epoch_policy(
+    domain: &DomainState,
+    projects: &BTreeMap<ProjectKey, ProjectPlanning>,
+    proposed_project: Option<&ProjectKey>,
+) -> Result<BTreeMap<ProjectKey, LifecycleState>> {
+    let rows = decode_lifecycle_rows_with_epoch_policy(domain, proposed_project)?;
     validate_planning_reconciliations(&rows, projects)?;
     let mut rebuilt = BTreeMap::new();
     for key in projects.keys() {
-        let projection = lifecycle_projection_for(domain, &rows, key)?;
-        let state = LifecycleState::from_projection(&projection, domain.limits())?;
+        let state = lifecycle_state_for(domain, &rows, key)?;
         rebuilt.insert(key.clone(), state);
     }
     for key in lifecycle_project_keys(&rows) {
@@ -194,6 +229,48 @@ pub(crate) fn rebuild_lifecycle(
         }
     }
     Ok(rebuilt)
+}
+
+pub(super) fn lifecycle_state_for(
+    domain: &DomainState,
+    rows: &DecodedLifecycleRows,
+    key: &ProjectKey,
+) -> Result<LifecycleState> {
+    let projection = lifecycle_projection_for(domain, rows, key)?;
+    // Storage replay must bind authoritative execution epochs before
+    // validating cross-provider chronology. Public projections lack that
+    // private ordering metadata and use their constructor's compatibility
+    // validation instead.
+    let mut state = LifecycleState::from_projection_unchecked(&projection)?;
+    for (reference, (execution, _, _)) in rows
+        .executions
+        .iter()
+        .filter(|(reference, _)| reference.project() == key)
+    {
+        let identity = match execution.assignment() {
+            ExecutionAssignment::Role(assignment) => {
+                CompatibilityExecutionIdentity::Role(assignment.attempt())
+            }
+            ExecutionAssignment::ManagedEffect(assignment) => {
+                CompatibilityExecutionIdentity::ManagedEffect(assignment.checkout())
+            }
+        };
+        state.bind_execution_reference(identity, reference.clone())?;
+    }
+    state.validate_history(domain.limits())?;
+    if state.to_projection(domain.limits())? != projection {
+        return Err(corrupt("lifecycle storage projection is not canonical"));
+    }
+    Ok(state)
+}
+
+#[cfg(test)]
+pub(crate) fn rebuild_lifecycle_state_for_test(
+    domain: &DomainState,
+    key: &ProjectKey,
+) -> Result<LifecycleState> {
+    let rows = decode_lifecycle_rows(domain)?;
+    lifecycle_state_for(domain, &rows, key)
 }
 
 pub(super) fn validate_planning_reconciliations(
@@ -308,7 +385,34 @@ pub(crate) fn validate_lifecycle_basis_history_sources(
 }
 
 pub(super) fn decode_lifecycle_rows(domain: &DomainState) -> Result<DecodedLifecycleRows> {
+    decode_lifecycle_rows_with_epoch_policy(domain, None)
+}
+
+pub(super) fn decode_lifecycle_rows_for_proposal(
+    domain: &DomainState,
+    project: &ProjectKey,
+) -> Result<DecodedLifecycleRows> {
+    decode_lifecycle_rows_with_epoch_policy(domain, Some(project))
+}
+
+fn decode_lifecycle_rows_with_epoch_policy(
+    domain: &DomainState,
+    proposed_project: Option<&ProjectKey>,
+) -> Result<DecodedLifecycleRows> {
     let mut rows = DecodedLifecycleRows::default();
+    let mut pending_executions = BTreeMap::<
+        ExecutionReference,
+        (PersistedExecution, DocumentReference, AuthoritativeFact),
+    >::new();
+    let mut pending_completions = BTreeMap::<
+        CompletionReference,
+        (
+            PersistedCompletion,
+            ProjectEpoch,
+            DocumentReference,
+            AuthoritativeFact,
+        ),
+    >::new();
     for fact in domain.facts() {
         let fields = fact.fields();
         match fact.relation() {
@@ -316,6 +420,13 @@ pub(super) fn decode_lifecycle_rows(domain: &DomainState) -> Result<DecodedLifec
                 let key = project_key(&fields[0], &fields[1], "lifecycle basis")?;
                 let revision = unsigned(&fields[2], "lifecycle basis revision")?;
                 let result_epoch = project_epoch(&fields[3], "lifecycle basis result epoch")?;
+                validate_persisted_project_epoch(
+                    domain,
+                    &key,
+                    result_epoch,
+                    "lifecycle basis",
+                    proposed_project,
+                )?;
                 if revision == 0 {
                     return Err(corrupt("lifecycle basis revision must be positive"));
                 }
@@ -333,6 +444,13 @@ pub(super) fn decode_lifecycle_rows(domain: &DomainState) -> Result<DecodedLifec
                     return Err(corrupt("lifecycle basis revision must be positive"));
                 }
                 let established_epoch = project_epoch(&fields[3], "lifecycle basis epoch")?;
+                validate_persisted_project_epoch(
+                    domain,
+                    &key,
+                    established_epoch,
+                    "lifecycle basis revision",
+                    proposed_project,
+                )?;
                 let document = document_reference(&fields[4], "lifecycle basis")?;
                 let persisted = lifecycle_document::<PersistedLifecycleBasisRevision>(
                     domain,
@@ -358,111 +476,62 @@ pub(super) fn decode_lifecycle_rows(domain: &DomainState) -> Result<DecodedLifec
                     "lifecycle basis revision",
                 )?;
             }
-            Relation::Attempt => {
-                let key = project_key(&fields[0], &fields[1], "role attempt")?;
-                let attempt = role_attempt(&fields[2], "role attempt")?;
-                let result_epoch = project_epoch(&fields[3], "role checkout result epoch")?;
-                let document = document_reference(&fields[4], "role assignment")?;
-                let persisted = lifecycle_document::<PersistedRoleAssignment>(
+            Relation::Execution => {
+                let key = project_key(&fields[0], &fields[1], "execution")?;
+                let opened_at = project_epoch(&fields[2], "execution epoch")?;
+                validate_persisted_project_epoch(
+                    domain,
+                    &key,
+                    opened_at,
+                    "execution",
+                    proposed_project,
+                )?;
+                let document = document_reference(&fields[3], "execution")?;
+                let persisted = lifecycle_document::<PersistedExecution>(
                     domain,
                     document,
-                    ROLE_ASSIGNMENT_DOCUMENT,
-                    "role assignment",
+                    EXECUTION_DOCUMENT,
+                    "execution",
                 )?;
-                let assignment = persisted
-                    .assignment
-                    .with_repository_spans(persisted.repository_spans.into_vec())?;
-                if assignment.attempt() != attempt || assignment.target().project() != key.project()
-                {
-                    return Err(corrupt("role-attempt row and assignment disagree"));
-                }
+                let reference = ExecutionReference::new(key, opened_at);
                 insert_unique(
-                    &mut rows.attempts,
-                    (key, attempt),
-                    (assignment, result_epoch, document, fact.clone()),
-                    "role attempt",
+                    &mut pending_executions,
+                    reference,
+                    (persisted, document, fact.clone()),
+                    "execution",
                 )?;
             }
-            Relation::AttemptOutcome => {
-                let key = project_key(&fields[0], &fields[1], "role outcome")?;
-                let attempt = role_attempt(&fields[2], "role outcome attempt")?;
-                let result_epoch = project_epoch(&fields[3], "role outcome result epoch")?;
-                let document = document_reference(&fields[4], "role outcome")?;
-                let outcome = lifecycle_document::<PersistedRoleOutcome>(
+            Relation::Completion => {
+                let key = project_key(&fields[0], &fields[1], "completion")?;
+                let opened_at = project_epoch(&fields[2], "completion execution epoch")?;
+                let completed_at = project_epoch(&fields[3], "completion epoch")?;
+                validate_persisted_project_epoch(
+                    domain,
+                    &key,
+                    opened_at,
+                    "completion execution",
+                    proposed_project,
+                )?;
+                validate_persisted_project_epoch(
+                    domain,
+                    &key,
+                    completed_at,
+                    "completion",
+                    proposed_project,
+                )?;
+                let document = document_reference(&fields[4], "completion")?;
+                let reference = CompletionReference::new(ExecutionReference::new(key, opened_at));
+                let persisted = lifecycle_document::<PersistedCompletion>(
                     domain,
                     document,
-                    ROLE_SUBMISSION_DOCUMENT,
-                    "role outcome",
+                    COMPLETION_DOCUMENT,
+                    "completion",
                 )?;
-                let submission = outcome
-                    .submission
-                    .with_repository_spans(outcome.repository_spans.into_vec())?;
-                if submission.attempt() != attempt {
-                    return Err(corrupt("role-outcome row and submission disagree"));
-                }
                 insert_unique(
-                    &mut rows.attempt_outcomes,
-                    (key, attempt),
-                    (
-                        submission,
-                        outcome.basis_after,
-                        result_epoch,
-                        document,
-                        fact.clone(),
-                    ),
-                    "role outcome",
-                )?;
-            }
-            Relation::Effect => {
-                let (key, checkout) = effect_identity(fields, "effect checkout")?;
-                let result_epoch = project_epoch(&fields[5], "effect checkout result epoch")?;
-                let document = document_reference(&fields[6], "effect assignment")?;
-                let persisted = lifecycle_document::<PersistedEffectAssignment>(
-                    domain,
-                    document,
-                    EFFECT_ASSIGNMENT_DOCUMENT,
-                    "effect assignment",
-                )?;
-                let assignment = persisted
-                    .assignment
-                    .with_repository_spans(persisted.repository_spans.into_vec())?;
-                if assignment.checkout() != checkout {
-                    return Err(corrupt("effect row and assignment disagree"));
-                }
-                insert_unique(
-                    &mut rows.effects,
-                    (key, checkout),
-                    (assignment, result_epoch, document, fact.clone()),
-                    "effect checkout",
-                )?;
-            }
-            Relation::EffectOutcome => {
-                let (key, checkout) = effect_identity(fields, "effect outcome")?;
-                let result_epoch = project_epoch(&fields[5], "effect outcome result epoch")?;
-                let document = document_reference(&fields[6], "effect outcome")?;
-                let outcome = lifecycle_document::<PersistedEffectOutcome>(
-                    domain,
-                    document,
-                    EFFECT_SUBMISSION_DOCUMENT,
-                    "effect outcome",
-                )?;
-                let submission = outcome
-                    .submission
-                    .restore_repository_spans(outcome.repository_spans.into_vec())?;
-                if submission.outcome().checkout() != checkout {
-                    return Err(corrupt("effect-outcome row and submission disagree"));
-                }
-                insert_unique(
-                    &mut rows.effect_outcomes,
-                    (key, checkout),
-                    (
-                        submission,
-                        outcome.basis_after,
-                        result_epoch,
-                        document,
-                        fact.clone(),
-                    ),
-                    "effect outcome",
+                    &mut pending_completions,
+                    reference,
+                    (persisted, completed_at, document, fact.clone()),
+                    "completion",
                 )?;
             }
             Relation::FindingResolution => {
@@ -471,35 +540,38 @@ pub(super) fn decode_lifecycle_rows(domain: &DomainState) -> Result<DecodedLifec
                 let number = finding_number(&fields[3], "finding resolution number")?;
                 let finding = crate::FindingReference::new(review, number)
                     .map_err(|error| corrupt(format!("invalid finding resolution key: {error}")))?;
-                let result_epoch = project_epoch(&fields[4], "finding resolution result epoch")?;
-                let document = document_reference(&fields[5], "finding resolution")?;
-                let resolution = lifecycle_document::<FindingResolution>(
+                let bound_in =
+                    project_revision(&fields[4], "finding resolution planning revision")?;
+                let result_epoch = project_epoch(&fields[5], "finding resolution result epoch")?;
+                validate_persisted_project_epoch(
+                    domain,
+                    &key,
+                    result_epoch,
+                    "finding resolution",
+                    proposed_project,
+                )?;
+                let document = document_reference(&fields[6], "finding resolution")?;
+                let persisted = lifecycle_document::<PersistedFindingResolution>(
                     domain,
                     document,
                     FINDING_RESOLUTION_DOCUMENT,
                     "finding resolution",
                 )?;
-                if resolution.finding() != finding {
+                if persisted.resolution.finding() != finding || persisted.bound_in != bound_in {
                     return Err(corrupt("finding-resolution row and document disagree"));
                 }
                 insert_unique(
                     &mut rows.resolutions,
                     (key, finding),
-                    (resolution, result_epoch, document, fact.clone()),
+                    (
+                        persisted.resolution,
+                        bound_in,
+                        result_epoch,
+                        document,
+                        fact.clone(),
+                    ),
                     "finding resolution",
                 )?;
-            }
-            Relation::LifecycleReview => {
-                rows.reviews.insert(fact.clone());
-            }
-            Relation::LifecycleFinding => {
-                rows.findings.insert(fact.clone());
-            }
-            Relation::Adjudication => {
-                rows.adjudications.insert(fact.clone());
-            }
-            Relation::VersionDecision => {
-                rows.version_decisions.insert(fact.clone());
             }
             Relation::StorageContract
             | Relation::WorkspaceEpoch
@@ -520,6 +592,81 @@ pub(super) fn decode_lifecycle_rows(domain: &DomainState) -> Result<DecodedLifec
         }
     }
 
+    for (reference, (persisted, document, fact)) in pending_executions {
+        let record = {
+            let resolve = |completion: &CompletionReference| {
+                let execution = rows
+                    .executions
+                    .get(completion.execution())
+                    .map(|(record, _, _)| record)
+                    .ok_or_else(|| {
+                        corrupt("execution evidence references a missing or later execution")
+                    })?;
+                let completion_record = rows
+                    .completions
+                    .get(completion)
+                    .map(|(record, _, _)| record)
+                    .ok_or_else(|| {
+                        corrupt("execution evidence references an incomplete execution")
+                    })?;
+                if completion.execution().project() != reference.project()
+                    || completion_record.completed_at() >= reference.opened_at()
+                {
+                    return Err(corrupt(
+                        "execution evidence is not an earlier project-local completion",
+                    ));
+                }
+                Ok((execution, completion_record))
+            };
+            persisted
+                .into_record(reference.clone(), &resolve)
+                .map_err(|error| corrupt(format!("execution document is invalid: {error}")))?
+        };
+        rows.executions
+            .insert(reference.clone(), (record, document, fact));
+        if let Some((persisted, completed_at, document, fact)) =
+            pending_completions.remove(&CompletionReference::new(reference.clone()))
+        {
+            let execution = rows
+                .executions
+                .get(&reference)
+                .map(|(record, _, _)| record)
+                .expect("execution was just inserted");
+            let completion_reference = CompletionReference::new(reference);
+            let record = persisted
+                .into_record(completion_reference.clone(), completed_at, execution)
+                .map_err(|error| corrupt(format!("completion document is invalid: {error}")))?;
+            let canonical_reference = record.reference().clone();
+            rows.completions
+                .insert(canonical_reference, (record, document, fact));
+        }
+    }
+    if !pending_completions.is_empty() {
+        return Err(corrupt("completion has no frozen execution"));
+    }
+
+    let mut role_identities = BTreeSet::new();
+    let mut effect_identities = BTreeSet::new();
+    for (record, _, _) in rows.executions.values() {
+        match record.assignment() {
+            ExecutionAssignment::Role(assignment) => {
+                if !role_identities
+                    .insert((record.reference().project().clone(), assignment.attempt()))
+                {
+                    return Err(corrupt("multiple executions claim one role attempt"));
+                }
+            }
+            ExecutionAssignment::ManagedEffect(assignment) => {
+                if !effect_identities
+                    .insert((record.reference().project().clone(), assignment.checkout()))
+                {
+                    return Err(corrupt("multiple executions claim one effect checkout"));
+                }
+            }
+        }
+    }
+    validate_execution_chronology(&rows)?;
+    validate_resolution_chronology(&rows)?;
     for (key, (current, pointer_epoch, _)) in &rows.basis_current {
         if !rows.basis_history.contains_key(&(key.clone(), *current)) {
             return Err(corrupt(
@@ -573,70 +720,20 @@ pub(super) fn decode_lifecycle_rows(domain: &DomainState) -> Result<DecodedLifec
         ));
     }
 
-    for identity in rows.attempt_outcomes.keys() {
-        let (assignment, checkout_epoch, _, _) = rows
-            .attempts
-            .get(identity)
-            .ok_or_else(|| corrupt("role outcome has no frozen assignment"))?;
-        let (submission, observation, outcome_epoch, _, _) = rows
-            .attempt_outcomes
-            .get(identity)
-            .expect("iterated outcome remains present");
-        if outcome_epoch <= checkout_epoch {
-            return Err(corrupt(
-                "role outcome epoch does not follow its frozen assignment",
-            ));
-        }
-        RoleAttemptRecord::new(
-            assignment.clone(),
-            Some(submission.clone()),
-            observation.clone(),
-        )?;
-    }
-    for identity in rows.effect_outcomes.keys() {
-        let (assignment, checkout_epoch, _, _) = rows
-            .effects
-            .get(identity)
-            .ok_or_else(|| corrupt("effect outcome has no frozen checkout"))?;
-        let (submission, observation, outcome_epoch, _, _) = rows
-            .effect_outcomes
-            .get(identity)
-            .expect("iterated outcome remains present");
-        if outcome_epoch <= checkout_epoch {
-            return Err(corrupt(
-                "effect outcome epoch does not follow its frozen checkout",
-            ));
-        }
-        EffectRecord::new(
-            assignment.clone(),
-            Some(submission.clone()),
-            Some(observation.clone()),
-        )?;
-    }
     rows.planning_reconciliations = validate_basis_history(&rows)?;
-    let (reviews, findings, adjudications, versions) = lifecycle_crosslink_facts(&rows)?;
-    if rows.reviews != reviews
-        || rows.findings != findings
-        || rows.adjudications != adjudications
-        || rows.version_decisions != versions
-    {
-        return Err(corrupt(
-            "lifecycle review, finding, adjudication, or version cross-links are incomplete",
-        ));
-    }
     for key in lifecycle_project_keys(&rows) {
-        let has_lifecycle_history =
-            rows.attempts
-                .iter()
-                .any(|((candidate, _), (assignment, _, _, _))| {
-                    candidate == &key
-                        && matches!(assignment.evidence(), AssignmentEvidence::Lifecycle(_))
-                })
-                || rows.effects.keys().any(|(candidate, _)| candidate == &key)
-                || rows
-                    .resolutions
-                    .keys()
-                    .any(|(candidate, _)| candidate == &key);
+        let has_lifecycle_history = rows.executions.values().any(|(record, _, _)| {
+            record.reference().project() == &key
+                && match record.assignment() {
+                    ExecutionAssignment::Role(assignment) => {
+                        matches!(assignment.evidence(), AssignmentEvidence::Lifecycle(_))
+                    }
+                    ExecutionAssignment::ManagedEffect(_) => true,
+                }
+        }) || rows
+            .resolutions
+            .keys()
+            .any(|(candidate, _)| candidate == &key);
         if has_lifecycle_history && !rows.basis_current.contains_key(&key) {
             return Err(corrupt(
                 "lifecycle history exists without an authoritative evidence basis",
@@ -644,6 +741,165 @@ pub(super) fn decode_lifecycle_rows(domain: &DomainState) -> Result<DecodedLifec
         }
     }
     Ok(rows)
+}
+
+fn validate_persisted_project_epoch(
+    domain: &DomainState,
+    key: &ProjectKey,
+    epoch: ProjectEpoch,
+    label: &str,
+    proposed_project: Option<&ProjectKey>,
+) -> Result<()> {
+    let current = domain.project_epoch(key).map(|anchor| anchor.epoch());
+    if current.is_some_and(|current| epoch.get() <= current) {
+        return Ok(());
+    }
+    let proposed_epoch = match current {
+        Some(current) => current.checked_add(1),
+        None => Some(1),
+    };
+    if proposed_project == Some(key) && Some(epoch.get()) == proposed_epoch {
+        return Ok(());
+    }
+    if current.is_none() {
+        return Err(corrupt(format!(
+            "{label} belongs to a project without an epoch"
+        )));
+    }
+    Err(corrupt(format!(
+        "{label} epoch is later than its authoritative project epoch",
+    )))
+}
+
+fn validate_execution_chronology(rows: &DecodedLifecycleRows) -> Result<()> {
+    let mut roles = BTreeMap::<
+        (ProjectKey, crate::RevisionPath, crate::RoleKind),
+        BTreeMap<crate::AttemptNumber, (ProjectEpoch, Option<ProjectEpoch>)>,
+    >::new();
+    let mut effects = BTreeMap::<
+        (ProjectKey, ActionKind, crate::RevisionPath),
+        BTreeMap<EffectAttemptNumber, (ProjectEpoch, Option<ProjectEpoch>)>,
+    >::new();
+    let mut actions = BTreeMap::<
+        (ProjectKey, ActionKind, crate::ActionTarget),
+        BTreeMap<ProjectEpoch, Option<ProjectEpoch>>,
+    >::new();
+    for (record, _, _) in rows.executions.values() {
+        let reference = record.reference();
+        let completed_at = rows
+            .completions
+            .get(&CompletionReference::new(reference.clone()))
+            .map(|(completion, _, _)| completion.completed_at());
+        let (action, target) = match record.assignment() {
+            ExecutionAssignment::Role(assignment) => {
+                roles
+                    .entry((
+                        reference.project().clone(),
+                        assignment.attempt().revision(),
+                        assignment.attempt().role(),
+                    ))
+                    .or_default()
+                    .insert(
+                        assignment.attempt().attempt(),
+                        (reference.opened_at(), completed_at),
+                    );
+                (assignment.action(), assignment.target())
+            }
+            ExecutionAssignment::ManagedEffect(assignment) => {
+                effects
+                    .entry((
+                        reference.project().clone(),
+                        assignment.action(),
+                        assignment.checkout().target(),
+                    ))
+                    .or_default()
+                    .insert(
+                        assignment.checkout().attempt(),
+                        (reference.opened_at(), completed_at),
+                    );
+                (
+                    assignment.action(),
+                    crate::ActionTarget::Revision(assignment.checkout().target()),
+                )
+            }
+        };
+        actions
+            .entry((reference.project().clone(), action, target))
+            .or_default()
+            .insert(reference.opened_at(), completed_at);
+    }
+    let invalid_sequence = |attempts: &[(ProjectEpoch, Option<ProjectEpoch>)]| {
+        attempts.windows(2).any(|pair| {
+            let (prior_opened, prior_completed) = pair[0];
+            let (next_opened, _) = pair[1];
+            prior_opened >= next_opened
+                || prior_completed.is_none_or(|completed| completed >= next_opened)
+        })
+    };
+    let role_invalid = roles.values().any(|attempts| {
+        attempts
+            .keys()
+            .enumerate()
+            .any(|(index, attempt)| u32::try_from(index + 1).ok() != Some(attempt.get()))
+            || invalid_sequence(&attempts.values().copied().collect::<Vec<_>>())
+    });
+    let effect_invalid = effects.values().any(|attempts| {
+        attempts
+            .keys()
+            .enumerate()
+            .any(|(index, attempt)| u32::try_from(index + 1).ok() != Some(attempt.get()))
+            || invalid_sequence(&attempts.values().copied().collect::<Vec<_>>())
+    });
+    let provider_invalid = actions.values().any(|executions| {
+        invalid_sequence(
+            &executions
+                .iter()
+                .map(|(opened_at, completed_at)| (*opened_at, *completed_at))
+                .collect::<Vec<_>>(),
+        )
+    });
+    if role_invalid || effect_invalid || provider_invalid {
+        return Err(corrupt(
+            "lifecycle execution epochs overlap or contradict natural attempt order",
+        ));
+    }
+    Ok(())
+}
+
+fn validate_resolution_chronology(rows: &DecodedLifecycleRows) -> Result<()> {
+    for ((project, finding), (_, _, resolved_at, _, _)) in &rows.resolutions {
+        let (source_reference, _) = role_execution(rows, project, finding.review())
+            .ok_or_else(|| corrupt("finding resolution has no source review execution"))?;
+        let source_completed_at = rows
+            .completions
+            .get(&CompletionReference::new(source_reference.clone()))
+            .map(|(completion, _, _)| completion.completed_at())
+            .ok_or_else(|| corrupt("finding resolution source review is incomplete"))?;
+        if source_completed_at >= *resolved_at {
+            return Err(corrupt(
+                "finding resolution does not follow its source review completion",
+            ));
+        }
+    }
+    for (reference, (execution, _, _)) in &rows.executions {
+        let rework_findings = match execution.assignment() {
+            ExecutionAssignment::Role(assignment) => assignment.evidence().rework_findings(),
+            ExecutionAssignment::ManagedEffect(assignment) => {
+                assignment.evidence().rework_findings()
+            }
+        };
+        for finding in rework_findings {
+            let resolved_at = rows
+                .resolutions
+                .get(&(reference.project().clone(), *finding))
+                .map(|(_, _, epoch, _, _)| *epoch)
+                .ok_or_else(|| corrupt("execution consumes a missing finding resolution"))?;
+            if resolved_at >= reference.opened_at() {
+                return Err(corrupt("execution does not follow its finding resolution"));
+            }
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn validate_basis_history(
@@ -658,36 +914,31 @@ pub(super) fn validate_basis_history(
 
     let mut observations = BTreeMap::<(ProjectKey, ProjectEpoch), TerminalObservation>::new();
     let mut planning_reconciliations = BTreeMap::new();
-    for ((key, attempt), (submission, observation, epoch, _, _)) in &rows.attempt_outcomes {
-        let Some(observation) = observation else {
+    for (reference, (completion, _, _)) in &rows.completions {
+        let Some(observation) = completion.basis_after() else {
             continue;
         };
+        let must_preserve_basis = match completion.payload() {
+            CompletionPayload::Role(submission) => {
+                !crate::lifecycle::role_submission_semantically_accepted(Some(submission))
+            }
+            CompletionPayload::ManagedEffect(submission) => {
+                !crate::lifecycle::effect_submission_semantically_accepted(Some(submission))
+            }
+        };
         let observation = TerminalObservation {
-            producer: LifecycleBasisProducer::Role(*attempt),
+            producer: LifecycleBasisProducer::Completion(reference.clone()),
             state: basis_state_after(observation),
-            must_preserve_basis: !crate::lifecycle::role_submission_semantically_accepted(Some(
-                submission,
-            )),
+            must_preserve_basis,
         };
         if observations
-            .insert((key.clone(), *epoch), observation)
-            .is_some()
-        {
-            return Err(corrupt(
-                "multiple lifecycle owners claim one terminal-observation epoch",
-            ));
-        }
-    }
-    for ((key, checkout), (submission, observation, epoch, _, _)) in &rows.effect_outcomes {
-        let observation = TerminalObservation {
-            producer: LifecycleBasisProducer::Effect(*checkout),
-            state: basis_state_after(observation),
-            must_preserve_basis: !crate::lifecycle::effect_submission_semantically_accepted(Some(
-                submission,
-            )),
-        };
-        if observations
-            .insert((key.clone(), *epoch), observation)
+            .insert(
+                (
+                    reference.execution().project().clone(),
+                    completion.completed_at(),
+                ),
+                observation,
+            )
             .is_some()
         {
             return Err(corrupt(
@@ -788,7 +1039,7 @@ pub(super) fn validate_basis_history(
                         )));
                     }
                 }
-                LifecycleBasisProducer::Role(_) | LifecycleBasisProducer::Effect(_) => {
+                LifecycleBasisProducer::Completion(_) => {
                     let Some(observed) = observations.remove(&(key.clone(), *epoch)) else {
                         return Err(corrupt(format!(
                             "lifecycle basis revision {revision} has no matching producer"
@@ -873,50 +1124,63 @@ pub(super) fn lifecycle_projection_for(
     key: &ProjectKey,
 ) -> Result<LifecycleProjection> {
     let mut role_attempts = Vec::new();
-    for ((attempt_key, attempt), (assignment, _, _, _)) in &rows.attempts {
-        if attempt_key != key {
-            continue;
-        }
-        let submission = rows
-            .attempt_outcomes
-            .get(&(key.clone(), *attempt))
-            .map(|(submission, observation, _, _, _)| (submission.clone(), observation.clone()));
-        let (submission, observation) = submission
-            .map_or((None, None), |(submission, observation)| {
-                (Some(submission), observation)
-            });
-        role_attempts.push(RoleAttemptRecord::new(
-            assignment.clone(),
-            submission,
-            observation,
-        )?);
-    }
     let mut effects = Vec::new();
-    for ((effect_key, checkout), (assignment, _, _, _)) in &rows.effects {
-        if effect_key != key {
+    for (reference, (execution, _, _)) in &rows.executions {
+        if reference.project() != key {
             continue;
         }
-        let submission = rows
-            .effect_outcomes
-            .get(&(key.clone(), *checkout))
-            .map(|(submission, observation, _, _, _)| (submission.clone(), observation.clone()));
-        let (submission, observation) = submission
-            .map_or((None, None), |(submission, observation)| {
-                (Some(submission), Some(observation))
-            });
-        effects.push(EffectRecord::new(
-            assignment.clone(),
-            submission,
-            observation,
-        )?);
+        let completion = rows
+            .completions
+            .get(&CompletionReference::new(reference.clone()))
+            .map(|(record, _, _)| record);
+        let contract = execution
+            .contract()
+            .resolve()
+            .ok_or_else(|| corrupt("execution completion contract is unsupported"))?;
+        match execution.assignment() {
+            ExecutionAssignment::Role(assignment) => {
+                let submission = completion
+                    .map(|record| match record.payload() {
+                        CompletionPayload::Role(value) => Ok(value.clone()),
+                        CompletionPayload::ManagedEffect(_) => {
+                            Err(corrupt("role execution has managed-effect completion"))
+                        }
+                    })
+                    .transpose()?;
+                role_attempts.push(RoleAttemptRecord::from_completion_contract(
+                    assignment.clone(),
+                    submission,
+                    completion.and_then(CompletionRecord::basis_after).cloned(),
+                    contract,
+                )?);
+            }
+            ExecutionAssignment::ManagedEffect(assignment) => {
+                let submission = completion
+                    .map(|record| match record.payload() {
+                        CompletionPayload::ManagedEffect(value) => Ok((**value).clone()),
+                        CompletionPayload::Role(_) => {
+                            Err(corrupt("managed-effect execution has role completion"))
+                        }
+                    })
+                    .transpose()?;
+                effects.push(EffectRecord::from_completion_contract(
+                    assignment.clone(),
+                    submission,
+                    completion.and_then(CompletionRecord::basis_after).cloned(),
+                    contract,
+                )?);
+            }
+        }
     }
+    role_attempts.sort_by_key(|record| record.assignment().attempt());
+    effects.sort_by_key(|record| record.assignment().checkout());
     let resolutions = rows
         .resolutions
         .iter()
         .filter(|((resolution_key, _), _)| resolution_key == key)
-        .map(|(_, (resolution, _, _, _))| resolution.clone())
+        .map(|(_, (resolution, _, _, _, _))| resolution.clone())
         .collect::<Vec<_>>();
-    LifecycleProjection::new(
+    LifecycleProjection::from_storage_parts(
         key.project(),
         rows.basis_current
             .get(key)
@@ -939,10 +1203,16 @@ pub(super) fn lifecycle_project_keys(rows: &DecodedLifecycleRows) -> BTreeSet<Pr
     rows.basis_current
         .keys()
         .cloned()
-        .chain(rows.attempts.keys().map(|(key, _)| key.clone()))
-        .chain(rows.attempt_outcomes.keys().map(|(key, _)| key.clone()))
-        .chain(rows.effects.keys().map(|(key, _)| key.clone()))
-        .chain(rows.effect_outcomes.keys().map(|(key, _)| key.clone()))
+        .chain(
+            rows.executions
+                .keys()
+                .map(|reference| reference.project().clone()),
+        )
+        .chain(
+            rows.completions
+                .keys()
+                .map(|reference| reference.execution().project().clone()),
+        )
         .chain(rows.resolutions.keys().map(|(key, _)| key.clone()))
         .collect()
 }
@@ -964,10 +1234,20 @@ pub(crate) fn role_checkout_epoch(
     attempt: RoleAttemptPath,
 ) -> Result<Option<ProjectEpoch>> {
     let rows = decode_lifecycle_rows(domain)?;
-    Ok(rows
-        .attempts
-        .get(&(key.clone(), attempt))
-        .map(|(_, epoch, _, _)| *epoch))
+    Ok(role_execution(&rows, key, attempt).map(|(reference, _)| reference.opened_at()))
+}
+
+/// Resolves the provider-neutral completion identity reserved for one exact
+/// role execution. The completion may not yet exist while its terminal return
+/// is being prepared; the admitted execution fixes its natural identity.
+pub(crate) fn role_completion_reference(
+    domain: &DomainState,
+    key: &ProjectKey,
+    attempt: RoleAttemptPath,
+) -> Result<Option<CompletionReference>> {
+    Ok(compatibility_completion_references(domain)?
+        .role(key, attempt)
+        .cloned())
 }
 
 pub(crate) fn role_outcome_epoch(
@@ -976,10 +1256,13 @@ pub(crate) fn role_outcome_epoch(
     attempt: RoleAttemptPath,
 ) -> Result<Option<ProjectEpoch>> {
     let rows = decode_lifecycle_rows(domain)?;
-    Ok(rows
-        .attempt_outcomes
-        .get(&(key.clone(), attempt))
-        .map(|(_, _, epoch, _, _)| *epoch))
+    Ok(
+        role_execution(&rows, key, attempt).and_then(|(reference, _)| {
+            rows.completions
+                .get(&CompletionReference::new(reference.clone()))
+                .map(|(record, _, _)| record.completed_at())
+        }),
+    )
 }
 
 pub(crate) fn effect_checkout_epoch(
@@ -988,10 +1271,46 @@ pub(crate) fn effect_checkout_epoch(
     checkout: EffectCheckout,
 ) -> Result<Option<ProjectEpoch>> {
     let rows = decode_lifecycle_rows(domain)?;
-    Ok(rows
-        .effects
-        .get(&(key.clone(), checkout))
-        .map(|(_, epoch, _, _)| *epoch))
+    Ok(effect_execution(&rows, key, checkout).map(|(reference, _)| reference.opened_at()))
+}
+
+/// Resolves the provider-neutral completion identity reserved for one exact
+/// managed-effect execution.
+pub(crate) fn effect_completion_reference(
+    domain: &DomainState,
+    key: &ProjectKey,
+    checkout: EffectCheckout,
+) -> Result<Option<CompletionReference>> {
+    Ok(compatibility_completion_references(domain)?
+        .effect(key, checkout)
+        .cloned())
+}
+
+/// Resolves compatibility role/effect identities within one project to the
+/// generic completion identities used by cross-domain provenance.
+pub(crate) fn completion_references_for_compatibility_identities(
+    domain: &DomainState,
+    key: &ProjectKey,
+    roles: &BTreeSet<RoleAttemptPath>,
+    effects: &BTreeSet<EffectCheckout>,
+) -> Result<BTreeSet<CompletionReference>> {
+    let index = compatibility_completion_references(domain)?;
+    let mut references = BTreeSet::new();
+    for attempt in roles {
+        let reference = index
+            .role(key, *attempt)
+            .cloned()
+            .ok_or_else(|| corrupt("purged role identity has no frozen execution"))?;
+        references.insert(reference);
+    }
+    for checkout in effects {
+        let reference = index
+            .effect(key, *checkout)
+            .cloned()
+            .ok_or_else(|| corrupt("purged effect identity has no frozen execution"))?;
+        references.insert(reference);
+    }
+    Ok(references)
 }
 
 pub(crate) fn effect_outcome_epoch(
@@ -1000,10 +1319,13 @@ pub(crate) fn effect_outcome_epoch(
     checkout: EffectCheckout,
 ) -> Result<Option<ProjectEpoch>> {
     let rows = decode_lifecycle_rows(domain)?;
-    Ok(rows
-        .effect_outcomes
-        .get(&(key.clone(), checkout))
-        .map(|(_, _, epoch, _, _)| *epoch))
+    Ok(
+        effect_execution(&rows, key, checkout).and_then(|(reference, _)| {
+            rows.completions
+                .get(&CompletionReference::new(reference.clone()))
+                .map(|(record, _, _)| record.completed_at())
+        }),
+    )
 }
 
 pub(crate) fn finding_resolution_epoch(
@@ -1015,7 +1337,7 @@ pub(crate) fn finding_resolution_epoch(
     Ok(rows
         .resolutions
         .get(&(key.clone(), finding))
-        .map(|(_, epoch, _, _)| *epoch))
+        .map(|(_, _, epoch, _, _)| *epoch))
 }
 
 pub(super) fn lifecycle_locked_prefixes(
@@ -1023,17 +1345,97 @@ pub(super) fn lifecycle_locked_prefixes(
     key: &ProjectKey,
 ) -> BTreeSet<crate::PlanningPath> {
     let mut locked = BTreeSet::new();
-    for (attempt_key, attempt) in rows.attempts.keys() {
-        if attempt_key != key {
+    for (reference, (execution, _, _)) in &rows.executions {
+        let Some(assignment) = execution.assignment().role() else {
+            continue;
+        };
+        if reference.project() != key {
             continue;
         }
-        let mut path = Some(attempt.revision().path());
+        let mut path = Some(assignment.attempt().revision().path());
         while let Some(current) = path {
             locked.insert(current);
             path = current.parent();
         }
     }
     locked
+}
+
+fn role_execution<'a>(
+    rows: &'a DecodedLifecycleRows,
+    key: &ProjectKey,
+    attempt: RoleAttemptPath,
+) -> Option<(&'a ExecutionReference, &'a ExecutionRecord)> {
+    rows.executions
+        .iter()
+        .find_map(|(reference, (record, _, _))| {
+            (reference.project() == key
+                && record.assignment().role().map(RoleAssignment::attempt) == Some(attempt))
+            .then_some((reference, record))
+        })
+}
+
+fn effect_execution<'a>(
+    rows: &'a DecodedLifecycleRows,
+    key: &ProjectKey,
+    checkout: EffectCheckout,
+) -> Option<(&'a ExecutionReference, &'a ExecutionRecord)> {
+    rows.executions
+        .iter()
+        .find_map(|(reference, (record, _, _))| {
+            (reference.project() == key
+                && record.assignment().effect().map(EffectAssignment::checkout) == Some(checkout))
+            .then_some((reference, record))
+        })
+}
+
+fn evidence_completion(
+    rows: &DecodedLifecycleRows,
+    key: &ProjectKey,
+    evidence: crate::PrerequisiteEvidence,
+) -> Result<CompletionReference> {
+    let (reference, execution) = if let Some(attempt) = evidence.role_attempt() {
+        role_execution(rows, key, attempt)
+    } else if let Some(checkout) = evidence.effect_checkout() {
+        effect_execution(rows, key, checkout)
+    } else {
+        None
+    }
+    .ok_or_else(|| corrupt("assignment evidence has no exact frozen execution"))?;
+    validate_evidence_execution(execution, evidence)?;
+    let completion = CompletionReference::new(reference.clone());
+    if !rows.completions.contains_key(&completion) {
+        return Err(corrupt(
+            "assignment evidence references an incomplete execution",
+        ));
+    }
+    Ok(completion)
+}
+
+fn validate_evidence_execution(
+    execution: &ExecutionRecord,
+    evidence: crate::PrerequisiteEvidence,
+) -> Result<()> {
+    if execution.assignment().target() != evidence.target()
+        || execution.contract() != evidence.completion_contract()
+        || match execution.assignment() {
+            ExecutionAssignment::Role(value) => value.action() != evidence.action(),
+            ExecutionAssignment::ManagedEffect(value) => value.action() != evidence.action(),
+        }
+    {
+        return Err(corrupt(
+            "assignment evidence contradicts its frozen execution",
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+pub(crate) fn validate_evidence_execution_for_test(
+    execution: &ExecutionRecord,
+    evidence: crate::PrerequisiteEvidence,
+) -> Result<()> {
+    validate_evidence_execution(execution, evidence)
 }
 
 pub(super) fn desired_lifecycle(
@@ -1073,14 +1475,21 @@ pub(super) fn desired_lifecycle(
                             }),
                         LifecycleBasisState::Unestablished | LifecycleBasisState::Unknown => false,
                     },
-                    LifecycleBasisProducer::Role(attempt) => projection
-                        .role_attempts()
-                        .iter()
-                        .any(|record| record.assignment().attempt() == *attempt),
-                    LifecycleBasisProducer::Effect(checkout) => projection
-                        .effects()
-                        .iter()
-                        .any(|record| record.assignment().checkout() == *checkout),
+                    LifecycleBasisProducer::Completion(reference) => rows
+                        .executions
+                        .get(reference.execution())
+                        .is_some_and(|(execution, _, _)| match execution.assignment() {
+                            ExecutionAssignment::Role(assignment) => {
+                                projection.role_attempts().iter().any(|record| {
+                                    record.assignment().attempt() == assignment.attempt()
+                                })
+                            }
+                            ExecutionAssignment::ManagedEffect(assignment) => {
+                                projection.effects().iter().any(|record| {
+                                    record.assignment().checkout() == assignment.checkout()
+                                })
+                            }
+                        }),
                     LifecycleBasisProducer::Planning(candidate) => planning
                         .history()
                         .iter()
@@ -1182,174 +1591,155 @@ pub(super) fn desired_lifecycle(
     for record in projection.role_attempts() {
         let assignment = record.assignment();
         let attempt = assignment.attempt();
-        let identity = (key.clone(), attempt);
-        let existing = rows
-            .attempts
-            .get(&identity)
-            .map(|(_, _, reference, _)| *reference);
-        let result_epoch = rows.attempts.get(&identity).map_or_else(
-            || next_project_epoch(domain, key),
-            |(_, epoch, _, _)| Ok(*epoch),
+        let existing_execution = role_execution(rows, key, attempt);
+        let execution_reference = existing_execution.map_or_else(
+            || {
+                next_project_epoch(domain, key)
+                    .map(|epoch| ExecutionReference::new(key.clone(), epoch))
+            },
+            |(reference, _)| Ok(reference.clone()),
         )?;
+        let contract = existing_execution.map_or_else(
+            || {
+                crate::workflow::known_action_spec(assignment.action())
+                    .map(|spec| spec.completion_contract())
+                    .ok_or_else(|| conflict("role action is not known to this binary"))
+            },
+            |(_, execution)| Ok(execution.contract()),
+        )?;
+        let execution = ExecutionRecord::new(
+            execution_reference.clone(),
+            contract,
+            existing_execution.map_or_else(
+                || {
+                    crate::workflow::known_action_spec(assignment.action())
+                        .map(|spec| spec.target())
+                        .expect("current role action was resolved above")
+                },
+                |(_, execution)| execution.target_kind(),
+            ),
+            ExecutionAssignment::Role(assignment.clone()),
+        )?;
+        let existing = existing_execution.map(|(_, execution)| {
+            rows.executions
+                .get(execution.reference())
+                .expect("resolved execution remains present")
+                .1
+        });
         let document = resolve_document(
             persistence,
             domain,
             existing,
             crate::codec::canonical_json(
-                ROLE_ASSIGNMENT_DOCUMENT,
-                &PersistedRoleAssignment {
-                    assignment: assignment.clone(),
-                    repository_spans: assignment.repository_spans().into(),
-                },
+                EXECUTION_DOCUMENT,
+                &PersistedExecution::from_record(&execution, &|evidence| {
+                    evidence_completion(rows, key, evidence)
+                })?,
             )?,
-            "role assignment",
+            "execution",
             &mut prepared,
         )?;
-        facts.insert(role_fact(
-            Relation::Attempt,
-            key,
-            attempt,
-            result_epoch,
-            document,
-        )?);
+        facts.insert(execution_fact(&execution_reference, document)?);
         if let Some(submission) = record.submission() {
-            let existing = rows
-                .attempt_outcomes
-                .get(&identity)
-                .map(|(_, _, _, reference, _)| *reference);
-            let result_epoch = rows.attempt_outcomes.get(&identity).map_or_else(
+            let completion_reference = CompletionReference::new(execution_reference.clone());
+            let existing_completion = rows.completions.get(&completion_reference);
+            let completed_at = existing_completion.map_or_else(
                 || next_project_epoch(domain, key),
-                |(_, _, epoch, _, _)| Ok(*epoch),
+                |(completion, _, _)| Ok(completion.completed_at()),
             )?;
+            let persisted = PersistedCompletion::from_role(submission, record.basis_after());
             let outcome_document = resolve_document(
                 persistence,
                 domain,
-                existing,
-                encode_role_outcome_document(submission, record.basis_after())?,
-                "role outcome",
+                existing_completion.map(|(_, reference, _)| *reference),
+                crate::codec::canonical_json(COMPLETION_DOCUMENT, &persisted)?,
+                "completion",
                 &mut prepared,
             )?;
-            facts.insert(role_fact(
-                Relation::AttemptOutcome,
-                key,
-                attempt,
-                result_epoch,
+            facts.insert(completion_fact(
+                &completion_reference,
+                completed_at,
                 outcome_document,
             )?);
-            match submission {
-                RoleSubmission::Review(decision) => {
-                    facts.insert(lifecycle_review_fact(
-                        key,
-                        assignment.action(),
-                        decision.attempt(),
-                        outcome_document,
-                    )?);
-                    for finding in decision.findings() {
-                        facts.insert(lifecycle_finding_fact(
-                            key,
-                            decision.attempt(),
-                            finding.number(),
-                            outcome_document,
-                        )?);
-                    }
-                }
-                RoleSubmission::ArchitecturalReview(decision) => {
-                    facts.insert(lifecycle_review_fact(
-                        key,
-                        assignment.action(),
-                        decision.attempt(),
-                        outcome_document,
-                    )?);
-                    for finding in decision.findings() {
-                        facts.insert(lifecycle_finding_fact(
-                            key,
-                            decision.attempt(),
-                            finding.number(),
-                            outcome_document,
-                        )?);
-                    }
-                }
-                RoleSubmission::Adjudication(decision) => {
-                    facts.insert(adjudication_fact(key, decision, outcome_document)?);
-                }
-                RoleSubmission::Implementation(_) | RoleSubmission::Returned { .. } => {}
-            }
         }
     }
 
     for record in projection.effects() {
         let assignment = record.assignment();
         let checkout = assignment.checkout();
-        let identity = (key.clone(), checkout);
-        let existing = rows
-            .effects
-            .get(&identity)
-            .map(|(_, _, reference, _)| *reference);
-        let result_epoch = rows.effects.get(&identity).map_or_else(
-            || next_project_epoch(domain, key),
-            |(_, epoch, _, _)| Ok(*epoch),
+        let existing_execution = effect_execution(rows, key, checkout);
+        let execution_reference = existing_execution.map_or_else(
+            || {
+                next_project_epoch(domain, key)
+                    .map(|epoch| ExecutionReference::new(key.clone(), epoch))
+            },
+            |(reference, _)| Ok(reference.clone()),
         )?;
+        let contract = existing_execution.map_or_else(
+            || {
+                crate::workflow::known_action_spec(assignment.action())
+                    .map(|spec| spec.completion_contract())
+                    .ok_or_else(|| conflict("effect action is not known to this binary"))
+            },
+            |(_, execution)| Ok(execution.contract()),
+        )?;
+        let execution = ExecutionRecord::new(
+            execution_reference.clone(),
+            contract,
+            existing_execution.map_or_else(
+                || {
+                    crate::workflow::known_action_spec(assignment.action())
+                        .map(|spec| spec.target())
+                        .expect("current effect action was resolved above")
+                },
+                |(_, execution)| execution.target_kind(),
+            ),
+            ExecutionAssignment::ManagedEffect(assignment.clone()),
+        )?;
+        let existing = existing_execution.map(|(_, execution)| {
+            rows.executions
+                .get(execution.reference())
+                .expect("resolved execution remains present")
+                .1
+        });
         let document = resolve_document(
             persistence,
             domain,
             existing,
             crate::codec::canonical_json(
-                EFFECT_ASSIGNMENT_DOCUMENT,
-                &PersistedEffectAssignment {
-                    assignment: assignment.clone(),
-                    repository_spans: assignment.repository_spans().into(),
-                },
+                EXECUTION_DOCUMENT,
+                &PersistedExecution::from_record(&execution, &|evidence| {
+                    evidence_completion(rows, key, evidence)
+                })?,
             )?,
-            "effect assignment",
+            "execution",
             &mut prepared,
         )?;
-        facts.insert(effect_fact(
-            Relation::Effect,
-            key,
-            checkout,
-            result_epoch,
-            document,
-        )?);
+        facts.insert(execution_fact(&execution_reference, document)?);
         if let Some(submission) = record.submission() {
-            let existing = rows
-                .effect_outcomes
-                .get(&identity)
-                .map(|(_, _, _, reference, _)| *reference);
-            let result_epoch = rows.effect_outcomes.get(&identity).map_or_else(
+            let completion_reference = CompletionReference::new(execution_reference.clone());
+            let existing_completion = rows.completions.get(&completion_reference);
+            let completed_at = existing_completion.map_or_else(
                 || next_project_epoch(domain, key),
-                |(_, _, epoch, _, _)| Ok(*epoch),
+                |(completion, _, _)| Ok(completion.completed_at()),
             )?;
-            let persisted = PersistedEffectOutcome {
-                submission: submission.clone(),
-                basis_after: record
-                    .basis_after()
-                    .cloned()
-                    .ok_or_else(|| corrupt("terminal effect omits its basis observation"))?,
-                repository_spans: submission.repository_spans().into(),
-            };
+            let basis_after = record
+                .basis_after()
+                .ok_or_else(|| corrupt("terminal effect omits its basis observation"))?;
+            let persisted = PersistedCompletion::from_effect(submission, basis_after);
             let outcome_document = resolve_document(
                 persistence,
                 domain,
-                existing,
-                crate::codec::canonical_json(EFFECT_SUBMISSION_DOCUMENT, &persisted)?,
-                "effect outcome",
+                existing_completion.map(|(_, reference, _)| *reference),
+                crate::codec::canonical_json(COMPLETION_DOCUMENT, &persisted)?,
+                "completion",
                 &mut prepared,
             )?;
-            facts.insert(effect_fact(
-                Relation::EffectOutcome,
-                key,
-                checkout,
-                result_epoch,
+            facts.insert(completion_fact(
+                &completion_reference,
+                completed_at,
                 outcome_document,
             )?);
-            if let Some(EffectResult::Finalization(finalization)) = submission.result() {
-                facts.insert(version_decision_fact(
-                    key,
-                    checkout,
-                    finalization.version(),
-                    outcome_document,
-                )?);
-            }
         }
     }
 
@@ -1358,22 +1748,40 @@ pub(super) fn desired_lifecycle(
         let existing = rows
             .resolutions
             .get(&identity)
-            .map(|(_, _, reference, _)| *reference);
+            .map(|(_, _, _, reference, _)| *reference);
         let result_epoch = rows.resolutions.get(&identity).map_or_else(
             || next_project_epoch(domain, key),
-            |(_, epoch, _, _)| Ok(*epoch),
+            |(_, _, epoch, _, _)| Ok(*epoch),
         )?;
+        let bound_in = rows
+            .resolutions
+            .get(&identity)
+            .map(|(_, bound_in, _, _, _)| *bound_in)
+            .or_else(|| {
+                planning
+                    .candidate()
+                    .map(|candidate| candidate.reference().revision())
+                    .or_else(|| planning.accepted_revision())
+            })
+            .ok_or_else(|| corrupt("finding resolution has no planning-revision binding"))?;
         let document = resolve_document(
             persistence,
             domain,
             existing,
-            crate::codec::canonical_json(FINDING_RESOLUTION_DOCUMENT, resolution)?,
+            crate::codec::canonical_json(
+                FINDING_RESOLUTION_DOCUMENT,
+                &PersistedFindingResolution {
+                    resolution: resolution.clone(),
+                    bound_in,
+                },
+            )?,
             "finding resolution",
             &mut prepared,
         )?;
         facts.insert(finding_resolution_fact(
             key,
             resolution,
+            bound_in,
             result_epoch,
             document,
         )?);
@@ -1392,20 +1800,28 @@ pub(super) fn lifecycle_basis_producer(
     let mut producers = Vec::new();
     for record in projection.role_attempts() {
         let attempt = record.assignment().attempt();
-        if rows.attempt_outcomes.contains_key(&(key.clone(), attempt)) {
+        let Some((execution, _)) = role_execution(rows, key, attempt) else {
+            continue;
+        };
+        let completion = CompletionReference::new(execution.clone());
+        if rows.completions.contains_key(&completion) {
             continue;
         }
         if record.basis_after().and_then(basis_state_after).as_ref() == Some(state) {
-            producers.push(LifecycleBasisProducer::Role(attempt));
+            producers.push(LifecycleBasisProducer::Completion(completion));
         }
     }
     for record in projection.effects() {
         let checkout = record.assignment().checkout();
-        if rows.effect_outcomes.contains_key(&(key.clone(), checkout)) {
+        let Some((execution, _)) = effect_execution(rows, key, checkout) else {
+            continue;
+        };
+        let completion = CompletionReference::new(execution.clone());
+        if rows.completions.contains_key(&completion) {
             continue;
         }
         if record.basis_after().and_then(basis_state_after).as_ref() == Some(state) {
-            producers.push(LifecycleBasisProducer::Effect(checkout));
+            producers.push(LifecycleBasisProducer::Completion(completion));
         }
     }
     match producers.as_slice() {
@@ -1466,26 +1882,22 @@ pub(super) fn lifecycle_basis_producer(
     )))
 }
 
-pub(super) fn role_fact(
-    relation: Relation,
-    key: &ProjectKey,
-    attempt: RoleAttemptPath,
-    result_epoch: ProjectEpoch,
+pub(crate) fn execution_fact(
+    reference: &ExecutionReference,
     document: DocumentReference,
 ) -> Result<AuthoritativeFact> {
     AuthoritativeFact::new(
-        relation,
+        Relation::Execution,
         [
-            workspace_value(key.workspace()),
-            Value::Text(key.project().to_string()),
-            Value::Text(attempt.to_string()),
-            Value::U64(result_epoch.get()),
+            workspace_value(reference.project().workspace()),
+            Value::Text(reference.project().project().to_string()),
+            Value::U64(reference.opened_at().get()),
             document.to_value(),
         ],
     )
 }
 
-pub(super) fn lifecycle_basis_pointer_fact(
+pub(crate) fn lifecycle_basis_pointer_fact(
     key: &ProjectKey,
     revision: u64,
     result_epoch: ProjectEpoch,
@@ -1501,7 +1913,7 @@ pub(super) fn lifecycle_basis_pointer_fact(
     )
 }
 
-pub(super) fn lifecycle_basis_revision_fact(
+pub(crate) fn lifecycle_basis_revision_fact(
     key: &ProjectKey,
     revision: u64,
     established_epoch: ProjectEpoch,
@@ -1519,30 +1931,27 @@ pub(super) fn lifecycle_basis_revision_fact(
     )
 }
 
-pub(super) fn effect_fact(
-    relation: Relation,
-    key: &ProjectKey,
-    checkout: EffectCheckout,
-    result_epoch: ProjectEpoch,
+pub(crate) fn completion_fact(
+    reference: &CompletionReference,
+    completed_at: ProjectEpoch,
     document: DocumentReference,
 ) -> Result<AuthoritativeFact> {
     AuthoritativeFact::new(
-        relation,
+        Relation::Completion,
         [
-            workspace_value(key.workspace()),
-            Value::Text(key.project().to_string()),
-            Value::Text(checkout.target().to_string()),
-            encode_action_kind(checkout.action()),
-            Value::U64(u64::from(checkout.attempt().get())),
-            Value::U64(result_epoch.get()),
+            workspace_value(reference.execution().project().workspace()),
+            Value::Text(reference.execution().project().project().to_string()),
+            Value::U64(reference.execution().opened_at().get()),
+            Value::U64(completed_at.get()),
             document.to_value(),
         ],
     )
 }
 
-pub(super) fn finding_resolution_fact(
+pub(crate) fn finding_resolution_fact(
     key: &ProjectKey,
     resolution: &FindingResolution,
+    bound_in: crate::ProjectRevision,
     result_epoch: ProjectEpoch,
     document: DocumentReference,
 ) -> Result<AuthoritativeFact> {
@@ -1553,6 +1962,7 @@ pub(super) fn finding_resolution_fact(
             Value::Text(key.project().to_string()),
             Value::Text(resolution.finding().review().to_string()),
             Value::U64(u64::from(resolution.finding().number().get())),
+            Value::U64(u64::from(bound_in.get())),
             Value::U64(result_epoch.get()),
             document.to_value(),
         ],
@@ -1580,15 +1990,9 @@ pub(super) fn lifecycle_fact_belongs_to_project(
     match fact.relation() {
         Relation::LifecycleBasis
         | Relation::LifecycleBasisRevision
-        | Relation::Attempt
-        | Relation::AttemptOutcome
-        | Relation::Effect
-        | Relation::EffectOutcome
-        | Relation::LifecycleReview
-        | Relation::LifecycleFinding
-        | Relation::Adjudication
-        | Relation::FindingResolution
-        | Relation::VersionDecision => {
+        | Relation::Execution
+        | Relation::Completion
+        | Relation::FindingResolution => {
             let fields = fact.fields();
             Ok(project_key(&fields[0], &fields[1], "lifecycle fact")? == *key)
         }
@@ -1624,196 +2028,4 @@ where
         .document(reference)
         .ok_or_else(|| corrupt(format!("{label} document is missing")))?;
     crate::codec::decode_canonical_json(value, type_name, label)
-}
-
-pub(super) fn effect_identity(
-    fields: &[Value],
-    label: &str,
-) -> Result<(ProjectKey, EffectCheckout)> {
-    let key = project_key(&fields[0], &fields[1], label)?;
-    let target = revision_path(&fields[2], &format!("{label} target"))?;
-    let action = decode_action_kind(&fields[3], &format!("{label} action"))?;
-    let number = u32::try_from(unsigned(&fields[4], &format!("{label} attempt"))?)
-        .map_err(|_| corrupt(format!("{label} attempt exceeds u32")))?;
-    let attempt = EffectAttemptNumber::new(number)
-        .map_err(|error| corrupt(format!("invalid {label} attempt: {error}")))?;
-    let checkout = EffectCheckout::from_known(target, action, attempt)
-        .map_err(|error| corrupt(format!("invalid {label}: {error}")))?;
-    if checkout.target().path().project() != key.project() {
-        return Err(corrupt(format!("{label} crosses project boundaries")));
-    }
-    Ok((key, checkout))
-}
-
-pub(super) fn lifecycle_crosslink_facts(
-    rows: &DecodedLifecycleRows,
-) -> Result<LifecycleCrosslinkFacts> {
-    let mut reviews = BTreeSet::new();
-    let mut findings = BTreeSet::new();
-    let mut adjudications = BTreeSet::new();
-    for ((key, attempt), (submission, _, _, document, _)) in &rows.attempt_outcomes {
-        let assignment = &rows
-            .attempts
-            .get(&(key.clone(), *attempt))
-            .ok_or_else(|| corrupt("role outcome has no assignment"))?
-            .0;
-        match submission {
-            RoleSubmission::Review(decision) => {
-                reviews.insert(lifecycle_review_fact(
-                    key,
-                    assignment.action(),
-                    decision.attempt(),
-                    *document,
-                )?);
-                for finding in decision.findings() {
-                    findings.insert(lifecycle_finding_fact(
-                        key,
-                        decision.attempt(),
-                        finding.number(),
-                        *document,
-                    )?);
-                }
-            }
-            RoleSubmission::ArchitecturalReview(decision) => {
-                reviews.insert(lifecycle_review_fact(
-                    key,
-                    assignment.action(),
-                    decision.attempt(),
-                    *document,
-                )?);
-                for finding in decision.findings() {
-                    findings.insert(lifecycle_finding_fact(
-                        key,
-                        decision.attempt(),
-                        finding.number(),
-                        *document,
-                    )?);
-                }
-            }
-            RoleSubmission::Adjudication(decision) => {
-                adjudications.insert(adjudication_fact(key, decision, *document)?);
-            }
-            RoleSubmission::Implementation(_) | RoleSubmission::Returned { .. } => {}
-        }
-    }
-
-    let mut versions = BTreeSet::new();
-    for ((key, checkout), (submission, _, _, document, _)) in &rows.effect_outcomes {
-        if let Some(EffectResult::Finalization(finalization)) = submission.result() {
-            versions.insert(version_decision_fact(
-                key,
-                *checkout,
-                finalization.version(),
-                *document,
-            )?);
-        }
-    }
-    Ok((reviews, findings, adjudications, versions))
-}
-
-pub(super) fn lifecycle_review_fact(
-    key: &ProjectKey,
-    action: ActionKind,
-    attempt: RoleAttemptPath,
-    document: DocumentReference,
-) -> Result<AuthoritativeFact> {
-    AuthoritativeFact::new(
-        Relation::LifecycleReview,
-        [
-            workspace_value(key.workspace()),
-            Value::Text(key.project().to_string()),
-            Value::Text(attempt.to_string()),
-            Value::Bytes(
-                serde_json::to_vec(&action)
-                    .map_err(|error| corrupt(format!("cannot encode action identity: {error}")))?,
-            ),
-            document.to_value(),
-        ],
-    )
-}
-
-pub(super) fn lifecycle_finding_fact(
-    key: &ProjectKey,
-    attempt: RoleAttemptPath,
-    number: FindingNumber,
-    document: DocumentReference,
-) -> Result<AuthoritativeFact> {
-    AuthoritativeFact::new(
-        Relation::LifecycleFinding,
-        [
-            workspace_value(key.workspace()),
-            Value::Text(key.project().to_string()),
-            Value::Text(attempt.to_string()),
-            Value::U64(u64::from(number.get())),
-            document.to_value(),
-        ],
-    )
-}
-
-pub(super) fn adjudication_fact(
-    key: &ProjectKey,
-    decision: &AdjudicationDecision,
-    document: DocumentReference,
-) -> Result<AuthoritativeFact> {
-    AuthoritativeFact::new(
-        Relation::Adjudication,
-        [
-            workspace_value(key.workspace()),
-            Value::Text(key.project().to_string()),
-            Value::Text(decision.attempt().to_string()),
-            Value::Text(decision.finding().review().to_string()),
-            Value::U64(u64::from(decision.finding().number().get())),
-            document.to_value(),
-        ],
-    )
-}
-
-pub(super) fn version_decision_fact(
-    key: &ProjectKey,
-    checkout: EffectCheckout,
-    _decision: &VersionDecision,
-    document: DocumentReference,
-) -> Result<AuthoritativeFact> {
-    AuthoritativeFact::new(
-        Relation::VersionDecision,
-        [
-            workspace_value(key.workspace()),
-            Value::Text(key.project().to_string()),
-            Value::Text(checkout.target().to_string()),
-            Value::U64(u64::from(checkout.attempt().get())),
-            document.to_value(),
-        ],
-    )
-}
-
-pub(super) fn encode_action_kind(action: ActionKind) -> Value {
-    Value::Bytes(
-        serde_json::to_vec(&action).expect("closed action kinds always serialize canonically"),
-    )
-}
-
-pub(super) fn decode_action_kind(value: &Value, label: &str) -> Result<ActionKind> {
-    let Value::Bytes(bytes) = value else {
-        return Err(corrupt(format!("{label} is not a typed action kind")));
-    };
-    let decoded = serde_json::from_slice::<ActionKind>(bytes).map_err(|error| {
-        CoreError::with_source(
-            ErrorKind::CorruptState,
-            Phase::Decode,
-            format!("{label} is invalid"),
-            error,
-        )
-    })?;
-    let canonical = serde_json::to_vec(&decoded).map_err(|error| {
-        CoreError::with_source(
-            ErrorKind::CorruptState,
-            Phase::Decode,
-            format!("{label} cannot be re-encoded"),
-            error,
-        )
-    })?;
-    if canonical != *bytes {
-        return Err(corrupt(format!("{label} is not canonical")));
-    }
-    Ok(decoded)
 }
