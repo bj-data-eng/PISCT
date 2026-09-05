@@ -14,7 +14,7 @@ The initial catalog contains exactly six tools:
 - `action` checks out, submits, or returns one exact role attempt and records
   one coordinator-owned yes/no attestation;
 - `ledger` creates a typed ledger or applies one atomic batch;
-- `repository` previews or confirms passive repository attachment changes;
+- `repository` confirms passive repository attachment changes;
 - `purge` confirms an exact planning or ledger purge after a separate preview.
 
 The host exposes no raw database access, universal core command/query escape
@@ -22,11 +22,36 @@ hatch, script-specific import API, target-repository executor, or managed-effect
 tool. It never invokes guidance or runs a target-repository command. Large
 tabular inventories use the ordinary typed ledger batch operation.
 
-The merged workspace page reports whether each name is present in planning,
-ledger state, or both. Its continuation cursor carries independent
-`core_after` and `ledger_after` fields so either standalone domain can advance
-without skipping names that exist only in the other. Both domains enforce the
-same canonical workspace-name language.
+All passive reads and previews belong to `inspect`; a tool's MCP annotations
+apply to the whole tool. The six tools expose 22 operations:
+
+| Tool | Operations |
+| --- | --- |
+| `inspect` | `status`, `read`, `preview` |
+| `plan` | `create_project_draft`, `start_draft`, `patch_draft`, `rebase_draft`, `abandon_draft`, `publish_draft`, `establish_lifecycle_basis`, `resolve_finding`, `confirm_candidate`, `abandon_candidate`, `set_project_archived` |
+| `action` | `checkout_role`, `submit_role`, `return_role`, `answer_attestation` |
+| `ledger` | `create`, `apply_batch` |
+| `repository` | `confirm` |
+| `purge` | `confirm` |
+
+Requests use `{op, request}`; successful structured content uses `{op, value}`.
+No old envelope or removed operation name is accepted. Each operation and
+selector has a concrete schema with local references, not an opaque object.
+
+Start with scoped status, then follow addressed reads. Planning status defaults
+to accepted planning, never a draft; draft selection is explicit. Whole
+published revisions and their clauses remain exact reads. Candidate packages
+and role assignments are readable frozen evidence, not private encoded bytes.
+Publication and checkout return compact acknowledgements and read selectors.
+A role handoff needs only `{workspace, attempt}`; its project is derived from
+that qualified identity. Role reads return the current epoch, disposition,
+frozen evidence, outcome, and exact findings/resolutions.
+
+Workspace discovery merges independently guarded core and ledger name pages;
+it does not promise a cross-domain atomic snapshot. Scoped pages carry exact
+owner guards, and stale continuation fails instead of mixing states. Planning
+purge previews pair their impact and workspace-wide live owners in one core
+snapshot. Ledger purge confirms quiescence again inside the host mutation gate.
 
 The host accepts encoded MCP input frames up to 16 MiB. This admits the
 repository's adversarial 388-row parity-batch fixture, including multi-kibibyte
@@ -43,11 +68,12 @@ invariants and persistence formats. The host owns only composition, tool
 routing, trusted execution-context construction, and serialization of
 cross-domain mutations.
 
-Discovery exposes closed tagged action and success unions and a canonical
-role-attempt authority string. Role and attestation operations, action
-authority, and provider-neutral execution/completion inspection use exact typed
-host adapters. Other initial planning, repository, purge, and ledger routes
-retain their object adapters until their owning domains expose schema seams.
+Discovery exposes native JSON Schema 2020-12 from the actual domain wires.
+Optional domain schema features do not alter stored bytes or constructor-owned
+invariants. Every operation uses typed exhaustive dispatch without JSON
+round-tripping or string-tag reconstruction. Core supplies action offers and
+exact next attempt numbers from the same snapshot as readiness; offers neither
+reserve work nor bypass mutation guards.
 Attestation prompts translate their stable logical guidance identity through
 one host registry; only the displayed skill spelling changes when that mapping
 is renamed. A recorded yes is described as attested, never verified.

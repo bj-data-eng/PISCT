@@ -1,16 +1,18 @@
 mod support;
 
 use pisct_core::{
-    ActionKind, ActionTarget, AttemptNumber, Command, CommandResult, ConfirmCandidate,
-    CreateProjectDraft, DocumentSection, DraftDocumentReplacement, DraftEdit, DraftEntity,
-    DraftPlan, Heading, InspectionPageSize, MarkdownBody, PatchDraft, PlanningDocument,
-    PlanningOutlineQuery, PlanningOutlineSource, PlanningPath, PlanningPurgePreviewQuery,
-    ProjectKey, ProjectPath, PublishDraft, PurgePlanningPath, Query, QueryResult, ReturnReason,
-    ReviewDecision, ReviewVerdict, RoleSubmission, StartDraft, SubmitRole, WorkspaceName,
+    ActionKind, ActionTarget, AttemptNumber, Command, ConfirmCandidate, CreateProjectDraft,
+    DocumentSection, DraftDocumentReplacement, DraftEdit, DraftEntity, DraftPlan, Heading,
+    MarkdownBody, PatchDraft, PlanningDocument, PlanningPath, PlanningPurgeContextQuery,
+    ProjectKey, ProjectPath, PublishDraft, PurgePlanningPath, ReturnReason, ReviewDecision,
+    ReviewVerdict, RoleSubmission, StartDraft, SubmitRole, WorkspaceName,
 };
 use serde_json::json;
 
-use support::{HostProcess, command_request, domain_value, query_request, structured_error};
+use support::{
+    HostProcess, PublicationAck, checkout_call, command_request, inspect_call, inspect_value,
+    plan_call, role_call, structured_error,
+};
 
 fn project() -> ProjectKey {
     ProjectKey::new(
@@ -57,49 +59,6 @@ fn plan(project: &ProjectKey) -> DraftPlan {
     .expect("complete planning hierarchy")
 }
 
-fn call_plan(host: &mut HostProcess, action: &str, command: &Command) -> CommandResult {
-    let response = host.call(
-        "plan",
-        json!({"action": action, "request": command_request(command)}),
-    );
-    serde_json::from_value(domain_value(&response)).expect("core command result")
-}
-
-fn call_action(
-    host: &mut HostProcess,
-    action: &str,
-    command: &Command,
-    authority: Option<String>,
-) -> CommandResult {
-    let mut request = command_request(command);
-    if let Some(authority) = authority {
-        request
-            .as_object_mut()
-            .expect("role request")
-            .insert("authority".to_owned(), authority.into());
-    }
-    let arguments = json!({"action": action, "request": request});
-    let response = host.call("action", arguments);
-    let value = domain_value(&response);
-    match action {
-        "checkout_role" => CommandResult::RoleCheckedOut(
-            serde_json::from_value(value).expect("role checkout result"),
-        ),
-        "submit_role" | "return_role" => CommandResult::RoleSubmitted(
-            serde_json::from_value(value).expect("role completion result"),
-        ),
-        _ => panic!("unexpected action operation"),
-    }
-}
-
-fn inspect(host: &mut HostProcess, action: &str, query: &Query) -> QueryResult {
-    let response = host.call(
-        "inspect",
-        json!({"action": action, "request": query_request(query)}),
-    );
-    serde_json::from_value(domain_value(&response)).expect("core query result")
-}
-
 fn publish_accept(
     host: &mut HostProcess,
     project: &ProjectKey,
@@ -116,10 +75,24 @@ fn publish_accept(
         )
         .expect("publish request"),
     );
-    let CommandResult::CandidatePublished(published) = call_plan(host, "publish_draft", &publish)
-    else {
-        panic!("unexpected publication result");
-    };
+    let published: PublicationAck = plan_call(host, "publish_draft", &publish);
+    let package_response = host.call("inspect", published.read.clone());
+    let package = inspect_value(&package_response, "candidate");
+    let task_document = package["package"]["documents"]
+        .as_array()
+        .expect("readable frozen documents")
+        .iter()
+        .find(|entry| {
+            serde_json::from_value::<pisct_core::RevisionPath>(entry["revision"].clone())
+                .expect("document revision")
+                .path()
+                == paths()[4]
+        })
+        .expect("task is present in the complete candidate evidence");
+    assert!(matches!(
+        task_document["document"]["sections"][0]["body"].as_str(),
+        Some("Patched before first publication." | "Restored after semantic purge.")
+    ));
     let checkout = Command::CheckoutRole(
         pisct_core::CheckoutRole::new(
             project.clone(),
@@ -130,12 +103,8 @@ fn publish_accept(
         )
         .expect("review checkout"),
     );
-    let CommandResult::RoleCheckedOut(checked_out) =
-        call_action(host, "checkout_role", &checkout, None)
-    else {
-        panic!("unexpected checkout result");
-    };
-    let attempt = checked_out.assignment().attempt();
+    let checked_out = checkout_call(host, &checkout);
+    let attempt = checked_out.role.attempt;
     let review = ReviewDecision::new(
         attempt,
         ReviewVerdict::Accepted,
@@ -143,29 +112,18 @@ fn publish_accept(
         &pisct_core::CoreLimits::default(),
     )
     .expect("accepted review");
-    let submission = Command::SubmitRole(
-        SubmitRole::new(
-            project.clone(),
-            checked_out.epoch(),
-            RoleSubmission::Review(review),
-        )
-        .expect("review submission"),
-    );
-    let CommandResult::RoleSubmitted(submitted) =
-        call_action(host, "submit_role", &submission, Some(attempt.to_string()))
-    else {
-        panic!("unexpected submission result");
-    };
+    let submission = SubmitRole::new(
+        project.clone(),
+        checked_out.epoch(),
+        RoleSubmission::Review(review),
+    )
+    .expect("review submission");
+    let submitted = role_call(host, &submission);
     let confirm = Command::ConfirmCandidate(
         ConfirmCandidate::new(project.clone(), submitted.epoch(), published.candidate())
             .expect("candidate confirmation"),
     );
-    let CommandResult::CandidateConfirmed(confirmed) =
-        call_plan(host, "confirm_candidate", &confirm)
-    else {
-        panic!("unexpected confirmation result");
-    };
-    confirmed
+    plan_call(host, "confirm_candidate", &confirm)
 }
 
 #[test]
@@ -179,11 +137,7 @@ fn planning_review_return_quiescence_purge_restart_and_v01_reuse() {
     let create = Command::CreateProjectDraft(
         CreateProjectDraft::new(project.clone(), plan(&project)).expect("create draft"),
     );
-    let CommandResult::DraftCurrent(created) =
-        call_plan(&mut host, "create_project_draft", &create)
-    else {
-        panic!("unexpected creation result");
-    };
+    let created: pisct_core::DraftCurrent = plan_call(&mut host, "create_project_draft", &create);
     let patch = Command::PatchDraft(
         PatchDraft::new(
             project.clone(),
@@ -196,9 +150,7 @@ fn planning_review_return_quiescence_purge_restart_and_v01_reuse() {
         )
         .expect("draft patch"),
     );
-    let CommandResult::DraftCurrent(patched) = call_plan(&mut host, "patch_draft", &patch) else {
-        panic!("unexpected patch result");
-    };
+    let patched = plan_call(&mut host, "patch_draft", &patch);
     let confirmed = publish_accept(&mut host, &project, patched, None);
 
     let start = Command::StartDraft(StartDraft::new(
@@ -206,9 +158,7 @@ fn planning_review_return_quiescence_purge_restart_and_v01_reuse() {
         confirmed.epoch(),
         Some(confirmed.accepted()),
     ));
-    let CommandResult::DraftCurrent(started) = call_plan(&mut host, "start_draft", &start) else {
-        panic!("unexpected start-draft result");
-    };
+    let started: pisct_core::DraftCurrent = plan_call(&mut host, "start_draft", &start);
     let root = paths()[0];
     let revise = Command::PatchDraft(
         PatchDraft::new(
@@ -222,9 +172,7 @@ fn planning_review_return_quiescence_purge_restart_and_v01_reuse() {
         )
         .expect("second patch"),
     );
-    let CommandResult::DraftCurrent(revised) = call_plan(&mut host, "patch_draft", &revise) else {
-        panic!("unexpected second patch result");
-    };
+    let revised: pisct_core::DraftCurrent = plan_call(&mut host, "patch_draft", &revise);
     let publish = Command::PublishDraft(
         PublishDraft::new(
             project.clone(),
@@ -235,11 +183,7 @@ fn planning_review_return_quiescence_purge_restart_and_v01_reuse() {
         )
         .expect("second publish"),
     );
-    let CommandResult::CandidatePublished(published) =
-        call_plan(&mut host, "publish_draft", &publish)
-    else {
-        panic!("unexpected second publication");
-    };
+    let published: PublicationAck = plan_call(&mut host, "publish_draft", &publish);
     let checkout = Command::CheckoutRole(
         pisct_core::CheckoutRole::new(
             project.clone(),
@@ -250,77 +194,89 @@ fn planning_review_return_quiescence_purge_restart_and_v01_reuse() {
         )
         .expect("second review checkout"),
     );
-    let CommandResult::RoleCheckedOut(checked_out) =
-        call_action(&mut host, "checkout_role", &checkout, None)
-    else {
-        panic!("unexpected second checkout");
-    };
+    let checked_out = checkout_call(&mut host, &checkout);
 
-    let preview_query = Query::PlanningPurgePreview(
-        PlanningPurgePreviewQuery::new(project.clone(), task).expect("purge preview query"),
+    let preview_query =
+        json!(PlanningPurgeContextQuery::new(project.clone(), task).expect("purge preview query"));
+    let live_context = inspect_call(
+        &mut host,
+        "preview",
+        "planning_purge",
+        preview_query.clone(),
     );
-    let QueryResult::PlanningPurgePreview(live_preview) =
-        inspect(&mut host, "planning_purge_preview", &preview_query)
-    else {
-        panic!("unexpected purge preview");
-    };
+    let live_preview: pisct_core::PlanningPurgePreview =
+        serde_json::from_value(live_context["impact"].clone()).expect("purge preview impact");
+    let owners: pisct_core::WorkspaceQuiescence =
+        serde_json::from_value(live_context["owners"].clone())
+            .expect("workspace ownership preview");
+    assert!(
+        !owners.is_quiescent(),
+        "exact active reviewer must be discoverable before purge"
+    );
+    assert_eq!(owners.live_owners().len(), 1);
+    assert_eq!(owners.live_owners()[0].project(), project.project());
+    assert_eq!(live_context["guard"]["purge"], json!(live_preview.guard()));
+    let owner_context = inspect_call(
+        &mut host,
+        "read",
+        "execution",
+        json!({"reference":owners.live_owners()[0].execution()}),
+    );
+    assert_eq!(
+        owner_context["role"]["assignment"]["attempt"],
+        json!(checked_out.role.attempt)
+    );
+    assert_eq!(owner_context["role"]["disposition"], "submit_or_return");
     let blocked_purge = Command::PurgePlanningPath(
         PurgePlanningPath::new(project.clone(), task, live_preview.guard())
             .expect("blocked purge request"),
     );
     let blocked = host.call(
         "purge",
-        json!({"action": "planning", "request": command_request(&blocked_purge)}),
+        json!({"op": "confirm", "request": {"kind":"planning","target":command_request(&blocked_purge)}}),
     );
     assert_eq!(structured_error(&blocked)["kind"], "conflict");
 
-    let attempt = checked_out.assignment().attempt();
-    let returned = Command::SubmitRole(
-        SubmitRole::new(
-            project.clone(),
-            checked_out.epoch(),
-            RoleSubmission::returned(attempt, ReturnReason::Interrupted),
-        )
-        .expect("role return"),
-    );
-    assert!(matches!(
-        call_action(
-            &mut host,
-            "return_role",
-            &returned,
-            Some(attempt.to_string()),
-        ),
-        CommandResult::RoleSubmitted(_)
-    ));
+    let attempt = checked_out.role.attempt;
+    let returned = SubmitRole::new(
+        project.clone(),
+        checked_out.epoch(),
+        RoleSubmission::returned(attempt, ReturnReason::Interrupted),
+    )
+    .expect("role return");
+    assert_eq!(role_call(&mut host, &returned).role.attempt, attempt);
 
-    let QueryResult::PlanningPurgePreview(preview) =
-        inspect(&mut host, "planning_purge_preview", &preview_query)
-    else {
-        panic!("unexpected refreshed purge preview");
-    };
+    let context = inspect_call(&mut host, "preview", "planning_purge", preview_query);
+    let preview: pisct_core::PlanningPurgePreview =
+        serde_json::from_value(context["impact"].clone()).expect("refreshed preview");
+    let owners: pisct_core::WorkspaceQuiescence =
+        serde_json::from_value(context["owners"].clone()).expect("refreshed ownership preview");
+    assert!(
+        owners.is_quiescent(),
+        "explicit role return makes the workspace quiescent"
+    );
     let purge = Command::PurgePlanningPath(
         PurgePlanningPath::new(project.clone(), task, preview.guard()).expect("purge request"),
     );
-    let CommandResult::PlanningPathPurged(purged) = ({
+    let purged: pisct_core::PlanningPathPurged = {
         let response = host.call(
             "purge",
-            json!({"action": "planning", "request": command_request(&purge)}),
+            json!({"op": "confirm", "request": {"kind":"planning","target":command_request(&purge)}}),
         );
-        serde_json::from_value(domain_value(&response)).expect("planning purge result")
-    }) else {
-        panic!("unexpected purge result");
+        serde_json::from_value(inspect_value(&response, "planning")).expect("planning purge result")
     };
     host.close_input_and_wait();
 
     let mut restarted = HostProcess::spawn(&state);
-    let retried: CommandResult = {
+    let retried: pisct_core::PlanningPathPurged = {
         let response = restarted.call(
             "purge",
-            json!({"action": "planning", "request": command_request(&purge)}),
+            json!({"op": "confirm", "request": {"kind":"planning","target":command_request(&purge)}}),
         );
-        serde_json::from_value(domain_value(&response)).expect("recovered purge result")
+        serde_json::from_value(inspect_value(&response, "planning"))
+            .expect("recovered purge result")
     };
-    assert_eq!(retried, CommandResult::PlanningPathPurged(purged.clone()));
+    assert_eq!(retried, purged);
 
     let restore_start = Command::StartDraft(StartDraft::new(
         project.clone(),
@@ -329,11 +285,8 @@ fn planning_review_return_quiescence_purge_restart_and_v01_reuse() {
             .expect("descendant purge keeps project"),
         Some(confirmed.accepted()),
     ));
-    let CommandResult::DraftCurrent(restored_draft) =
-        call_plan(&mut restarted, "start_draft", &restore_start)
-    else {
-        panic!("unexpected restore draft");
-    };
+    let restored_draft: pisct_core::DraftCurrent =
+        plan_call(&mut restarted, "start_draft", &restore_start);
     let restore = Command::PatchDraft(
         PatchDraft::new(
             project.clone(),
@@ -346,42 +299,26 @@ fn planning_review_return_quiescence_purge_restart_and_v01_reuse() {
         )
         .expect("restore task patch"),
     );
-    let CommandResult::DraftCurrent(restored) = call_plan(&mut restarted, "patch_draft", &restore)
-    else {
-        panic!("unexpected restore patch");
-    };
+    let restored = plan_call(&mut restarted, "patch_draft", &restore);
     let reconfirmed = publish_accept(
         &mut restarted,
         &project,
         restored,
         Some(confirmed.accepted()),
     );
-    let outline = Query::PlanningOutline(
-        PlanningOutlineQuery::new(
-            project.clone(),
-            reconfirmed.epoch(),
-            PlanningOutlineSource::Accepted(reconfirmed.accepted()),
-            None,
-            InspectionPageSize::new(16).expect("page size"),
-        )
-        .expect("outline query"),
+    let document = inspect_call(
+        &mut restarted,
+        "read",
+        "document",
+        json!({"project":project,"epoch":reconfirmed.epoch(),"selection":{"kind":"accepted","path":task}}),
     );
-    let QueryResult::PlanningOutline(outline) =
-        inspect(&mut restarted, "planning_outline", &outline)
-    else {
-        panic!("unexpected outline result");
-    };
-    let revision = outline
-        .entries()
-        .iter()
-        .find(|entry| entry.path() == task)
-        .and_then(|entry| entry.revision())
-        .expect("restored task revision");
+    let revision: pisct_core::RevisionPath =
+        serde_json::from_value(document["revision"].clone()).expect("restored task revision");
     assert_eq!(revision.version(), pisct_core::PathVersion::INITIAL);
 
     let stale = restarted.call(
         "purge",
-        json!({"action": "planning", "request": command_request(&purge)}),
+        json!({"op": "confirm", "request": {"kind":"planning","target":command_request(&purge)}}),
     );
     assert_eq!(structured_error(&stale)["kind"], "stale");
     restarted.close_input_and_wait();

@@ -1,12 +1,12 @@
 mod support;
 
 use pisct_ledger::{
-    Column, ColumnKey, ColumnLabel, ColumnType, Command, CommandResult, CreateLedger,
-    LedgerDefinition, LedgerSchema, LedgerTitle, WorkspaceGuard, WorkspaceName, WorkspaceRevision,
+    Column, ColumnKey, ColumnLabel, ColumnType, Command, CreateLedger, LedgerDefinition,
+    LedgerSchema, LedgerTitle, WorkspaceGuard, WorkspaceName, WorkspaceRevision,
 };
 use serde_json::json;
 
-use support::{HostProcess, domain_value, ledger_input, structured};
+use support::{HostProcess, inspect_value, ledger_created, ledger_input, structured};
 
 fn tool<'a>(listing: &'a serde_json::Value, name: &str) -> &'a serde_json::Value {
     listing["result"]["tools"]
@@ -35,21 +35,27 @@ fn tagged_variants(schema: &serde_json::Value, tag: &str) -> Vec<String> {
         .collect()
 }
 
-fn enum_object_variants(schema: &serde_json::Value) -> Vec<String> {
-    schema["oneOf"]
-        .as_array()
-        .expect("closed enum alternatives")
-        .iter()
-        .map(|variant| {
-            variant["properties"]
-                .as_object()
-                .expect("enum object properties")
-                .keys()
-                .next()
-                .expect("one enum variant")
-                .clone()
-        })
-        .collect()
+fn assert_local_refs(root: &serde_json::Value, value: &serde_json::Value) {
+    match value {
+        serde_json::Value::Object(fields) => {
+            if let Some(reference) = fields.get("$ref").and_then(serde_json::Value::as_str) {
+                assert!(
+                    root.pointer(reference.strip_prefix('#').expect("local reference"))
+                        .is_some(),
+                    "unresolved {reference}"
+                );
+            }
+            for child in fields.values() {
+                assert_local_refs(root, child);
+            }
+        }
+        serde_json::Value::Array(values) => {
+            for child in values {
+                assert_local_refs(root, child);
+            }
+        }
+        _ => {}
+    }
 }
 
 #[test]
@@ -93,7 +99,7 @@ fn real_stdio_discovery_lists_exactly_six_typed_tools_and_closes_cleanly() {
 
     let action = action_tool(&listing);
     assert_eq!(
-        tagged_variants(&action["inputSchema"], "action"),
+        tagged_variants(&action["inputSchema"], "op"),
         [
             "checkout_role",
             "submit_role",
@@ -102,7 +108,7 @@ fn real_stdio_discovery_lists_exactly_six_typed_tools_and_closes_cleanly() {
         ]
     );
     assert_eq!(
-        tagged_variants(&action["outputSchema"]["$defs"]["ActionSuccess"], "action"),
+        tagged_variants(&action["outputSchema"]["$defs"]["ActionOutput"], "op"),
         [
             "checkout_role",
             "submit_role",
@@ -111,7 +117,7 @@ fn real_stdio_discovery_lists_exactly_six_typed_tools_and_closes_cleanly() {
         ]
     );
     assert_eq!(
-        enum_object_variants(&action["inputSchema"]["$defs"]["SubmittedRoleOutcome"]),
+        tagged_variants(&action["inputSchema"]["$defs"]["Outcome"], "kind"),
         [
             "implementation",
             "review",
@@ -120,28 +126,64 @@ fn real_stdio_discovery_lists_exactly_six_typed_tools_and_closes_cleanly() {
         ]
     );
     assert_eq!(
-        enum_object_variants(&action["inputSchema"]["$defs"]["ReturnedRoleOutcome"]),
-        ["returned"]
+        action["inputSchema"]["$defs"]["RoleSubmissionInput"]["properties"]["outcome"]["$ref"],
+        "#/$defs/Outcome"
     );
-    assert_eq!(
-        action["inputSchema"]["$defs"]["SubmitRoleInput"]["properties"]["submission"]["$ref"],
-        "#/$defs/SubmittedRoleOutcome"
-    );
-    assert_eq!(
-        action["inputSchema"]["$defs"]["ReturnRoleInput"]["properties"]["submission"]["$ref"],
-        "#/$defs/ReturnedRoleOutcome"
-    );
+    assert!(action["inputSchema"]["$defs"]["ReturnInput"]["properties"]["reason"].is_object());
     let action_schema = serde_json::to_string(action).expect("action schema JSON");
     assert!(!action_schema.contains("ObjectPayload"));
     assert!(!action_schema.contains("ObjectResult"));
 
-    let inspect_variants = tagged_variants(&tool(&listing, "inspect")["inputSchema"], "action");
-    for generic in ["action_authority", "execution", "completion"] {
-        assert!(inspect_variants.contains(&generic.to_owned()));
+    let expected = [
+        ("inspect", vec!["status", "read", "preview"]),
+        (
+            "plan",
+            vec![
+                "create_project_draft",
+                "start_draft",
+                "patch_draft",
+                "rebase_draft",
+                "abandon_draft",
+                "publish_draft",
+                "establish_lifecycle_basis",
+                "resolve_finding",
+                "confirm_candidate",
+                "abandon_candidate",
+                "set_project_archived",
+            ],
+        ),
+        ("ledger", vec!["create", "apply_batch"]),
+        ("repository", vec!["confirm"]),
+        ("purge", vec!["confirm"]),
+    ];
+    let mut count = 4;
+    for (name, operations) in expected {
+        assert_eq!(
+            tagged_variants(&tool(&listing, name)["inputSchema"], "op"),
+            operations
+        );
+        count += operations.len();
     }
-    assert!(!inspect_variants.contains(&"effect".to_owned()));
-    let removed_effect = host.call("inspect", json!({"action": "effect", "request": {}}));
-    assert_eq!(removed_effect["error"]["code"], -32602);
+    assert_eq!(count, 22);
+    for tool in tools {
+        assert_local_refs(&tool["inputSchema"], &tool["inputSchema"]);
+        assert_local_refs(&tool["outputSchema"], &tool["outputSchema"]);
+        let schemas = tool.to_string();
+        assert!(!schemas.contains("ObjectPayload"));
+        assert!(!schemas.contains("ObjectResult"));
+    }
+    assert_eq!(
+        tool(&listing, "inspect")["annotations"]["readOnlyHint"],
+        true
+    );
+    for arguments in [
+        json!({"action": "status", "request": {"kind": "workspaces", "target": {}}}),
+        json!({"op": "workspaces", "request": {}}),
+        json!({"op": "effect", "request": {}}),
+    ] {
+        let rejected = host.call("inspect", arguments);
+        assert_eq!(rejected["error"]["code"], -32602);
+    }
 
     for removed in ["role", "attest", "effect"] {
         let response = host.call(removed, json!({}));
@@ -150,10 +192,13 @@ fn real_stdio_discovery_lists_exactly_six_typed_tools_and_closes_cleanly() {
 
     let workspaces = host.call(
         "inspect",
-        json!({"action": "workspaces", "request": {"limit": 8}}),
+        json!({"op": "status", "request": {"kind": "workspaces", "target": {"limit": 8}}}),
     );
-    assert_eq!(structured(&workspaces)["action"], "workspaces");
-    assert_eq!(structured(&workspaces)["value"]["workspaces"], json!([]));
+    assert_eq!(structured(&workspaces)["op"], "status");
+    assert_eq!(
+        inspect_value(&workspaces, "workspaces")["workspaces"],
+        json!([])
+    );
 
     host.close_input_and_wait();
 }
@@ -163,7 +208,7 @@ fn authenticated_follower_uses_the_same_catalog_and_eof_does_not_stop_leader() {
     let directory = tempfile::tempdir().expect("private temporary directory");
     let state = directory.path().join("host.db");
     let mut leader = HostProcess::spawn(&state);
-    support::wait_for_runtime_record(&state);
+    support::wait_for_runtime_record(&mut leader, &state);
     let mut follower = HostProcess::spawn(&state);
 
     let leader_tools = leader.list_tools();
@@ -197,26 +242,29 @@ fn authenticated_follower_uses_the_same_catalog_and_eof_does_not_stop_leader() {
     ));
     let created = follower.call(
         "ledger",
-        json!({"action": "create", "request": ledger_input(&create)}),
+        json!({"op": "create", "request": ledger_input(&create)}),
     );
-    assert!(matches!(
-        serde_json::from_value::<CommandResult>(domain_value(&created)).expect("create result"),
-        CommandResult::LedgerCreated { .. }
-    ));
+    assert_eq!(ledger_created(&created).0.address(), "L01/V01");
     let leader_view = leader.call(
         "inspect",
         json!({
-            "action": "ledger_workspace",
-            "request": {"workspace": workspace.as_str()}
+            "op": "status",
+            "request": {"kind": "workspace", "target": {"collection": "ledgers", "workspace": workspace.as_str()}}
         }),
     );
-    assert_eq!(structured(&leader_view)["value"]["result"], "workspace");
+    assert_eq!(
+        inspect_value(&leader_view, "ledgers")["ledgers"]
+            .as_array()
+            .expect("ledger directory")
+            .len(),
+        1
+    );
 
     follower.close_input_and_wait();
     let still_serving = leader.call(
         "inspect",
-        json!({"action": "workspaces", "request": {"limit": 1}}),
+        json!({"op": "status", "request": {"kind": "workspaces", "target": {"limit": 1}}}),
     );
-    assert_eq!(structured(&still_serving)["action"], "workspaces");
+    assert_eq!(structured(&still_serving)["op"], "status");
     leader.close_input_and_wait();
 }

@@ -19,7 +19,7 @@ path = "src/main.rs"
 pisct-core = { path = "../pisct-core", version = "=0.1.0", features = ["json-schema"] }
 pisct-db = { path = "../pisct-db", version = "=0.1.0" }
 pisct-git = { path = "../pisct-git", version = "=0.1.0" }
-pisct-ledger = { path = "../pisct-ledger", version = "=0.1.0" }
+pisct-ledger = { path = "../pisct-ledger", version = "=0.1.0", features = ["json-schema"] }
 pisct-mcp = { path = "../pisct-mcp", version = "=0.1.0" }
 pisct-runtime = { path = "../pisct-runtime", version = "=0.1.0" }
 schemars = "1.0"

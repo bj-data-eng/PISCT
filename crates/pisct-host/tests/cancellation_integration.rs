@@ -4,12 +4,12 @@ use std::{thread, time::Duration};
 
 use pisct_ledger::{
     ApplyLedgerBatch, Cell, CellValue, Column, ColumnKey, ColumnLabel, ColumnType, Command,
-    CommandResult, CreateLedger, DefectMutation, DefectRow, LedgerDefinition, LedgerSchema,
-    LedgerTitle, QueryResult, WorkspaceGuard, WorkspaceName, WorkspaceRevision,
+    CreateLedger, DefectMutation, DefectRow, LedgerDefinition, LedgerSchema, LedgerTitle,
+    WorkspaceGuard, WorkspaceName, WorkspaceRevision,
 };
 use serde_json::json;
 
-use support::{HostProcess, domain_value, ledger_input};
+use support::{HostProcess, inspect_value, ledger_created, ledger_input};
 
 fn definition() -> LedgerDefinition {
     LedgerDefinition::new(
@@ -37,13 +37,9 @@ fn cancelled_mcp_waiter_emits_no_response_but_admitted_batch_reconciles() {
     ));
     let created = host.call(
         "ledger",
-        json!({"action": "create", "request": ledger_input(&create)}),
+        json!({"op": "create", "request": ledger_input(&create)}),
     );
-    let CommandResult::LedgerCreated { ledger, guard } =
-        serde_json::from_value(domain_value(&created)).expect("create result")
-    else {
-        panic!("unexpected create result");
-    };
+    let (ledger, guard) = ledger_created(&created);
 
     let key = ColumnKey::new("detail").expect("column key");
     let mutations = (0..388)
@@ -60,7 +56,7 @@ fn cancelled_mcp_waiter_emits_no_response_but_admitted_batch_reconciles() {
     );
     let request_id = host.begin_call(
         "ledger",
-        json!({"action": "apply_batch", "request": ledger_input(&batch)}),
+        json!({"op": "apply_batch", "request": ledger_input(&batch)}),
     );
     thread::sleep(Duration::from_millis(10));
     host.cancel(request_id);
@@ -71,15 +67,13 @@ fn cancelled_mcp_waiter_emits_no_response_but_admitted_batch_reconciles() {
     let workspace_view = host.call(
         "inspect",
         json!({
-            "action": "ledger_workspace",
-            "request": {"workspace": workspace.as_str()}
+            "op": "status",
+            "request": {"kind": "workspace", "target": {"collection": "ledgers", "workspace": workspace.as_str()}}
         }),
     );
-    let QueryResult::Workspace(view) =
-        serde_json::from_value(domain_value(&workspace_view)).expect("workspace result")
-    else {
-        panic!("unexpected workspace result");
-    };
-    assert_eq!(view.guard().revision(), WorkspaceRevision::new(2));
+    let view = inspect_value(&workspace_view, "ledgers");
+    let guard: WorkspaceGuard =
+        serde_json::from_value(view["guard"].clone()).expect("directory guard");
+    assert_eq!(guard.revision(), WorkspaceRevision::new(2));
     host.close_input_and_wait();
 }

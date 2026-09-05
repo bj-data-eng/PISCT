@@ -13,7 +13,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
 const IO_TIMEOUT: Duration = Duration::from_secs(15);
@@ -69,6 +69,134 @@ pub fn structured_error(response: &Value) -> &Value {
 
 pub fn domain_value(response: &Value) -> Value {
     structured(response)["value"].clone()
+}
+
+pub fn inspect_value(response: &Value, kind: &str) -> Value {
+    let value = domain_value(response);
+    assert_eq!(value["kind"], kind, "{response}");
+    value["value"].clone()
+}
+
+/// These test acknowledgements deliberately consume only public compact identities.
+#[derive(Deserialize)]
+pub struct PublicationAck {
+    epoch: pisct_core::ProjectEpoch,
+    candidate: pisct_core::CandidateReference,
+    pub read: Value,
+}
+
+impl PublicationAck {
+    pub const fn epoch(&self) -> pisct_core::ProjectEpoch {
+        self.epoch
+    }
+    pub const fn candidate(&self) -> pisct_core::CandidateReference {
+        self.candidate
+    }
+}
+
+#[derive(Deserialize)]
+pub struct RoleAddress {
+    pub workspace: pisct_core::WorkspaceName,
+    pub attempt: pisct_core::RoleAttemptPath,
+}
+
+#[derive(Deserialize)]
+pub struct RoleAck {
+    epoch: pisct_core::ProjectEpoch,
+    pub role: RoleAddress,
+}
+
+impl RoleAck {
+    pub const fn epoch(&self) -> pisct_core::ProjectEpoch {
+        self.epoch
+    }
+}
+
+pub fn plan_call<T: DeserializeOwned>(
+    host: &mut HostProcess,
+    op: &str,
+    command: &pisct_core::Command,
+) -> T {
+    let response = host.call("plan", json!({"op":op,"request":command_request(command)}));
+    serde_json::from_value(domain_value(&response)).expect("direct typed plan result")
+}
+
+pub fn checkout_call(host: &mut HostProcess, command: &pisct_core::Command) -> RoleAck {
+    let response = host.call(
+        "action",
+        json!({"op":"checkout_role","request":command_request(command)}),
+    );
+    serde_json::from_value(domain_value(&response)).expect("compact role checkout")
+}
+
+pub fn role_call(host: &mut HostProcess, input: &pisct_core::SubmitRole) -> RoleAck {
+    use pisct_core::RoleSubmission;
+    let role =
+        json!({"workspace":input.project().workspace(),"attempt":input.submission().attempt()});
+    let epoch = input.epoch();
+    let response = if let RoleSubmission::Returned(returned) = input.submission() {
+        host.call("action", json!({"op":"return_role","request":{"role":role,"epoch":epoch,"reason":returned.reason()}}))
+    } else {
+        let (kind, value) = match input.submission() {
+            RoleSubmission::Implementation(value) => (
+                "implementation",
+                json!({"status":value.status(),"verification":value.verification()}),
+            ),
+            RoleSubmission::Review(value) => (
+                "review",
+                json!({"verdict":value.verdict(),"findings":value.findings()}),
+            ),
+            RoleSubmission::ArchitecturalReview(value) => (
+                "architectural_review",
+                json!({"verdict":value.verdict(),"findings":value.findings()}),
+            ),
+            RoleSubmission::Adjudication(value) => (
+                "adjudication",
+                json!({"finding":value.finding(),"verdict":value.verdict()}),
+            ),
+            RoleSubmission::Returned(_) => unreachable!("returns use their dedicated operation"),
+        };
+        host.call("action", json!({"op":"submit_role","request":{"role":role,"epoch":epoch,"outcome":{"kind":kind,"value":value}}}))
+    };
+    serde_json::from_value(domain_value(&response)).expect("compact role completion")
+}
+
+pub fn inspect_call(host: &mut HostProcess, op: &str, kind: &str, target: Value) -> Value {
+    let response = host.call(
+        "inspect",
+        json!({"op":op,"request":{"kind":kind,"target":target}}),
+    );
+    inspect_value(&response, kind)
+}
+
+pub fn ledger_created(
+    response: &Value,
+) -> (
+    pisct_ledger::LedgerRevisionPath,
+    pisct_ledger::WorkspaceGuard,
+) {
+    let value = domain_value(response);
+    assert_eq!(structured(response)["op"], "create");
+    (
+        serde_json::from_value(value["ledger"].clone()).expect("created ledger identity"),
+        serde_json::from_value(value["guard"].clone()).expect("created workspace guard"),
+    )
+}
+
+pub fn ledger_applied(
+    response: &Value,
+) -> (
+    pisct_ledger::LedgerRevisionPath,
+    Vec<pisct_ledger::DefectRevisionPath>,
+    pisct_ledger::WorkspaceGuard,
+) {
+    let value = domain_value(response);
+    assert_eq!(structured(response)["op"], "apply_batch");
+    (
+        serde_json::from_value(value["ledger"].clone()).expect("batch ledger identity"),
+        serde_json::from_value(value["defects"].clone()).expect("batch row identities"),
+        serde_json::from_value(value["guard"].clone()).expect("batch workspace guard"),
+    )
 }
 
 pub struct HostProcess {
@@ -274,18 +402,30 @@ impl Drop for HostProcess {
     }
 }
 
-pub fn wait_for_runtime_record(state: &Path) {
+pub fn wait_for_runtime_record(host: &mut HostProcess, state: &Path) {
     let record = runtime_record(state);
     let deadline = Instant::now() + IO_TIMEOUT;
     while Instant::now() < deadline {
+        if let Some(status) = host.child.try_wait().expect("poll host startup") {
+            host.join_readers();
+            panic!(
+                "host exited {status} before publishing runtime discovery at {}; stderr: {}",
+                record.display(),
+                host.stderr()
+            );
+        }
         if fs::metadata(&record).is_ok() {
             return;
         }
         thread::sleep(Duration::from_millis(10));
     }
+    let _ = host.child.kill();
+    let _ = host.child.wait();
+    host.join_readers();
     panic!(
-        "runtime discovery record was not published at {}",
-        record.display()
+        "runtime discovery record was not published at {}; stderr: {}",
+        record.display(),
+        host.stderr()
     );
 }
 

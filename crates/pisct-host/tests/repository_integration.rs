@@ -3,12 +3,12 @@ mod support;
 use std::{fs, path::Path, process::Command as ProcessCommand};
 
 use pisct_core::{
-    Command, CommandResult, ConfirmRepository, Query, QueryResult, RepositoryKey, RepositoryName,
-    RepositoryPreviewQuery, RepositoryQuery, WorkspaceName,
+    Command, ConfirmRepository, Query, RepositoryAttachment, RepositoryConfirmed, RepositoryKey,
+    RepositoryName, RepositoryPreviewQuery, RepositoryQuery, WorkspaceName,
 };
 use serde_json::json;
 
-use support::{HostProcess, command_request, domain_value, query_request};
+use support::{HostProcess, command_request, domain_value, inspect_value, query_request};
 
 fn git(repository: &Path, arguments: &[&str]) {
     let output = ProcessCommand::new("git")
@@ -60,39 +60,31 @@ fn repository_preview_confirm_and_restart_read_use_passive_host_routing() {
         RepositoryPreviewQuery::new(key.clone(), worktree.clone()).expect("preview query"),
     );
     let preview_response = host.call(
-        "repository",
-        json!({"action": "preview", "request": query_request(&preview_query)}),
+        "inspect",
+        json!({"op": "preview", "request": {"kind": "repository", "target": query_request(&preview_query)}}),
     );
-    let QueryResult::RepositoryPreview(preview) =
-        serde_json::from_value(domain_value(&preview_response)).expect("preview result")
-    else {
-        panic!("unexpected repository preview result");
-    };
+    let preview = serde_json::from_value(inspect_value(&preview_response, "repository"))
+        .expect("preview result");
     let confirmation = Command::ConfirmRepository(
         ConfirmRepository::new(preview, worktree).expect("repository confirmation"),
     );
     let confirmation_response = host.call(
         "repository",
-        json!({"action": "confirm", "request": command_request(&confirmation)}),
+        json!({"op": "confirm", "request": command_request(&confirmation)}),
     );
-    let CommandResult::RepositoryConfirmed(confirmed) =
-        serde_json::from_value(domain_value(&confirmation_response)).expect("confirmation result")
-    else {
-        panic!("unexpected confirmation result");
-    };
+    let confirmed: RepositoryConfirmed =
+        serde_json::from_value(domain_value(&confirmation_response)).expect("confirmation result");
     host.close_input_and_wait();
 
     let mut restarted = HostProcess::spawn(&state);
     let read = Query::Repository(RepositoryQuery::new(key));
     let read_response = restarted.call(
         "inspect",
-        json!({"action": "repository", "request": query_request(&read)}),
+        json!({"op": "read", "request": {"kind": "repository", "target": query_request(&read)}}),
     );
-    let QueryResult::Repository(attachment) =
-        serde_json::from_value(domain_value(&read_response)).expect("attachment result")
-    else {
-        panic!("unexpected attachment result");
-    };
+    let attachment: RepositoryAttachment =
+        serde_json::from_value(inspect_value(&read_response, "repository"))
+            .expect("attachment result");
     assert_eq!(attachment, *confirmed.attachment());
     restarted.close_input_and_wait();
 }

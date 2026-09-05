@@ -3,26 +3,24 @@ mod support;
 use std::{collections::BTreeMap, fs, path::Path, process::Command as ProcessCommand};
 
 use pisct_core::{
-    AcceptedPlanning, AcceptedPlanningQuery, ActionAuthorityQuery, ActionKind, ActionTarget,
-    ArchitecturalReviewDecision, ArchitecturalReviewVerdict, AssignmentEvidence, AttestationAnswer,
-    AttestationReceipt, AttestationSubmitted, CheckPolicyBasis, CheckoutRole, Command,
-    CommandResult, CompletionInspection, CompletionQuery, CompletionReference, ConfigurationBasis,
-    ConfirmCandidate, ConfirmRepository, CreateProjectDraft, DocumentSection, DraftEntity,
-    DraftPlan, EstablishLifecycleBasis, EvidenceIdentity, ExecutionInspection, ExecutionQuery,
-    ExecutionReference, GitScope, GitSelector, Heading, ImplementationOutcome,
-    ImplementationStatus, LifecycleBasisAuthority, MarkdownBody, PlanningDocument, PlanningPath,
-    ProjectEpoch, ProjectKey, ProjectPath, PublishDraft, Query, QueryResult, RepositoryAttachment,
-    RepositoryKey, RepositoryName, RepositoryPreviewQuery, RepositoryQuery, ReviewDecision,
-    ReviewVerdict, RevisionPath, RoleAssignment, RoleSubmission, RoleSubmitted, SourceBasis,
-    SourceRevision, SubmitAttestation, SubmitRole, ToolchainBasis, VerificationEvidence,
-    VerificationProfile, WorkspaceName,
+    ActionKind, ActionTarget, ArchitecturalReviewDecision, ArchitecturalReviewVerdict,
+    AttestationAnswer, AttestationReceipt, CheckPolicyBasis, CheckoutRole, Command,
+    CompletionInspection, ConfigurationBasis, ConfirmCandidate, ConfirmRepository,
+    CreateProjectDraft, DocumentSection, DraftEntity, DraftPlan, EstablishLifecycleBasis,
+    EvidenceIdentity, ExecutionInspection, ExecutionReference, GitScope, GitSelector, Heading,
+    ImplementationOutcome, ImplementationStatus, LifecycleBasisAuthority, MarkdownBody,
+    PlanningDocument, PlanningPath, ProjectEpoch, ProjectKey, ProjectPath, PublishDraft, Query,
+    RepositoryAttachment, RepositoryKey, RepositoryName, RepositoryPreviewQuery, RepositoryQuery,
+    ReviewDecision, ReviewVerdict, RevisionPath, RoleSubmission, SourceBasis, SourceRevision,
+    SubmitAttestation, SubmitRole, ToolchainBasis, VerificationEvidence, VerificationProfile,
+    WorkspaceName,
 };
 use pisct_git::RepoPath;
 use serde_json::{Value, json};
 
 use support::{
-    HostProcess, command_request, domain_value, query_request, structured_error,
-    wait_for_runtime_record,
+    HostProcess, PublicationAck, checkout_call, command_request, domain_value, inspect_call,
+    inspect_value, plan_call, query_request, role_call, structured_error, wait_for_runtime_record,
 };
 
 struct Paths {
@@ -55,6 +53,18 @@ struct SelectedPaths {
 struct AcceptedAttestation {
     receipt: AttestationReceipt,
     wire: Value,
+}
+
+/// Readable output is not reconstructed as an authoritative stored assignment.
+struct ReadableAssignment {
+    attempt: pisct_core::RoleAttemptPath,
+    evidence: Value,
+}
+
+impl ReadableAssignment {
+    const fn attempt(&self) -> pisct_core::RoleAttemptPath {
+        self.attempt
+    }
 }
 
 fn git(repository: &Path, arguments: &[&str]) {
@@ -135,46 +145,6 @@ fn plan(paths: &Paths, task_scope: &GitScope, project_scope: &GitScope) -> Draft
     .expect("complete planning hierarchy")
 }
 
-fn call_plan(host: &mut HostProcess, action: &str, command: &Command) -> CommandResult {
-    let response = host.call(
-        "plan",
-        json!({"action": action, "request": command_request(command)}),
-    );
-    serde_json::from_value(domain_value(&response)).expect("core command result")
-}
-
-fn call_action(host: &mut HostProcess, action: &str, command: &Command) -> CommandResult {
-    let mut request = command_request(command);
-    if let Command::SubmitRole(submission) = command {
-        request
-            .as_object_mut()
-            .expect("role request object")
-            .insert(
-                "authority".to_owned(),
-                submission.submission().attempt().to_string().into(),
-            );
-    }
-    let response = host.call("action", json!({"action": action, "request": request}));
-    let value = domain_value(&response);
-    match action {
-        "checkout_role" => CommandResult::RoleCheckedOut(
-            serde_json::from_value(value).expect("role checkout result"),
-        ),
-        "submit_role" => CommandResult::RoleSubmitted(
-            serde_json::from_value(value).expect("role submission result"),
-        ),
-        _ => panic!("unexpected role action"),
-    }
-}
-
-fn inspect(host: &mut HostProcess, action: &str, query: &Query) -> Value {
-    let response = host.call(
-        "inspect",
-        json!({"action": action, "request": query_request(query)}),
-    );
-    domain_value(&response)
-}
-
 fn attach_repository(
     host: &mut HostProcess,
     key: &RepositoryKey,
@@ -184,47 +154,48 @@ fn attach_repository(
         RepositoryPreviewQuery::new(key.clone(), root.to_path_buf()).expect("preview query"),
     );
     let preview_response = host.call(
-        "repository",
-        json!({"action": "preview", "request": query_request(&preview_query)}),
+        "inspect",
+        json!({"op": "preview", "request": {"kind":"repository","target":query_request(&preview_query)}}),
     );
-    let QueryResult::RepositoryPreview(preview) =
-        serde_json::from_value(domain_value(&preview_response)).expect("preview result")
-    else {
-        panic!("unexpected repository preview result");
-    };
+    let preview = serde_json::from_value(inspect_value(&preview_response, "repository"))
+        .expect("preview result");
     let confirmation = Command::ConfirmRepository(
         ConfirmRepository::new(preview, root.to_path_buf()).expect("repository confirmation"),
     );
     let confirmation_response = host.call(
         "repository",
-        json!({"action": "confirm", "request": command_request(&confirmation)}),
+        json!({"op": "confirm", "request": command_request(&confirmation)}),
     );
-    let CommandResult::RepositoryConfirmed(confirmed) =
-        serde_json::from_value(domain_value(&confirmation_response)).expect("confirmation result")
-    else {
-        panic!("unexpected repository confirmation result");
-    };
+    let confirmed: pisct_core::RepositoryConfirmed =
+        serde_json::from_value(domain_value(&confirmation_response)).expect("confirmation result");
     confirmed.attachment().clone()
 }
 
 fn read_repository(host: &mut HostProcess, key: &RepositoryKey) -> RepositoryAttachment {
     let query = Query::Repository(RepositoryQuery::new(key.clone()));
-    let value = inspect(host, "repository", &query);
-    let QueryResult::Repository(attachment) =
-        serde_json::from_value(value).expect("repository result")
-    else {
-        panic!("unexpected repository query result");
-    };
-    attachment
+    serde_json::from_value(inspect_call(
+        host,
+        "read",
+        "repository",
+        query_request(&query),
+    ))
+    .expect("repository result")
 }
 
-fn selected_paths(accepted: &AcceptedPlanning, paths: &Paths) -> SelectedPaths {
-    let selected = |path| {
-        accepted
-            .selection()
-            .iter()
-            .find_map(|(candidate, revision)| (*candidate == path).then_some(*revision))
-            .expect("selected planning path")
+fn selected_paths(
+    host: &mut HostProcess,
+    project: &ProjectKey,
+    epoch: ProjectEpoch,
+    paths: &Paths,
+) -> SelectedPaths {
+    let mut selected = |path: PlanningPath| {
+        let document = inspect_call(
+            host,
+            "read",
+            "document",
+            json!({"project":project,"epoch":epoch,"selection":{"kind":"accepted","path":path}}),
+        );
+        serde_json::from_value(document["revision"].clone()).expect("selected planning path")
     };
     SelectedPaths {
         project: selected(paths.project),
@@ -241,17 +212,24 @@ fn checkout_role(
     action: ActionKind,
     target: ActionTarget,
     expected_attempt: pisct_core::AttemptNumber,
-) -> RoleAssignment {
+) -> ReadableAssignment {
     let request = Command::CheckoutRole(
         CheckoutRole::new(project.clone(), *epoch, action, target, expected_attempt)
             .expect("role checkout request"),
     );
-    let CommandResult::RoleCheckedOut(checked_out) = call_action(host, "checkout_role", &request)
-    else {
-        panic!("unexpected role checkout result");
-    };
+    let checked_out = checkout_call(host, &request);
     *epoch = checked_out.epoch();
-    checked_out.assignment().clone()
+    let context = inspect_call(
+        host,
+        "read",
+        "role",
+        json!({"workspace":checked_out.role.workspace,"attempt":checked_out.role.attempt}),
+    );
+    assert_eq!(context["disposition"], "submit_or_return");
+    ReadableAssignment {
+        attempt: checked_out.role.attempt,
+        evidence: context["assignment"]["evidence"].clone(),
+    }
 }
 
 fn submit_role(
@@ -259,22 +237,18 @@ fn submit_role(
     project: &ProjectKey,
     epoch: &mut ProjectEpoch,
     submission: RoleSubmission,
-) -> RoleSubmitted {
-    let request = Command::SubmitRole(
-        SubmitRole::new(project.clone(), *epoch, submission).expect("role submission request"),
-    );
-    let CommandResult::RoleSubmitted(submitted) = call_action(host, "submit_role", &request) else {
-        panic!("unexpected role submission result");
-    };
+) {
+    let request =
+        SubmitRole::new(project.clone(), *epoch, submission).expect("role submission request");
+    let submitted = role_call(host, &request);
     *epoch = submitted.epoch();
-    submitted
 }
 
 fn submit_review(
     host: &mut HostProcess,
     project: &ProjectKey,
     epoch: &mut ProjectEpoch,
-    assignment: &RoleAssignment,
+    assignment: &ReadableAssignment,
 ) {
     let decision = ReviewDecision::new(
         assignment.attempt(),
@@ -286,11 +260,10 @@ fn submit_review(
     submit_role(host, project, epoch, RoleSubmission::Review(decision));
 }
 
-fn lifecycle_basis(assignment: &RoleAssignment) -> pisct_core::EvidenceBasis {
-    let AssignmentEvidence::Lifecycle(package) = assignment.evidence() else {
-        panic!("expected lifecycle assignment evidence");
-    };
-    package.basis().clone()
+fn lifecycle_basis(assignment: &ReadableAssignment) -> pisct_core::EvidenceBasis {
+    assert_eq!(assignment.evidence["kind"], "lifecycle");
+    serde_json::from_value(assignment.evidence["value"]["basis"].clone())
+        .expect("frozen lifecycle basis")
 }
 
 fn action_authority(
@@ -299,11 +272,35 @@ fn action_authority(
     action: ActionKind,
     target: RevisionPath,
 ) -> Value {
-    let query = Query::ActionAuthority(
-        ActionAuthorityQuery::new(project.clone(), action, ActionTarget::Revision(target))
-            .expect("action authority query"),
+    let status = inspect_call(
+        host,
+        "status",
+        "planning",
+        json!({"project":project,"scope":target.path()}),
     );
-    inspect(host, "action_authority", &query)
+    status["entries"]["entries"]
+        .as_array()
+        .expect("action entries")
+        .iter()
+        .find(|entry| {
+            entry["action"] == json!(action)
+                && entry["target"] == json!(ActionTarget::Revision(target))
+        })
+        .expect("requested action remains inspectable")
+        .clone()
+}
+
+fn guarded_project_status(
+    host: &mut HostProcess,
+    project: &ProjectKey,
+    epoch: ProjectEpoch,
+) -> Value {
+    inspect_call(
+        host,
+        "status",
+        "planning",
+        json!({"project":project,"epoch":epoch}),
+    )
 }
 
 fn expected_attestation(action: ActionKind) -> (&'static str, &'static str, &'static str) {
@@ -349,10 +346,14 @@ fn expected_attestation(action: ActionKind) -> (&'static str, &'static str, &'st
 
 fn pending_prompt(authority: &Value, action: ActionKind, target: RevisionPath) -> &Value {
     let (guidance, policy, question) = expected_attestation(action);
-    assert_eq!(authority["ready"], true, "ready attestation authority");
+    assert_eq!(
+        authority["blockers"],
+        json!([]),
+        "ready attestation authority"
+    );
     assert_eq!(authority["capability"], "attestation");
-    assert_eq!(authority["interaction"]["type"], "attestation");
-    let prompt = &authority["interaction"]["prompt"];
+    assert_eq!(authority["next"]["op"], "answer_attestation");
+    let prompt = &authority["next"]["request"]["prompt"];
     assert_eq!(
         prompt["action"],
         serde_json::to_value(action).expect("action JSON")
@@ -424,12 +425,10 @@ fn attestation_request(
 
 fn accepted_attestation(response: &Value) -> AcceptedAttestation {
     let wire = domain_value(response);
-    let AttestationSubmitted::Accepted(receipt) =
-        serde_json::from_value(wire.clone()).expect("accepted attestation result")
-    else {
-        panic!("unexpected pending attestation result");
-    };
-    let fields = wire["accepted"]
+    assert_eq!(wire["kind"], "accepted");
+    let receipt =
+        serde_json::from_value(wire["value"].clone()).expect("accepted attestation result");
+    let fields = wire["value"]
         .as_object()
         .expect("receipt is a structured object")
         .keys()
@@ -448,7 +447,7 @@ fn accepted_attestation(response: &Value) -> AcceptedAttestation {
         "remote", "readback",
     ] {
         assert!(
-            !wire["accepted"]
+            !wire["value"]
                 .as_object()
                 .expect("receipt object")
                 .contains_key(forbidden),
@@ -479,7 +478,7 @@ fn answer_yes(
     );
     let response = host.call(
         "action",
-        json!({"action": "answer_attestation", "request": request}),
+        json!({"op": "answer_attestation", "request": request}),
     );
     let accepted = accepted_attestation(&response);
     *epoch = accepted.receipt.attested_at();
@@ -492,16 +491,16 @@ fn inspect_attestation_history(
     receipt: &AttestationReceipt,
 ) -> (ExecutionInspection, CompletionInspection) {
     let execution_reference = ExecutionReference::new(project.clone(), receipt.attested_at());
-    let execution_query = Query::Execution(ExecutionQuery::new(execution_reference.clone()));
+    let context = inspect_call(
+        host,
+        "read",
+        "execution",
+        json!({"reference":execution_reference}),
+    );
     let execution: ExecutionInspection =
-        serde_json::from_value(inspect(host, "execution", &execution_query))
-            .expect("execution inspection");
-    let completion_query = Query::Completion(CompletionQuery::new(CompletionReference::new(
-        execution_reference,
-    )));
+        serde_json::from_value(context["execution"].clone()).expect("execution inspection");
     let completion: CompletionInspection =
-        serde_json::from_value(inspect(host, "completion", &completion_query))
-            .expect("completion inspection");
+        serde_json::from_value(context["completion"].clone()).expect("completion inspection");
     (execution, completion)
 }
 
@@ -555,7 +554,7 @@ fn run_attestation_lifecycle() {
     );
 
     let mut leader = HostProcess::spawn(&state);
-    wait_for_runtime_record(&state);
+    wait_for_runtime_record(&mut leader, &state);
     let mut follower = HostProcess::spawn(&state);
     let attachment = attach_repository(&mut leader, &repository_key, &repository_root);
 
@@ -563,11 +562,8 @@ fn run_attestation_lifecycle() {
         CreateProjectDraft::new(project.clone(), plan(&paths, &task_scope, &project_scope))
             .expect("create project draft"),
     );
-    let CommandResult::DraftCurrent(created) =
-        call_plan(&mut follower, "create_project_draft", &create)
-    else {
-        panic!("unexpected project creation result");
-    };
+    let created: pisct_core::DraftCurrent =
+        plan_call(&mut follower, "create_project_draft", &create);
     let publish = Command::PublishDraft(
         PublishDraft::new(
             project.clone(),
@@ -578,11 +574,7 @@ fn run_attestation_lifecycle() {
         )
         .expect("publish request"),
     );
-    let CommandResult::CandidatePublished(published) =
-        call_plan(&mut leader, "publish_draft", &publish)
-    else {
-        panic!("unexpected candidate publication result");
-    };
+    let published: PublicationAck = plan_call(&mut leader, "publish_draft", &publish);
     let mut epoch = published.epoch();
     let planning_review = checkout_role(
         &mut follower,
@@ -597,21 +589,10 @@ fn run_attestation_lifecycle() {
         ConfirmCandidate::new(project.clone(), epoch, published.candidate())
             .expect("candidate confirmation"),
     );
-    let CommandResult::CandidateConfirmed(confirmed) =
-        call_plan(&mut follower, "confirm_candidate", &confirm)
-    else {
-        panic!("unexpected candidate confirmation result");
-    };
+    let confirmed: pisct_core::CandidateConfirmed =
+        plan_call(&mut follower, "confirm_candidate", &confirm);
     epoch = confirmed.epoch();
-    let accepted_query =
-        Query::AcceptedPlanning(AcceptedPlanningQuery::new(project.clone(), epoch));
-    let QueryResult::AcceptedPlanning(accepted) =
-        serde_json::from_value(inspect(&mut leader, "accepted_planning", &accepted_query))
-            .expect("accepted planning")
-    else {
-        panic!("unexpected accepted-planning result");
-    };
-    let selected = selected_paths(&accepted, &paths);
+    let selected = selected_paths(&mut leader, &project, epoch, &paths);
 
     let source = SourceBasis::new(vec![
         SourceRevision::new(task_scope, attachment.current_revision()),
@@ -632,11 +613,8 @@ fn run_attestation_lifecycle() {
         )
         .expect("establish lifecycle"),
     );
-    let CommandResult::LifecycleBasisEstablished(established) =
-        call_plan(&mut leader, "establish_lifecycle_basis", &establish)
-    else {
-        panic!("unexpected lifecycle establishment result");
-    };
+    let established: pisct_core::LifecycleBasisEstablished =
+        plan_call(&mut leader, "establish_lifecycle_basis", &establish);
     epoch = established.epoch();
 
     let implementation = checkout_role(
@@ -694,11 +672,7 @@ fn run_attestation_lifecycle() {
     )
     .clone();
     record_guidance(&mut guidance_registry, &cycle_prompt);
-    let accepted_before_no = inspect(
-        &mut leader,
-        "accepted_planning",
-        &Query::AcceptedPlanning(AcceptedPlanningQuery::new(project.clone(), epoch)),
-    );
+    let accepted_before_no = guarded_project_status(&mut leader, &project, epoch);
     let (_, no_request) = attestation_request(
         &project,
         epoch,
@@ -709,9 +683,10 @@ fn run_attestation_lifecycle() {
     );
     let no_response = follower.call(
         "action",
-        json!({"action": "answer_attestation", "request": no_request}),
+        json!({"op": "answer_attestation", "request": no_request}),
     );
-    assert_eq!(domain_value(&no_response)["pending"], cycle_prompt);
+    assert_eq!(domain_value(&no_response)["kind"], "pending");
+    assert_eq!(domain_value(&no_response)["value"], cycle_prompt);
     assert_eq!(
         action_authority(
             &mut follower,
@@ -723,11 +698,7 @@ fn run_attestation_lifecycle() {
         "No must leave readiness and the exact prompt unchanged"
     );
     assert_eq!(
-        inspect(
-            &mut follower,
-            "accepted_planning",
-            &Query::AcceptedPlanning(AcceptedPlanningQuery::new(project.clone(), epoch)),
-        ),
+        guarded_project_status(&mut follower, &project, epoch),
         accepted_before_no,
         "No must not advance the project epoch"
     );
@@ -740,7 +711,7 @@ fn run_attestation_lifecycle() {
         &cycle_prompt,
         AttestationAnswer::Yes,
     );
-    let arguments = json!({"action": "answer_attestation", "request": yes_request});
+    let arguments = json!({"op": "answer_attestation", "request": yes_request});
     let leader_request = leader.begin_call("action", arguments.clone());
     let follower_request = follower.begin_call("action", arguments.clone());
     let leader_response = leader.receive();
@@ -866,7 +837,7 @@ fn run_attestation_lifecycle() {
     );
     let finalization_response = leader.call(
         "action",
-        json!({"action": "answer_attestation", "request": finalization_request}),
+        json!({"op": "answer_attestation", "request": finalization_request}),
     );
     let finalization = accepted_attestation(&finalization_response);
     epoch = finalization.receipt.attested_at();
@@ -921,7 +892,7 @@ fn run_attestation_lifecycle() {
     );
     let generation_response = follower.call(
         "action",
-        json!({"action": "answer_attestation", "request": generation_request}),
+        json!({"op": "answer_attestation", "request": generation_request}),
     );
     let generation = accepted_attestation(&generation_response);
     epoch = generation.receipt.attested_at();
@@ -997,15 +968,11 @@ fn run_attestation_lifecycle() {
         ActionKind::ProjectPublication,
         selected.project,
     );
-    let accepted_before_retry = inspect(
-        &mut restarted,
-        "accepted_planning",
-        &Query::AcceptedPlanning(AcceptedPlanningQuery::new(project.clone(), epoch)),
-    );
+    let accepted_before_retry = guarded_project_status(&mut restarted, &project, epoch);
     let retry_response = restarted.call(
         "action",
         json!({
-            "action": "answer_attestation",
+            "op": "answer_attestation",
             "request": command_request(&retry_command),
         }),
     );
@@ -1015,16 +982,11 @@ fn run_attestation_lifecycle() {
         "restart must preserve exact lost-ack recovery"
     );
     assert_eq!(
-        inspect(
-            &mut restarted,
-            "accepted_planning",
-            &Query::AcceptedPlanning(AcceptedPlanningQuery::new(project.clone(), epoch)),
-        ),
+        guarded_project_status(&mut restarted, &project, epoch),
         accepted_before_retry,
         "persisted retry must not advance the project epoch"
     );
-    assert_eq!(authority_before_retry["ready"], false);
-    assert_eq!(authority_before_retry["interaction"], Value::Null);
+    assert_eq!(authority_before_retry["next"], Value::Null);
     assert!(
         authority_before_retry["blockers"]
             .as_array()

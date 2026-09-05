@@ -1,0 +1,60 @@
+//! One typed operation declaration generates each tool's wire and dispatch.
+
+macro_rules! operation_tool {
+    (
+        $tool:ident, $input:ident, $output:ident,
+        $name:literal, $description:literal, $policy:expr;
+        $( $variant:ident => $wire:literal ($request:ty) -> $result:ty = $handler:path $( [ $context:ident ] )? $(=> $capability:expr)? ),+ $(,)?
+    ) => {
+        pub(super) struct $tool;
+
+        #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+        #[serde(tag = "op", content = "request", deny_unknown_fields)]
+        pub(super) enum $input {
+            $( #[serde(rename = $wire)] $variant($request) ),+
+        }
+
+        #[derive(Debug, serde::Serialize, schemars::JsonSchema)]
+        #[serde(tag = "op", content = "value", deny_unknown_fields)]
+        pub(super) enum $output {
+            $( #[serde(rename = $wire)] $variant($result) ),+
+        }
+
+        impl $input {
+            pub(super) const OPERATIONS: &'static [&'static str] = &[$($wire),+];
+            pub(super) const CAPABILITIES: &'static [pisct_core::HostCapabilityId] = &[$($($capability,)?)*];
+        }
+
+        impl pisct_mcp::Tool<super::ToolHost> for $tool {
+            const NAME: &'static str = $name;
+            const DESCRIPTION: &'static str = $description;
+            const POLICY: pisct_mcp::ToolPolicy = $policy;
+            type Input = super::ObjectInput<$input>;
+            type Success = $output;
+            type Failure = super::ToolFailure;
+
+            async fn invoke(
+                host: &super::ToolHost,
+                input: Self::Input,
+                context: pisct_mcp::ToolContext,
+            ) -> Result<Self::Success, Self::Failure> {
+                match input.0 {
+                    $( $input::$variant(request) => super::registry::invoke_handler!($handler, host, request, &context $(, $context)?).await.map($output::$variant) ),+
+                }
+            }
+        }
+    };
+}
+
+pub(super) use operation_tool;
+
+macro_rules! invoke_handler {
+    ($handler:path, $host:expr, $request:expr, $context:expr, context) => {
+        $handler($host, $request, $context)
+    };
+    ($handler:path, $host:expr, $request:expr, $context:expr) => {{
+        let _ = $context;
+        $handler($host, $request)
+    }};
+}
+pub(super) use invoke_handler;
