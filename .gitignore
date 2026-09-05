@@ -1,4 +1,6 @@
 /target/
+/skills/process/scripts/pisct-process
+/skills/process/scripts/.pisct-process.*
 /tmp/
 /pisct/
 .DS_Store

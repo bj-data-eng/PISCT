@@ -1,0 +1,58 @@
+#!/bin/sh
+# Build one native release artifact; never put a Cargo target tree in a skill.
+set -eu
+
+if [ "$#" -ne 0 ]; then
+    echo "usage: checks/build-process-skill" >&2
+    exit 2
+fi
+case "$(uname -s)" in
+    Darwin|Linux) ;;
+    *) echo "pisct-process packaging supports macOS/Linux only" >&2; exit 1 ;;
+esac
+
+repository=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
+destination="$repository/skills/process/scripts"
+artifact="$destination/pisct-process"
+validate_destination() {
+    if [ -L "$destination" ] || [ -L "$artifact" ] ||
+       { [ -e "$artifact" ] && [ ! -f "$artifact" ]; }; then
+        echo "refusing non-regular process skill artifact: $artifact" >&2
+        exit 1
+    fi
+}
+validate_destination
+build_dir=$(mktemp -d "${TMPDIR:-/tmp}/pisct-process-build.XXXXXX")
+target_dir="$build_dir/target"
+staged=
+cleanup() {
+    if [ -n "$staged" ]; then rm -f -- "$staged"; fi
+    # Cargo creates this initially absent child and its cleanup safety marker.
+    # The parent is invocation-owned; no inherited cache is a cleanup target.
+    if [ -d "$target_dir" ]; then
+        cargo clean --offline --locked --manifest-path "$repository/Cargo.toml" --target-dir "$target_dir"
+    fi
+    rmdir -- "$build_dir"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
+
+native_target=$(rustc -vV | sed -n 's/^host: //p')
+test -n "$native_target"
+CARGO_INCREMENTAL=0 cargo build --offline --locked \
+    --manifest-path "$repository/Cargo.toml" --target-dir "$target_dir" \
+    --target "$native_target" --profile process-skill -p pisct-process
+
+validate_destination
+mkdir -p -- "$destination"
+staged=$(mktemp "$destination/.pisct-process.XXXXXX")
+install -m 755 "$target_dir/$native_target/process-skill/pisct-process" "$staged"
+"$staged" --version
+validate_destination
+mv -f -- "$staged" "$artifact"
+staged=
+test -f "$artifact" && test -x "$artifact"
+"$artifact" --version
+echo "Packaged native release binary: $artifact"

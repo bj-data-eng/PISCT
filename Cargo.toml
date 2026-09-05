@@ -50,6 +50,7 @@ members = [
     "crates/pisct-host",
     "crates/pisct-ledger",
     "crates/pisct-mcp",
+    "crates/pisct-process",
     "crates/pisct-runtime",
     "crates/pisct-state-machine",
     "crates/pisct-state-machine-macros",
@@ -62,8 +63,19 @@ default-members = [
     "crates/pisct-host",
     "crates/pisct-ledger",
     "crates/pisct-mcp",
+    "crates/pisct-process",
     "crates/pisct-runtime",
     "crates/pisct-state-machine",
     "crates/pisct-state-machine-macros",
 ]
 resolver = "3"
+
+# Release-derived packaging profile; never copy Cargo intermediates into a skill.
+[profile.process-skill]
+inherits = "release"
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+debug = 0
+incremental = false

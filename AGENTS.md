@@ -18,8 +18,8 @@ still apply.
 `pisct` owns the Rust library and `pisct-mcp` binary that implement the current
 local PISCT coordination runtime. The workspace also owns the standalone
 `pisct-core`, `pisct-db`, `pisct-git`, `pisct-host`, `pisct-ledger`, `pisct-mcp`,
-`pisct-runtime`, and `pisct-state-machine` crates plus the state machine's
-private procedural-macro crate. Together the repository owns the MCP contracts,
+`pisct-process`, `pisct-runtime`, and `pisct-state-machine` crates plus the state
+machine's private procedural-macro crate. Together the repository owns the MCP contracts,
 persistence kernels, Git evidence, verification boundary, local runtime,
 loopback dashboard, Codex plugin, bundled skills, and role profiles. Repository
 placement in a parent workspace, project, task, branch, or worktree does not
@@ -39,6 +39,7 @@ generators, deployment, or hosting.
 | Compile-time state-machine DSL | `crates/pisct-state-machine-macros/` (private implementation) |
 | Standalone crate responsibilities and exclusions | `crates/pisct-core/README.md`, `crates/pisct-db/README.md`, `crates/pisct-git/README.md`, `crates/pisct-host/README.md`, `crates/pisct-ledger/README.md`, `crates/pisct-mcp/README.md`, `crates/pisct-runtime/README.md`, and `crates/pisct-state-machine/README.md` |
 | Development CLI and MCP process entry points | `src/main.rs` and `crates/pisct-host/src/main.rs` |
+| Standalone agent-operated command wrapper and native skill packaging | `crates/pisct-process/README.md`, `crates/pisct-process/src/main.rs`, `skills/process/`, and `checks/build-process-skill` |
 | Coordination behavior and transport contract | `src/coordination/` |
 | Declarative lifecycle and verification profiles | `src/coordination/workflow.rs` |
 | Persistence schema and append-only state | `src/coordination/schema.rs` and `src/coordination/store/` |
