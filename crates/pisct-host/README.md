@@ -160,3 +160,6 @@ pisct-host serve --state /absolute/path/to/pisct.db
 The state path is also the normalized local runtime authority selector; runtime
 sidecars are derived from it. Its containing directory must already exist and
 meet `pisct-runtime`'s platform security requirements.
+
+See [public-contract acceptance](docs/acceptance.md) for executable examples,
+coverage boundaries, response-size measurements, and reproduction commands.
