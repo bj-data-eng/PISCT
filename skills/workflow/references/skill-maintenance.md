@@ -1,9 +1,8 @@
 # PISCT Skill Maintenance
 
 Use this protocol for authorized changes to the `pisct` plugin or focused
-skills. Validate observable decisions and actual caller behavior, not preferred
-phrasing. When available, use the platform `skill-creator` guidance for skill
-authoring and metadata.
+skills. Validate observable decisions and caller behavior. Use available
+platform `skill-creator` guidance for authoring and metadata.
 
 ## Classify And Bound
 
@@ -13,10 +12,9 @@ authoring and metadata.
 | Structural | Adds, removes, splits, or reroutes a skill resource without intended behavior change. | Applicable structural validation, independent forward-testing of affected routes, and ordinary task/holistic review. |
 | Editorial | Changes wording or formatting without changing a decision. | Applicable structural validation and proportionate ordinary review. |
 
-Treat uncertainty as behavioral. Instruction changes use the normal assigned
-worker, task-reviewer, and holistic-reviewer boundaries; there is no separate
-instruction-review role. Independent behavioral testing supplies evidence and
-does not replace the assigned review verdict.
+Treat uncertainty as behavioral. Use ordinary worker, task-reviewer, and
+holistic-reviewer boundaries, with no separate instruction-review role.
+Independent behavioral testing does not replace the assigned review verdict.
 
 Before editing, identify acceptance evidence for each deficient behavior:
 
@@ -28,9 +26,8 @@ Before editing, identify acceptance evidence for each deficient behavior:
 | Canonical owner | Smallest skill or reference that owns the rule. |
 | Evidence | Trace or check distinguishing correct behavior from paraphrase. |
 
-Trace the direct case and relevant adjacent cases to establish the baseline.
-Keep acceptance detail proportional to the change; an author does not
-self-accept a behavioral or structural review.
+Establish the baseline with direct and relevant adjacent cases. Keep acceptance
+detail proportional; authors cannot self-accept behavioral or structural review.
 
 ## Canonical Ownership
 
@@ -53,11 +50,10 @@ self-accept a behavioral or structural review.
 - `../../readme-template/SKILL.md` owns the root README portal and four companion
   document roles; `../../agents-template/SKILL.md` separately owns `AGENTS.md` guides.
 
-Keep references directly discoverable by their callers. Add or reorganize skills
-and resources only within authorized scope when that improves a real invocation
-or removes an evidenced loading problem. A behavioral-alignment pass need not
-also flatten or compress a functioning reference structure. Avoid duplicated
-rules or a dependency on another general development workflow.
+Keep references directly discoverable. Add or reorganize resources only within
+authorized scope to improve a real invocation or an evidenced loading problem;
+behavioral alignment need not compress a functioning structure. Avoid duplicated
+rules and dependencies on another general development workflow.
 
 Never add a script, asset, metadata file, policy, mirror, or enforcement artifact
 unless the coordinator envelope authorizes that artifact class. Repository
@@ -66,7 +62,7 @@ does not prove that the current host exposes the profile.
 
 ## Edit And Trace
 
-Change the canonical files needed by the acceptance evidence. Afterward:
+Change the canonical owners needed by the acceptance evidence, then:
 
 1. trace the baseline cases through revised clauses;
 2. inspect directly affected callers for superseded tools, roles, fields, and
@@ -75,10 +71,9 @@ Change the canonical files needed by the acceptance evidence. Afterward:
 4. on failure, correct the canonical owner and repeat the affected trace without
    weakening its acceptance predicate.
 
-Use the current standalone host contract as evidence for capability claims.
-Do not retain compatibility aliases to removed tools, promise plane-enforced
-command or toolchain freshness, or make file existence stand in for callable
-capability.
+Ground capability claims in the current standalone host contract. Reject removed
+tool aliases, promised plane-enforced command/toolchain freshness, and file
+existence as proof of callable capability.
 
 ## Structural Validation
 
@@ -101,23 +96,23 @@ Perform applicable checks with already-installed tooling:
 
 ## Independent Forward-Testing And Review
 
-For behavioral or structural changes, arrange independent forward-testing of
-realistic affected requests and adjacent invariants. The evaluator receives the
-revised skill and only the raw artifacts necessary for the scenario, without
-the intended answer, author's fix, or prior conclusions. Keep side effects
-inside the authorized test boundary; use an isolated temporary workspace for
-generated artifacts and never a live production assignment as a rehearsal.
+Independently forward-test behavioral or structural changes using realistic
+affected requests and adjacent invariants. Give the evaluator the revised skill
+and only necessary raw artifacts, without the intended answer, author's fix, or
+prior conclusions. Keep side effects inside the authorized test boundary and
+generated artifacts in an isolated temporary workspace; never rehearse on a
+live production assignment.
 
 The coordinator arranges this evidence separately from assigned production
 roles. Reviewers do not spawn subreviewers. An unavailable exact production
 profile is still a dispatch blocker and cannot be bypassed by calling a generic
 evaluation agent the required reviewer.
 
-Review the actual decisions and resulting artifacts, then correct only defects
-supported by the evaluation. Submit the implementation through ordinary task
-review and the containing holistic review. Typed blocking findings prevent the
-affected transition; advisory findings may accompany acceptance and grant no
-new write authority.
+Inspect the resulting decisions and artifacts; correct only defects supported
+by the evaluation.
+Use ordinary task and containing holistic review. Typed blocking findings
+prevent the affected transition; advisory findings may accompany acceptance and
+grant no write authority.
 
 Report changed canonical files, acceptance evidence, baseline and independent
 forward traces, validator outcomes, and unresolved conflicts or blockers. Keep

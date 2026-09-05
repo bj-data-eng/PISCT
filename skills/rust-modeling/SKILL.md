@@ -5,24 +5,20 @@ description: Design or review Rust domain models, public APIs, state transitions
 
 # PISCT Rust Modeling
 
-Apply this discipline to the Rust model question in the caller's current task.
-It supplies technical decisions, not PISCT assignment authority. The caller owns
-the authorized edits, review verdict, verification execution, commits, and
-publication; using this skill grants no coordination-plane, installation, or
-wider repository authority. Do not create repository copies unless authorized.
+Apply this discipline within the caller's Rust modeling task. The caller owns
+edit, review, verification, commit, and publication authority; this skill grants
+no PISCT assignment, coordination-plane, installation, or wider repository
+authority. Do not create repository copies unless authorized.
 
 Ground decisions in current source, public contracts, callers, manifests,
 committed architecture, feature boundaries, and MSRV. Repository policy may be
 stricter; it cannot weaken ownership, dependency direction, or the prohibition on
 PISCT-owned `unsafe`. Distinguish observed facts from proposed design.
 
-Expose the owner, phase, valid states, transitions, conversions, failures, and
-evidence through the smallest sufficient API. More types are not a goal.
-
 ## Settle The Model
 
-Before implementing a model, resolve these decisions in the answer or the
-caller's current authorized artifact. No separate plan or brief is required.
+Before implementing a model, resolve these decisions per type in the answer or
+the caller's current authorized artifact. No separate plan or brief is required.
 An unresolved decision prevents accepting that model, not unrelated task work.
 
 | Decision | Establish |
@@ -67,11 +63,9 @@ operations; do not split identical semantics merely to add suffixes.
 | Open shared behavior or intentional backend boundary | Small trait | Prefer a concrete type or closed enum when it owns all implementations. |
 | Independent composable capabilities | Typed set/flags | Coupled combinations require validation. |
 
-Prefer concrete types until openness is a product contract; a test fake alone
-does not justify a trait. Split a broad enum when variants cross phases or
-owners, validity depends on another flag/backend/call order, callers reject most
-variants, unrelated matches change together, or test/generator states leak into
-the production choice.
+Also split a broad enum when validity depends on another flag/backend/call order,
+unrelated matches change together, or test/generator states leak into the
+production choice.
 
 ## Construction, Conversion, And Identity
 
@@ -141,9 +135,10 @@ wrapper) before release instead of erasing semantics into strings.
 
 A trait requires stable owned behavior plus multiple meaningful production
 implementations or an intentional substitutable host/backend/executor boundary.
-Keep it small, decide downstream implementation support, seal when closed, and
-require object safety only for dynamic dispatch. Do not mock an internal function
-through a new public trait.
+Prefer concrete types until openness is a product contract; a test fake alone
+does not justify a trait. Keep the trait small, decide downstream implementation
+support, seal when closed, and require object safety only for dynamic dispatch.
+Do not mock an internal function through a new public trait.
 
 Features select compiled surface; capabilities report runtime facts. Use typed
 reports and define whether absence rejects, falls back explicitly, defers, or
@@ -167,23 +162,20 @@ serialization evolution, supported features, and updates to owned docs/artifacts
 Configured API or semver checks remain part of the caller's applicable evidence.
 
 For authorized tests of changed behavior, use `$pisct:testing` directly for
-RED-GREEN-REFACTOR and execution discipline.
-The model determines which evidence matters: construction boundaries, units/numerics,
+RED-GREEN-REFACTOR and execution discipline. Select focused normal, edge, invalid,
+and failure evidence for the model: construction boundaries, units/numerics,
 allowed and rejected transitions, replay and cancellation,
 conversion/resolution/loss, typed diagnostics, fake/real parity,
 features/capabilities, concurrency/stale results, examples, and API checks.
 Property tests supplement named behavior and failure cases for algebraic
 invariants, normalization, round trips, and generated inputs.
 
-Do not accept a model unless source and the selected design establish one owner
-and explicit phase per type; invalid values/transitions prevented across every
-creation path; owned resolution, loss, identity, units, revisions, commands,
-capabilities, and errors; aligned fake/production behavior; intentional public
-compatibility; directional adapters and dependencies without owned `unsafe`;
-and focused normal, edge, invalid, and failure evidence. The boundary must reduce
-rather than relocate cross-package coordination. Passing current tests does not
-settle an unresolved model decision. In review, report the concrete missing
-contract or evidence as a finding within the caller's review scope.
+Accept the model only when source, design, and evidence establish the contracts
+above through the smallest sufficient API and directional adapters/dependencies.
+More types are not a goal; the boundary must reduce rather than relocate
+cross-package coordination. Passing tests does not settle an unresolved model
+decision. In review, report the concrete missing contract or evidence as a finding
+within the caller's review scope.
 
 Return the selected model, invariants and transitions, public-surface impact,
 material rejected alternatives, and relevant tests or compile-time checks,

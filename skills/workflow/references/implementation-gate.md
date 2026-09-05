@@ -4,14 +4,13 @@ Load this reference from implementation intake through accepted task and
 containing-boundary review, including corrections and adjudication.
 
 Every implementation, focused correction, or authorized diagnostic change uses
-a fresh `pisct-worker` governed by `$pisct:worker`. The coordinator checks out
-the exact ready offer and gives the role only `{workspace, attempt}`.
+a fresh `pisct-worker` governed by `$pisct:worker`. Apply the already-loaded
+workflow and coordination rules for role handoff, disposition, submission, and
+recovery.
 
-1. The worker calls `inspect.read` for its exact attempt, verifies the frozen
-   evidence and declared Git scope against the current repository, and reads
-   necessary task-local guidance and exact selected documents. It follows the
-   returned disposition; a stale assignment never becomes writable merely
-   because a newer epoch is visible.
+1. The worker verifies frozen evidence and declared Git scope against the
+   current repository, then reads necessary task-local guidance and exact
+   selected documents.
 2. Behavior work proves focused task RED/GREEN for the missing behavior through
    a real front door, then runs the task's deterministic checks. Documentation,
    mechanical configuration, and generated output use their authoritative
@@ -24,26 +23,16 @@ the exact ready offer and gives the role only `{workspace, attempt}`.
 4. The worker inspects the complete diff and status, creates logical commits
    using `$pisct:git-commits`, validates authored messages before creation and
    after actual Git readback, and closes its owned processes. It never pushes.
-5. The worker submits its own typed implementation outcome and supported
-   verification evidence with `action.submit_role`, or uses
-   `action.return_role` if it cannot complete under its disposition. The host
-   derives private Git span evidence through passive observation; the worker
-   never authors post-operation source authority. External checks remain the
-   worker's responsibility.
-6. The coordinator inspects the recorded outcome and current readiness. A fresh
-   `pisct-task-reviewer` receives its own qualified attempt, reads it with
-   `inspect.read`, and applies `$pisct:task-review` to the complete assigned
-   implementation span and resulting source. It submits or returns for itself.
-7. A blocking finding returns through the coordinator's typed
-   `plan.resolve_finding` decision to the smallest complete authorized
-   correction. A fresh task reviewer then reviews the full updated affected
-   implementation span, not only the correction.
+5. The coordinator inspects the recorded outcome and current readiness, then
+   dispatches a fresh `pisct-task-reviewer` under `$pisct:task-review` for the
+   complete assigned implementation span and resulting source. Handle blocking
+   findings through the correction procedure below.
 
-Review every task promptly. A dependent task proceeds only when its declared
-prerequisites are satisfied. An accepted task review does not close the cycle.
-Advisory findings may accompany acceptance and do not authorize additional
-implementation. Role submissions use the typed verdict and severity contract;
-a prose `CLEAN` label never replaces it.
+The host derives private Git span evidence passively; workers supply external
+verification evidence, never post-operation source authority.
+
+Review every task promptly and satisfy declared prerequisites before starting
+dependent tasks. An accepted task review does not close the cycle.
 
 ## Boundary Verification And Review
 
@@ -61,49 +50,45 @@ A sequence receives planning review but is not an implementation-review level.
 Follow returned readiness for exact dependency and resolution behavior instead
 of inferring transitions from this outline.
 
-For `cycle_verification`, the coordinator runs affected component unit checks
-and necessary focused integration checks externally. For
-`initiative_verification`, run the complete configured repository gate.
-Use `$pisct:process`, retain the command results, and answer the exact
-`action.answer_attestation` prompt with `yes` only after the required gate
-succeeds. The host records an attestation and checks its declared passive source
-policy; it does not execute or independently verify these checks.
+Gate breadth follows the boundary:
+
+| Boundary | Required verification |
+| --- | --- |
+| Task | Focused RED/GREEN and deterministic checks. |
+| Cycle | Affected component unit and necessary focused integration checks. |
+| Initiative | Complete configured repository gate. |
+| Project finalization | Applicable SemVer, lockfile, manifest, generated-artifact, Git, and publication checks. |
+
+For `cycle_verification` and `initiative_verification`, the coordinator runs the
+required gate externally through `$pisct:process`, retains command results, and
+attests success under coordination's external-work rules. Do not replace these
+tiers with an invented path-impact graph or automatically repeat the full gate
+at every task or finalization step.
 
 For each cycle, initiative, or project review, dispatch a fresh
-`pisct-holistic-reviewer` with its exact `{workspace, attempt}`. The reviewer
-reads the frozen assignment, necessary exact documents and originating attempts,
-and verifies supplied source evidence. It applies `$pisct:holistic-review`,
-checks evidence coverage and freshness, performs any necessary authorized checks,
-and submits or returns for itself. Reviewers do not delegate.
-
-Gate breadth follows the boundary: focused task RED/GREEN and deterministic
-checks; affected cycle unit and necessary integration checks; full initiative
-repository gate; applicable project-finalization SemVer, lockfile, manifest,
-generated-artifact, Git, and publication checks. Do not replace these tiers with
-an invented path-impact graph or automatically repeat the full gate at every
-task or finalization step.
-
-Reuse external evidence only after establishing that its relevant source,
-selected planning, command definition, and toolchain/environment still match.
-Record what was run and why reused evidence remains applicable. This is an
-agent-owned freshness decision; the plane does not enforce check-policy or
-toolchain digests. A passive Git observation alone is not successful testing.
+`pisct-holistic-reviewer` under `$pisct:holistic-review`. It verifies frozen
+source evidence, coverage and freshness, and performs necessary authorized
+checks. Apply workflow's external-evidence reuse rule and record what ran and
+why reused evidence remains applicable. Passive Git observation is not
+successful testing.
 
 ## Findings, Integration, And Corrections
 
-Planning, task, and holistic reviews use `accepted`, `changes_requested`, or
-`blocked`. Blocking findings keep the affected gate open; advisory findings
-remain advisory. Preserve immutable findings and their exact evidence. The
-coordinator binds blocking findings to permitted retry, confirmed replacement,
-or remediation paths before the transition can advance.
+Preserve immutable findings and their exact evidence. Blocking findings keep
+the affected gate open; advisory findings may accompany acceptance and grant no
+implementation authority. The coordinator binds blocking findings through
+`plan.resolve_finding` to permitted retry, confirmed replacement, or remediation
+paths before advancing.
 
 For a required correction:
 
 1. select the smallest owning task or author a bounded new task when no existing
    task owns the complete correction;
 2. obtain the required planning confirmation and fresh worker assignment;
-3. repeat invalidated task reviews over their full affected spans; and
-4. repeat invalidated containing reviews over the updated composed evidence.
+3. repeat invalidated task reviews with fresh reviewers over the full updated
+   affected spans, not only the correction; and
+4. repeat invalidated containing reviews with fresh reviewers over the updated
+   composed evidence.
 
 Integration ownership, dependency-promotion provenance, and instruction-system
 behavior are reviewed through these ordinary task and holistic boundaries.

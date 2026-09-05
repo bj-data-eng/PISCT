@@ -39,18 +39,12 @@ and owned, symbolic values unresolved until their owner has context, and fake
 and production semantics aligned. Prefer semantic types and errors; use traits,
 enums, typestates, and newtypes only when their constraints justify them.
 
-Public surfaces follow these rules:
-
-| Decision | Requirement |
-| --- | --- |
-| Front door | Expose the repository's intentional public entry point; keep internals private. |
-| Compatibility | Classify each public change as additive, breaking, or internal. |
-| Review | Include affected exports, protocol shapes, implementations, errors, features, defaults, docs, and examples. |
-| Artifacts | Source is authority; refresh generated API evidence only with its owning generator. |
-| Verification | Run configured source-derived API, semver, feature, and compatibility checks. |
-
-Avoid public fields that prevent later invariant enforcement and half-modeled
-feature states that expose unsupported combinations.
+Expose intentional public front doors and keep internals private. Classify
+changes as additive, breaking or internal; review affected exports, protocol
+shapes, implementations, errors, features, defaults, docs and examples. Refresh
+API artifacts through their owner and run applicable configured API, SemVer,
+feature and compatibility checks. Do not expose fields that bypass invariants
+or feature states admitting unsupported combinations.
 
 ## Absolute Unsafe Prohibition
 
@@ -85,13 +79,8 @@ Use `$pisct:testing` whenever behavior or tests change. The owning repository te
 its behavior; a separate integration repository tests composition only when
 current source establishes that topology.
 
-- Behavior changes require focused regression evidence through the smallest real
-  front door, including applicable edge and failure paths.
-- Test doubles preserve relevant validation, mutation, ordering, lifecycle,
-  events, errors, cancellation, capabilities, and cleanup. Interaction counts
-  are assertions only when interaction is the observable contract.
-- Async evidence waits for observable state with a bounded diagnostic deadline;
-  arbitrary sleeps are valid only when elapsed time is the contract.
+- Testing owns focused real-boundary evidence, faithful doubles and deterministic
+  waits, including edge and failure behavior.
 - Run configured feature, platform, snapshot, parity, fuzz, generator, and
   dependency checks when applicable. An invalid broad command requires the exact
   reason and documented valid matrix, not silence.
@@ -139,4 +128,4 @@ service shutdown. Close exact owned sessions; unknown ownership is a blocker,
 never a kill target. Cleanup failure is distinct from correctness failure.
 
 After unauthorized acquisition, stop; safely remove only the exact agent-created
-installation, report it, and invalidate every gate that relied on it.
+installation, report it, and invalidate dependent gates until an authorized rerun.

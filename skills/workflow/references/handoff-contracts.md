@@ -2,19 +2,11 @@
 
 Use these contracts only when the coordinator envelope explicitly includes more
 than one repository or requires a durable transfer to another repository owner.
-PISCT assumes no fixed repository family, package layout, integration model,
-dependency mechanism, generator, or hosting arrangement. Derive all such facts
-from current committed policy, manifests, source, and configured checks.
+Derive repository family, package layout, integration model, dependency
+mechanism, generator, and hosting from current committed policy, manifests,
+source, and configured checks.
 
-## Contents
-
-1. Transfer rules
-2. Work directive
-3. Repository candidate
-4. Blocker
-5. Integration promotion
-
-## 1. Transfer Rules
+## Transfer Rules
 
 - Every write assignment names one owning repository and its exact authorized
   paths. Access through a parent workspace does not transfer ownership.
@@ -25,10 +17,9 @@ from current committed policy, manifests, source, and configured checks.
   integration artifacts assigned by that evidence.
 - Plane state carries lifecycle; Git carries source provenance. A handoff records
   immutable transfer evidence and never becomes a second lifecycle ledger.
-- Live assigned roles receive only `{workspace, attempt}`, then call
-  `inspect.read` for that exact frozen assignment. The work directive below is
-  coordinator-to-coordinator transfer evidence, not a replacement role prompt
-  or authority to submit another role's result.
+- The work directive is coordinator-to-coordinator transfer evidence, not a
+  replacement for the exact role handoff or authority to submit another role's
+  result.
 - Use full Git object IDs, exact revisions, exact checks, and exact repository
   identities. A local object alone is not publication evidence.
 - Distinguish external command and remote-readback evidence from the plane's
@@ -37,10 +28,10 @@ from current committed policy, manifests, source, and configured checks.
 - Do not include credentials, secrets, transient paths that another actor cannot
   resolve, unbounded logs, or copied source trees.
 
-## 2. Work Directive
+## Work Directive
 
-When an authorized transfer needs a durable packet, the issuing coordinator
-provides one self-contained directive:
+For an authorized durable transfer, the issuing coordinator provides a
+self-contained directive:
 
 ```text
 PISCT_HANDOFF: WORK_DIRECTIVE
@@ -78,13 +69,13 @@ publication_boundary: commit-only | publish owning candidate
 stop_condition: exact expected result or blocker
 ```
 
-The recipient validates every mutable fact against its current repository before
-authoring the necessary planning or checking out a role. A contradiction or
-stale base returns a blocker; it never authorizes silent scope expansion. The
-recipient performs its own scoped inspection and planning confirmation. Only
-the exact role assignment authorizes the role's work and own submission.
+Before authoring planning or checking out a role, the recipient validates every
+mutable fact against its current repository. It performs its own scoped
+inspection and planning confirmation. A contradiction or stale base returns a
+blocker, never scope expansion. Only the exact role assignment authorizes the
+role's work and own submission.
 
-## 3. Repository Candidate
+## Repository Candidate
 
 After the owning repository's required reviews, checks, publication, and remote
 readback, return:
@@ -130,7 +121,7 @@ The receiving coordinator re-fetches the configured authority and proves the
 candidate remains reachable. A later descendant does not replace the immutable
 candidate named by the handoff.
 
-## 4. Blocker
+## Blocker
 
 Return a blocker only after exhausting safe in-scope evidence and alternatives:
 
@@ -151,7 +142,7 @@ preserved_state: branch, worktree, commit, and residue status
 Routine Git timing, merge method, cleanup, or a preference is not a blocker.
 Never turn missing authority for another repository into permission to edit it.
 
-## 5. Integration Promotion
+## Integration Promotion
 
 Use this only when current source establishes a separate integration repository
 and the integration cycle is explicitly in scope:

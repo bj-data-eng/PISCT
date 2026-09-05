@@ -5,10 +5,9 @@ description: Design, implement, and evaluate behavior-revealing tests with indep
 
 # Testing Evidence
 
-Use this skill directly for technical testing work in any language. No PISCT
-assignment or coordination context is required. The caller owns mutation
-authority, command scope, lifecycle gates, reviews, commits, and publication.
-This skill defines test quality and evidence; it does not authorize those actions.
+Use this skill in any language without a PISCT assignment or coordination context.
+It defines test quality and evidence; the caller retains authority over mutations,
+command scope, lifecycle gates, reviews, commits, and publication.
 
 Tests assert product contracts, never plan, task, review, or publication state.
 Their results may support delivery decisions; test code does not encode completion.
@@ -55,32 +54,28 @@ evidence never substitutes for required behavioral evidence.
 Within the caller's authorized implementation scope, before changing production
 behavior:
 
-1. Create the smallest behavior-revealing regression or behavior test through the
-   real owning public or private module interface.
+1. Create the smallest behavior-revealing test for the contract defined above.
 2. Run it and prove RED for the expected missing behavior or confirmed cause,
    rather than setup, timing noise, or a different failure.
 3. Implement the smallest complete behavior or correction.
 4. Prove focused GREEN, run the affected regression evidence within the caller's
    command scope, then refactor while the focused behavior remains green.
-5. If a defect's original symptom or focused RED persists, remove your unsupported
-   corrective changes from the candidate range within existing authority and
-   return to the failed-correction gate in `$pisct:debugging` with the new evidence.
-   Preserve unrelated changes and do not widen the correction by guessing.
+5. If a defect's original symptom or focused RED persists, follow the
+   failed-correction procedure in `$pisct:debugging` with the new evidence.
+   Do not widen the correction by guessing.
 
 ## Test-Double Discipline
 
-- Exercise the real implementation through its owning interface. Never add a
-  production-visible API solely for tests; use observable behavior or a private
-  harness inside the owning module.
+- Never add a production-visible API solely for tests; use observable behavior or
+  a private harness inside the owning module.
 - Before replacing a dependency, enumerate the side effects and semantics relevant
-  to the behavior: validation, mutation, ordering, lifecycle, events, errors,
-  cancellation, capabilities, and cleanup. Use the narrowest typed fake or recorder
-  that preserves them; a double that bypasses the behavior is not evidence.
+  to the behavior: normalized commands, validation, mutation, ordering, lifecycle,
+  state transitions, events, errors, cancellation, capabilities, and cleanup.
+  Use the narrowest typed fake or recorder preserving those production semantics;
+  a double that bypasses the behavior is not evidence. Name any deliberate
+  difference in the test contract.
 - Assert an interaction only when it is the owned observable contract; otherwise
   assert the resulting state, event, error, or externally visible effect.
-- Keep fake and production paths aligned on normalized commands, validation, state
-  transitions, events, failures, and capabilities. A deliberate difference must be
-  named in the test contract.
 
 ## Determinism And Timing Evidence
 
@@ -99,18 +94,12 @@ interval, tolerance, and reason.
 
 ## Execute Authorized Commands
 
-Use the existing `$pisct:process` skill for test, build, and other noninteractive
-local commands. Resolve its installed native wrapper, retain the exact owned
-session, await its final result, and follow its bounded cleanup procedure. A missing
-or incompatible wrapper is a packaging blocker, not permission to bypass it.
-Use already-present tooling and offline execution; do not download, install,
-compile replacement tooling, or otherwise acquire missing dependencies.
-
-Keep command results separate from process ownership and cleanup results. Cleanup
-must target only the exact owned command or process group; unknown interfering
-processes are blockers, never global cleanup targets. A cleanup failure blocks
-handoff, not a test assertion. The caller still selects verification gates and
-required command scope.
+Use `$pisct:process` for test, build, and other noninteractive local commands;
+it owns the wrapper, session, and bounded cleanup procedure. Missing or incompatible
+wrapper tooling blocks execution; never bypass it. Use already-present tooling
+offline; do not download, install, compile replacement tooling, or acquire missing
+dependencies. Report command and cleanup outcomes separately: cleanup failure
+blocks handoff, not a test assertion.
 
 ## Report Test Evidence
 
@@ -127,5 +116,4 @@ when the intended test did not run or the evidence does not establish the claim.
 Report the claim and authority, focused RED and GREEN commands and outcomes,
 affected command matrix, any exact-artifact exception, and remaining coverage gap.
 A passing broad suite without focused evidence does not complete the claimed
-regression proof. Report command execution or cleanup blockers separately so the
-caller can apply its own lifecycle and handoff rules.
+regression proof.

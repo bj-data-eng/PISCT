@@ -26,6 +26,10 @@ description: Implement one frozen PISCT W attempt, focused correction, or author
    submission. A terminal attempt permits neither. Missing or stale authority
    never permits reconstructing it from MCP configuration or storage.
 
+Reuse unchanged static guidance still available in this agent's context; reload
+it when changed or absent. This never replaces current assignment, disposition,
+guard or recovery reads.
+
 ## Boundaries
 
 Write only within the frozen named repository scopes. Preserve unrelated work

@@ -2,7 +2,7 @@
 
 Use this reference when material design decisions remain unsettled before a
 specification, or when writing normative PISCT guidance, requirements, or
-workflow policy. Design resolution feeds the specification; it is not another
+workflow policy. Design resolution feeds the specification, without another
 planning layer.
 
 ## Resolve Material Decisions
@@ -32,8 +32,8 @@ For each material decision:
    specification.
 
 Do not create brainstorm logs, preference surveys, unbounded alternative lists,
-or competing design documents. Specification review—not routine user approval—
-tests whether the decision is complete and supported.
+or competing design documents. Specification review tests decision completeness
+and support; routine user approval is not required.
 
 Design is ready for specification only when applicable behavior, ownership,
 API/model, state, conversion, error, capability, test, dependency, artifact,
@@ -51,8 +51,8 @@ Classify the artifact before writing:
 | Operational procedure | Ordered trigger-to-evidence transition. |
 | Reference | Stable concepts, ownership, models, or commands without a second workflow. |
 
-Classification does not authorize a new artifact. A reference may link to
-policy but must not paraphrase it into competing authority.
+Classification grants no artifact authority. A reference may link to policy but
+must not paraphrase it into competing authority.
 
 Every normative or operational artifact states these objective fields:
 
@@ -67,9 +67,9 @@ Every normative or operational artifact states these objective fields:
 | Stop condition | Advance, retry, return, blocker, or need for undelegated authority. |
 | Exceptions | Narrow owner and evidence, or an explicit statement that none exist. |
 
-Define specialized terms once. Separate requirements from labeled examples.
+Define specialized terms once and label examples separately from requirements.
 Prefer tables for repeated mappings, numbered lists for stateful procedures, and
-prose rationale only when it changes application. Keep commands executable and
+rationale only when it changes application. Keep commands executable and
 resolve placeholders explicitly.
 
 ## Authority Discipline

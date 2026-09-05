@@ -13,8 +13,8 @@ rewrite, or publish.
 
 - Load `references/commit-convention.md`; it owns types, scopes, grammar, bodies,
   trailers, special cases, and validation.
-- The packaged `scripts/pisct-commit` is machine authority for syntax. Missing tooling or any
-  invalid result blocks `VALID`.
+- The packaged `scripts/pisct-commit` owns syntax acceptance; missing tooling or
+  invalid syntax blocks acceptance.
 - The agent verifies semantic truth against the staged/committed diff. Git owns
   tree, ancestry, author, object ID, and message readback; the plane derives
   assignment attribution at submission.
@@ -30,13 +30,9 @@ rewrite, or publish.
    otherwise return the conflict.
 3. Compose the subject, necessary body, and applicable immutable trailers. Do
    not encode tests, verdicts, projection state, mutable status, or agent identity.
-4. Resolve this skill's actual directory and check its `scripts/pisct-commit`
-   executable with `--version`. Follow the convention's file-input validation
-   procedure for the exact full proposal. Correct every error; never replace
-   this gate with manual syntax inspection or the legacy MCP.
-5. When commit authority exists, use normal Git porcelain and never bypass
-   hooks. Read the full message, object, stat, and diff back; revalidate and
-   confirm one intentional logical change.
+4. Apply the convention's complete proposal/readback validation procedure.
+5. With commit authority, use normal Git porcelain without bypassing hooks;
+   confirm one intentional logical change from the actual object and diff.
 6. Return full SHA or `not-created`, exact message, parsed trailers, paths,
    proposed/readback validation, semantic checks, and any blocker. This evidence
    neither replaces plane submission nor grants publication.

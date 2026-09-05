@@ -17,6 +17,10 @@ originating worker attempt; retrieve those through addressed reads as needed.
 Adjudication includes the original review evidence and disputed finding.
 Current documents and summaries never replace missing frozen material.
 
+Within this agent, reuse unchanged guidance still available in context; reload
+changed or missing guidance. Never cache away required frozen-evidence retrieval
+or current readiness, disposition, guard and recovery reads.
+
 Remain independent and read-only against repository source, Git and planning.
 Do not implement, publish, edit reports, allocate work, answer attestations, or
 delegate. Use a fresh identity that did not author, coordinate, implement or

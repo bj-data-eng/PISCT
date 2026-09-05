@@ -335,3 +335,153 @@ commit creation:
 testing technical payload (not standalone):
   skills/workflow/references/testing.md
 ```
+
+## Final measurements and decision coverage
+
+The final skill tree is the seventh commit in this rework series,
+`docs(agents): apply audited loading improvements`. Reproduce its inventory from
+that commit, excluding this report as before. The six preceding commits are
+`079ec94`, `eb88f2a`, `9a1a1cf`, `1a2e139`, `37e463c`, and `70bfbfd`;
+the original six unpublished commits were not rewritten.
+
+| Class | Files | Words | Bytes |
+| --- | ---: | ---: | ---: |
+| Skills | 18 | 11,577 | 86,981 |
+| References | 14 | 10,177 | 76,049 |
+| UI metadata | 18 | 407 | 3,971 |
+| Profiles | 6 | 777 | 5,876 |
+| Total | 56 | 22,938 | 172,877 |
+
+Discovery is **614 words / 4,937 bytes**, including the two new technical entries.
+
+The three flattening commits made the intermediate inventory **23,927 words /
+179,879 bytes**. Safe deduplication removes **989 / 7,002** from that intermediate
+tree. Compared with semantic alignment, the completed bundle is **225 words /
+1,566 bytes smaller**. It remains **1,390 / 10,768 larger than the original**:
+new-host alignment and independent technical entry contracts are not free. The
+885-word authorized-removal saving is not counted again as efficiency.
+
+### Comparable final routes
+
+Apply these substitutions to the earlier workload manifests:
+
+- Replace the three removed workflow technical references with the corresponding
+  `skills/rust-modeling/SKILL.md`, `skills/testing/SKILL.md`, and
+  `skills/debugging/SKILL.md`; deduplicate the modeling standalone entry.
+- Standalone diagnosis now starts directly at debugging, without investigation.
+  Investigation still hands off when a question turns into defect diagnosis.
+- Planning-authoring coordinator: workflow, coordination, invariants, planning gate.
+- Generation coordinator before optimization: workflow, coordination, invariants,
+  closure gate, planning gate, process, git-commits and commit convention.
+  Final generation omits the planning gate.
+- Other workload membership is unchanged. All counts remain per-agent unique
+  static resources, not model tokens or dynamic evidence budgets.
+
+| Workload | Loads aligned → final | Words aligned → final | Bytes aligned → final |
+| --- | ---: | ---: | ---: |
+| modeling standalone | 2 → 1 | 1508 → 1499 | 11101 → 11005 |
+| debugging diagnosis | 2 → 1 | 937 → 850 | 6961 → 6109 |
+| worker behavior+commit | 7 → 7 | 4145 → 4179 | 29986 → 30394 |
+| worker Rust correction | 9 → 9 | 6098 → 6528 | 44243 → 47508 |
+| planning reviewer | 3 → 3 | 1348 → 1377 | 10215 → 10437 |
+| task reviewer+testing | 5 → 5 | 2268 → 2451 | 16471 → 17900 |
+| holistic reviewer+testing | 5 → 5 | 2317 → 2500 | 16870 → 18299 |
+| adjudicator | 3 → 3 | 964 → 993 | 7076 → 7298 |
+| architectural reviewer | 4 → 4 | 1708 → 1737 | 12714 → 12936 |
+| instruction-change coordinator | 6 → 6 | 6628 → 6176 | 50010 → 46873 |
+| integration coordinator | 9 → 9 | 7687 → 7354 | 57761 → 55419 |
+| publication coordinator | 7 → 7 | 6477 → 6195 | 48195 → 46200 |
+| versioning coordinator | 5 → 5 | 4335 → 4302 | 32101 → 31896 |
+| ledger or purge recovery | 1 → 1 | 1674 → 1685 | 12746 → 12822 |
+| commit creation | 3 → 3 | 1744 → 1700 | 12329 → 12048 |
+| testing technical payload (not standalone) | 1 → 1 | 724 → 878 | 5046 → 6273 |
+| planning authoring coordinator | 4 → 4 | 4819 → 4213 | 36651 → 32165 |
+| generation coordinator | 8 → 7 | 6912 → 6195 | 51697 → 46290 |
+
+Necessary growth is explicit:
+
+- A behavior worker adds **34 words**; a Rust correction adds **430**. Direct
+  technical skills include standalone authority, construction/schema safeguards,
+  acquisition/cleanup and correction-history protections previously absent from
+  the thin raw technical payloads. The caller still loads one resource for each
+  required discipline, without an extra workflow loader.
+- Task/holistic testing reviews add **183 words**: **154** for the self-contained
+  testing entry and **29** for the static-context reuse boundary in the shared
+  protocol. Planning/adjudication/architectural reviews add only those 29 words.
+  That rule avoids repeated full guidance loads but explicitly preserves live
+  reads and reloads material absent after context loss.
+- The 154-word testing increase is relative to the old raw reference, not an
+  existing standalone testing skill. The final entry supplies a new independent
+  capability. Actual test execution conditionally adds the unchanged process skill.
+- Coordination adds **11 words** to correct a newly identified circular prerequisite:
+  creation inspects the workspace ledger directory; only an existing ledger batch
+  requires reading its prior definition. There is no existing definition before
+  the first create.
+- Rust standalone is **9 words / 96 bytes smaller** and uses one resource instead
+  of two. Source-only diagnosis saves **87 words / 852 bytes** and one resource.
+  Generation saves **717 words / 5,407 bytes** and one resource by entering the
+  existing closure gate directly.
+
+No percentage target justified deleting a decision or weakening a gate.
+
+### Final load graph changes
+
+The three technical references are deleted, not forwarding stubs. Modeling's
+former loader is now the standalone entry, with its four other callers selecting
+it directly. The seven testing and five debugging callers select their focused
+skills directly; Rust modeling adds an eighth testing caller only for authorized
+test work. Technical skills own their discipline and never require a PISCT
+assignment. Testing/debugging and process transitions are conditional capability
+handoffs, not automatic recursive loads.
+
+There are still 14 substantive references. Generation moved intact into closure,
+so planning-gate now has only the workflow caller and closure no longer loads it.
+All other reference caller sets in the aligned table remain. The shared review
+protocol and the two-caller commit convention remain intentionally separate.
+No forwarding-only compatibility skill or extra operation reference was added.
+
+Readiness, exact role disposition, frozen-package retrieval, current guards and
+recovery reads remain dynamic requirements. A removed static reread does not
+permit caching them. A fresh role still reads its own complete guidance; another
+agent's context is not a substitute.
+
+### Final validation and limits of the evidence
+
+- Independent technical fixtures M1–M3, T1–T4, D1–D4 and X1–X2 passed as
+  source-only forward simulations: invalid deserialization, unjustified mock
+  traits/unsafe, context-sensitive resolution, false oracles, incorrect RED and
+  filtered GREEN, asynchronous races, genuine artifact contracts, diagnostic
+  mutation, authorized probes, three failed corrections/overlapping edits,
+  non-reproduction, failed cleanup and missing tools.
+- After optimization, an independent composed review of all 16 changed skill
+  files, their consumers and six profiles found no actionable missing decision.
+  It did not claim a plane-assigned verdict or live availability.
+- Ten fresh final fixtures passed: direct resumed generation; first ledger
+  creation; return-only identity; unauthorized purge suggested as confirmation
+  recovery; failed remote readback; changed post-hook commit message with a
+  missing validator; diagnosis-only mutation; false oracle/stale polling;
+  failed corrections versus probes/overlap; and cleanup with unknown processes.
+  The evaluator provisionally read the 314-word task rubric in the return-only
+  scenario before recognizing it was unnecessary. That extra read was not
+  required by the route and is not counted as an achieved loading saving.
+- Platform skill-creator validation passed for all 18 entries. Structured plugin
+  and six-profile checks and rejection fixtures passed. Required local references
+  resolve directly, and all three deleted-reference consumer scans are clear.
+- Focused helper and shared packaging evidence from stage 1 remains current:
+  their Rust and runtime sources did not change during prose optimization.
+  Workspace formatting passed. Dependency inspection shows the helper has no
+  production dependencies. No legacy compatibility or repeated Rust prose-only
+  suite was run; no source-text guidance checker was added.
+- All seven commits require separately validated proposals and actual Git-message
+  readbacks. Full diff/changed-path inspection checks semantic truth and grouping;
+  syntax validity is not a proof of those facts.
+- Owned wrapper sessions completed and `cargo clean` removed **656 files /
+  87.9 MiB** of build output. Only the intended small ignored native skill helpers
+  remain; no installation, push, database mutation, root cutover or plane-dispatched
+  repository effect was performed.
+
+These evaluations establish scoped instruction behavior and configuration
+coherence, not exhaustive agent behavior or runtime correctness. The native
+validator and packaging tests are executable evidence; the instruction scenarios
+are explicitly simulations against isolated state descriptions and public
+new-host artifacts.

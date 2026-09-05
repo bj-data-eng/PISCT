@@ -175,8 +175,9 @@ exact blocker.
 
 ## Typed Ledgers And Passive Repositories
 
-Inspect the exact ledger definition and current revision before `ledger.create`
-or an atomic `ledger.apply_batch`. Preserve schema types, returned row identities,
+Inspect the workspace's ledger directory before `ledger.create`; a new ledger
+has no existing definition to read. Before `ledger.apply_batch`, read its exact
+definition and current revision. Preserve schema types, returned row identities,
 and revision guards. Large imports use successive guarded batches within the
 transport bounds. Ledger notes and defects are not planning, assignments,
 findings, or authorization; accepted implementation intent must enter canonical

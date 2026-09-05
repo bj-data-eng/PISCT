@@ -5,10 +5,8 @@ description: Diagnose reported defects, failing checks, intermittent tests, and 
 
 # Debugging From Evidence
 
-Establish the cause, owning boundary, and violated invariant before implementing
-a correction. Apply this method in any language or repository. The caller retains
-task scope, lifecycle decisions, and mutation authority; this skill does not
-expand them.
+Apply this method in any language or repository. The caller retains task scope,
+lifecycle decisions, and mutation authority.
 
 ## Authority And Execution
 
@@ -20,13 +18,11 @@ Distinguish a request to diagnose from a request to fix before choosing probes:
   proposed change and why it is necessary; obtain explicit added authority before
   making it.
 - An authorized fix may permit narrow, reversible local instrumentation within
-  its existing mutation scope. Confirm that scope covers the proposed change;
-  this skill cannot widen it. Keep diagnostic changes distinguishable from the
-  correction and remove their residue before handing off the corrected result.
+  its existing mutation scope. Keep diagnostic changes distinguishable from the
+  correction and remove their residue before handoff.
 - Use `$pisct:process` for already-authorized commands that reproduce, probe, or
-  check the behavior. Retain the exact owned session, await its completion and
-  cleanup, and stop only that owned work when needed. Unknown or unrelated
-  processes are never cleanup targets. Report cleanup failure separately from
+  check behavior; it owns wrapper, session, and cleanup procedure. A missing or
+  incompatible wrapper blocks execution. Report cleanup failure separately from
   command or test failure; unfinished cleanup blocks handoff.
 - Use available tooling and offline inputs. Preserve locked dependency resolution
   where supported. Do not automatically download or install tools or dependencies;
@@ -54,8 +50,7 @@ Complete the evidence chain before planning or implementing a correction:
    the owning layer. Find where correctness first becomes uncertain or diverges
    from the contract.
 5. **Close evidence gaps at that boundary.** Prefer existing observability or a
-   non-mutating probe. Instrumentation must satisfy the authority rules above;
-   missing evidence does not grant permission to edit.
+   non-mutating probe; instrumentation must satisfy the authority rules above.
 6. **Compare the nearest working case.** Find a working path with the same
    contract and list the smallest relevant differences. Treat each unexplained
    difference as evidence to test, not a fix to copy.
@@ -63,9 +58,8 @@ Complete the evidence chain before planning or implementing a correction:
    evidence Z; if true, probe P will observe Q.” Identify what observation would
    disprove it.
 8. **Change one variable in an experiment.** Run the smallest experiment that
-   can disprove the hypothesis. It must be non-mutating for diagnosis alone, or
-   reversible and within existing authority for an authorized fix. Do not combine
-   the probe with refactoring, unrelated cleanup, or a proposed correction.
+   can disprove the hypothesis within the authority above. Do not combine the
+   probe with refactoring, unrelated cleanup, or a proposed correction.
 9. **Decide from the result.** Discard a disproven hypothesis and form the next
    one from the new evidence. A confirmed cause names its owning boundary, the
    violated invariant, and the behavior a regression test must expose.
