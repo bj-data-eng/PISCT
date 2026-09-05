@@ -30,9 +30,8 @@ all product quality.
 
 ## Models And Public APIs
 
-For Rust model or API work, load `rust-modeling-guide.md`; use
-`$pisct:rust-modeling` only as a standalone entry point. Rust-specific rules do
-not make Rust a requirement for other targets.
+For Rust model or API work, use `$pisct:rust-modeling` directly. Its technical
+discipline does not alter the caller's authority or require Rust in other targets.
 
 The model must make ownership, phases, invariants, transitions, errors, and
 capabilities explicit. Keep invalid states unconstructable, conversions narrow

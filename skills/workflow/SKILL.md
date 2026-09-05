@@ -54,7 +54,7 @@ decisions have evidence.
 | --- | --- |
 | Explanation or diagnosis | `$pisct:investigation`; defects use `references/debugging.md`. |
 | Live plane operation | `$pisct:coordination`. |
-| Rust model/API inside this workflow | Read `references/rust-modeling-guide.md` directly; use `$pisct:rust-modeling` standalone. |
+| Rust model/API | `$pisct:rust-modeling`, directly in standalone or assigned work. |
 | Implementation, fix, or instrumentation | Fresh `pisct-worker` governed by `$pisct:worker`. |
 | Planning, task, holistic, or adjudication review | Fresh exact assigned profile governed by its matching focused skill. |
 | Initiative architectural review | Fresh `pisct-architectural-reviewer` governed by `$pisct:architectural-review`. |

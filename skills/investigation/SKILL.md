@@ -33,9 +33,7 @@ mutation as a scope-authority blocker for the authorizing user or coordinator.
 Run authorized subprocess-producing probes through `$pisct:process`; close
 every owned process before returning. For Rust type, state,
 conversion, ownership, or error-model analysis, load
-`../workflow/references/rust-modeling-guide.md` directly. Use
-`$pisct:rust-modeling` only as the standalone modeling entry point, never as an
-intermediate loader.
+`$pisct:rust-modeling` directly; the investigation remains read-only.
 
 ## Return
 

@@ -1,4 +1,4 @@
 interface:
   display_name: "PISCT Rust Modeling"
-  short_description: "Apply focused Rust modeling guidance"
-  default_prompt: "Use $pisct:rust-modeling to model this Rust API or domain state."
+  short_description: "Design Rust invariants, phases, and APIs"
+  default_prompt: "Use $pisct:rust-modeling to design or review this Rust model within my current task."

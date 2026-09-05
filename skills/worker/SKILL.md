@@ -20,8 +20,8 @@ description: Implement one frozen PISCT W attempt, focused correction, or author
    Confirm source and ownership match the assignment before editing.
 4. Load `../workflow/references/invariants.md`; for defects also load
    `../workflow/references/debugging.md`; for behavior or tests load
-   `../workflow/references/testing.md`; for Rust model/API work load
-   `../workflow/references/rust-modeling-guide.md`.
+   `../workflow/references/testing.md`; for Rust model/API work use
+   `$pisct:rust-modeling` directly.
 5. A `return_only` disposition permits return, not new implementation or
    submission. A terminal attempt permits neither. Missing or stale authority
    never permits reconstructing it from MCP configuration or storage.

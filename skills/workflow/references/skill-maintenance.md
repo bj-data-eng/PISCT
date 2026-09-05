@@ -37,6 +37,8 @@ self-accept a behavioral or structural review.
 - `../SKILL.md` owns complete-workflow routing and coordinator behavior.
 - `../../coordination/SKILL.md` owns use of the current standalone six-tool host.
 - Each focused skill owns its standalone trigger, role boundary, and rubric.
+- `$pisct:rust-modeling` owns self-contained Rust modeling discipline; callers
+  retain execution and lifecycle authority.
 - `invariants.md` owns shared engineering policy; each phase-gate reference
   owns its coordinator transition.
 - `review-protocol.md` owns shared review evidence, findings, and result
