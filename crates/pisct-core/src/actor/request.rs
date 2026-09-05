@@ -10,6 +10,10 @@ pub(super) enum Request {
         query: Query,
         response: oneshot::Sender<Result<QueryResult>>,
     },
+    Navigation {
+        query: crate::NavigationQuery,
+        response: oneshot::Sender<Result<crate::NavigationResult>>,
+    },
 }
 
 impl Request {
@@ -19,6 +23,9 @@ impl Request {
                 let _ = response.send(Err(owner_unavailable()));
             }
             Self::Query { response, .. } => {
+                let _ = response.send(Err(owner_unavailable()));
+            }
+            Self::Navigation { response, .. } => {
                 let _ = response.send(Err(owner_unavailable()));
             }
         }

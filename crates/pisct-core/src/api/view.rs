@@ -3,6 +3,8 @@ use super::*;
 /// One bounded lexical page of workspace names known to core authority.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "json-schema", schemars(deny_unknown_fields))]
 pub struct WorkspaceNamesPage {
     workspaces: Box<[WorkspaceName]>,
     next: Option<WorkspaceName>,
@@ -54,6 +56,8 @@ impl<'de> Deserialize<'de> for WorkspaceNamesPage {
 
 /// One bounded canonical page of workspace-local projects.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "json-schema", schemars(deny_unknown_fields))]
 pub struct WorkspaceProjectsPage {
     workspace: WorkspaceName,
     projects: Box<[ProjectSnapshot]>,
@@ -123,6 +127,8 @@ impl<'de> Deserialize<'de> for WorkspaceProjectsPage {
 /// One path-only entry in a current planning outline.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "json-schema", schemars(deny_unknown_fields))]
 pub struct PlanningOutlineEntry {
     path: crate::PlanningPath,
     revision: Option<crate::RevisionPath>,
@@ -181,6 +187,8 @@ impl PlanningOutlineEntry {
 /// Bounded path-only view of one exact current planning selection.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "json-schema", schemars(deny_unknown_fields))]
 pub struct PlanningOutlinePage {
     project: ProjectKey,
     epoch: ProjectEpoch,
@@ -269,6 +277,8 @@ impl PlanningOutlinePage {
 /// One exact complete document from a mutable draft.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "json-schema", schemars(deny_unknown_fields))]
 pub struct DraftDocument {
     project: ProjectKey,
     epoch: ProjectEpoch,
@@ -348,6 +358,8 @@ impl DraftDocument {
 /// One exact current clause from a mutable draft document.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "json-schema", schemars(deny_unknown_fields))]
 pub struct DraftClause {
     project: ProjectKey,
     epoch: ProjectEpoch,
@@ -529,6 +541,8 @@ impl ProjectInspection {
 
 /// Current planning projection for one project.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "json-schema", schemars(deny_unknown_fields))]
 pub struct ProjectSnapshot {
     project: ProjectKey,
     epoch: ProjectEpoch,
@@ -645,6 +659,8 @@ impl<'de> Deserialize<'de> for ProjectSnapshot {
 
 /// Resolved immutable published section content.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "json-schema", schemars(deny_unknown_fields))]
 pub struct PublishedClause {
     locator: crate::RevisionLocator,
     heading: crate::Heading,

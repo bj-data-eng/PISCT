@@ -7,6 +7,9 @@ use crate::{
 };
 use pisct_git::RepoPath;
 
+#[path = "lifecycle/readable_tests.rs"]
+mod readable_views;
+
 impl LifecycleState {
     fn checkout_role(
         &mut self,

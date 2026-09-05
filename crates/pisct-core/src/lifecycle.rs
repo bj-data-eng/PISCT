@@ -75,8 +75,10 @@ mod context;
 mod evidence;
 mod execution;
 mod identity;
+mod navigation;
 mod outcome;
 mod prerequisite;
+mod readable;
 mod record;
 mod state;
 mod target;
@@ -115,6 +117,10 @@ pub use outcome::{
     VerificationEvidence,
 };
 pub use prerequisite::{PrerequisiteEvidence, RolePrerequisite};
+pub use readable::{
+    AssignmentEvidenceView, CandidateEvidenceView, RoleAssignmentView, RoleDisposition,
+    SourceReviewEvidenceView,
+};
 pub use record::RoleAttemptRecord;
 pub(crate) use record::{EffectRecord, LifecycleProjection, LiveLifecycleOwner};
 pub(crate) use state::CompatibilityExecutionIdentity;

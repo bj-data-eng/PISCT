@@ -10,9 +10,14 @@ use super::{MAX_WORKTREE_LOCATION_BYTES, RepositoryRevision};
 /// Repository-explicit live file-reference observation.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 pub struct RepositoryFileReference {
     repository: RepositoryKey,
     repository_revision: RepositoryRevision,
+    #[cfg_attr(
+        feature = "json-schema",
+        schemars(with = "crate::schema::FileReferenceObservationSchema")
+    )]
     observation: FileReferenceObservation,
 }
 
@@ -48,11 +53,22 @@ impl RepositoryFileReference {
 
 /// Repository-explicit immutable blob evidence.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "json-schema", schemars(deny_unknown_fields))]
 pub struct RepositoryBlobEvidence {
     repository: RepositoryKey,
     repository_revision: RepositoryRevision,
+    #[cfg_attr(
+        feature = "json-schema",
+        schemars(with = "crate::schema::RepoPathSchema")
+    )]
     path: RepoPath,
+    #[cfg_attr(
+        feature = "json-schema",
+        schemars(with = "crate::schema::BlobModeSchema")
+    )]
     mode: BlobMode,
+    #[cfg_attr(feature = "json-schema", schemars(length(max = 16777216)))]
     content: Box<[u8]>,
 }
 

@@ -3,6 +3,8 @@ use super::*;
 /// Exact workspace-epoch precondition frozen into a repository preview.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "snake_case")]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "json-schema", schemars(deny_unknown_fields))]
 pub enum WorkspaceGuard {
     /// The workspace has no persisted mutation epoch yet.
     Absent,
@@ -25,6 +27,8 @@ impl WorkspaceGuard {
 /// Reads one current workspace-local repository attachment.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "json-schema", schemars(deny_unknown_fields))]
 pub struct RepositoryQuery {
     repository: RepositoryKey,
 }
@@ -71,10 +75,18 @@ impl RepositoryPreviewQuery {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 struct RepositoryPreviewQueryWire {
     repository: RepositoryKey,
     worktree: PathBuf,
 }
+
+#[cfg(feature = "json-schema")]
+crate::schema::impl_json_schema_via_wire!(
+    RepositoryPreviewQuery,
+    RepositoryPreviewQueryWire,
+    "RepositoryPreviewQuery"
+);
 
 impl<'de> Deserialize<'de> for RepositoryPreviewQuery {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
@@ -89,6 +101,8 @@ impl<'de> Deserialize<'de> for RepositoryPreviewQuery {
 /// One live lifecycle owner which intersects a proposed repository change.
 #[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "json-schema", schemars(deny_unknown_fields))]
 pub struct RepositoryBlockingOwner {
     project: ProjectKey,
     execution: crate::ExecutionReference,
@@ -280,6 +294,7 @@ impl RepositoryChangePreview {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 struct RepositoryChangePreviewWire {
     repository: RepositoryKey,
     guard: WorkspaceGuard,
@@ -291,6 +306,13 @@ struct RepositoryChangePreviewWire {
     affected_projects: Vec<ProjectKey>,
     blockers: Vec<RepositoryBlockingOwner>,
 }
+
+#[cfg(feature = "json-schema")]
+crate::schema::impl_json_schema_via_wire!(
+    RepositoryChangePreview,
+    RepositoryChangePreviewWire,
+    "RepositoryChangePreview"
+);
 
 impl<'de> Deserialize<'de> for RepositoryChangePreview {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
@@ -339,10 +361,18 @@ impl ConfirmRepository {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 struct ConfirmRepositoryWire {
     preview: RepositoryChangePreview,
     worktree: PathBuf,
 }
+
+#[cfg(feature = "json-schema")]
+crate::schema::impl_json_schema_via_wire!(
+    ConfirmRepository,
+    ConfirmRepositoryWire,
+    "ConfirmRepository"
+);
 
 impl<'de> Deserialize<'de> for ConfirmRepository {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
@@ -357,10 +387,20 @@ impl<'de> Deserialize<'de> for ConfirmRepository {
 /// Reads one repository-explicit live file reference at an exact logical basis.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "json-schema", schemars(deny_unknown_fields))]
 pub struct RepositoryFileReferenceQuery {
     repository: RepositoryKey,
     revision: RepositoryRevision,
+    #[cfg_attr(
+        feature = "json-schema",
+        schemars(with = "crate::schema::RepoPathSchema")
+    )]
     path: RepoPath,
+    #[cfg_attr(
+        feature = "json-schema",
+        schemars(with = "crate::schema::SymlinkPolicySchema")
+    )]
     symlink_policy: SymlinkPolicy,
 }
 
@@ -404,10 +444,20 @@ impl RepositoryFileReferenceQuery {
 /// Reads one immutable blob from the current exact logical repository basis.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "json-schema", schemars(deny_unknown_fields))]
 pub struct RepositoryBlobQuery {
     repository: RepositoryKey,
     revision: RepositoryRevision,
+    #[cfg_attr(
+        feature = "json-schema",
+        schemars(with = "crate::schema::RepoPathSchema")
+    )]
     path: RepoPath,
+    #[cfg_attr(
+        feature = "json-schema",
+        schemars(with = "crate::schema::BlobRequirementSchema")
+    )]
     requirement: BlobRequirement,
 }
 

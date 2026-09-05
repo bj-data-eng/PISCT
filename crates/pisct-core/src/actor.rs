@@ -190,6 +190,20 @@ impl CoreHandle {
         receiver.await.map_err(|_| owner_unavailable())?
     }
 
+    /// Reads bounded, output-only navigation through the same FIFO owner.
+    ///
+    /// The content and every returned guard are observed in one actor snapshot.
+    /// Dropping a caller after admission does not create a second authority owner.
+    pub async fn navigate(&self, query: crate::NavigationQuery) -> Result<crate::NavigationResult> {
+        let (sender, receiver) = oneshot::channel();
+        self.admit(Request::Navigation {
+            query,
+            response: sender,
+        })
+        .await?;
+        receiver.await.map_err(|_| owner_unavailable())?
+    }
+
     /// Returns a clone of the one-way shutdown capability.
     #[must_use]
     pub fn shutdown(&self) -> CoreShutdown {
@@ -407,6 +421,19 @@ impl CoreOwner {
                     }
                 }
             }
+            Request::Navigation { query, response } => {
+                let result = self.execute_navigation(query);
+                match result {
+                    Err(error) if is_fatal(error.kind()) => {
+                        let _ = response.send(Err(error.clone()));
+                        Some(error)
+                    }
+                    result => {
+                        let _ = response.send(result);
+                        None
+                    }
+                }
+            }
         }
     }
 }
@@ -423,6 +450,7 @@ mod command;
 mod context;
 mod error;
 mod machine;
+mod navigation;
 mod purge;
 mod query;
 mod repository;

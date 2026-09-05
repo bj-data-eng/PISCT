@@ -62,7 +62,9 @@ impl std::error::Error for DocumentError {}
 
 /// Canonical single-line text used for an H1 title or section heading.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-pub struct Heading(Box<str>);
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "json-schema", schemars(transparent))]
+pub struct Heading(#[cfg_attr(feature = "json-schema", schemars(length(min = 1)))] Box<str>);
 
 impl Heading {
     /// Normalizes surrounding and repeated whitespace into one ASCII space.
@@ -108,6 +110,8 @@ impl<'de> Deserialize<'de> for Heading {
 
 /// Canonical UTF-8 Markdown source with LF line endings.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "json-schema", schemars(transparent))]
 pub struct MarkdownBody(Box<str>);
 
 impl MarkdownBody {
@@ -155,6 +159,8 @@ impl<'de> Deserialize<'de> for MarkdownBody {
 
 /// One ordered planning-document section and its ordered children.
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "json-schema", schemars(deny_unknown_fields))]
 pub struct DocumentSection {
     heading: Heading,
     body: MarkdownBody,
@@ -355,6 +361,7 @@ impl PlanningDocument {
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 struct DocumentWire {
     title: Heading,
     sections: Vec<DocumentSection>,
@@ -372,6 +379,9 @@ impl Serialize for PlanningDocument {
         .serialize(serializer)
     }
 }
+
+#[cfg(feature = "json-schema")]
+crate::schema::impl_json_schema_via_wire!(PlanningDocument, DocumentWire, "PlanningDocument");
 
 impl<'de> Deserialize<'de> for PlanningDocument {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
@@ -447,6 +457,7 @@ impl DocumentDraft {
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 struct DraftWire {
     revision: DraftRevision,
     document: PlanningDocument,
@@ -465,6 +476,9 @@ impl Serialize for DocumentDraft {
     }
 }
 
+#[cfg(feature = "json-schema")]
+crate::schema::impl_json_schema_via_wire!(DocumentDraft, DraftWire, "DocumentDraft");
+
 impl<'de> Deserialize<'de> for DocumentDraft {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
@@ -480,6 +494,7 @@ impl<'de> Deserialize<'de> for DocumentDraft {
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(transparent)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 struct SectionPosition(NonZeroU32);
 
 impl SectionPosition {
@@ -496,6 +511,7 @@ impl SectionPosition {
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 enum SectionEditKind {
     Insert {
         parent: Option<ClauseNumber>,
@@ -520,6 +536,7 @@ enum SectionEditKind {
 /// One stale-guarded edit addressed entirely by current ISO 2145 clauses.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(transparent)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 pub struct SectionEdit {
     kind: SectionEditKind,
 }
@@ -582,7 +599,9 @@ impl SectionEdit {
 
 /// A normalized project-scoped reference name.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-pub struct ReferenceName(Box<str>);
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "json-schema", schemars(transparent))]
+pub struct ReferenceName(#[cfg_attr(feature = "json-schema", schemars(length(min = 1)))] Box<str>);
 
 impl ReferenceName {
     /// Constructs a name after canonical inline-whitespace normalization.
@@ -623,6 +642,7 @@ impl<'de> Deserialize<'de> for ReferenceName {
 /// One project-scoped name resolved to an exact immutable planning clause.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 pub struct NamedReference {
     name: ReferenceName,
     target: RevisionLocator,
@@ -694,6 +714,7 @@ impl NamedReferenceSet {
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 struct NamedReferencesWire {
     references: Vec<NamedReference>,
 }
@@ -709,6 +730,13 @@ impl Serialize for NamedReferenceSet {
         .serialize(serializer)
     }
 }
+
+#[cfg(feature = "json-schema")]
+crate::schema::impl_json_schema_via_wire!(
+    NamedReferenceSet,
+    NamedReferencesWire,
+    "NamedReferenceSet"
+);
 
 impl<'de> Deserialize<'de> for NamedReferenceSet {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>

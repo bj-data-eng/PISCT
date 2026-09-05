@@ -31,6 +31,7 @@ mod candidate;
 mod codec;
 mod draft;
 mod purge;
+mod readable;
 mod resolve;
 mod review;
 mod state;
@@ -41,6 +42,10 @@ pub use candidate::{
 pub use draft::{
     DraftConsumption, DraftDependency, DraftDisposition, DraftEntity, DraftHistory, DraftLineage,
     DraftPlan, DraftReference, DraftReplacement, ProjectDraft,
+};
+pub use readable::{
+    CandidateDeltaView, ExpandedReferenceView, PlanningReviewPackageView, ReviewDocumentView,
+    ReviewScopesView,
 };
 pub use review::{
     CandidateDelta, ConfirmationPreview, ExpandedReference, LivePlanningOwner,

@@ -15,6 +15,7 @@ use super::{
 /// Why one immutable logical repository revision was established.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 pub enum RepositoryChangeKind {
     Attach,
     Adopt,
@@ -467,11 +468,19 @@ impl RepositoryAttachment {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 struct RepositoryAttachmentWire {
     repository: RepositoryKey,
     current_revision: RepositoryRevision,
     result_workspace_epoch: WorkspaceEpoch,
 }
+
+#[cfg(feature = "json-schema")]
+crate::schema::impl_json_schema_via_wire!(
+    RepositoryAttachment,
+    RepositoryAttachmentWire,
+    "RepositoryAttachment"
+);
 
 impl<'de> Deserialize<'de> for RepositoryAttachment {
     fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>

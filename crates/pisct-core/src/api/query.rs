@@ -5,7 +5,10 @@ const MAX_INSPECTION_PAGE: u16 = 256;
 /// Positive bounded number of entries returned by one inspection query.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(transparent)]
-pub struct InspectionPageSize(u16);
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+pub struct InspectionPageSize(
+    #[cfg_attr(feature = "json-schema", schemars(range(min = 1, max = 256)))] u16,
+);
 
 impl InspectionPageSize {
     pub fn new(value: u16) -> crate::Result<Self> {
@@ -35,6 +38,8 @@ impl<'de> Deserialize<'de> for InspectionPageSize {
 /// Reads a bounded lexical page of workspace names known to core authority.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "json-schema", schemars(deny_unknown_fields))]
 pub struct WorkspaceNamesQuery {
     after: Option<WorkspaceName>,
     limit: InspectionPageSize,
@@ -60,6 +65,8 @@ impl WorkspaceNamesQuery {
 /// Reads a bounded canonical page of projects in one workspace.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "json-schema", schemars(deny_unknown_fields))]
 pub struct WorkspaceProjectsQuery {
     workspace: WorkspaceName,
     after: Option<ProjectPath>,
@@ -99,6 +106,8 @@ impl WorkspaceProjectsQuery {
 /// Exact current planning selection used by an outline query.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "json-schema", schemars(deny_unknown_fields))]
 pub enum PlanningOutlineSource {
     Draft(DraftRevision),
     Accepted(ProjectRevision),
@@ -117,6 +126,7 @@ pub struct PlanningOutlineQuery {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 struct PlanningOutlineQueryWire {
     project: ProjectKey,
     epoch: ProjectEpoch,
@@ -124,6 +134,13 @@ struct PlanningOutlineQueryWire {
     after: Option<crate::PlanningPath>,
     limit: InspectionPageSize,
 }
+
+#[cfg(feature = "json-schema")]
+crate::schema::impl_json_schema_via_wire!(
+    PlanningOutlineQuery,
+    PlanningOutlineQueryWire,
+    "PlanningOutlineQuery"
+);
 
 impl<'de> Deserialize<'de> for PlanningOutlineQuery {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
@@ -189,6 +206,8 @@ impl PlanningOutlineQuery {
 /// Natural cursor for one derived action authority.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "json-schema", schemars(deny_unknown_fields))]
 pub struct ActionCursor {
     action: ActionKind,
     target: ActionTarget,
@@ -255,12 +274,20 @@ impl ProjectInspectionQuery {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 struct ProjectInspectionQueryWire {
     project: ProjectKey,
     epoch: ProjectEpoch,
     after: Option<ActionCursor>,
     limit: InspectionPageSize,
 }
+
+#[cfg(feature = "json-schema")]
+crate::schema::impl_json_schema_via_wire!(
+    ProjectInspectionQuery,
+    ProjectInspectionQueryWire,
+    "ProjectInspectionQuery"
+);
 
 impl<'de> Deserialize<'de> for ProjectInspectionQuery {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
@@ -319,12 +346,20 @@ impl DraftDocumentQuery {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 struct DraftDocumentQueryWire {
     project: ProjectKey,
     epoch: ProjectEpoch,
     draft: DraftRevision,
     path: crate::PlanningPath,
 }
+
+#[cfg(feature = "json-schema")]
+crate::schema::impl_json_schema_via_wire!(
+    DraftDocumentQuery,
+    DraftDocumentQueryWire,
+    "DraftDocumentQuery"
+);
 
 impl<'de> Deserialize<'de> for DraftDocumentQuery {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
@@ -338,6 +373,8 @@ impl<'de> Deserialize<'de> for DraftDocumentQuery {
 
 /// Reads one current clause without returning its complete draft document.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "json-schema", schemars(deny_unknown_fields))]
 pub struct DraftClauseQuery {
     document: DraftDocumentQuery,
     clause: crate::ClauseNumber,
@@ -377,6 +414,8 @@ impl<'de> Deserialize<'de> for DraftClauseQuery {
 /// Reads the current planning projection for one project.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "json-schema", schemars(deny_unknown_fields))]
 pub struct ProjectQuery {
     project: ProjectKey,
 }
@@ -471,11 +510,19 @@ impl ConfirmationPreviewQuery {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 struct PlanningReviewPackageQueryWire {
     project: ProjectKey,
     epoch: ProjectEpoch,
     candidate: CandidateReference,
 }
+
+#[cfg(feature = "json-schema")]
+crate::schema::impl_json_schema_via_wire!(
+    PlanningReviewPackageQuery,
+    PlanningReviewPackageQueryWire,
+    "PlanningReviewPackageQuery"
+);
 
 impl<'de> Deserialize<'de> for PlanningReviewPackageQuery {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
@@ -489,11 +536,19 @@ impl<'de> Deserialize<'de> for PlanningReviewPackageQuery {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 struct ConfirmationPreviewQueryWire {
     project: ProjectKey,
     epoch: ProjectEpoch,
     candidate: CandidateReference,
 }
+
+#[cfg(feature = "json-schema")]
+crate::schema::impl_json_schema_via_wire!(
+    ConfirmationPreviewQuery,
+    ConfirmationPreviewQueryWire,
+    "ConfirmationPreviewQuery"
+);
 
 impl<'de> Deserialize<'de> for ConfirmationPreviewQuery {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
@@ -533,10 +588,18 @@ impl PublishedClauseQuery {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 struct PublishedClauseQueryWire {
     project: ProjectKey,
     locator: crate::RevisionLocator,
 }
+
+#[cfg(feature = "json-schema")]
+crate::schema::impl_json_schema_via_wire!(
+    PublishedClauseQuery,
+    PublishedClauseQueryWire,
+    "PublishedClauseQuery"
+);
 
 impl<'de> Deserialize<'de> for PublishedClauseQuery {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
@@ -551,6 +614,8 @@ impl<'de> Deserialize<'de> for PublishedClauseQuery {
 /// Reads the exact current accepted planning projection at one project epoch.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "json-schema", schemars(deny_unknown_fields))]
 pub struct AcceptedPlanningQuery {
     project: ProjectKey,
     epoch: ProjectEpoch,
@@ -683,10 +748,18 @@ impl RoleAttemptQuery {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 struct RoleAttemptQueryWire {
     project: ProjectKey,
     attempt: RoleAttemptPath,
 }
+
+#[cfg(feature = "json-schema")]
+crate::schema::impl_json_schema_via_wire!(
+    RoleAttemptQuery,
+    RoleAttemptQueryWire,
+    "RoleAttemptQuery"
+);
 
 impl<'de> Deserialize<'de> for RoleAttemptQuery {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
@@ -813,10 +886,18 @@ impl FindingResolutionQuery {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 struct FindingResolutionQueryWire {
     project: ProjectKey,
     finding: crate::FindingReference,
 }
+
+#[cfg(feature = "json-schema")]
+crate::schema::impl_json_schema_via_wire!(
+    FindingResolutionQuery,
+    FindingResolutionQueryWire,
+    "FindingResolutionQuery"
+);
 
 impl<'de> Deserialize<'de> for FindingResolutionQuery {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>

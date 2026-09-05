@@ -26,26 +26,7 @@ impl LifecycleState {
         context: &LifecycleContext,
         attempt: RoleAttemptPath,
     ) -> Result<()> {
-        let last = self
-            .role_attempts
-            .keys()
-            .copied()
-            .chain(context.occupied_attempts().iter().copied())
-            .filter(|candidate| {
-                candidate.revision() == attempt.revision() && candidate.role() == attempt.role()
-            })
-            .map(RoleAttemptPath::attempt)
-            .max();
-        let expected = match last {
-            Some(last) => last.checked_next().ok_or_else(|| {
-                CoreError::message(
-                    ErrorKind::ResourceLimit,
-                    Phase::Attempt,
-                    "role-attempt number space is exhausted",
-                )
-            })?,
-            None => AttemptNumber::INITIAL,
-        };
+        let expected = self.next_role_attempt(context, attempt.revision(), attempt.role())?;
         if attempt.attempt() != expected {
             return Err(stale(
                 Phase::Attempt,
@@ -53,6 +34,34 @@ impl LifecycleState {
             ));
         }
         Ok(())
+    }
+
+    /// Shared allocator observation for checkout validation and read-only offers.
+    pub(crate) fn next_role_attempt(
+        &self,
+        context: &LifecycleContext,
+        revision: RevisionPath,
+        role: RoleKind,
+    ) -> Result<AttemptNumber> {
+        self.validate_context(context)?;
+        let last = self
+            .role_attempts
+            .keys()
+            .copied()
+            .chain(context.occupied_attempts().iter().copied())
+            .filter(|candidate| candidate.revision() == revision && candidate.role() == role)
+            .map(RoleAttemptPath::attempt)
+            .max();
+        match last {
+            Some(last) => last.checked_next().ok_or_else(|| {
+                CoreError::message(
+                    ErrorKind::ResourceLimit,
+                    Phase::Attempt,
+                    "role-attempt number space is exhausted",
+                )
+            }),
+            None => Ok(AttemptNumber::INITIAL),
+        }
     }
 
     #[cfg(test)]

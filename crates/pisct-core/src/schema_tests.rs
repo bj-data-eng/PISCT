@@ -75,6 +75,212 @@ fn assert_input<T: DeserializeOwned + JsonSchema>() {}
 fn assert_output<T: Serialize + JsonSchema>() {}
 
 #[test]
+fn schema_planning_repository_and_purge_surface_has_typed_closure() {
+    macro_rules! input {
+        ($($type:ty),+ $(,)?) => {$({
+            assert_input::<$type>();
+            let schema = schema_document::<$type>(Contract::Deserialize);
+            assert_local_references_resolve(&schema, &schema);
+            assert_eq!(schema["type"], "object");
+            assert_eq!(schema["additionalProperties"], false);
+        })+};
+    }
+    input!(
+        crate::CreateProjectDraft,
+        crate::StartDraft,
+        crate::PatchDraft,
+        crate::RebaseDraft,
+        crate::AbandonDraft,
+        crate::PublishDraft,
+        crate::EstablishLifecycleBasis,
+        crate::ResolveFinding,
+        crate::ConfirmCandidate,
+        crate::AbandonCandidate,
+        crate::SetProjectArchived,
+        crate::RepositoryPreviewQuery,
+        crate::ConfirmRepository,
+        crate::RepositoryFileReferenceQuery,
+        crate::RepositoryBlobQuery,
+        crate::PlanningPurgePreviewQuery,
+        crate::PurgePlanningPath,
+        crate::ConfirmationPreviewQuery,
+        crate::PlanningReviewPackageQuery,
+        crate::PublishedClauseQuery,
+        crate::DraftDocumentQuery,
+        crate::DraftClauseQuery,
+    );
+    macro_rules! output {
+        ($($type:ty),+ $(,)?) => {$({
+            assert_output::<$type>();
+            let schema = schema_document::<$type>(Contract::Serialize);
+            assert_local_references_resolve(&schema, &schema);
+        })+};
+    }
+    output!(
+        crate::DraftCurrent,
+        crate::DraftAbandoned,
+        crate::CandidateConfirmed,
+        crate::CandidateAbandoned,
+        crate::ArchiveChanged,
+        crate::LifecycleBasisEstablished,
+        crate::FindingResolved,
+        crate::RepositoryConfirmed,
+        crate::RepositoryChangePreview,
+        crate::RepositoryFileReference,
+        crate::RepositoryBlobEvidence,
+        crate::PlanningPurgePreview,
+        crate::PlanningPathPurged,
+        crate::ConfirmationPreview,
+        crate::ProjectSnapshot,
+        crate::DraftDocument,
+        crate::DraftClause,
+        crate::PublishedClause,
+        crate::WorkspaceNamesPage,
+        crate::WorkspaceProjectsPage,
+        crate::PlanningReviewPackageView,
+        crate::RoleAssignmentView,
+        crate::AssignmentEvidenceView,
+    );
+}
+
+#[test]
+fn schema_readable_review_views_are_closed_objects_without_byte_packages() {
+    let package = schema_document::<crate::PlanningReviewPackageView>(Contract::Serialize);
+    assert_eq!(package["type"], "object");
+    assert_eq!(package["additionalProperties"], false);
+    assert_eq!(
+        package["properties"]
+            .as_object()
+            .expect("package fields")
+            .len(),
+        16
+    );
+    let assignment = schema_document::<crate::RoleAssignmentView>(Contract::Serialize);
+    assert_eq!(assignment["type"], "object");
+    assert_eq!(assignment["additionalProperties"], false);
+    assert_eq!(
+        definition(&assignment, "PlanningReviewPackageView")["type"],
+        "object"
+    );
+    assert!(assignment["properties"]["completion_contract"].is_object());
+    assert!(assignment["properties"]["target_kind"].is_object());
+    assert!(
+        assignment
+            .get("$defs")
+            .and_then(|defs| defs.get("PlanningReviewPackage"))
+            .is_none()
+    );
+    assert!(
+        !assignment
+            .to_string()
+            .contains("assignment_repository_spans")
+    );
+    assert_local_references_resolve(&assignment, &assignment);
+}
+
+#[test]
+fn schema_planning_documents_preserve_real_array_and_recursive_wire_shapes() {
+    let wire = json!({
+        "project": "P01",
+        "entities": [{
+            "path": "P01",
+            "document": {
+                "title": "Project",
+                "sections": [{"heading": "Objective", "body": "Markdown **body**.", "children": [
+                    {"heading": "Nested", "body": "", "children": []}
+                ]}]
+            },
+            "git_scopes": []
+        }],
+        "dependencies": [], "references": [], "lineage": []
+    });
+    let plan: crate::DraftPlan = serde_json::from_value(wire.clone()).expect("literal draft plan");
+    assert_eq!(serde_json::to_value(plan).expect("serialize plan"), wire);
+    let schema = schema_document::<crate::DraftPlan>(Contract::Deserialize);
+    assert_eq!(schema["properties"]["entities"]["type"], "array");
+    assert_eq!(schema["properties"]["dependencies"]["type"], "array");
+    assert_eq!(schema["properties"]["lineage"]["type"], "array");
+    let section = definition(&schema, "DocumentSection");
+    assert_eq!(section["additionalProperties"], false);
+    assert_eq!(
+        section["properties"]["children"]["items"]["$ref"],
+        "#/$defs/DocumentSection"
+    );
+    assert_local_references_resolve(&schema, &schema);
+
+    let references = schema_document::<crate::NamedReferenceSet>(Contract::Serialize);
+    assert_eq!(references["type"], "object");
+    assert_eq!(references["properties"]["references"]["type"], "array");
+    let edit = crate::SectionEdit::remove("1.1".parse().expect("clause"));
+    assert_eq!(
+        serde_json::to_value(edit).expect("serialize edit"),
+        json!({"operation":"remove", "clause":"1.1"})
+    );
+    let edit_schema = schema_document::<crate::SectionEdit>(Contract::Deserialize);
+    assert_local_references_resolve(&edit_schema, &edit_schema);
+    let edit_union =
+        edit_schema
+            .get("$ref")
+            .and_then(Value::as_str)
+            .map_or(&edit_schema, |reference| {
+                edit_schema
+                    .pointer(reference.strip_prefix('#').expect("local edit reference"))
+                    .expect("resolved edit union")
+            });
+    assert!(
+        edit_union["oneOf"]
+            .as_array()
+            .is_some_and(|variants| variants.len() == 4),
+        "{edit_schema}"
+    );
+}
+
+#[test]
+fn schema_purge_default_limit_differs_between_input_and_output_without_wire_changes() {
+    let base = json!({"project": {"workspace": "workspace", "project": "P01"}, "target": "P01"});
+    let omitted: crate::PlanningPurgePreviewQuery =
+        serde_json::from_value(base.clone()).expect("omitted limit");
+    let mut null = base;
+    null["limit"] = Value::Null;
+    let explicit_null: crate::PlanningPurgePreviewQuery =
+        serde_json::from_value(null).expect("null limit");
+    assert_eq!(omitted, explicit_null);
+    assert_eq!(omitted.limit().get(), 64);
+    assert_eq!(
+        serde_json::to_value(omitted).expect("encode query")["limit"],
+        64
+    );
+    let input = schema_document::<crate::PlanningPurgePreviewQuery>(Contract::Deserialize);
+    let output = schema_document::<crate::PlanningPurgePreviewQuery>(Contract::Serialize);
+    assert!(
+        !input["required"]
+            .as_array()
+            .expect("required inputs")
+            .contains(&json!("limit"))
+    );
+    assert!(
+        output["required"]
+            .as_array()
+            .expect("required outputs")
+            .contains(&json!("limit"))
+    );
+    assert!(
+        input["properties"]["limit"]["anyOf"]
+            .as_array()
+            .expect("nullable input alternatives")
+            .iter()
+            .any(|alternative| alternative["type"] == "null")
+    );
+    assert_eq!(
+        output["properties"]["limit"]["$ref"],
+        "#/$defs/InspectionPageSize"
+    );
+    assert!(output["properties"]["limit"].get("anyOf").is_none());
+    assert_local_references_resolve(&input, &input);
+    assert_local_references_resolve(&output, &output);
+}
+
+#[test]
 fn schema_action_surface_has_exact_trait_closure_and_resolved_refs() {
     assert_input::<CheckoutRole>();
     assert_input::<SubmitRole>();

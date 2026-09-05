@@ -364,6 +364,7 @@ impl RoleProfile {
 /// Closed relationship between an older and newer planning identity.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 pub enum LineageKind {
     Supersedes,
     Reopens,
@@ -507,6 +508,7 @@ pub enum AdjudicationVerdict {
 /// How a coordinator binds one blocking finding to authorized follow-up work.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 pub enum ResolutionKind {
     SameVersionRetry,
     ConfirmedReplacement,
@@ -551,6 +553,8 @@ impl CandidateReference {
 
 /// One exact predecessor edge in an accepted task or cycle graph.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "json-schema", schemars(deny_unknown_fields))]
 pub struct Dependency {
     predecessor: RevisionPath,
     dependent: RevisionPath,
@@ -610,6 +614,8 @@ impl<'de> Deserialize<'de> for Dependency {
 
 /// One immutable, project-local planning lineage edge.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "json-schema", schemars(deny_unknown_fields))]
 pub struct Lineage {
     kind: LineageKind,
     source: RevisionPath,
@@ -1226,11 +1232,20 @@ impl FindingResolution {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 struct FindingResolutionWire {
     finding: FindingReference,
     kind: ResolutionKind,
+    #[cfg_attr(feature = "json-schema", schemars(length(min = 1)))]
     targets: Box<[RevisionPath]>,
 }
+
+#[cfg(feature = "json-schema")]
+crate::schema::impl_json_schema_via_wire!(
+    FindingResolution,
+    FindingResolutionWire,
+    "FindingResolution"
+);
 
 impl<'de> Deserialize<'de> for FindingResolution {
     fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>

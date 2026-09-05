@@ -13,8 +13,17 @@ use crate::{CoreError, ErrorKind, Phase, Result};
 /// administrative paths, and commit-DAG evidence.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 pub struct RepositoryHeadIdentity {
+    #[cfg_attr(
+        feature = "json-schema",
+        schemars(with = "crate::schema::ReferenceNameSchema")
+    )]
     reference: ReferenceName,
+    #[cfg_attr(
+        feature = "json-schema",
+        schemars(with = "crate::schema::ObjectIdSchema")
+    )]
     commit: ObjectId,
 }
 

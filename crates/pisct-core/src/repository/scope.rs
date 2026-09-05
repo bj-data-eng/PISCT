@@ -330,7 +330,13 @@ impl<'de> Deserialize<'de> for SourceBasis {
 
 /// Exact repository paths changed by one adopted logical revision.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "json-schema", schemars(deny_unknown_fields))]
 pub struct RepositoryPaths {
+    #[cfg_attr(
+        feature = "json-schema",
+        schemars(with = "Vec<crate::schema::RepoPathSchema>", length(min = 1))
+    )]
     paths: Box<[RepoPath]>,
 }
 
@@ -371,6 +377,7 @@ impl<'de> Deserialize<'de> for RepositoryPaths {
 /// Logical impact of adopting or reattaching one repository observation.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 pub enum RepositoryImpact {
     None,
     Paths(RepositoryPaths),

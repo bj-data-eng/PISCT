@@ -434,7 +434,7 @@ impl CoreOwner {
         }
     }
 
-    fn project_snapshot(&self, project: &ProjectKey) -> Result<ProjectSnapshot> {
+    pub(super) fn project_snapshot(&self, project: &ProjectKey) -> Result<ProjectSnapshot> {
         let planning = self.project(project)?;
         ProjectSnapshot::new(
             project.clone(),

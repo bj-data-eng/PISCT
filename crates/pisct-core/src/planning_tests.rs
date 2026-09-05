@@ -9,6 +9,9 @@ use crate::{
 };
 use pisct_git::RepoPath;
 
+#[path = "planning/readable_tests.rs"]
+mod readable_views;
+
 fn document(title: &str, body: &str) -> PlanningDocument {
     PlanningDocument::new(
         Heading::new(title).expect("title"),

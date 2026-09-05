@@ -128,3 +128,36 @@ pub(crate) enum TreeEntryModeSchema {
     Symlink,
     Gitlink,
 }
+
+#[derive(JsonSchema)]
+#[schemars(rename_all = "snake_case")]
+pub(crate) enum BlobModeSchema {
+    Regular,
+    Executable,
+    Symlink,
+}
+
+#[derive(JsonSchema)]
+#[schemars(rename_all = "snake_case")]
+pub(crate) enum BlobRequirementSchema {
+    Any,
+    Regular,
+    Executable,
+    Symlink,
+}
+
+#[derive(JsonSchema)]
+#[schemars(rename_all = "snake_case")]
+pub(crate) enum SymlinkPolicySchema {
+    Reject,
+    AllowInternal,
+}
+
+#[derive(JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub(crate) struct FileReferenceObservationSchema {
+    pub(crate) requested: RepoPathSchema,
+    pub(crate) resolved: RepoPathSchema,
+    pub(crate) followed_symlink: bool,
+    pub(crate) bytes: u64,
+}

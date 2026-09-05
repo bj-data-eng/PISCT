@@ -11,6 +11,7 @@ mod identity;
 mod lifecycle;
 mod limits;
 mod model;
+mod navigation;
 mod path;
 mod persistence;
 mod planning;
@@ -67,6 +68,10 @@ pub use lifecycle::{
     RolePrerequisite, RoleSubmission, SourceReviewAssignmentEvidence, SourceReviewOutcome,
     ToolchainBasis, VerificationEvidence,
 };
+pub use lifecycle::{
+    AssignmentEvidenceView, CandidateEvidenceView, RoleAssignmentView, RoleDisposition,
+    SourceReviewEvidenceView,
+};
 pub use limits::CoreLimits;
 pub use model::{
     ActionKind, AdjudicationDecision, AdjudicationVerdict, ArchitecturalChangeKind,
@@ -76,6 +81,7 @@ pub use model::{
     ProfileName, ProjectEpoch, ProjectRevision, RepositoryName, ResolutionKind, ReviewDecision,
     ReviewVerdict, RoleKind, RoleProfile, VerificationProfile, WorkspaceName,
 };
+pub use navigation::*;
 pub use path::{
     ClauseNumber, CyclePath, EntityKind, InitiativePath, MAX_CLAUSE_DEPTH, PathCode, PathError,
     PathVersion, PlanningPath, ProjectPath, RevisionLocator, RevisionPath, RoleAttemptPath,
@@ -86,6 +92,10 @@ pub use planning::{
     ConfirmationPreview, DraftConsumption, DraftDependency, DraftEntity, DraftLineage, DraftPlan,
     DraftReference, DraftReplacement, ExpandedReference, LivePlanningOwner, PlanningCandidate,
     PlanningReviewEvidence, PlanningReviewPackage, ProjectDeletion, ProjectDraft, ProjectPlanning,
+};
+pub use planning::{
+    CandidateDeltaView, ExpandedReferenceView, PlanningReviewPackageView, ReviewDocumentView,
+    ReviewScopesView,
 };
 pub use repository::{
     GitScope, GitSelector, RepositoryAttachment, RepositoryBlobEvidence, RepositoryChangeKind,

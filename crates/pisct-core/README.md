@@ -36,11 +36,32 @@ single-owner process routing, and validated calls into the closed core API. It
 does not execute target-repository work; external skills perform that work
 before a coordinator answers the corresponding attestation.
 
-The optional `json-schema` feature supplies draft-2020-12 schemas for the
-focused action requests/results and provider-neutral authority, execution, and
-completion inspection values. It is disabled by default and changes no domain
+The optional `json-schema` feature supplies draft-2020-12 schemas for focused
+action, planning, document, repository, purge, and bounded navigation DTOs.
+It is disabled by default and changes no domain
 validation: constructor-backed deserialization remains authoritative for
 cross-field and current-workflow invariants.
+
+`CoreHandle::navigate` uses the existing FIFO mailbox for output-only reads.
+First reads return their current epoch; continuations retain exact scope,
+source, collection and epoch. Status defaults to accepted planning and an
+action page, never silently substituting a draft. Children, live owners and
+incident relationships are independently paged (32 entries by default, at
+most 128). Workspace directories carry explicit sorted revision guards,
+bounded to 4,096 projects or names; they add no persisted snapshot authority.
+Directory title fallback is explicitly presentation-only and may describe a
+draft before a project's first acceptance.
+Planning purge navigation joins semantic impact and workspace-wide live owners
+in one snapshot. Its guarded pages also freeze sibling project epochs, so an
+unrelated project's new owner cannot silently invalidate a quiescence preview.
+
+Ready action offers contain the exact guarded checkout request or attestation
+prompt. They reserve nothing. A role can retrieve fresh context using only its
+workspace and exact W/R address. Its readable assignment includes complete,
+structured planning evidence, including frozen adjudication source evidence,
+without exposing private repository-span storage. Published whole documents
+and exact clauses remain readable. These views do not implement persistence
+deserialization and do not change the v3 codecs or stored records.
 
 ## Planning and lifecycle authority
 

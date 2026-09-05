@@ -44,11 +44,19 @@ impl EstablishLifecycleBasis {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 struct EstablishLifecycleBasisWire {
     project: ProjectKey,
     epoch: ProjectEpoch,
     basis: LifecycleBasisAuthority,
 }
+
+#[cfg(feature = "json-schema")]
+crate::schema::impl_json_schema_via_wire!(
+    EstablishLifecycleBasis,
+    EstablishLifecycleBasisWire,
+    "EstablishLifecycleBasis"
+);
 
 impl<'de> Deserialize<'de> for EstablishLifecycleBasis {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
@@ -526,11 +534,15 @@ impl ResolveFinding {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 struct ResolveFindingWire {
     project: ProjectKey,
     epoch: ProjectEpoch,
     resolution: FindingResolution,
 }
+
+#[cfg(feature = "json-schema")]
+crate::schema::impl_json_schema_via_wire!(ResolveFinding, ResolveFindingWire, "ResolveFinding");
 
 impl<'de> Deserialize<'de> for ResolveFinding {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>

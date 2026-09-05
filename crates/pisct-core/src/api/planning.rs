@@ -3,6 +3,8 @@ use super::*;
 /// Exact existence and epoch precondition for a project mutation.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "snake_case")]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "json-schema", schemars(deny_unknown_fields))]
 pub enum ProjectGuard {
     /// No project epoch has ever existed for this workspace-local code.
     Absent,
@@ -67,11 +69,19 @@ impl CreateProjectDraft {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 struct CreateProjectDraftWire {
     project: ProjectKey,
     guard: ProjectGuard,
     plan: DraftPlan,
 }
+
+#[cfg(feature = "json-schema")]
+crate::schema::impl_json_schema_via_wire!(
+    CreateProjectDraft,
+    CreateProjectDraftWire,
+    "CreateProjectDraft"
+);
 
 impl<'de> Deserialize<'de> for CreateProjectDraft {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
@@ -90,6 +100,8 @@ impl<'de> Deserialize<'de> for CreateProjectDraft {
 /// Starts a mutable draft from one exact accepted project revision.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "json-schema", schemars(deny_unknown_fields))]
 pub struct StartDraft {
     project: ProjectKey,
     epoch: ProjectEpoch,
@@ -196,6 +208,8 @@ impl RebaseDraft {
 /// Explicitly abandons one exact current mutable draft.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "json-schema", schemars(deny_unknown_fields))]
 pub struct AbandonDraft {
     project: ProjectKey,
     epoch: ProjectEpoch,
@@ -297,6 +311,8 @@ impl<'de> Deserialize<'de> for ReplaceDraft {
     content = "value",
     rename_all = "snake_case"
 )]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "json-schema", schemars(deny_unknown_fields))]
 pub enum DraftEdit {
     CreateEntity(DraftEntity),
     ReplaceDocument(DraftDocumentReplacement),
@@ -345,6 +361,8 @@ impl DraftEdit {
 /// Replaces one exact selected path's complete structured document.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "json-schema", schemars(deny_unknown_fields))]
 pub struct DraftDocumentReplacement {
     path: crate::PlanningPath,
     document: crate::PlanningDocument,
@@ -399,10 +417,18 @@ impl DraftDocumentEdits {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 struct DraftDocumentEditsWire {
     path: crate::PlanningPath,
     edits: Box<[crate::SectionEdit]>,
 }
+
+#[cfg(feature = "json-schema")]
+crate::schema::impl_json_schema_via_wire!(
+    DraftDocumentEdits,
+    DraftDocumentEditsWire,
+    "DraftDocumentEdits"
+);
 
 impl<'de> Deserialize<'de> for DraftDocumentEdits {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
@@ -416,6 +442,8 @@ impl<'de> Deserialize<'de> for DraftDocumentEdits {
 
 /// Removes one selected non-project path and every selected descendant.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "json-schema", schemars(deny_unknown_fields))]
 pub struct DraftSubtreeRemoval {
     root: crate::PlanningPath,
 }
@@ -450,6 +478,8 @@ impl<'de> Deserialize<'de> for DraftSubtreeRemoval {
 
 /// Moves one wholly unissued subtree to a compatible unused path.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "json-schema", schemars(deny_unknown_fields))]
 pub struct DraftSubtreeMove {
     source: crate::PlanningPath,
     destination: crate::PlanningPath,
@@ -504,6 +534,8 @@ impl<'de> Deserialize<'de> for DraftSubtreeMove {
 /// Replaces the complete canonical Git-scope set for one selected path.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "json-schema", schemars(deny_unknown_fields))]
 pub struct DraftGitScopes {
     path: crate::PlanningPath,
     scopes: Box<[crate::GitScope]>,
@@ -583,12 +615,16 @@ impl PatchDraft {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 struct PatchDraftWire {
     project: ProjectKey,
     epoch: ProjectEpoch,
     draft: DraftRevision,
     edits: Box<[DraftEdit]>,
 }
+
+#[cfg(feature = "json-schema")]
+crate::schema::impl_json_schema_via_wire!(PatchDraft, PatchDraftWire, "PatchDraft");
 
 impl<'de> Deserialize<'de> for PatchDraft {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
@@ -603,6 +639,7 @@ impl<'de> Deserialize<'de> for PatchDraft {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 struct RebaseDraftWire {
     project: ProjectKey,
     epoch: ProjectEpoch,
@@ -610,6 +647,9 @@ struct RebaseDraftWire {
     accepted: ProjectRevision,
     plan: DraftPlan,
 }
+
+#[cfg(feature = "json-schema")]
+crate::schema::impl_json_schema_via_wire!(RebaseDraft, RebaseDraftWire, "RebaseDraft");
 
 impl<'de> Deserialize<'de> for RebaseDraft {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
@@ -777,6 +817,7 @@ impl PublishDraft {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 struct PublishDraftWire {
     project: ProjectKey,
     epoch: ProjectEpoch,
@@ -784,6 +825,9 @@ struct PublishDraftWire {
     accepted: Option<ProjectRevision>,
     supersedes: Option<CandidateReference>,
 }
+
+#[cfg(feature = "json-schema")]
+crate::schema::impl_json_schema_via_wire!(PublishDraft, PublishDraftWire, "PublishDraft");
 
 impl<'de> Deserialize<'de> for PublishDraft {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
@@ -842,11 +886,19 @@ impl ConfirmCandidate {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 struct ConfirmCandidateWire {
     project: ProjectKey,
     epoch: ProjectEpoch,
     candidate: CandidateReference,
 }
+
+#[cfg(feature = "json-schema")]
+crate::schema::impl_json_schema_via_wire!(
+    ConfirmCandidate,
+    ConfirmCandidateWire,
+    "ConfirmCandidate"
+);
 
 impl<'de> Deserialize<'de> for ConfirmCandidate {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
@@ -898,11 +950,19 @@ impl AbandonCandidate {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 struct AbandonCandidateWire {
     project: ProjectKey,
     epoch: ProjectEpoch,
     candidate: CandidateReference,
 }
+
+#[cfg(feature = "json-schema")]
+crate::schema::impl_json_schema_via_wire!(
+    AbandonCandidate,
+    AbandonCandidateWire,
+    "AbandonCandidate"
+);
 
 impl<'de> Deserialize<'de> for AbandonCandidate {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
@@ -952,6 +1012,8 @@ impl DeleteDraftProject {
 /// Archives or restores one published project.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "json-schema", schemars(deny_unknown_fields))]
 pub struct SetProjectArchived {
     project: ProjectKey,
     epoch: ProjectEpoch,
