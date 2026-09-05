@@ -2404,6 +2404,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "pisct-commit"
+version = "0.1.0"
+
+[[package]]
 name = "pisct-core"
 version = "0.1.0"
 dependencies = [

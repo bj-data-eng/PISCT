@@ -1,0 +1,76 @@
+#!/bin/sh
+# The two native skill packages share one guarded build and installation path.
+set -eu
+
+if [ "$#" -ne 1 ]; then
+    echo "usage: checks/package-native-skill pisct-process|pisct-commit" >&2
+    exit 2
+fi
+package=$1
+case "$package" in
+    pisct-process) skill=process ;;
+    pisct-commit) skill=git-commits ;;
+    *) echo "unsupported native skill package: $package" >&2; exit 2 ;;
+esac
+case "$(uname -s)" in
+    Darwin|Linux) ;;
+    *) echo "$package packaging supports macOS/Linux only" >&2; exit 1 ;;
+esac
+
+repository=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
+destination="$repository/skills/$skill/scripts"
+artifact="$destination/$package"
+validate_destination() {
+    for directory in "$repository/skills" "$repository/skills/$skill" "$destination"; do
+        if [ -L "$directory" ] ||
+           { [ -e "$directory" ] && [ ! -d "$directory" ]; }; then
+            echo "refusing non-regular native skill directory: $directory" >&2
+            exit 1
+        fi
+    done
+    if [ -L "$artifact" ] ||
+       { [ -e "$artifact" ] && [ ! -f "$artifact" ]; }; then
+        echo "refusing non-regular native skill artifact: $artifact" >&2
+        exit 1
+    fi
+}
+validate_destination
+build_dir=$(mktemp -d "${TMPDIR:-/tmp}/$package-build.XXXXXX")
+target_dir="$build_dir/target"
+staged=
+cleanup() {
+    status=$?
+    trap - 0 INT TERM HUP
+    if [ -n "$staged" ]; then rm -f -- "$staged" || status=1; fi
+    # Cargo creates this initially absent child and its cleanup safety marker.
+    # The parent is invocation-owned; no inherited cache is a cleanup target.
+    if [ -d "$target_dir" ]; then
+        cargo clean --offline --locked --manifest-path "$repository/Cargo.toml" \
+            --target-dir "$target_dir" || status=1
+    fi
+    rmdir -- "$build_dir" || status=1
+    exit "$status"
+}
+trap cleanup 0
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
+
+rustc_version=$(rustc -vV)
+native_target=$(printf '%s\n' "$rustc_version" | sed -n 's/^host: //p')
+test -n "$native_target"
+CARGO_INCREMENTAL=0 cargo build --offline --locked \
+    --manifest-path "$repository/Cargo.toml" --target-dir "$target_dir" \
+    --target "$native_target" --profile process-skill -p "$package"
+
+validate_destination
+mkdir -p -- "$destination"
+staged=$(mktemp "$destination/.$package.XXXXXX")
+install -m 755 "$target_dir/$native_target/process-skill/$package" "$staged"
+"$staged" --version
+validate_destination
+mv -f -- "$staged" "$artifact"
+staged=
+test -f "$artifact" && test -x "$artifact"
+"$artifact" --version
+echo "Packaged native release binary: $artifact"

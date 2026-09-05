@@ -1,6 +1,8 @@
 /target/
 /skills/process/scripts/pisct-process
 /skills/process/scripts/.pisct-process.*
+/skills/git-commits/scripts/pisct-commit
+/skills/git-commits/scripts/.pisct-commit.*
 /tmp/
 /pisct/
 .DS_Store

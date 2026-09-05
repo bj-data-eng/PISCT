@@ -2,7 +2,7 @@
 
 This is a closed extension of
 [Conventional Commits 1.0.0](https://www.conventionalcommits.org/en/v1.0.0/).
-Git owns message creation, trailers, and readback; `commit_validate` owns PISCT
+Git owns message creation, trailers, and readback; the local `pisct-commit` owns PISCT
 syntax acceptance.
 
 ## Grammar
@@ -103,16 +103,33 @@ state, or Git attribution. Do not invent identities or attestations.
 
 ## Validation
 
-Before creation, pass the exact full message to `commit_validate` and correct
-every error until valid. It checks the closed grammar, line endings and
-subject/body separation, one final contiguous allowed trailer block, breaking
-pairing, and revert requirements. It returns parsed fields but neither inspects
-the repository nor mutates Git or the plane.
+Resolve `scripts/pisct-commit` relative to the actual git-commits skill directory,
+not the target repository. Check `--version` once. A missing, non-executable, or
+incompatible binary (expected `pisct-commit 0.1.0`) is a packaging blocker; never download, compile, install,
+or fall back to manual validation during use.
 
-After creation, read the exact full message, object ID, stat, and diff from Git;
-validate the readback again. Independently confirm type/scope truth, message
-accuracy, one logical changed-path set, and real references/identities. Syntax
-validation cannot prove those semantic facts.
+Before creation, write the exact full proposal to an invocation-owned temporary
+message file. Run the following through `$pisct:process` and correct every error:
+
+```text
+/absolute/skill/directory/scripts/pisct-commit validate --file /absolute/message-file
+```
+
+File input is explicit because the process wrapper closes child stdin. The helper
+reads only that bounded regular file, never Git or coordination state. Exit 0
+means valid, 1 means syntax-invalid, and 2 means invocation, I/O, encoding, or
+output failure. It neither normalizes the file nor creates a commit.
+
+It checks the closed grammar, line endings and
+subject/body separation, one final contiguous allowed trailer block, breaking
+pairing, and revert requirements, returning bounded code/line diagnostics.
+
+After creation, read the exact full message into a separate temporary file using
+normal Git tooling; validate that readback file again. Inspect the object ID,
+stat, and diff. Remove only the owned temporary files after validation.
+Independently confirm type/scope truth, message
+accuracy, editorial rules such as the emoji prohibition, one logical changed-path
+set, and real references/identities. Syntax validation cannot prove those facts.
 
 Examples:
 
