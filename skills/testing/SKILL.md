@@ -12,7 +12,7 @@ This skill defines test quality and evidence; it does not authorize those action
 
 Tests assert product contracts, never plan, task, review, or publication state.
 Their results may support delivery decisions; test code does not encode completion.
-For a defect, use `../workflow/references/debugging.md` when the cause, owning boundary, violated
+For a defect, use `$pisct:debugging` when the cause, owning boundary, violated
 invariant, or required regression behavior still needs confirmation. Once that
 evidence exists, continue here without reloading unchanged guidance or repeating
 diagnosis merely to cross a skill boundary.
@@ -64,7 +64,7 @@ behavior:
    command scope, then refactor while the focused behavior remains green.
 5. If a defect's original symptom or focused RED persists, remove your unsupported
    corrective changes from the candidate range within existing authority and
-   return to the failed-correction gate in `../workflow/references/debugging.md` with the new evidence.
+   return to the failed-correction gate in `$pisct:debugging` with the new evidence.
    Preserve unrelated changes and do not widen the correction by guessing.
 
 ## Test-Double Discipline

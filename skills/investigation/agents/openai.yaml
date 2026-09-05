@@ -1,4 +1,4 @@
 interface:
   display_name: "PISCT Investigation"
-  short_description: "Investigate repository questions read-only"
+  short_description: "Explain repository behavior and ownership read-only"
   default_prompt: "Use $pisct:investigation to answer this repository question read-only."

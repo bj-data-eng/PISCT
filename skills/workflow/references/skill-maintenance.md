@@ -41,6 +41,8 @@ self-accept a behavioral or structural review.
   retain execution and lifecycle authority.
 - `$pisct:testing` owns independent test oracles, focused RED/GREEN and
   deterministic evidence, without requiring a PISCT assignment.
+- `$pisct:debugging` owns causal diagnosis and failed-correction escalation;
+  it never turns a diagnosis request into mutation authority.
 - `invariants.md` owns shared engineering policy; each phase-gate reference
   owns its coordinator transition.
 - `review-protocol.md` owns shared review evidence, findings, and result

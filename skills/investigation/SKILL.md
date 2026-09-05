@@ -1,6 +1,6 @@
 ---
 name: investigation
-description: Use for standalone read-only investigation, explanation, diagnosis, or evidence gathering in a repository when no implementation, review verdict, coordination-plane mutation, or publication is requested.
+description: Investigate repository behavior, ownership, or source evidence read-only when no implementation or review verdict is requested. For a defect, failing check, unexpected result, or intermittent failure, use debugging directly.
 ---
 
 # PISCT Investigation
@@ -27,7 +27,7 @@ cross-repository integration.
    commands, and full SHAs where applicable.
 
 For a failure, intermittent test, or unexpected result, load
-`../workflow/references/debugging.md` and complete only its read-only root-cause
+`$pisct:debugging` and complete only its read-only root-cause
 gate. If a probe requires mutation, return the exact proposed
 mutation as a scope-authority blocker for the authorizing user or coordinator.
 Run authorized subprocess-producing probes through `$pisct:process`; close

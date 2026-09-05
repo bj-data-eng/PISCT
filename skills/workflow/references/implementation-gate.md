@@ -15,7 +15,7 @@ the exact ready offer and gives the role only `{workspace, attempt}`.
 2. Behavior work proves focused task RED/GREEN for the missing behavior through
    a real front door, then runs the task's deterministic checks. Documentation,
    mechanical configuration, and generated output use their authoritative
-   deterministic checks. Use `$pisct:testing` or read `debugging.md` directly when
+   deterministic checks. Use `$pisct:testing` or `$pisct:debugging` directly when
    applicable.
 3. The worker runs authorized commands through `$pisct:process` with
    already-present tooling in offline, locked, frozen, or no-fetch mode. Fix

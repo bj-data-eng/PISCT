@@ -1,0 +1,4 @@
+interface:
+  display_name: "PISCT Debugging"
+  short_description: "Establish defect causes from reproducible evidence"
+  default_prompt: "Use $pisct:debugging to diagnose this failure from reproduction and causal evidence within the existing task authority."

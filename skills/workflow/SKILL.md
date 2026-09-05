@@ -52,7 +52,8 @@ decisions have evidence.
 
 | Work | Route |
 | --- | --- |
-| Explanation or diagnosis | `$pisct:investigation`; defects use `references/debugging.md`. |
+| Read-only explanation or evidence gathering | `$pisct:investigation`. |
+| Defect diagnosis or failed correction | `$pisct:debugging` directly. |
 | Live plane operation | `$pisct:coordination`. |
 | Rust model/API | `$pisct:rust-modeling`, directly in standalone or assigned work. |
 | Test design, regression evidence, or changed behavior | `$pisct:testing`. |
