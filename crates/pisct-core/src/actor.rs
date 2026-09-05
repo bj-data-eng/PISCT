@@ -204,6 +204,23 @@ impl CoreHandle {
         receiver.await.map_err(|_| owner_unavailable())?
     }
 
+    /// Captures accepted generation content and an attached destination in one owner turn.
+    ///
+    /// The returned physical repository context is host-local and non-serializable.
+    /// This read never commits, reserves work, adopts source, or advances an epoch.
+    pub async fn generation_snapshot(
+        &self,
+        query: crate::GenerationSnapshotQuery,
+    ) -> Result<crate::GenerationSnapshot> {
+        let (sender, receiver) = oneshot::channel();
+        self.admit(Request::Generation {
+            query: Box::new(query),
+            response: sender,
+        })
+        .await?;
+        receiver.await.map_err(|_| owner_unavailable())?
+    }
+
     /// Returns a clone of the one-way shutdown capability.
     #[must_use]
     pub fn shutdown(&self) -> CoreShutdown {
@@ -434,6 +451,19 @@ impl CoreOwner {
                     }
                 }
             }
+            Request::Generation { query, response } => {
+                let result = self.execute_generation_snapshot(*query).await;
+                match result {
+                    Err(error) if is_fatal(error.kind()) => {
+                        let _ = response.send(Err(error.clone()));
+                        Some(error)
+                    }
+                    result => {
+                        let _ = response.send(result);
+                        None
+                    }
+                }
+            }
         }
     }
 }
@@ -445,10 +475,12 @@ impl Drop for CoreOwner {
     }
 }
 
+mod accepted;
 mod authority;
 mod command;
 mod context;
 mod error;
+mod generation;
 mod machine;
 mod navigation;
 mod purge;

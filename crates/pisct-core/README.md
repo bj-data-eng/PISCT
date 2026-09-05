@@ -32,9 +32,10 @@ that assignment; coordinators cannot submit on its behalf.
 The dependency direction is one way: these crates do not depend on PISCT
 workflow types. `pisct-core` has no dependency on the root `pisct` application,
 `pisct-mcp`, or `pisct-runtime`. An application host supplies transport,
-single-owner process routing, and validated calls into the closed core API. It
-does not execute target-repository work; external skills perform that work
-before a coordinator answers the corresponding attestation.
+single-owner process routing, and validated calls into the closed core API.
+Core does not execute target-repository work. A host may write narrowly owned
+generated presentation output; external skills perform workflow work before a
+coordinator answers the corresponding attestation.
 
 The optional `json-schema` feature supplies draft-2020-12 schemas for focused
 action, planning, document, repository, purge, and bounded navigation DTOs.
@@ -62,6 +63,29 @@ structured planning evidence, including frozen adjudication source evidence,
 without exposing private repository-span storage. Published whole documents
 and exact clauses remain readable. These views do not implement persistence
 deserialization and do not change the v3 codecs or stored records.
+
+`CoreHandle::generation_snapshot` captures the exact accepted project selection,
+selected documents, declared Git scopes, dependencies, named references, and
+lineage through that same owner. Only historical documents required by exact
+named references accompany the current selection; drafts and unconfirmed
+candidates are never exported. Its positive, non-persisted content bound defaults
+to 64 MiB independently of the review-package limit. Per-document and structural
+limits remain unchanged. `content_bytes` counts the complete JSON planning-and-
+scope frame, not generated Markdown or a transport response.
+The existing immutable-storage document limit also bounds a complete serialized
+draft, not just an individual planning document. Its default 1 MiB can therefore
+constrain which large projects can be accepted before generation; the larger
+generation bound does not raise that persisted limit.
+
+The host supplies an explicit workspace-local repository name and its attachment
+revision alongside the project epoch. The snapshot returns a non-serializable
+attached root and Git identity, the fixed relative destination
+`plans/<workspace>/Pnn.md`, and live assignment conflicts from existing source
+scope rules. Core compares repository identity only, using the existing bounded
+Git observation: dirty generated output and changed HEAD do not become new source
+authority. The host owns rendering, safe
+file replacement, and rejecting conflicts; this read reserves nothing, persists
+nothing, and does not answer the separate generation attestation.
 
 ## Planning and lifecycle authority
 

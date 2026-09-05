@@ -760,6 +760,26 @@ impl AcceptedPlanning {
         content: AcceptedPlanningContent,
         limits: &crate::CoreLimits,
     ) -> crate::Result<Self> {
+        Self::with_document_byte_limit(
+            project,
+            epoch,
+            accepted,
+            content,
+            limits,
+            limits.max_review_package_bytes(),
+        )
+    }
+
+    /// The generation projection selects only a different aggregate read bound;
+    /// every document, collection, graph, and reference invariant remains shared.
+    pub(crate) fn with_document_byte_limit(
+        project: ProjectKey,
+        epoch: ProjectEpoch,
+        accepted: ProjectRevision,
+        content: AcceptedPlanningContent,
+        limits: &crate::CoreLimits,
+        document_byte_limit: usize,
+    ) -> crate::Result<Self> {
         let AcceptedPlanningContent {
             selection,
             documents,
@@ -786,7 +806,7 @@ impl AcceptedPlanning {
                 .checked_add(crate::planning::encode_document(document).encode().len())
                 .ok_or_else(|| resource_limit("accepted planning document size overflowed"))?;
         }
-        if document_bytes > limits.max_review_package_bytes() {
+        if document_bytes > document_byte_limit {
             return Err(resource_limit(
                 "accepted planning exceeds the intrinsic package byte limit",
             ));

@@ -294,45 +294,15 @@ impl CoreOwner {
             }
             Query::AcceptedPlanning(request) => {
                 self.guard_epoch(request.project(), request.epoch())?;
-                let planning = self.project(request.project())?;
-                let accepted = planning
-                    .accepted_revision()
-                    .ok_or_else(|| not_found("project has no accepted planning"))?;
-                let selection = planning.accepted_selection().collect::<Vec<_>>();
-                let mut required_documents = selection
-                    .iter()
-                    .map(|(_, revision)| *revision)
-                    .collect::<BTreeSet<_>>();
-                required_documents.extend(
-                    planning
-                        .accepted_references()
-                        .as_slice()
-                        .iter()
-                        .map(|reference| reference.target().revision()),
-                );
-                let documents = required_documents
-                    .into_iter()
-                    .map(|revision| {
-                        planning
-                            .document(revision)
-                            .cloned()
-                            .map(|document| (revision, document))
-                            .ok_or_else(|| {
-                                corrupt("accepted planning references a missing immutable document")
-                            })
-                    })
-                    .collect::<Result<Vec<_>>>()?;
+                let (accepted, content) = self.accepted_planning_content(
+                    request.project(),
+                    self.domain.limits().max_review_package_bytes(),
+                )?;
                 let projection = AcceptedPlanning::new(
                     request.project().clone(),
                     request.epoch(),
                     accepted,
-                    AcceptedPlanningContent {
-                        selection,
-                        documents,
-                        dependencies: planning.accepted_dependencies().collect(),
-                        references: planning.accepted_references().clone(),
-                        lineage: planning.lineage().collect(),
-                    },
+                    content,
                     self.domain.limits(),
                 )?;
                 Ok(QueryResult::AcceptedPlanning(projection))

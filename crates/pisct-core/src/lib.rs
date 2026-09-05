@@ -7,6 +7,7 @@ mod codec;
 mod config;
 mod document;
 mod error;
+mod generation;
 mod identity;
 mod lifecycle;
 mod limits;
@@ -54,6 +55,10 @@ pub use document::{
     NamedReferenceSet, PlanningDocument, ReferenceName, SectionEdit,
 };
 pub use error::{BuildError, CoreError, ErrorKind, Phase, Result};
+pub use generation::{
+    GenerationPlanning, GenerationRepositoryContext, GenerationSnapshot, GenerationSnapshotLimit,
+    GenerationSnapshotQuery,
+};
 pub use identity::{ProjectKey, RepositoryKey};
 pub use lifecycle::{
     ACTIVE_GUIDANCE_IDS, ACTIVE_HOST_CAPABILITY_IDS, ActionAuthority, ActionTarget,

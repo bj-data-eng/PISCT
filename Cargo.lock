@@ -2431,6 +2431,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "pisct-generation"
+version = "0.1.0"
+dependencies = [
+ "pisct-core",
+ "pisct-db",
+ "pisct-git",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "pisct-git"
 version = "0.1.0"
 dependencies = [
