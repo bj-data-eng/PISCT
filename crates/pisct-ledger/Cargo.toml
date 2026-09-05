@@ -11,11 +11,15 @@ publish = false
 name = "pisct_ledger"
 path = "src/lib.rs"
 
+[features]
+json-schema = ["dep:schemars"]
+
 [dependencies]
 pisct-db = { path = "../pisct-db", version = "=0.1.0" }
 pisct-state-machine = { path = "../pisct-state-machine", version = "=0.1.0" }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
+schemars = { version = "=1.2.1", optional = true }
 tokio = { version = "1.48", features = ["rt", "sync"] }
 tokio-util = { version = "0.7", features = ["rt"] }
 

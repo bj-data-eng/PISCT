@@ -20,3 +20,33 @@ Purge is semantic rather than secure erasure: it retracts the selected current
 and historical facts, leaves immutable document bytes unreachable, and makes
 the vacated codes available again at `V01`. The composing host is responsible
 for establishing workspace-wide quiescence before invoking purge.
+
+## Bounded navigation
+
+`LedgerHandle::navigate` uses the same FIFO mailbox as commands and legacy
+queries. It returns output-only snapshots, never new persisted state:
+
+- `Workspaces` discovers names in lexical order with an exact name-set guard.
+  Namespace changes invalidate continuation; ledger content changes do not.
+- `Directory` discovers ledger titles, current definition revisions, row counts,
+  and a workspace mutation guard; an absent workspace returns guard zero.
+- `Status` reads the exact current definition reference and derived progress.
+- `Definition` and `Defect` read current values or an explicit immutable revision.
+- `Table` returns the definition, rows, progress, and guard in one actor turn.
+
+Navigation pages default to 32 entries and permit 1–128, also bounded by a lower
+configured page limit. Ledger-directory cursors freeze the workspace mutation
+guard; table cursors additionally freeze the definition revision. A mutation
+invalidates these continuations with `Stale`; restart from an initial query.
+The workspace-name guard contains at most 4,096 exact names; a larger directory
+returns `ResourceLimit` rather than omitting guard entries. This is an operational
+navigation bound, not a new persisted allocation limit. Hosts that shorten a
+page for presentation may construct the next cursor from its last delivered
+entry and original guard. The host owns encoded response budgets and formatting;
+this crate does not silently omit or truncate cell values.
+
+The optional `json-schema` feature exposes owner-local schemas for public wire
+types, using the same private wire structures as custom deserialization. It
+does not alter serialization, accepted domain values, storage, or default
+dependencies. Navigation inputs remain constructor-validated; views are
+serialize-only and cannot be submitted as authored authority.

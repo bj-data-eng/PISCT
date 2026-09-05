@@ -5,6 +5,7 @@ mod actor;
 mod config;
 mod error;
 mod model;
+mod navigation;
 mod program;
 mod store;
 
@@ -20,6 +21,14 @@ pub use model::{
     ReferenceValue, TablePage, TablePageQuery, WorkspaceGuard, WorkspaceName, WorkspacePage,
     WorkspacePageQuery, WorkspacePageSize, WorkspaceRevision, WorkspaceView,
 };
+pub use navigation::{
+    DefectQuery, LedgerDirectory, LedgerDirectoryCursor, LedgerDirectoryQuery, LedgerStatus,
+    LedgerSummary, LedgerTable, LedgerTableCursor, LedgerTableQuery, NavigationPageSize,
+    NavigationQuery, NavigationResult, WorkspaceNamesCursor, WorkspaceNamesGuard,
+    WorkspaceNamesNavigationPage, WorkspaceNamesNavigationQuery,
+};
 
+#[cfg(test)]
+mod navigation_tests;
 #[cfg(test)]
 mod tests;

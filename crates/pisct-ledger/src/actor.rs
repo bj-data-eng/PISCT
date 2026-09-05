@@ -5,8 +5,8 @@ use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    Command, CommandResult, ErrorKind, LedgerConfig, LedgerError, Phase, Query, QueryResult,
-    Result,
+    Command, CommandResult, ErrorKind, LedgerConfig, LedgerError, NavigationQuery,
+    NavigationResult, Phase, Query, QueryResult, Result,
     store::{Authority, CommitResult, Persistence},
 };
 
@@ -54,6 +54,10 @@ enum Request {
         query: Query,
         response: oneshot::Sender<Result<QueryResult>>,
     },
+    Navigate {
+        query: NavigationQuery,
+        response: oneshot::Sender<Result<NavigationResult>>,
+    },
 }
 
 /// Cloneable, bounded caller capability.
@@ -75,6 +79,13 @@ impl LedgerHandle {
     pub async fn query(&self, query: Query) -> Result<QueryResult> {
         let (response, receive) = oneshot::channel();
         self.admit(Request::Query { query, response }).await?;
+        receive.await.map_err(|_| unavailable())?
+    }
+
+    /// Reads bounded current or exact navigation through the same FIFO owner.
+    pub async fn navigate(&self, query: NavigationQuery) -> Result<NavigationResult> {
+        let (response, receive) = oneshot::channel();
+        self.admit(Request::Navigate { query, response }).await?;
         receive.await.map_err(|_| unavailable())?
     }
 
@@ -174,6 +185,9 @@ impl LedgerOwner {
 
     async fn process(&mut self, request: Request) {
         match request {
+            Request::Navigate { query, response } => {
+                let _ = response.send(self.authority.navigate(query, self.persistence.limits()));
+            }
             Request::Query { query, response } => {
                 let _ = response.send(self.authority.query(query, self.persistence.limits()));
             }

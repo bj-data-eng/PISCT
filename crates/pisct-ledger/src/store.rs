@@ -1,3 +1,5 @@
+mod navigation;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use pisct_db::{
