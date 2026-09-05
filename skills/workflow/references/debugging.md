@@ -71,4 +71,4 @@ Report the reproduction, confirmed cause and owner, hypothesis/probe evidence,
 required regression behavior, correction-attempt count, and whether temporary
 instrumentation was removed. “Could not reproduce” or “seems fixed” is not
 completion. Corrective implementation additionally requires the evidence owned by
-`testing.md`.
+`$pisct:testing`.

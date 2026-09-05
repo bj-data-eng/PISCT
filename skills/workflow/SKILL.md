@@ -55,6 +55,7 @@ decisions have evidence.
 | Explanation or diagnosis | `$pisct:investigation`; defects use `references/debugging.md`. |
 | Live plane operation | `$pisct:coordination`. |
 | Rust model/API | `$pisct:rust-modeling`, directly in standalone or assigned work. |
+| Test design, regression evidence, or changed behavior | `$pisct:testing`. |
 | Implementation, fix, or instrumentation | Fresh `pisct-worker` governed by `$pisct:worker`. |
 | Planning, task, holistic, or adjudication review | Fresh exact assigned profile governed by its matching focused skill. |
 | Initiative architectural review | Fresh `pisct-architectural-reviewer` governed by `$pisct:architectural-review`. |
@@ -67,7 +68,7 @@ decisions have evidence.
 Instruction changes use `references/skill-maintenance.md` and ordinary task and
 holistic review. Integration changes use ordinary task and holistic review with
 the integration criteria. Neither requires an additional role type. Behavioral
-work may read `references/testing.md` directly.
+work uses `$pisct:testing` directly.
 
 ## Response-Driven Execution
 

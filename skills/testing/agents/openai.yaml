@@ -1,0 +1,4 @@
+interface:
+  display_name: "PISCT Testing"
+  short_description: "Build behavior-revealing tests and regression evidence"
+  default_prompt: "Use $pisct:testing to define an independent test contract and establish focused RED/GREEN evidence for this behavior."

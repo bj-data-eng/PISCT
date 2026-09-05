@@ -6,7 +6,7 @@ description: Use only under the PISCT task-reviewer profile to review one task's
 # PISCT Task Review
 
 Load `../workflow/references/review-protocol.md` and follow it for the supplied
-task-review path. Load `../workflow/references/testing.md` when behavior or test
+task-review path. Use `$pisct:testing` when behavior or test
 evidence is in scope, then apply this rubric.
 
 Return `accepted` only when all applicable items pass without blocking findings:

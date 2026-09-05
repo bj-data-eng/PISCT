@@ -39,6 +39,8 @@ self-accept a behavioral or structural review.
 - Each focused skill owns its standalone trigger, role boundary, and rubric.
 - `$pisct:rust-modeling` owns self-contained Rust modeling discipline; callers
   retain execution and lifecycle authority.
+- `$pisct:testing` owns independent test oracles, focused RED/GREEN and
+  deterministic evidence, without requiring a PISCT assignment.
 - `invariants.md` owns shared engineering policy; each phase-gate reference
   owns its coordinator transition.
 - `review-protocol.md` owns shared review evidence, findings, and result

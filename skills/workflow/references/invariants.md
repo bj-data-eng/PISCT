@@ -81,7 +81,7 @@ internals are outside ownership but must be consumed through safe APIs.
 
 ## Tests And Generated Artifacts
 
-Load `testing.md` whenever behavior or tests change. The owning repository tests
+Use `$pisct:testing` whenever behavior or tests change. The owning repository tests
 its behavior; a separate integration repository tests composition only when
 current source establishes that topology.
 

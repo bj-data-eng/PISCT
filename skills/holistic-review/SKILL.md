@@ -6,7 +6,7 @@ description: Use only under the PISCT holistic-reviewer profile to review one co
 # PISCT Holistic Review
 
 Load `../workflow/references/review-protocol.md` and follow it for the supplied
-boundary-review path. Load `../workflow/references/testing.md` when behavior or
+boundary-review path. Use `$pisct:testing` when behavior or
 test evidence is in scope, then apply this rubric. The reviewer must also be
 independent from every task and adjudication review in the
 boundary.

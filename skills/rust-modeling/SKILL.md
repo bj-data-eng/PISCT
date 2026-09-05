@@ -166,7 +166,8 @@ change; establish valid construction, error/capability behavior, enum/trait and
 serialization evolution, supported features, and updates to owned docs/artifacts.
 Configured API or semver checks remain part of the caller's applicable evidence.
 
-Use RED-GREEN-REFACTOR for changed behavior within the caller's test authority.
+For authorized tests of changed behavior, use `$pisct:testing` directly for
+RED-GREEN-REFACTOR and execution discipline.
 The model determines which evidence matters: construction boundaries, units/numerics,
 allowed and rejected transitions, replay and cancellation,
 conversion/resolution/loss, typed diagnostics, fake/real parity,
