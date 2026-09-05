@@ -32,7 +32,8 @@ detail proportional; authors cannot self-accept behavioral or structural review.
 ## Canonical Ownership
 
 - `../SKILL.md` owns complete-workflow routing and coordinator behavior.
-- `../../coordination/SKILL.md` owns use of the current standalone six-tool host.
+- `../../coordination/SKILL.md` owns use of the current standalone six-tool host
+  and the central role-to-skill, model and effort launch policy.
 - Each focused skill owns its standalone trigger, role boundary, and rubric.
 - `$pisct:rust-modeling` owns self-contained Rust modeling discipline; callers
   retain execution and lifecycle authority.
@@ -57,8 +58,8 @@ rules and dependencies on another general development workflow.
 
 Never add a script, asset, metadata file, policy, mirror, or enforcement artifact
 unless the coordinator envelope authorizes that artifact class. Repository
-source edits are distinct from installation; validating shipped profile TOML
-does not prove that the current host exposes the profile.
+source edits are distinct from installation; bundled skill files do not prove
+that the current host exposes the required skills, models or tools.
 
 ## Edit And Trace
 
@@ -83,8 +84,9 @@ Perform applicable checks with already-installed tooling:
    its name matches its directory and its description discriminates its trigger.
    Preserve supported optional metadata when applicable.
 2. Each `agents/openai.yaml` invokes the directory's fully qualified
-   `$pisct:<skill>` name. Each profile invokes its exact focused skill and
-   preserves the six-profile authority boundary. Assigned roles do not delegate.
+   `$pisct:<skill>` name. The central launch policy maps each of the six semantic
+   roles to its exact focused skill; that skill validates the frozen role.
+   Assigned roles do not delegate.
 3. Every referenced local path resolves. Callers load the needed role or phase
    procedure without stale routes, forwarding-only detours, or duplicated rules.
 4. Scan for unfinished placeholders, stale names, copied workflow dependencies,
@@ -104,9 +106,9 @@ generated artifacts in an isolated temporary workspace; never rehearse on a
 live production assignment.
 
 The coordinator arranges this evidence separately from assigned production
-roles. Reviewers do not spawn subreviewers. An unavailable exact production
-profile is still a dispatch blocker and cannot be bypassed by calling a generic
-evaluation agent the required reviewer.
+roles. Reviewers do not spawn subreviewers. An evaluation is not an assigned
+production verdict. Missing required skills, tools, models or effort remain
+dispatch blockers; evaluations do not authorize substitutions or installation.
 
 Inspect the resulting decisions and artifacts; correct only defects supported
 by the evaluation.

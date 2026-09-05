@@ -1,91 +1,22 @@
 #!/bin/sh
 # Validate declared packaging/configuration, not instruction wording.
 set -eu
-case "${1-}" in
-    "") full_validation=1 ;;
-    --profile-contract-self-test) full_validation=0 ;;
-    *) echo "usage: checks/plugin-validation [--profile-contract-self-test]" >&2; exit 2 ;;
-esac
+if [ "$#" -ne 0 ]; then
+    echo "usage: checks/plugin-validation" >&2
+    exit 2
+fi
 
 skill_home="${CODEX_HOME:-"$HOME/.codex"}/skills/.system"
-if [ "$full_validation" -eq 1 ]; then
-    python3 "$skill_home/plugin-creator/scripts/validate_plugin.py" .
-    for skill in skills/*; do
-        if [ -f "$skill/SKILL.md" ]; then
-            python3 "$skill_home/skill-creator/scripts/quick_validate.py" "$skill"
-        fi
-    done
-fi
+python3 "$skill_home/plugin-creator/scripts/validate_plugin.py" .
+for skill in skills/*; do
+    if [ -f "$skill/SKILL.md" ]; then
+        python3 "$skill_home/skill-creator/scripts/quick_validate.py" "$skill"
+    fi
+done
 
 python3 <<'PY'
 import json
 import pathlib
-import tomllib
-
-KEYS = {"name", "description", "model", "model_reasoning_effort",
-        "sandbox_mode", "developer_instructions"}
-MODELS = {name: "gpt-5.6-terra" for name in (
-    "pisct-adjudicator", "pisct-holistic-reviewer",
-    "pisct-planning-reviewer", "pisct-task-reviewer",
-    "pisct-architectural-reviewer")}
-MODELS["pisct-worker"] = "gpt-5.6-sol"
-
-def validate_profiles(sources):
-    observed = set()
-    for path, raw in sorted(sources.items()):
-        profile = tomllib.loads(raw)
-        if set(profile) != KEYS:
-            raise ValueError("profile keys")
-        name = profile["name"]
-        if name not in MODELS or name in observed:
-            raise ValueError("profile identity")
-        if path != f"agent-profiles/{name}.toml":
-            raise ValueError("profile filename")
-        observed.add(name)
-        if profile["model"] != MODELS[name]:
-            raise ValueError("profile model")
-        if profile["model_reasoning_effort"] != "high":
-            raise ValueError("profile reasoning")
-        if profile["sandbox_mode"] != "workspace-write":
-            raise ValueError("profile sandbox")
-        for key in ("description", "developer_instructions"):
-            if not isinstance(profile[key], str) or not profile[key].strip():
-                raise ValueError("empty profile text")
-    if observed != set(MODELS):
-        raise ValueError("profile inventory")
-
-sources = {}
-for path in pathlib.Path("agent-profiles").glob("*.toml"):
-    if path.is_symlink() or not path.is_file():
-        raise SystemExit(f"profile must be a regular file: {path}")
-    sources[path.as_posix()] = path.read_text(encoding="utf-8")
-validate_profiles(sources)
-
-# Exercise configuration rejection, never infer role behavior from prose tokens.
-def rejects(candidate):
-    try:
-        validate_profiles(candidate)
-    except (ValueError, TypeError):
-        return
-    raise AssertionError("invalid profile configuration was accepted")
-
-worker = "agent-profiles/pisct-worker.toml"
-missing = dict(sources)
-missing.pop(worker)
-rejects(missing)
-duplicate = dict(sources)
-duplicate["agent-profiles/duplicate.toml"] = sources[worker]
-rejects(duplicate)
-malformed = dict(sources)
-malformed[worker] = 'name = ["unterminated"'
-rejects(malformed)
-wrong_model = dict(sources)
-wrong_model[worker] = sources[worker].replace(
-    'model = "gpt-5.6-sol"', 'model = "gpt-5.6-terra"')
-rejects(wrong_model)
-unknown_key = dict(sources)
-unknown_key[worker] += '\nunsupported = true\n'
-rejects(unknown_key)
 
 manifest = json.loads(pathlib.Path(".codex-plugin/plugin.json").read_text())
 if manifest.get("name") != "pisct":
@@ -93,11 +24,10 @@ if manifest.get("name") != "pisct":
 if manifest.get("skills") != "./skills/" or manifest.get("mcpServers") != "./.mcp.json":
     raise SystemExit("distribution paths do not resolve to the owned bundle")
 if any(key in manifest for key in ("agents", "agentProfiles", "hooks")):
-    raise SystemExit("source profiles are not plugin registration or installer hooks")
+    raise SystemExit("plugin must not register custom agents or installer hooks")
 for key in ("skills", "mcpServers"):
     if not pathlib.Path(manifest[key]).exists():
         raise SystemExit(f"missing distribution target: {key}")
 
-print("PASS six structured profile contracts and rejection fixtures")
 print("PASS plugin distribution structure; role behavior needs forward testing")
 PY

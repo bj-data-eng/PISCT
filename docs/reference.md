@@ -89,6 +89,12 @@ Verification profiles are `task_focused`, `cycle_unit`, `initiative_full`, and
 output limits are registered in
 [`.pisct/checks.json`](../.pisct/checks.json).
 
+The standalone core's six roles are implementation, planning review, task review,
+holistic review, architectural review, and adjudication. Their focused skills own role
+instructions; the [coordination skill](../skills/coordination/SKILL.md) owns
+launch policy. Roles launch as fresh default agents with their focused skill
+and exact `{workspace, attempt}`, without custom Codex profiles.
+
 ## Dashboard
 
 The runtime binds only a loopback address. `dashboard_open` returns its canonical
@@ -104,6 +110,5 @@ review mutations.
 | `tests/` | Runtime, transport, dashboard, and conformance tests |
 | `checks/` | Repository-owned validation entry points |
 | `skills/` | Namespaced Codex skill source distributed by the plugin |
-| `agent-profiles/` | PISCT worker and reviewer role profiles |
 | `assets/` | Dashboard and plugin presentation assets |
 | `plans/` | Planning source and generated coordination snapshots |

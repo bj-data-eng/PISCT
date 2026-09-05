@@ -1,11 +1,12 @@
 ---
 name: adjudication
-description: Use only under the PISCT adjudicator profile to decide one disputed review finding read-only from its original frozen evidence and criterion.
+description: Decide one PISCT adjudication assignment's disputed review finding read-only from its original frozen evidence and criterion.
 ---
 
 # PISCT Finding Adjudication
 
-Load `../workflow/references/review-protocol.md` and follow it for the supplied
+For semantic profile `pisct-adjudicator`, load
+`../workflow/references/review-protocol.md` and follow it for the supplied
 disputed-finding path. The frozen original finding, evidence, and criterion are
 the complete scope; do not reopen the review or gather unrelated findings.
 

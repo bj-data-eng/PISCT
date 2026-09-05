@@ -1,7 +1,7 @@
 {
   "name": "pisct",
   "version": "0.9.0+codex.20260830160641",
-  "description": "PISCT planning, reviewed role attempts, local command hygiene, and standalone engineering skills.",
+  "description": "PISCT planning, skill-directed role attempts, local command hygiene, and standalone engineering skills.",
   "author": {
     "name": "bj-data-eng",
     "url": "https://github.com/bj-data-eng"
@@ -20,7 +20,7 @@
   "interface": {
     "displayName": "PISCT",
     "shortDescription": "Coordinate reviewed PISCT paths",
-    "longDescription": "Repository guidance targets the standalone six-tool host: inspect, plan, action, ledger, repository, and purge. Coordinators use response-driven planning and explicit confirmation; workers and reviewers act only on their workspace-qualified frozen attempts. Skills perform authorized repository work externally and the plane records attestations plus passive Git observations. Six source profiles cover implementation, planning, task, holistic, architectural, and adjudication roles. Architectural review covers consolidation and decomposition without sub-reviewer delegation. Native process and commit helpers are packaged separately from build caches. Source profiles do not install or register themselves. This repository-stage guidance rework does not change MCP startup or activate the standalone host; installation and root cutover are separate operations.",
+    "longDescription": "Repository guidance targets the standalone six-tool host: inspect, plan, action, ledger, repository, and purge. Coordinators use response-driven planning and explicit confirmation; workers and reviewers act only on their workspace-qualified frozen attempts. Skills perform authorized repository work externally and the plane records attestations plus passive Git observations. Six core roles cover implementation, planning, task, holistic, architectural, and adjudication work. Codex launches these roles as default agents under the coordination skill's launch policy, with each focused skill owning its role instructions. Architectural review covers consolidation and decomposition without sub-reviewer delegation. Native process and commit helpers are packaged separately from build caches. This repository-stage guidance rework does not change MCP startup or activate the standalone host; installation and root cutover are separate operations.",
     "developerName": "bj-data-eng",
     "category": "Developer Tools",
     "capabilities": [

@@ -1,11 +1,12 @@
 ---
 name: planning-review
-description: Review one frozen PISCT planning candidate package under the planning-reviewer profile. Evaluate its affected documents and dependencies without authoring planning or confirming acceptance.
+description: Review one frozen PISCT planning candidate assignment. Evaluate its affected documents and dependencies without authoring planning or confirming acceptance.
 ---
 
 # PISCT Planning Review
 
-Load `../workflow/references/review-protocol.md` for the exact R attempt.
+For semantic profile `pisct-planning-reviewer`, load
+`../workflow/references/review-protocol.md` for the exact R attempt.
 Review the complete frozen candidate delta, changed before/current documents,
 necessary ancestors, affected dependency closure, conflicts, Git scopes and
 expanded references. Do not replace them with current documents or load unrelated

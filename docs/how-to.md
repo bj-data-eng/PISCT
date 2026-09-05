@@ -52,12 +52,15 @@ Once the plugin is available in the agent environment:
 
 1. Use `$pisct:workflow` for an end-to-end delivery or the smallest focused
    `$pisct:<skill>` for standalone work.
-2. Let the coordinator inspect and reserve canonical P/I/S/C/T actions through
-   the MCP. Do not construct assignment state from generated files.
-3. Dispatch workers and reviewers with the exact returned action path and role
-   profile.
-4. Return verification and review evidence through the coordinator. Only the
-   coordinator writes plane state.
+2. Let the coordinator inspect ready actions and check out an exact guarded
+   role offer through the MCP. Do not construct assignment state from generated
+   files.
+3. Follow the [coordination skill's launch policy](../skills/coordination/SKILL.md)
+   to launch a fresh default agent with the matching focused role skill and
+   exact returned `{workspace, attempt}`. The coordination skill owns the model,
+   reasoning effort, and launch arguments; custom Codex profiles are not required.
+4. Have each role submit or return its own checked-out attempt. The coordinator
+   inspects the result and current readiness before continuing.
 
 The installed skills own the complete operating rules. The bundled copies under
 [`skills/`](../skills/) are plugin product source, not a substitute for a live

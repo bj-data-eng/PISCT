@@ -11,6 +11,8 @@ description: Implement one frozen PISCT W attempt, focused correction, or author
    or the public role-read schema for that identity. Never infer workspace from
    cwd. Read profile, action, target, frozen evidence, current epoch, disposition,
    return contract, prior submission and findings/resolutions.
+   Require semantic profile `pisct-worker` and this skill's implementation
+   contract. A mismatch is a blocker; do not implement or switch roles.
 2. Retrieve necessary exact document revisions and originating attempts named
    by the frozen evidence. Missing material is a blocker; current planning
    cannot replace it. A lifecycle assignment is not a promise that every source

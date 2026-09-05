@@ -61,9 +61,9 @@ decisions have evidence.
 | Live plane operation | `$pisct:coordination`. |
 | Rust model/API | `$pisct:rust-modeling`, directly in standalone or assigned work. |
 | Test design, regression evidence, or changed behavior | `$pisct:testing`. |
-| Implementation, fix, or instrumentation | Fresh `pisct-worker` governed by `$pisct:worker`. |
-| Planning, task, holistic, or adjudication review | Fresh exact assigned profile governed by its matching focused skill. |
-| Initiative architectural review | Fresh `pisct-architectural-reviewer` governed by `$pisct:architectural-review`. |
+| Implementation, fix, or instrumentation | Fresh assigned worker governed by `$pisct:worker`. |
+| Planning, task, holistic, or adjudication review | Fresh assigned reviewer governed by its matching focused skill. |
+| Initiative architectural review | Fresh assigned reviewer governed by `$pisct:architectural-review`. |
 | Project-finalization SemVer work | `$pisct:versioning`. |
 | Clippy policy or repository guide | `$pisct:clippy` or `$pisct:agents-template`. |
 | Root README portal and companion documentation | `$pisct:readme-template`. |
@@ -90,20 +90,13 @@ actions. Complete that work and inspect its evidence before answering the exact
 prompt under coordination's yes/no contract. The plane does not execute or
 independently verify this work.
 
-## Profiles And Cadence
+## Roles And Cadence
 
-The six assigned profiles are `pisct-worker`, `pisct-planning-reviewer`,
-`pisct-task-reviewer`, `pisct-holistic-reviewer`, `pisct-adjudicator`, and
-`pisct-architectural-reviewer`. Every assignment gets one new clean identity and
-the exact profile, with no model or reasoning override. For the current agent
-interface, use the exact `agent_type`, a unique `task_name`, and
-`fork_turns: "none"`. No assigned role delegates subreviewers or implementation.
-
-Checked-in profile TOML is packaging evidence, not proof of live availability.
-If the exact profile is unavailable, report the requested profile and observed
-host rejection as a dispatch blocker. Do not substitute a generic production
-agent, copy profiles into a target repository, edit global configuration, or
-invent a registration or installation procedure.
+Use `$pisct:coordination`'s central role-to-skill and launch policy. Each of the
+six PISCT roles gets a fresh built-in agent and only its skill plus qualified
+assignment identity in the handoff. Frozen profile labels identify domain
+contracts; they do not require installed Codex profiles. No assigned role
+delegates subreviewers or implementation.
 
 After dispatch, do independent ready work or wait for the role result using the
 available event wait. Process completed results and newly ready work before

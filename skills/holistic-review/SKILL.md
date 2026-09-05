@@ -1,11 +1,12 @@
 ---
 name: holistic-review
-description: Use only under the PISCT holistic-reviewer profile to review one complete cycle, initiative, or project implementation boundary as a composed read-only result.
+description: Review one PISCT holistic-review assignment's complete cycle, initiative, or project implementation boundary as a composed read-only result.
 ---
 
 # PISCT Holistic Review
 
-Load `../workflow/references/review-protocol.md` and follow it for the supplied
+For semantic profile `pisct-holistic-reviewer`, load
+`../workflow/references/review-protocol.md` and follow it for the supplied
 boundary-review path. Use `$pisct:testing` when behavior or
 test evidence is in scope, then apply this rubric. The reviewer must also be
 independent from every task and adjudication review in the

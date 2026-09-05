@@ -5,7 +5,8 @@ description: Review a completed initiative's whole-repository architecture for c
 
 # PISCT Architectural Review
 
-Load `../workflow/references/review-protocol.md`. Review the complete owning
+For semantic profile `pisct-architectural-reviewer`, load
+`../workflow/references/review-protocol.md`. Review the complete owning
 repository at the frozen accepted basis after initiative review. The assignment
 receives no Git span: recent changed files do not limit its architectural scope.
 Only this R attempt owns the result. Do not delegate or implement an opportunity.

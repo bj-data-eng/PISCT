@@ -10,6 +10,9 @@ role. Do not infer the workspace from cwd or the action from the attempt string.
 The frozen assignment identifies profile, target, accepted/candidate revisions,
 source bases, prerequisites, checks, and return contract. Read the current epoch,
 disposition, prior outcome, and findings/resolutions before acting.
+Match the frozen semantic profile, action and return contract to the focused
+skill's review role. A mismatch is a blocker; do not review or switch roles.
+These labels do not require installed Codex profiles.
 
 A planning assignment includes a complete frozen candidate package. A lifecycle
 assignment may refer to exact published documents, prerequisite outcomes and an
@@ -22,10 +25,11 @@ changed or missing guidance. Never cache away required frozen-evidence retrieval
 or current readiness, disposition, guard and recovery reads.
 
 Remain independent and read-only against repository source, Git and planning.
-Do not implement, publish, edit reports, allocate work, answer attestations, or
-delegate. Use a fresh identity that did not author, coordinate, implement or
-previously review this assignment. Only exact assignment submission/return
-through `action` is permitted as a role mutation.
+Do not coordinate, checkout another role, implement, publish, edit reports,
+allocate work, answer attestations, or delegate. Use a fresh identity that did
+not author, coordinate, implement or previously review this assignment. Only
+exact assignment submission/return through `action` is permitted as a role
+mutation.
 
 Inspect the exact frozen scope first, then affected direct callers, providers
 and public surfaces. Broaden only from a concrete violated requirement.

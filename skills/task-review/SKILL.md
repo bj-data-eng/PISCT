@@ -1,11 +1,12 @@
 ---
 name: task-review
-description: Use only under the PISCT task-reviewer profile to review one task's complete derived implementation span read-only against its acceptance and resulting source.
+description: Review one PISCT task-review assignment's complete derived implementation span read-only against its acceptance and resulting source.
 ---
 
 # PISCT Task Review
 
-Load `../workflow/references/review-protocol.md` and follow it for the supplied
+For semantic profile `pisct-task-reviewer`, load
+`../workflow/references/review-protocol.md` and follow it for the supplied
 task-review path. Use `$pisct:testing` when behavior or test
 evidence is in scope, then apply this rubric.
 

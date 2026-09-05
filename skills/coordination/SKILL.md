@@ -116,17 +116,40 @@ changes use their own guarded operations and do not imply completion.
 ## Exact Role Handoff
 
 Ready actions contain exact guarded checkout parameters. Offers reserve nothing;
-the coordinator copies one into `action.checkout_role`. Check live availability
-of the exact offered profile before checkout. Only these six role profiles are
-assigned: `pisct-worker`, `pisct-planning-reviewer`, `pisct-task-reviewer`,
-`pisct-holistic-reviewer`, `pisct-adjudicator`, and
-`pisct-architectural-reviewer`. Checked-in files do not prove host registration.
-Report an unavailable profile and the observed rejection; do not use a generic
-production fallback, install profiles, or hard-code a historical diagnostic.
+the coordinator copies one into `action.checkout_role`. Before checkout, check
+availability of the required skill, tools, model and effort. The frozen profile
+is a semantic PISCT role label, not a Codex custom-agent registration.
 
-Give each fresh role only its `{workspace, attempt}`. It begins with the exact
-`inspect.read` role selector or the checkout's returned read request. The role
-view contains the current epoch, disposition, frozen assignment and evidence,
+This table is the single owner of role launch settings:
+
+| Frozen profile | Skill | Model |
+| --- | --- | --- |
+| `pisct-worker` | `$pisct:worker` | `gpt-5.6-sol` |
+| `pisct-planning-reviewer` | `$pisct:planning-review` | `gpt-5.6-terra` |
+| `pisct-task-reviewer` | `$pisct:task-review` | `gpt-5.6-terra` |
+| `pisct-holistic-reviewer` | `$pisct:holistic-review` | `gpt-5.6-terra` |
+| `pisct-adjudicator` | `$pisct:adjudication` | `gpt-5.6-terra` |
+| `pisct-architectural-reviewer` | `$pisct:architectural-review` | `gpt-5.6-terra` |
+
+For every assignment, spawn a fresh built-in agent with `agent_type: "default"`,
+a unique `task_name`, `fork_turns: "none"`, the table's explicit `model`, and
+`reasoning_effort: "high"`. Do not substitute an unavailable model, effort,
+skill or tool, install profiles, or edit host configuration. Report the missing
+capability or actual dispatch rejection; no custom profile is required.
+
+The handoff message contains only the selected skill and `{workspace, attempt}`;
+model and effort are spawn parameters, not prompt text. For example:
+
+```text
+Use $pisct:task-review.
+Workspace: PISCT
+Attempt: P01/I01/S01/C01/T01/V01/R01
+```
+
+The role begins with the public `inspect.read` selector for that exact identity
+and checks its frozen profile, action and return contract against its skill
+before doing work. A mismatch is a blocker, not permission to switch roles. The
+role view contains the current epoch, disposition, frozen assignment and evidence,
 outcome, and findings/resolutions. Planning-review evidence is complete frozen
 content. A lifecycle assignment may require exact selected document or
 originating-attempt reads; use addresses from its evidence, not reconstructed

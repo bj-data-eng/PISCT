@@ -13,7 +13,7 @@ evidence-backed product boundary, and the configured command inventory. PISCT
 owns workflow and role behavior. Higher-priority user and system instructions
 still apply.
 
-Bundled skills and source role profiles target the standalone six-tool host.
+Bundled skills and their role launch policy target the standalone six-tool host.
 That source alignment does not replace the installed server or the root
 application; their cutover remains separate. Do not treat the root command
 inventory below as the standalone host's tool surface.
@@ -26,7 +26,7 @@ local PISCT coordination runtime. The workspace also owns the standalone
 `pisct-process`, `pisct-runtime`, and `pisct-state-machine` crates plus the state
 machine's private procedural-macro crate. Together the repository owns the MCP contracts,
 persistence kernels, Git evidence, verification boundary, local runtime,
-loopback dashboard, Codex plugin, bundled skills, and role profiles. Repository
+loopback dashboard, Codex plugin, and bundled skills. Repository
 placement in a parent workspace, project, task, branch, or worktree does not
 transfer ownership.
 
@@ -50,7 +50,8 @@ generators, deployment, or hosting.
 | Declarative lifecycle and verification profiles | `src/coordination/workflow.rs` |
 | Persistence schema and append-only state | `src/coordination/schema.rs` and `src/coordination/store/` |
 | Plugin and MCP registration | `.codex-plugin/plugin.json` and `.mcp.json` |
-| Bundled skills, role profiles, and dashboard assets | `skills/`, `agent-profiles/`, and `assets/` |
+| Bundled skills and role launch policy | `skills/` and `skills/coordination/SKILL.md` |
+| Dashboard assets | `assets/` |
 | Repository checks and their lifecycle applicability | `.pisct/checks.json` and `checks/` |
 | Focused and conformance verification | Tests in `src/` and `tests/` |
 
