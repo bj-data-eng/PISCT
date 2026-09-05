@@ -1,4 +1,5 @@
 [
+  {"id":"plan.generate","tool":"plan","arguments":{"op":"generate","request":{"project":{"workspace":"wire-missing","project":"P01"},"epoch":1,"repository":"source","repository_revision":1}}},
   {
     "id": "plan.create_project_draft",
     "tool": "plan",

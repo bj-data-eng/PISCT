@@ -12,8 +12,8 @@ use super::{ToolFailure, ToolHost, registry::operation_tool};
 
 operation_tool! {
     Plan, PlanInput, PlanOutput,
-    "plan", "Create, edit, publish, or explicitly confirm planning. Read current guards with inspect status; review acceptance never confirms planning.",
-    pisct_mcp::ToolPolicy::MUTATING.non_destructive().closed_world();
+    "plan", "Create, edit, publish, or explicitly confirm planning; generate refreshes the fixed accepted-plan file in an attached repository, overwriting local edits. Read current guards with inspect; review acceptance and generation never confirm planning or attest completion.",
+    pisct_mcp::ToolPolicy::MUTATING.open_world();
     Create => "create_project_draft" (CreateProjectDraft) -> DraftCurrent = create,
     Start => "start_draft" (StartDraft) -> DraftCurrent = start,
     Patch => "patch_draft" (PatchDraft) -> DraftCurrent = patch,
@@ -25,6 +25,17 @@ operation_tool! {
     Confirm => "confirm_candidate" (ConfirmCandidate) -> CandidateConfirmed = confirm,
     AbandonCandidate => "abandon_candidate" (AbandonCandidate) -> CandidateAbandoned = abandon_candidate,
     Archive => "set_project_archived" (SetProjectArchived) -> ArchiveChanged = archive,
+    Generate => "generate" (crate::generation::GenerationRequest) -> crate::generation::GenerationResult = generate,
+}
+
+async fn generate(
+    host: &ToolHost,
+    request: crate::generation::GenerationRequest,
+) -> Result<crate::generation::GenerationResult, ToolFailure> {
+    host.mutations
+        .generate(request)
+        .await
+        .map_err(ToolFailure::mutation)
 }
 
 macro_rules! transition {

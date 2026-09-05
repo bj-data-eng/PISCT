@@ -46,6 +46,8 @@ impl From<&core::ProjectSnapshot> for Snapshot {
 
 #[derive(Clone, Debug, Serialize, JsonSchema)]
 struct Selectors {
+    /// Available accepted-project export through plan.generate; not a lifecycle action.
+    generation: Option<crate::generation::GenerationPreparation>,
     document: Option<ReadLink>,
     candidate: Option<ReadLink>,
     draft: Option<ReadLink>,
@@ -112,6 +114,9 @@ impl Selectors {
         let root = core::PlanningPath::Project(snapshot.project().project());
         let draft = snapshot.draft().map(core::ResolvedPlanningSource::Draft);
         Ok(Self {
+            generation: (scope == root)
+                .then(|| crate::generation::GenerationPreparation::new(snapshot))
+                .flatten(),
             document: document_link(snapshot, scope, selected, None)?,
             draft: draft
                 .map(|source| document_link(snapshot, root, source, None))

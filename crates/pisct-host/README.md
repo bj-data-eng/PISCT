@@ -10,7 +10,7 @@ The initial catalog contains exactly six tools:
 
 - `inspect` reads bounded core, repository, and ledger projections, including
   one merged workspace page with independent core/ledger cursors;
-- `plan` performs coordinator-owned planning transitions;
+- `plan` performs coordinator-owned planning transitions and writes a fixed generated snapshot;
 - `action` checks out, submits, or returns one exact role attempt and records
   one coordinator-owned yes/no attestation;
 - `ledger` creates a typed ledger or applies one atomic batch;
@@ -23,12 +23,12 @@ tool. It never invokes guidance or runs a target-repository command. Large
 tabular inventories use the ordinary typed ledger batch operation.
 
 All passive reads and previews belong to `inspect`; a tool's MCP annotations
-apply to the whole tool. The six tools expose 22 operations:
+apply to the whole tool. The six tools expose 23 operations:
 
 | Tool | Operations |
 | --- | --- |
 | `inspect` | `status`, `read`, `preview` |
-| `plan` | `create_project_draft`, `start_draft`, `patch_draft`, `rebase_draft`, `abandon_draft`, `publish_draft`, `establish_lifecycle_basis`, `resolve_finding`, `confirm_candidate`, `abandon_candidate`, `set_project_archived` |
+| `plan` | `create_project_draft`, `start_draft`, `patch_draft`, `rebase_draft`, `abandon_draft`, `publish_draft`, `establish_lifecycle_basis`, `resolve_finding`, `confirm_candidate`, `abandon_candidate`, `set_project_archived`, `generate` |
 | `action` | `checkout_role`, `submit_role`, `return_role`, `answer_attestation` |
 | `ledger` | `create`, `apply_batch` |
 | `repository` | `confirm` |
@@ -106,7 +106,9 @@ identity and guard rather than becoming a post-commit budget error.
 Failures retain `{domain, kind, message, retryable}` and may include typed
 `recovery`. `retry_original_unchanged` means repeat the original request without
 editing its epoch or payload. `inspect` supplies a complete read-only request
-for current context, an assignment disposition, or a blocking preview. Recovery
+for current context, an assignment disposition, or a blocking preview.
+`inspect_all` supplies all independent guard or blocking-owner reads needed for
+generation recovery. It does not claim one cross-project snapshot. Recovery
 never changes an epoch, retries a mutation, returns an owner, or confirms a
 candidate automatically.
 
@@ -124,14 +126,66 @@ row content. It does not imply that every multi-gibibyte batch allowed by the
 standalone ledger's semantic limits fits in one transport frame; callers split
 larger imports into successive revision-guarded batches.
 
+## Accepted project generation
+
+`plan.generate` writes one Markdown document at
+`<registered-root>/plans/<workspace>/Pnn.md`. Supply the project and its observed
+epoch from planning status, then choose a workspace-local repository by name and
+obtain its current attachment revision with `inspect.read/repository`:
+
+```json
+{
+  "op": "generate",
+  "request": {
+    "project": {"workspace": "example", "project": "P01"},
+    "epoch": 7,
+    "repository": "source",
+    "repository_revision": 1
+  }
+}
+```
+
+The numbers above are illustrative, never substitute guards for a live project.
+The destination is generator-owned: different bytes, including local edits, are
+atomically replaced; identical bytes are left untouched. No arbitrary destination
+or filesystem root is accepted. The `plan` tool therefore advertises mutating,
+potentially destructive, open-world behavior. `inspect` remains read-only.
+
+Core captures accepted documents and relationships in one guarded snapshot;
+drafts, candidates, and unrelated history never enter the export. The pure
+[`pisct-generation`](../pisct-generation/) library supplies canonical Markdown.
+The host validates the destination, rejects conflicting live assignments and
+unsafe filesystem paths, and writes through one awaited blocking job inside
+the mutation gate. Cancellation after admission does not detach the job.
+
+Snapshot and rendered-output limits each default to 64 MiB and can be configured
+with `HostConfig::with_generation_limits`; they are not navigation budgets or
+persisted review limits. Oversized output fails without truncation or replacement.
+The response is a compact acknowledgement with captured identities, a
+repository-relative destination, bytes, selected-document count, and `written`
+or `unchanged`. It does not return the Markdown body or create persisted receipts.
+After an uncertain write acknowledgement, retry the original request unchanged.
+A later project or attachment revision makes that request stale.
+
+Generation is available whenever accepted planning exists, including before
+the final lifecycle step. It never changes planning, source adoption, or lifecycle
+state. The coordinator still checks and commits the result, then separately
+answers the generation attestation when ready. That attestation retains its
+declared-scope Git checks; generation never silently extends those scopes.
+
+Filesystem checks provide optimistic stability for trusted local repositories,
+not isolation against hostile concurrent filesystem replacement. Errors after
+atomic replacement identify an uncertain outcome; pre-replacement errors leave
+the previous document intact. Legacy root generation remains unchanged.
+
 ## Ownership
 
 The runtime owns election, peer authentication, session cancellation, and the
 shutdown deadline. MCP owns protocol parsing, discovery, schemas, and request
 cancellation. Core and ledger remain the sole owners of their domain
 invariants and persistence formats. The host owns only composition, tool
-routing, trusted execution-context construction, and serialization of
-cross-domain mutations.
+routing, trusted execution-context construction, constrained generated-file writes,
+and serialization of cross-domain mutations.
 
 Discovery exposes native JSON Schema 2020-12 from the actual domain wires.
 Optional domain schema features do not alter stored bytes or constructor-owned

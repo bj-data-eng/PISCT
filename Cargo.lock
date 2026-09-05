@@ -2458,10 +2458,12 @@ version = "0.1.0"
 dependencies = [
  "pisct-core",
  "pisct-db",
+ "pisct-generation",
  "pisct-git",
  "pisct-ledger",
  "pisct-mcp",
  "pisct-runtime",
+ "rustix 1.1.4",
  "schemars",
  "serde",
  "serde_json",

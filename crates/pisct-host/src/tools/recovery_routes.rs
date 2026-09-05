@@ -36,6 +36,19 @@ project_recovery!(
     core::SetProjectArchived,
 );
 
+impl RecoveryInput for crate::generation::GenerationRequest {
+    fn recovery_context(&self) -> RecoveryContext {
+        RecoveryContext::inspect_all(vec![
+            InspectRequest::status(Status::Planning(
+                core::StatusQuery::new(self.project().clone(), None).expect("validated project"),
+            )),
+            InspectRequest::read(Read::Repository(core::RepositoryQuery::new(
+                self.repository_key(),
+            ))),
+        ])
+    }
+}
+
 impl RecoveryInput for core::ConfirmCandidate {
     fn recovery_context(&self) -> RecoveryContext {
         project(self.project()).with_blocked(InspectRequest::preview(Preview::Confirmation(

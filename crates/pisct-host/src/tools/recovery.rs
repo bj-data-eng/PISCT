@@ -51,6 +51,8 @@ pub(super) enum Recovery {
     RetryOriginalUnchanged,
     /// Copy the contained request into `inspect` to obtain current context.
     Inspect(Box<InspectRequest>),
+    /// Follow each exact read to recover independent project and repository guards.
+    InspectAll(Box<[InspectRequest]>),
 }
 
 /// Selectors derived solely from a decoded operation's exact original target.
@@ -59,7 +61,7 @@ pub(super) enum Recovery {
 /// than cloning documents, role evidence, or complete ledger mutation batches.
 #[derive(Debug, Default)]
 pub(super) struct RecoveryContext {
-    refresh: Option<InspectRequest>,
+    refresh: Option<Recovery>,
     blocked: Option<InspectRequest>,
 }
 
@@ -75,7 +77,14 @@ impl RecoveryContext {
     /// Refresh stale/conflicting authority; also the default blocked inspection.
     pub(super) fn inspect(refresh: InspectRequest) -> Self {
         Self {
-            refresh: Some(refresh),
+            refresh: Some(Recovery::Inspect(Box::new(refresh))),
+            blocked: None,
+        }
+    }
+
+    pub(super) fn inspect_all(requests: impl Into<Box<[InspectRequest]>>) -> Self {
+        Self {
+            refresh: Some(Recovery::InspectAll(requests.into())),
             blocked: None,
         }
     }
@@ -89,15 +98,15 @@ impl RecoveryContext {
     /// Known error kinds only. Uncertain commits always outrank inspection.
     pub(super) fn for_kind(self, kind: FailureKind) -> Option<Recovery> {
         match kind {
-            FailureKind::CommitOutcomeUnknown => Some(Recovery::RetryOriginalUnchanged),
-            FailureKind::Stale | FailureKind::Conflict => {
-                self.refresh.map(Box::new).map(Recovery::Inspect)
+            FailureKind::CommitOutcomeUnknown | FailureKind::WriteOutcomeUnknown => {
+                Some(Recovery::RetryOriginalUnchanged)
             }
+            FailureKind::Stale | FailureKind::Conflict => self.refresh,
             FailureKind::InvalidTransition => self
                 .blocked
-                .or(self.refresh)
                 .map(Box::new)
-                .map(Recovery::Inspect),
+                .map(Recovery::Inspect)
+                .or(self.refresh),
             FailureKind::InvalidInput
             | FailureKind::NotFound
             | FailureKind::ResourceLimit
@@ -107,6 +116,7 @@ impl RecoveryContext {
             | FailureKind::Cancelled
             | FailureKind::Shutdown
             | FailureKind::Internal => None,
+            FailureKind::FileSystem | FailureKind::CleanupFailed => None,
         }
     }
 }
@@ -145,16 +155,20 @@ mod tests {
 
     #[test]
     fn uncertain_commit_always_requests_the_original_unchanged_request() {
-        for context in [
-            RecoveryContext::none(),
-            RecoveryContext::inspect(role_read()).with_blocked(ledger_status()),
+        for kind in [
+            FailureKind::CommitOutcomeUnknown,
+            FailureKind::WriteOutcomeUnknown,
         ] {
-            let value =
-                serde_json::to_value(context.for_kind(FailureKind::CommitOutcomeUnknown)).unwrap();
-            assert_eq!(
-                value,
-                serde_json::json!({"kind": "retry_original_unchanged"})
-            );
+            for context in [
+                RecoveryContext::none(),
+                RecoveryContext::inspect(role_read()).with_blocked(ledger_status()),
+            ] {
+                let value = serde_json::to_value(context.for_kind(kind)).unwrap();
+                assert_eq!(
+                    value,
+                    serde_json::json!({"kind": "retry_original_unchanged"})
+                );
+            }
         }
     }
 
@@ -204,6 +218,8 @@ mod tests {
             FailureKind::Cancelled,
             FailureKind::Shutdown,
             FailureKind::Internal,
+            FailureKind::FileSystem,
+            FailureKind::CleanupFailed,
         ] {
             assert!(
                 RecoveryContext::inspect(role_read())

@@ -100,7 +100,11 @@ impl HostFactory for PisctFactory {
         let core_shutdown = core.shutdown();
         let ledger_handle = ledger.handle();
         let ledger_shutdown = ledger.shutdown();
-        let mutations = MutationOwner::new(core_handle.clone(), ledger_handle.clone(), 64);
+        let mutations = MutationOwner::new(core_handle.clone(), ledger_handle.clone(), 64)
+            .with_generation_limits(
+                self.config.generation_snapshot(),
+                self.config.generation_output(),
+            );
         let mutation_handle = mutations.handle();
         let mutation_shutdown = mutations.shutdown();
         let tool_host = ToolHost::new(core_handle, ledger_handle, mutation_handle);

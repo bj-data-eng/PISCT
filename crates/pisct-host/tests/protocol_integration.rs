@@ -150,6 +150,7 @@ fn real_stdio_discovery_lists_exactly_six_typed_tools_and_closes_cleanly() {
                 "confirm_candidate",
                 "abandon_candidate",
                 "set_project_archived",
+                "generate",
             ],
         ),
         ("ledger", vec!["create", "apply_batch"]),
@@ -164,7 +165,7 @@ fn real_stdio_discovery_lists_exactly_six_typed_tools_and_closes_cleanly() {
         );
         count += operations.len();
     }
-    assert_eq!(count, 22);
+    assert_eq!(count, 23);
     for tool in tools {
         assert_local_refs(&tool["inputSchema"], &tool["inputSchema"]);
         assert_local_refs(&tool["outputSchema"], &tool["outputSchema"]);
@@ -176,6 +177,12 @@ fn real_stdio_discovery_lists_exactly_six_typed_tools_and_closes_cleanly() {
         tool(&listing, "inspect")["annotations"]["readOnlyHint"],
         true
     );
+    assert_eq!(tool(&listing, "plan")["annotations"]["readOnlyHint"], false);
+    assert_eq!(
+        tool(&listing, "plan")["annotations"]["destructiveHint"],
+        true
+    );
+    assert_eq!(tool(&listing, "plan")["annotations"]["openWorldHint"], true);
     for arguments in [
         json!({"action": "status", "request": {"kind": "workspaces", "target": {}}}),
         json!({"op": "workspaces", "request": {}}),

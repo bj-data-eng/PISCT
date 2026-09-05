@@ -25,6 +25,8 @@ pub struct HostConfig {
     core: CoreConfig,
     ledger: LedgerConfig,
     git: GitLimits,
+    generation_snapshot: pisct_core::GenerationSnapshotLimit,
+    generation_output: pisct_generation::GenerationLimits,
 }
 
 impl HostConfig {
@@ -46,6 +48,8 @@ impl HostConfig {
             core: CoreConfig::default(),
             ledger: LedgerConfig::default(),
             git: GitLimits::default(),
+            generation_snapshot: pisct_core::GenerationSnapshotLimit::default(),
+            generation_output: pisct_generation::GenerationLimits::default(),
         })
     }
 
@@ -53,6 +57,27 @@ impl HostConfig {
     #[must_use]
     pub fn state(&self) -> &Path {
         &self.state
+    }
+
+    /// Sets positive operational export bounds without changing persisted core
+    /// limits or reviewer-package policy. Defaults are 64 MiB for each bound.
+    #[must_use]
+    pub fn with_generation_limits(
+        mut self,
+        snapshot: pisct_core::GenerationSnapshotLimit,
+        output: pisct_generation::GenerationLimits,
+    ) -> Self {
+        self.generation_snapshot = snapshot;
+        self.generation_output = output;
+        self
+    }
+
+    pub(crate) const fn generation_snapshot(&self) -> pisct_core::GenerationSnapshotLimit {
+        self.generation_snapshot
+    }
+
+    pub(crate) const fn generation_output(&self) -> pisct_generation::GenerationLimits {
+        self.generation_output
     }
 
     pub(crate) const fn runtime(&self) -> &RuntimeConfig {

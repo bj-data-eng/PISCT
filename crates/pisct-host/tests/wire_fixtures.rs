@@ -70,7 +70,7 @@ fn assert_catalog_coverage(listing: &Value, fixtures: &[Fixture]) {
                 .to_owned(),
         );
     }
-    assert_eq!(fixture_ops.values().map(BTreeSet::len).sum::<usize>(), 22);
+    assert_eq!(fixture_ops.values().map(BTreeSet::len).sum::<usize>(), 23);
     assert_eq!(
         catalog.keys().copied().collect::<Vec<_>>(),
         fixture_ops.keys().copied().collect::<Vec<_>>()
@@ -201,7 +201,7 @@ fn all_operations_and_selectors_have_independent_raw_typed_admission_fixtures() 
     }
     let metrics = host.close();
     eprintln!(
-        "raw-fixture coverage: fixtures={} operations=22 calls={} request_bytes={} response_bytes={}",
+        "raw-fixture coverage: fixtures={} operations=23 calls={} request_bytes={} response_bytes={}",
         fixtures.len(),
         metrics.calls,
         metrics.request_bytes,

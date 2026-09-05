@@ -26,6 +26,9 @@ pub(super) enum FailureKind {
     CorruptState,
     Persistence,
     CommitOutcomeUnknown,
+    WriteOutcomeUnknown,
+    FileSystem,
+    CleanupFailed,
     Cancelled,
     Shutdown,
     Internal,
@@ -44,7 +47,9 @@ pub(super) struct ToolFailure {
 
 impl ToolFailure {
     pub(super) fn with_recovery(mut self, context: super::recovery::RecoveryContext) -> Self {
-        self.recovery = context.for_kind(self.kind);
+        if self.recovery.is_none() {
+            self.recovery = context.for_kind(self.kind);
+        }
         self
     }
 
@@ -147,6 +152,7 @@ impl ToolFailure {
 
     pub(super) fn mutation(error: MutationFailure) -> Self {
         match error {
+            MutationFailure::Generation(error) => Self::generation(error),
             MutationFailure::Core(error) => Self::core(error),
             MutationFailure::Ledger(error) => Self::ledger(error),
             MutationFailure::Invalid(message) => Self::invalid(message),
@@ -178,6 +184,64 @@ impl ToolFailure {
                 message: "host mutation owner is unavailable".to_owned(),
                 retryable: true,
             },
+        }
+    }
+
+    fn generation(error: crate::generation::GenerationFailure) -> Self {
+        use super::recovery::{InspectRequest, Recovery};
+        use crate::generation::GenerationFailure;
+        use crate::generation_writer::WriteErrorKind;
+        let (kind, message, recovery) = match error {
+            GenerationFailure::Core(error) => return Self::core(error),
+            GenerationFailure::Blocked(owners) => (
+                FailureKind::InvalidTransition,
+                "generated destination conflicts with live assignments; inspect these exact owners"
+                    .to_owned(),
+                Some(Recovery::InspectAll(
+                    owners
+                        .iter()
+                        .map(|owner| {
+                            InspectRequest::read(super::inspect::Read::Execution(
+                                pisct_core::ExecutionContextQuery::new(owner.execution().clone()),
+                            ))
+                        })
+                        .collect(),
+                )),
+            ),
+            GenerationFailure::Render(error) => {
+                let kind = match error.kind() {
+                    pisct_generation::GenerationErrorKind::OutputLimit
+                    | pisct_generation::GenerationErrorKind::AllocationFailed => {
+                        FailureKind::ResourceLimit
+                    }
+                    pisct_generation::GenerationErrorKind::InvalidLimit => {
+                        FailureKind::InvalidInput
+                    }
+                    _ => FailureKind::Internal,
+                };
+                (kind, error.to_string(), None)
+            }
+            GenerationFailure::Write(error) => {
+                let kind = match error.kind() {
+                    WriteErrorKind::UnsafePath => FailureKind::InvalidInput,
+                    WriteErrorKind::Io => FailureKind::FileSystem,
+                    WriteErrorKind::OutcomeUnknown => FailureKind::WriteOutcomeUnknown,
+                    WriteErrorKind::CleanupUnknown => FailureKind::CleanupFailed,
+                };
+                (kind, error.to_string(), None)
+            }
+            GenerationFailure::Task(_error) => (
+                FailureKind::WriteOutcomeUnknown,
+                "generation job did not report its result; destination may have changed".to_owned(),
+                None,
+            ),
+        };
+        Self {
+            domain: FailureDomain::Host,
+            kind,
+            message,
+            retryable: matches!(kind, FailureKind::WriteOutcomeUnknown),
+            recovery,
         }
     }
 }

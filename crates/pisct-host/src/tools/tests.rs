@@ -3,14 +3,14 @@ use pisct_mcp::Tool;
 use serde_json::{Value, json};
 
 #[test]
-fn six_tools_have_twenty_two_closed_typed_operations() {
+fn six_tools_have_twenty_three_closed_typed_operations() {
     assert!(validate_registries().is_ok());
     assert_eq!(
         REGISTRIES
             .iter()
             .map(|(names, _)| names.len())
             .sum::<usize>(),
-        22
+        23
     );
     assert_eq!(
         [

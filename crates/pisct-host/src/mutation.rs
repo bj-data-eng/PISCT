@@ -11,6 +11,8 @@ use pisct_ledger::{
 use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
+use crate::generation::{GenerationFailure, GenerationRequest, GenerationResult};
+
 struct Admission {
     closed: bool,
 }
@@ -41,6 +43,15 @@ pub(crate) struct MutationHandle {
 }
 
 impl MutationHandle {
+    pub(crate) async fn generate(
+        &self,
+        request: GenerationRequest,
+    ) -> Result<GenerationResult, MutationFailure> {
+        let (response, receiver) = oneshot::channel();
+        self.admit(Request::Generate { request, response }).await?;
+        receiver.await.map_err(|_| MutationFailure::Unavailable)?
+    }
+
     pub(crate) async fn core(
         &self,
         context: HostExecutionContext,
@@ -102,6 +113,10 @@ impl MutationHandle {
 }
 
 enum Request {
+    Generate {
+        request: GenerationRequest,
+        response: oneshot::Sender<Result<GenerationResult, MutationFailure>>,
+    },
     Core {
         context: HostExecutionContext,
         command: Box<CoreCommand>,
@@ -124,6 +139,8 @@ pub(crate) struct MutationOwner {
     shutdown: MutationShutdown,
     core: CoreHandle,
     ledger: LedgerHandle,
+    snapshot_limit: pisct_core::GenerationSnapshotLimit,
+    output_limit: pisct_generation::GenerationLimits,
 }
 
 impl MutationOwner {
@@ -138,7 +155,19 @@ impl MutationOwner {
             },
             core,
             ledger,
+            snapshot_limit: pisct_core::GenerationSnapshotLimit::default(),
+            output_limit: pisct_generation::GenerationLimits::default(),
         }
+    }
+
+    pub(crate) fn with_generation_limits(
+        mut self,
+        snapshot: pisct_core::GenerationSnapshotLimit,
+        output: pisct_generation::GenerationLimits,
+    ) -> Self {
+        self.snapshot_limit = snapshot;
+        self.output_limit = output;
+        self
     }
 
     pub(crate) fn handle(&self) -> MutationHandle {
@@ -180,6 +209,17 @@ impl MutationOwner {
 
     async fn process(&self, request: Request) {
         match request {
+            Request::Generate { request, response } => {
+                let result = crate::generation::generate(
+                    &self.core,
+                    request,
+                    self.snapshot_limit,
+                    self.output_limit,
+                )
+                .await
+                .map_err(MutationFailure::Generation);
+                let _ = response.send(result);
+            }
             Request::Core {
                 context,
                 command,
@@ -237,6 +277,7 @@ impl MutationOwner {
 
 #[derive(Debug)]
 pub(crate) enum MutationFailure {
+    Generation(GenerationFailure),
     Core(CoreError),
     Ledger(LedgerError),
     Invalid(String),
@@ -245,3 +286,7 @@ pub(crate) enum MutationFailure {
     Shutdown,
     Unavailable,
 }
+
+#[cfg(test)]
+#[path = "mutation/generation_tests.rs"]
+mod generation_tests;
