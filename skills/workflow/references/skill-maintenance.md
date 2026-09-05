@@ -1,20 +1,24 @@
 # PISCT Skill Maintenance
 
-Use this protocol for changes to the `pisct` plugin or focused skills. Validate
-observable decisions, not preferred phrasing.
+Use this protocol for authorized changes to the `pisct` plugin or focused
+skills. Validate observable decisions and actual caller behavior, not preferred
+phrasing. When available, use the platform `skill-creator` guidance for skill
+authoring and metadata.
 
 ## Classify And Bound
 
-| Class | Meaning | Required gate |
+| Class | Meaning | Required evidence |
 | --- | --- | --- |
-| Behavioral | Changes a trigger, decision, action, gate, blocker, publication rule, or verdict. | Deterministic validation and instruction review. |
-| Structural | Adds, removes, splits, or reroutes a skill resource without intended behavior change. | Deterministic validation and instruction review. |
-| Editorial | Changes wording or formatting without changing a decision. | Deterministic validation only. |
+| Behavioral | Changes a trigger, decision, action, gate, blocker, publication rule, or verdict. | Applicable structural validation, independent forward-testing, and ordinary task/holistic review. |
+| Structural | Adds, removes, splits, or reroutes a skill resource without intended behavior change. | Applicable structural validation, independent forward-testing of affected routes, and ordinary task/holistic review. |
+| Editorial | Changes wording or formatting without changing a decision. | Applicable structural validation and proportionate ordinary review. |
 
-Treat uncertainty as behavioral. Other planning, implementation, and closure
-artifacts keep their own reviews; instruction review never replaces them.
+Treat uncertainty as behavioral. Instruction changes use the normal assigned
+worker, task-reviewer, and holistic-reviewer boundaries; there is no separate
+instruction-review role. Independent behavioral testing supplies evidence and
+does not replace the assigned review verdict.
 
-Before editing, record an acceptance row for each deficient behavior:
+Before editing, identify acceptance evidence for each deficient behavior:
 
 | Field | Required content |
 | --- | --- |
@@ -22,70 +26,94 @@ Before editing, record an acceptance row for each deficient behavior:
 | Expected result | Observable action or verdict after correction. |
 | Preserved invariant | Adjacent decision that must not regress. |
 | Canonical owner | Smallest skill or reference that owns the rule. |
-| Evidence | Trace or check distinguishing a pass from paraphrase. |
+| Evidence | Trace or check distinguishing correct behavior from paraphrase. |
 
-Trace the current direct case and enough adjacent cases to establish the
-baseline. The author never self-accepts a behavioral or structural change.
+Trace the direct case and relevant adjacent cases to establish the baseline.
+Keep acceptance detail proportional to the change; an author does not
+self-accept a behavioral or structural review.
 
 ## Canonical Ownership
 
-- `workflow/SKILL.md` owns complete-workflow routing and coordinator invariants.
-- A focused skill owns its standalone trigger, role boundary, and exact rubric.
-- `invariants.md` owns shared engineering policy; each phase-gate reference owns
-  one coordinator transition.
-- `review-protocol.md` owns common review evidence, findings, verification, and
-  result mechanics. Role rubrics stay in their role skills.
-- `handoff-contracts.md` owns transfer schemas; `skills/clippy/` owns lint policy;
-  other substantial procedures stay with their narrowest direct consumers.
-- `skills/readme-template/` owns the root README portal and four companion
-  document roles; `skills/agents-template/` separately owns `AGENTS.md` guides.
+- `../SKILL.md` owns complete-workflow routing and coordinator behavior.
+- `../../coordination/SKILL.md` owns use of the current standalone six-tool host.
+- Each focused skill owns its standalone trigger, role boundary, and rubric.
+- `invariants.md` owns shared engineering policy; each phase-gate reference
+  owns its coordinator transition.
+- `review-protocol.md` owns shared review evidence, findings, and result
+  mechanics. Role rubrics remain in their role skills.
+- `handoff-contracts.md` owns cross-repository transfer evidence;
+  `../../clippy/SKILL.md` owns lint policy. Other substantial procedures stay with
+  their narrowest consumers.
+- `../../readme-template/SKILL.md` owns the root README portal and four companion
+  document roles; `../../agents-template/SKILL.md` separately owns `AGENTS.md` guides.
 
-Add a skill or reference only when authorized and when it prevents unrelated
-loading, provides a reusable template/schema, or holds a substantial multi-mode
-procedure. References remain one explicit path from their invoking skill. Reject
-forwarding-only skill hops, unconditional single-consumer references without one
-of those reasons, duplicated procedures, and dependencies on another general
-development workflow.
+Keep references directly discoverable by their callers. Add or reorganize skills
+and resources only within authorized scope when that improves a real invocation
+or removes an evidenced loading problem. A behavioral-alignment pass need not
+also flatten or compress a functioning reference structure. Avoid duplicated
+rules or a dependency on another general development workflow.
 
 Never add a script, asset, metadata file, policy, mirror, or enforcement artifact
-unless the coordinator envelope authorizes that artifact class.
+unless the coordinator envelope authorizes that artifact class. Repository
+source edits are distinct from installation; validating shipped profile TOML
+does not prove that the current host exposes the profile.
 
 ## Edit And Trace
 
-Change the smallest canonical files that satisfy the acceptance rows. Afterward:
+Change the canonical files needed by the acceptance evidence. Afterward:
 
-1. trace every baseline case through the revised clauses;
-2. search directly affected skills and references for the superseded rule;
-3. inspect adjacent authority, routing, and safety decisions;
-4. on failure, correct the canonical owner and rerun every affected trace without
-   weakening the acceptance predicate.
+1. trace the baseline cases through revised clauses;
+2. inspect directly affected callers for superseded tools, roles, fields, and
+   conflicting authority;
+3. inspect adjacent safety, ownership, planning, recovery, and verdict decisions;
+4. on failure, correct the canonical owner and repeat the affected trace without
+   weakening its acceptance predicate.
 
-## Deterministic Validation
+Use the current standalone host contract as evidence for capability claims.
+Do not retain compatibility aliases to removed tools, promise plane-enforced
+command or toolchain freshness, or make file existence stand in for callable
+capability.
 
-Require all applicable checks:
+## Structural Validation
 
-1. Every `SKILL.md` has only `name` and `description` frontmatter; its name
-   matches its directory and its description discriminates its focused trigger.
-2. Every `agents/openai.yaml` invokes the directory's fully qualified
-   `$pisct:<skill>` name. Every custom profile invokes its exact focused skill;
-   parent/leaf delegation and read-only reviewer boundaries remain intact.
-3. Every referenced local path resolves directly. No route loads unrelated role
-   procedure, forwarding-only skill, unjustified unconditional single-consumer
-   reference, or duplicated procedure.
-4. Bundled resources validate with already-installed tools. Scan for unfinished
-   placeholders, stale paths, copied workflow dependencies, conflicting authority,
-   and unnecessary prompt loading.
-5. Run platform `skill-creator` `quick_validate.py` for each changed skill when
-   already installed. Never install validator dependencies; record unavailable
-   checks and perform their equivalent inspection.
+Perform applicable checks with already-installed tooling:
 
-## Review And Completion
+1. Each `SKILL.md` has valid required `name` and `description` frontmatter;
+   its name matches its directory and its description discriminates its trigger.
+   Preserve supported optional metadata when applicable.
+2. Each `agents/openai.yaml` invokes the directory's fully qualified
+   `$pisct:<skill>` name. Each profile invokes its exact focused skill and
+   preserves the six-profile authority boundary. Assigned roles do not delegate.
+3. Every referenced local path resolves. Callers load the needed role or phase
+   procedure without stale routes, forwarding-only detours, or duplicated rules.
+4. Scan for unfinished placeholders, stale names, copied workflow dependencies,
+   contradictory authority, and unnecessary loading. Such checks detect
+   structural faults; keyword matching alone never proves behavior.
+5. Run installed `skill-creator` `quick_validate.py` for each changed skill
+   when authorized and available. Do not install dependencies to make it run;
+   report an unavailable check and perform the supported equivalent inspection.
 
-After deterministic validation, every behavioral or structural change goes to a
-fresh, read-only, non-delegating `pisct-instruction-reviewer` governed by
-`$pisct:instruction-review`; any actionable finding blocks. Editorial-only work
-stops after deterministic validation.
+## Independent Forward-Testing And Review
 
-Report the acceptance matrix, changed canonical files, baseline and forward
-traces, validator results, and unresolved policy conflicts. File presence or
-keyword matching alone never proves completion.
+For behavioral or structural changes, arrange independent forward-testing of
+realistic affected requests and adjacent invariants. The evaluator receives the
+revised skill and only the raw artifacts necessary for the scenario, without
+the intended answer, author's fix, or prior conclusions. Keep side effects
+inside the authorized test boundary; use an isolated temporary workspace for
+generated artifacts and never a live production assignment as a rehearsal.
+
+The coordinator arranges this evidence separately from assigned production
+roles. Reviewers do not spawn subreviewers. An unavailable exact production
+profile is still a dispatch blocker and cannot be bypassed by calling a generic
+evaluation agent the required reviewer.
+
+Review the actual decisions and resulting artifacts, then correct only defects
+supported by the evaluation. Submit the implementation through ordinary task
+review and the containing holistic review. Typed blocking findings prevent the
+affected transition; advisory findings may accompany acceptance and grant no
+new write authority.
+
+Report changed canonical files, acceptance evidence, baseline and independent
+forward traces, validator outcomes, and unresolved conflicts or blockers. Keep
+structural validation distinct from behavioral confidence and live host
+capability.

@@ -1,6 +1,6 @@
 ---
 name: clippy
-description: Use only for a Rust repository when creating, evaluating, adopting, comparing, or revising its Clippy baseline; classifying lints; retaining a per-package evaluation; or auditing a Rust/Clippy toolchain change. Do not use for general PISCT coordination, an ordinary warning fix, Rust modeling decision, correctness review, or sprawl verdict.
+description: Use only for a Rust repository when creating, evaluating, adopting, comparing, or revising its Clippy baseline; classifying lints; retaining a per-package evaluation; or auditing a Rust/Clippy toolchain change. Do not use for general PISCT coordination, an ordinary warning fix, Rust modeling decision, correctness review, or architectural verdict.
 ---
 
 # PISCT Clippy Policy
@@ -19,18 +19,20 @@ the procedure matching the authorized scope:
 ## Boundary
 
 - Only an explicit lint-policy assignment may classify lints, change settings,
-  or add review markers. Ordinary implementation, correctness review, and sprawl
+  or add review markers. Ordinary implementation, correctness review, and architectural
   review remain with their focused skills and reuse adopted policy.
 - `unsafe_code = "forbid"` is outside lint classes. Executable owned unsafe
   always blocks and cannot be reviewed, disabled, or migrated.
 - Use installed tools offline and locked. Never run `cargo clippy --fix` or
   acquire a toolchain, component, dependency, or parser without exact permission.
+- Run authorized commands through `$pisct:process`; prove owned cleanup before
+  returning. The coordination host does not execute the probes.
 - Read-only evaluation changes no tracked source, manifest, configuration,
   toolchain, generated artifact, or policy. Only the reference's disposable
   candidate config and coordinator-authored plane report are permitted.
 - Accept no evidence until configuration ownership and precedence resolve. An
   unowned effective config blocks; Required, adopted Advisory, correctness, and
-  sprawl commands never use a candidate config.
+  architectural commands never use a candidate config.
 - One package cannot establish a workspace baseline. Lint groups are inventory,
   never classes; no unclassified group member enters a warning-denied gate.
 

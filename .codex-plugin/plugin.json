@@ -1,7 +1,7 @@
 {
   "name": "pisct",
   "version": "0.9.0+codex.20260830160641",
-  "description": "Fresh-only standalone MCP 2026-07-28 coordination with exact reviewed PISCT work and read-only dashboard facts.",
+  "description": "PISCT planning, reviewed role attempts, local command hygiene, and standalone engineering skills.",
   "author": {
     "name": "bj-data-eng",
     "url": "https://github.com/bj-data-eng"
@@ -20,7 +20,7 @@
   "interface": {
     "displayName": "PISCT",
     "shortDescription": "Coordinate reviewed PISCT paths",
-    "longDescription": "Use workflow catalog v10 through stateless MCP 2026-07-28 and RMCP 3.1.2 with request-local authority and the compiled 28-tool contract, backed by the fresh-only pisct:coordination:v12 persistence family. Draft and revise project planning through guarded planning sessions without fabricating assignments; reviewed publication reconciles immutable P/I/S/C/T generations while preserving completed work and unaffected evidence. Declarative workflow definitions select task implementation and review, cycle review and publication followed by cleanup, initiative review followed by no-Git-span sprawl review, and project finalization with one SemVer decision before project review, generation, and publication. Materialize ready cycles only from reviewed sequence declarations and exact inspected requests. Direct reopen preserves immutable history and reconciles only affected closure. Verification profiles select task, cycle, initiative, and project gates; every role closes its owned processes, and unknown processes are never kill targets. The plugin ships and validates nine exact source profiles, but source validation cannot register them with an unsupported host. P14-EXT01: this Codex host does not expose plugin-relative agent-profile registration, so exact PISCT profile dispatch is unavailable. Do not substitute a generic agent, copy profiles into a target .codex/agents/ directory, edit global Codex configuration, or add an installer hook. A newly launched server can reopen valid durable state, but PISCT cannot rebind an already-closed Codex stdio transport; the host owns same-session MCP reload, and PISCT adds no supervisor. Status, search, and the loopback dashboard expose bounded read-only facts, never selection or mutation authority. PISCT derives repository-specific product, language, package, workspace, integration, generator, and hosting facts from committed policy, manifests, source, and configured checks.",
+    "longDescription": "Repository guidance targets the standalone six-tool host: inspect, plan, action, ledger, repository, and purge. Coordinators use response-driven planning and explicit confirmation; workers and reviewers act only on their workspace-qualified frozen attempts. Skills perform authorized repository work externally and the plane records attestations plus passive Git observations. Six source profiles cover implementation, planning, task, holistic, architectural, and adjudication roles. Architectural review covers consolidation and decomposition without sub-reviewer delegation. Native process and commit helpers are packaged separately from build caches. Source profiles do not install or register themselves. This repository-stage guidance rework does not change MCP startup or activate the standalone host; installation and root cutover are separate operations.",
     "developerName": "bj-data-eng",
     "category": "Developer Tools",
     "capabilities": [
@@ -31,9 +31,9 @@
       "Interactive"
     ],
     "defaultPrompt": [
-      "Use $pisct:workflow to plan and deliver this repository change through the coordination plane.",
-      "Use $pisct:coordination to operate the coordination plane by canonical path.",
-      "Use $pisct:planning-review to review one canonical PISCT planning action read-only."
+      "Use $pisct:workflow to coordinate this authorized repository outcome.",
+      "Use $pisct:coordination to inspect the current workspace and follow its returned actions.",
+      "Use $pisct:planning-review for this workspace-qualified R attempt."
     ]
   }
 }

@@ -9,7 +9,7 @@ Load `../workflow/references/review-protocol.md` and follow it for the supplied
 task-review path. Load `../workflow/references/testing.md` when behavior or test
 evidence is in scope, then apply this rubric.
 
-Return `CLEAN` only when all applicable items pass:
+Return `accepted` only when all applicable items pass without blocking findings:
 
 1. Every acceptance criterion is implemented without placeholder or silent scope
    reduction.
@@ -36,3 +36,9 @@ Return `CLEAN` only when all applicable items pass:
 11. Focused and configured verification matches the task and is credible.
 
 Green tests alone never establish a clean result.
+
+For instruction changes, also verify one owner per decision, discriminating
+triggers, direct conditional routing, exact role/skill bindings, preserved
+authority and safety boundaries, complete evidence, and independent realistic
+route tests. Configuration presence or matching prose is not behavioral proof.
+No additional instruction-review action is required.

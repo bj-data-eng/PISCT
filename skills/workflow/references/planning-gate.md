@@ -1,32 +1,80 @@
 # PISCT Planning And Generation Gate
 
-Load this reference only while authoring, reviewing, publishing, importing, or
-generating canonical planning.
+Load this reference while authoring, reviewing, or confirming planning, or when
+the declared plan-generation action becomes ready. Planning publication,
+candidate confirmation, and external file generation are separate transitions.
 
-Author project, initiative, sequence, cycle, and task semantics through typed
-`coordinator_edit` operations against the current document generation. Publish
-immutable revisions and one complete snapshot with `coordinator_publish`.
-Planning review targets that exact snapshot and stable section identities. An
-edit creates a revision and invalidates only dependent prompts and findings.
+## Author And Review Planning
 
-Specifications settle desired behavior, boundaries, ownership, public API,
-models, compatibility, non-goals, and acceptance. Sequences order cycle-sized
-outcomes and dependencies without task choreography. Cycles and tasks contain
-only the current just-in-time implementation contract. The prompt compiler
-selects the smallest relevant sections; do not copy ancestor documents into
-child instructions.
+Use scoped `inspect.status` and exact `inspect.read` requests through
+`$pisct:coordination`. Accepted planning is the default; select drafts explicitly.
+Coordinators choose P/I/S/C/T codes after inspecting existing identities. Sparse
+numbering is valid; there is no allocation cursor or required contiguous order.
 
-The reviewed sequence graph owns cycle dependencies and materialization
-readiness. Author a dependent cycle and its tasks only after every declared
-predecessor is accepted, published, and remotely verified. Independent ready
-declarations may materialize in parallel worktrees. Never pre-author later cycle
-or task detail merely because its sequence entry exists.
+Use `plan.create_project_draft` or `plan.start_draft`, then coherent atomic
+`plan.patch_draft` changes guarded by the current epoch and draft revision.
+One project has at most one mutable draft and one published, unconfirmed
+candidate. Documents, subtrees, dependencies, references, lineage, and Git scopes
+are typed planning data. Preserve issued prefixes' semantic lineage; move only
+compatible unissued subtrees to unused paths through the modeled operation.
 
-Generate plans only from a clean reviewed snapshot through
-`coordinator_generate`. Preview drift, then apply the exact journaled candidate.
-Verify the manifest, selected revisions, section identities, renderer version,
-paths, digests, and byte identity. Reject hand edits, missing or extra files,
-path drift, stale manifests, or generation from an unreviewed snapshot.
+Specifications settle desired behavior, boundaries, ownership, public APIs,
+models, compatibility, non-goals, and acceptance. Sequences describe cohesive,
+reviewable cycle outcomes and explicit dependencies. Cycles and tasks carry
+enough implementation detail to establish ownership, acceptance, and meaningful
+verification. Prefer detailed near-term work, but author future cycle or task
+detail when supported by settled decisions. Do not impose a just-in-time-only
+ban, fixed task count, line budget, or arbitrary implementation-size cap.
 
-`admin_import` is strict atomic bootstrap for one canonical project packet, not
-ordinary authoring, migration, or an alternate planning path.
+Task boundaries follow a complete observable outcome, shared invariants,
+dependencies, and reviewer context. Split independent outcomes; keep coupled
+changes together when splitting would leave a knowingly incomplete contract.
+Numeric path order creates no dependency. Planning future work does not make it
+eligible for implementation; current declared readiness remains authoritative.
+
+Published documents use an unnumbered H1 title and permanent ISO 2145 clause
+locators for H2 and deeper sections. Named references resolve on publication to
+exact immutable clauses. Use references for actual dependencies rather than
+copying ancestor documents into every child contract.
+
+`plan.publish_draft` freezes the candidate's complete review package: affected
+documents and their before state, scopes, dependencies, lineage, expanded
+references, source basis, and active conflicts. Follow its returned candidate
+read; do not reconstruct or supplement the frozen planning package with newer
+planning. The exact planning reviewer receives only `{workspace, attempt}`,
+reads its frozen assignment, and submits its own typed review outcome.
+
+An accepted planning review is evidence, not promotion. Inspect the exact
+confirmation preview and its affected owners, then call
+`plan.confirm_candidate`. Confirmation rechecks the accepted basis, source,
+and affected live owners before changing selected planning. Unaffected work may
+continue concurrently. A conflict or stale acknowledgement follows returned
+recovery; do not overwrite guards, force promotion, or treat review acceptance
+as confirmation. Use guarded rebase, candidate replacement, or abandonment only
+when current state and the authorized planning decision call for it.
+
+## External Plan Generation
+
+The `plan_generation` action becomes ready after project review. Read the exact
+accepted project selection and necessary immutable documents using returned
+addresses; an earlier lifecycle assignment may require exact document or
+originating-attempt reads beyond its summary.
+
+Resolve the already-authorized repository-owned generator and its check from
+current policy and source. The host has no generator or rendering operation.
+Run the supported generator through `$pisct:process` against the exact accepted
+selection and verify its outputs and deterministic byte identity. Preserve any
+repository-defined manifest, revision, path, and digest checks; do not invent a
+manifest format or renderer contract the repository does not own.
+
+Never hand-edit generated snapshots or produce them from an unreviewed draft.
+If the required generator or its usable accepted-plan input is unavailable,
+leave the action pending and report that exact blocker. Missing tooling does
+not authorize writing a generator, using a retired tool, or manual plan files.
+
+Inspect the generated diff and required deterministic checks, create any
+authorized logical commit through `$pisct:git-commits`, then answer the exact
+`plan_generation` prompt with `yes` only after generation and checking succeed.
+The plane passively reconciles descendant source changes inside declared scopes;
+the coordinator establishes that the generated bytes are correct. Continue to
+the separately authorized project-publication action.

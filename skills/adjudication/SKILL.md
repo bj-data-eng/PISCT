@@ -12,13 +12,14 @@ the complete scope; do not reopen the review or gather unrelated findings.
 Decide only whether the original finding remains actionable under the same
 scope, evidence, and criterion:
 
-- **UPHELD:** the evidence still proves the violated contract and in-scope
+- **`uphold`:** the evidence still proves the violated contract and in-scope
   remediation.
-- **OVERTURNED:** the evidence does not establish the criterion, lies outside the
+- **`dismiss`:** the evidence does not establish the criterion, lies outside the
   reviewed scope, or identifies no actionable remediation.
-- **BLOCKED:** material original evidence or the exact criterion is unavailable,
-  stale, or contradictory.
+- If material original evidence or the exact criterion is unavailable, stale,
+  or contradictory, return the attempt as blocked. Do not submit an invented
+  third adjudication verdict.
 
-Severity may be corrected only when the finding remains upheld. Adjudication
-never converts an actionable finding into an observation merely to advance the
-workflow and never substitutes for re-review after a correction.
+Adjudication cannot edit the finding or its severity. Never dismiss a valid
+blocking finding merely to advance the workflow. The disposition never
+substitutes for re-review after a correction.

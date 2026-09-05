@@ -8,10 +8,10 @@ description: Use only under the PISCT holistic-reviewer profile to review one co
 Load `../workflow/references/review-protocol.md` and follow it for the supplied
 boundary-review path. Load `../workflow/references/testing.md` when behavior or
 test evidence is in scope, then apply this rubric. The reviewer must also be
-independent from every task, adjudication, and root-integration review in the
+independent from every task and adjudication review in the
 boundary.
 
-Return `CLEAN` only when all applicable items pass:
+Return `accepted` only when all applicable items pass without blocking findings:
 
 1. The complete boundary satisfies its selected objective, acceptance, and
    planning contract without claiming later work.
@@ -35,5 +35,16 @@ Return `CLEAN` only when all applicable items pass:
 10. Commits and the final diff contain only intentional boundary work matching
     the selected immutable planning revisions.
 
-Even a one-task cycle receives distinct task and holistic reviews. Sequence
-candidate review remains planning review, never a code-review level.
+For instruction systems, trace discovery, role/rubric routing, process and
+commit execution, recovery, and closure as one composed result. Check that
+removing or relocating guidance preserves its decisions, not just its wording.
+
+For an explicitly scoped integration repository, prove source candidates were
+published/read back and remain fetchable at their exact identities. Verify
+dependency pointers, authorized rewinds, owned adapters, real composition and
+failure tests, public compatibility and reproducible generated output. Reject
+unrelated source edits or pointer churn. Task review and this boundary review
+provide the gates; do not invent an extra integration-review action.
+
+Even a one-task cycle receives distinct task and holistic reviews. Sequences
+are covered by candidate planning review, never another code-review level.

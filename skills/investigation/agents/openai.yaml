@@ -1,4 +1,4 @@
 interface:
   display_name: "PISCT Investigation"
-  short_description: "Investigate PISCT code read-only"
-  default_prompt: "Use $pisct:investigation to investigate this PISCT question read-only."
+  short_description: "Investigate repository questions read-only"
+  default_prompt: "Use $pisct:investigation to answer this repository question read-only."

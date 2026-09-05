@@ -68,7 +68,7 @@ For every command record:
 
 Classify each effective config as repository-owned, the one invocation-owned
 candidate, or unowned. Unowned config blocks retained evaluation and every
-Required, adopted Advisory, correctness, or sprawl command; never edit, mask, or
+Required, adopted Advisory, correctness, or architectural command; never edit, mask, or
 override it. Those commands use repository-owned configuration or none.
 
 For an authorized non-denying candidate probe, create one dedicated disposable
@@ -91,7 +91,7 @@ blocker, never permission to narrow evidence.
   otherwise enumerate. `clippy::too_many_lines` remains Advisory.
 - **Advisory:** inspect every new site. Fix real defects; mark only intentional
   preferable code. Reinspect affected markers after code changes and during
-  whole-repository sprawl review.
+  whole-repository architectural review.
 - **Disabled:** record lint, scope, and rationale centrally only when it supplies
   no signal or conflicts with required semantics.
 - **Pending:** name missing evidence/authority and one resolution. Newly
@@ -101,28 +101,31 @@ blocker, never permission to narrow evidence.
 
 Retain evaluation as one coordinator-authored structured plane document at its
 owning project or initiative path. From the frozen accepted Git basis, finish all
-read-only probes before one typed section edit, validation, and immutable
-publication. Never create a planning file or report commit.
+read-only probes before the coordinator patches its draft. Normal candidate
+publication, planning review and explicit confirmation apply; publishing alone
+does not select the report. A reviewer never authors it. Never create a parallel
+planning file or report commit.
 
-Use this exact section order and content:
+Use this section order and content. Author heading names without embedded
+numbers; the structured document owns clause numbering and exact locators:
 
-1. `## 1 Scope`: status, owner path, repository, remote, branch, evaluated SHA.
-2. `## 2 Toolchain`: versions, provenance, catalog digest.
-3. `## 3 Evaluation Matrix`: members, targets/features, commands/results, each
+1. `Scope`: status, owner path, repository, remote, branch, evaluated SHA.
+2. `Toolchain`: versions, provenance, catalog digest.
+3. `Evaluation Matrix`: members, targets/features, commands/results, each
    `config_resolution_id`, Required/Advisory result or `none`.
-4. `## 4 Policy Inputs`: lint/config/toolchain/command authority and marker/allow
+4. `Policy Inputs`: lint/config/toolchain/command authority and marker/allow
    paths, digests, counts; one complete config-resolution row per ID, including
    environment, selected roots, ordered configs/owners, candidate digest/cleanup.
-5. `## 5 Catalog`: lint, groups, active/removed state, documentation identity,
+5. `Catalog`: lint, groups, active/removed state, documentation identity,
    comparison state.
-6. `## 6 Diagnostics`: lint, scope, target/features, normalized message, count,
+6. `Diagnostics`: lint, scope, target/features, normalized message, count,
    unique primary sites.
-7. `## 7 Classifications`: default and non-overlapping scope rows with class,
+7. `Classifications`: default and non-overlapping scope rows with class,
    rationale, conflicts, adoption verification.
-8. `## 8 Review Markers`: lint, scope, location, reason, current/stale; or `None.`
-9. `## 9 Migration`: bounded code/config/marker change classes; or `None.`
-10. `## 10 Pending`: missing authority and resolving evidence; or `None.`
-11. `## 11 Freshness`: source, toolchain/catalog, policy, command/matrix,
+8. `Review Markers`: lint, scope, location, reason, current/stale; or `None.`
+9. `Migration`: bounded code/config/marker change classes; or `None.`
+10. `Pending`: missing authority and resolving evidence; or `None.`
+11. `Freshness`: source, toolchain/catalog, policy, command/matrix,
     target/feature, marker/allow, configuration-resolution, and cleanup digests.
 
 Require full SHAs, lowercase SHA-256 digests, one value per scalar, complete
@@ -131,7 +134,7 @@ and one applicable row per diagnostic. Every command maps to a complete owned
 configuration row. Candidate evidence names at most one candidate and proves
 cleanup. Unowned/unresolved config, missing roots or mappings, stale markers, or
 residual candidate directories invalidate the report. `COMPLETE` has no Pending
-and section 10 is `None.`; `PENDING` has matching rows and cannot support
+and the Pending section is `None.`; `PENDING` has matching rows and cannot support
 adoption. Incomplete catalog or matrix is `BLOCKED` and unpublished.
 
 Never retain raw compiler JSON, build output, target directories, or copied

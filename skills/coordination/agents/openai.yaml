@@ -1,4 +1,4 @@
 interface:
   display_name: "PISCT Coordination"
-  short_description: "Operate the coordination plane by canonical path"
-  default_prompt: "Use $pisct:coordination to operate this coordination action by canonical path."
+  short_description: "Operate the standalone PISCT host"
+  default_prompt: "Use $pisct:coordination to inspect this scope and perform the authorized standalone host transition."

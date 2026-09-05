@@ -13,11 +13,16 @@ evidence-backed product boundary, and the configured command inventory. PISCT
 owns workflow and role behavior. Higher-priority user and system instructions
 still apply.
 
+Bundled skills and source role profiles target the standalone six-tool host.
+That source alignment does not replace the installed server or the root
+application; their cutover remains separate. Do not treat the root command
+inventory below as the standalone host's tool surface.
+
 ## Repository Identity And Ownership
 
 `pisct` owns the Rust library and `pisct-mcp` binary that implement the current
 local PISCT coordination runtime. The workspace also owns the standalone
-`pisct-core`, `pisct-db`, `pisct-git`, `pisct-host`, `pisct-ledger`, `pisct-mcp`,
+`pisct-commit`, `pisct-core`, `pisct-db`, `pisct-git`, `pisct-host`, `pisct-ledger`, `pisct-mcp`,
 `pisct-process`, `pisct-runtime`, and `pisct-state-machine` crates plus the state
 machine's private procedural-macro crate. Together the repository owns the MCP contracts,
 persistence kernels, Git evidence, verification boundary, local runtime,
@@ -40,6 +45,7 @@ generators, deployment, or hosting.
 | Standalone crate responsibilities and exclusions | `crates/pisct-core/README.md`, `crates/pisct-db/README.md`, `crates/pisct-git/README.md`, `crates/pisct-host/README.md`, `crates/pisct-ledger/README.md`, `crates/pisct-mcp/README.md`, `crates/pisct-runtime/README.md`, and `crates/pisct-state-machine/README.md` |
 | Development CLI and MCP process entry points | `src/main.rs` and `crates/pisct-host/src/main.rs` |
 | Standalone agent-operated command wrapper and native skill packaging | `crates/pisct-process/README.md`, `crates/pisct-process/src/main.rs`, `skills/process/`, and `checks/build-process-skill` |
+| Standalone commit syntax helper and shared native packaging | `crates/pisct-commit/README.md`, `skills/git-commits/`, `checks/build-commit-skill`, and `checks/package-native-skill` |
 | Coordination behavior and transport contract | `src/coordination/` |
 | Declarative lifecycle and verification profiles | `src/coordination/workflow.rs` |
 | Persistence schema and append-only state | `src/coordination/schema.rs` and `src/coordination/store/` |

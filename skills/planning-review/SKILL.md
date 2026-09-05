@@ -1,77 +1,75 @@
 ---
 name: planning-review
-description: Use only under the PISCT planning-reviewer profile to review one immutable specification, sequence, or cycle planning action read-only against its exact planning rubric.
+description: Review one frozen PISCT planning candidate package under the planning-reviewer profile. Evaluate its affected documents and dependencies without authoring planning or confirming acceptance.
 ---
 
 # PISCT Planning Review
 
-Load `../workflow/references/review-protocol.md` and follow it for the supplied
-planning-review path. Apply only the rubric selected by the frozen planning
-action. Findings correct planning decisions or excess; they never demand
-implementation.
+Load `../workflow/references/review-protocol.md` for the exact R attempt.
+Review the complete frozen candidate delta, changed before/current documents,
+necessary ancestors, affected dependency closure, conflicts, Git scopes and
+expanded references. Do not replace them with current documents or load unrelated
+sibling planning. Missing required package evidence is blocked.
 
-## Specification Rubric
+One candidate review can contain several planning levels. Apply the relevant
+criteria below to each changed level and their composition; there is no separate
+sequence-review action. Findings correct planning, not demand implementation
+during review. Acceptance does not confirm or select the candidate.
 
-Return `CLEAN` only when all applicable items pass:
+## Objectives And Design
 
-1. Outcome, non-goals, initiative acceptance, design ownership, and affected
-   repositories bound one finite desired state.
-2. Current-state claims, repository and component ownership, dependency
-   direction, adapter placement, host/backend separation, and non-goals are
-   source-backed.
-3. Public front doors, compatibility, semantic types and phases, invariants,
-   conversions, states, commands/events, errors, and capabilities are resolved.
-4. Normal, edge, invalid, failure, state-transition, feature, fake/real,
-   dependency, and artifact behavior is closed by complete applicable matrices.
-5. Module, API, code, and named-test outlines settle material implementation
-   choices without prescribing trivial keystrokes.
-6. Documentation, compatibility, dependencies, generated artifacts, migration,
-   integration, and safety impacts are addressed.
-7. Cycle-sized outcomes and durable dependencies can be sequenced without
-   redesign while executable task detail remains absent.
-8. The document is decision-oriented, no more than 3,000 lines, one reference
-   hop deep, and contains no task choreography, copied gates, logs, contingency
-   catalog, or broad roadmap.
-9. A sequence author or one-cycle planner can proceed without inventing a product
-   or architecture decision.
+- Project objectives, initiative outcomes, non-goals, acceptance and affected
+  repositories describe finite work with explicit ownership.
+- Current-state claims, component roles, dependency direction, adapters and
+  host/backend boundaries are source-backed.
+- Material public/API, compatibility, type/phase, invariant, construction,
+  conversion, state, command, error and capability decisions are settled.
+- Applicable normal, edge, invalid, failure, concurrency, feature, dependency,
+  fixture/real and generated-artifact behavior has a credible evidence strategy.
+- Documentation, installation, policy and artifact classes remain within user
+  authority. No proposed convenience silently widens scope.
+- Detail resolves decisions without copied ancestor documents, logs, arbitrary
+  line quotas, task choreography in objectives, or speculative contingency lists.
 
-## Sequence Rubric
+## Sequence And Dependencies
 
-Return `CLEAN` only when all applicable items pass:
+- Cycle-sized outcomes cover the initiative without gaps, duplicate ownership
+  or hidden work. Numeric codes are stable addresses, not dependency edges.
+- Dependencies reflect real ordering; independent work is not needlessly
+  serialized. Task edges remain cycle-local and cycle edges sequence-local.
+- Each cycle has a cohesive outcome, required context, owning repository scopes,
+  observable exit evidence and handoff. Dependencies require full predecessor
+  cycle closure, not task completion alone.
+- Sequence documents explain the dependency structure rather than duplicate
+  task implementation instructions.
+- Future detail is permitted when justified. Prefer enough near-term detail to
+  act and stable later outcomes; neither sparse planning nor more than eight
+  tasks is automatically a defect. Empty aggregates cannot claim closure.
 
-1. The sequence selects the exact clean specification revision and each cycle
-   selects exact applicable specification clauses.
-2. Ordered cycles cover the initiative once, without gaps, duplicate outcomes,
-   hidden increments, or oversized cycles.
-3. Ordering follows real technical dependencies; independent work is not
-   serialized and dependent work is not premature.
-4. Every cycle has one evidence-backed owning repository and preserves component,
-   integration, generated-artifact, and adapter boundaries.
-5. Every stable cycle ID has bounded outcome, prerequisites, entry state,
-   observable exit evidence, and required handoff.
-6. The sequence is at most 400 lines and contains no task steps, code/test
-   outlines, commands, commit plan, review template, status, or future-cycle plan.
-7. The next ready cycle is unambiguous and later cycles remain bounded ordering
-   entries.
+## Cycles And Tasks
 
-## Cycle Rubric
+- Each task is independently implementable and reviewable, with bounded scope,
+  acceptance, focused evidence, dependencies and intended logical commit points.
+- Tasks compose into the cycle outcome without requiring a worker to invent a
+  material product or architecture decision.
+- Task RED/GREEN, affected-cycle unit/necessary integration, initiative full
+  gates and project-finalization checks are correctly allocated.
+- Source scopes name repositories explicitly and respect ownership, API,
+  feature, toolchain, artifact, integration and safety boundaries.
+- Publication, process cleanup and genuine blockers are observable; the plan
+  does not substitute prose progress for lifecycle authority.
 
-Return `CLEAN` only when all applicable items pass:
+## Replacement Planning
 
-1. The document agrees with the envelope's exact specification sections,
-   sequence entry, owner, cycle, and Git basis without copying dynamic
-   assignment facts.
-2. Success and non-goals bind exactly the next ready implementation cycle.
-3. Evidence, assumptions, constraints, ownership, and resolved decisions include
-   only what that cycle needs.
-4. At most eight ordered tasks give each worker a bounded outcome, RED evidence,
-   acceptance, commands, dependency, and intended commit without obvious
-   keystrokes.
-5. API, dependency/feature, artifact, documentation, toolchain, integration, and
-   safety impacts are classified correctly.
-6. Acceptance, final commands, handoff, and genuine blockers are observable;
-   canonical landing and review contracts are referenced rather than copied.
-7. The document contains no detailed design rationale or future-cycle tasks and
-   remains one reference hop deep.
-8. A competent worker can start without inventing a material decision or
-   pursuing subjective perfection.
+Check the exact accepted base, changed selection, incident references and
+lineage. Preserve issued identity, immutable history and unaffected work.
+Move/reallocate only where the modeled path semantics permit it. Review the
+proposed exact replacement/remediation targets and lineage for blocking findings.
+The coordinator binds those resolutions after the required planning is confirmed;
+do not require that binding before candidate acceptance. A same-candidate retry
+uses its existing permitted resolution. Advice is not implementation authority.
+
+Concurrent drafting/review is valid. Affected live-owner conflicts are handled
+by coordinator confirmation; do not demand project-wide shutdown or prematurely
+promote an accepted candidate. Return the typed review decision through the
+shared protocol, with exact frozen locations for findings.

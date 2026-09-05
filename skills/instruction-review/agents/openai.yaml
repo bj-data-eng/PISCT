@@ -1,4 +1,0 @@
-interface:
-  display_name: "PISCT Instruction Review"
-  short_description: "Review coordination instruction consistency"
-  default_prompt: "Use $pisct:instruction-review to review this canonical instruction-change action read-only."

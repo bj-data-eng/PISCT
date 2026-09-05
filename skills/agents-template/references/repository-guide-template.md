@@ -76,9 +76,9 @@ hand-edit a generated artifact.
 
 ## Command Inventory
 
-These commands describe current local verification capability. PISCT determines
-their exact gate and order and whether already-present tooling can run without
-unauthorized acquisition.
+These commands describe current local verification capability. The assigned
+scope and PISCT skill guidance select the verification tier. Agents run commands
+externally with already-present tooling; the plane never executes them.
 
 ```sh
 [[command-lines]]
@@ -111,3 +111,6 @@ applicable command inventory are established from current source.
   to the command that requires them.
 - Optional source-backed long-running commands must document start, stop, and
   audit commands together. Omit the section when any member is not established.
+- For authorized noninteractive checks, use `$pisct:process`; it owns its command
+  group only. Never invent a supervisor or sweep unknown processes. Record a
+  missing service shutdown procedure as a blocker rather than guessing one.

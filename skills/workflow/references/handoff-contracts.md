@@ -25,18 +25,27 @@ from current committed policy, manifests, source, and configured checks.
   integration artifacts assigned by that evidence.
 - Plane state carries lifecycle; Git carries source provenance. A handoff records
   immutable transfer evidence and never becomes a second lifecycle ledger.
+- Live assigned roles receive only `{workspace, attempt}`, then call
+  `inspect.read` for that exact frozen assignment. The work directive below is
+  coordinator-to-coordinator transfer evidence, not a replacement role prompt
+  or authority to submit another role's result.
 - Use full Git object IDs, exact revisions, exact checks, and exact repository
   identities. A local object alone is not publication evidence.
+- Distinguish external command and remote-readback evidence from the plane's
+  passive Git observation and recorded attestations. An attestation receipt
+  proves the coordinator's recorded answer, not independent external checks.
 - Do not include credentials, secrets, transient paths that another actor cannot
   resolve, unbounded logs, or copied source trees.
 
 ## 2. Work Directive
 
-The issuing coordinator sends one self-contained directive:
+When an authorized transfer needs a durable packet, the issuing coordinator
+provides one self-contained directive:
 
 ```text
 PISCT_HANDOFF: WORK_DIRECTIVE
 handoff_id: stable unique identifier
+workspace: exact coordination workspace
 canonical_path: Pxx/Ixx/Sxx/Cxx/Txx
 issuer_repository: repository identity and absolute path when shared
 issuer_base_sha: full issuer SHA
@@ -70,8 +79,10 @@ stop_condition: exact expected result or blocker
 ```
 
 The recipient validates every mutable fact against its current repository before
-editing. A contradiction or stale base returns a blocker; it never authorizes a
-silent scope expansion.
+authoring the necessary planning or checking out a role. A contradiction or
+stale base returns a blocker; it never authorizes silent scope expansion. The
+recipient performs its own scoped inspection and planning confirmation. Only
+the exact role assignment authorizes the role's work and own submission.
 
 ## 3. Repository Candidate
 
@@ -81,6 +92,7 @@ readback, return:
 ```text
 PISCT_HANDOFF: REPOSITORY_CANDIDATE
 handoff_id: stable unique identifier
+workspace: exact coordination workspace
 canonical_path: Pxx/Ixx/Sxx/Cxx
 repository: exact identity
 candidate_sha: full immutable reviewed SHA
@@ -93,10 +105,13 @@ planning_evidence:
 - exact reviewed revisions and relevant sections
 
 task_and_boundary_reviews:
-- exact role verdict identities and covered Git spans
+- exact qualified attempts, typed verdicts, and covered Git evidence
 
 verification:
-- exact commands and outcomes
+- exact external commands, outcomes, basis, and applicable reused evidence
+
+attestations:
+- exact action, target, contract revision, and recorded receipt when applicable
 
 public_or_behavioral_effect:
 - exact compatibility and observable effect
@@ -108,7 +123,7 @@ integration_requirements:
 safety:
 - applicable repository-wide safety evidence
 
-working_tree: clean
+working_tree: observed state and any preserved unrelated changes
 ```
 
 The receiving coordinator re-fetches the configured authority and proves the
@@ -122,6 +137,7 @@ Return a blocker only after exhausting safe in-scope evidence and alternatives:
 ```text
 PISCT_HANDOFF: BLOCKER
 handoff_id: stable unique identifier
+workspace: exact coordination workspace
 canonical_path: exact blocked path
 owning_repository: exact identity
 observed_state: concrete evidence
@@ -143,6 +159,7 @@ and the integration cycle is explicitly in scope:
 ```text
 PISCT_HANDOFF: INTEGRATION_PROMOTION
 handoff_id: stable unique identifier
+workspace: exact coordination workspace
 canonical_path: exact integration path
 integration_repository: exact identity
 integration_candidate_sha: full immutable reviewed SHA
@@ -158,17 +175,22 @@ verification:
 - exact configured integration commands and outcomes
 
 reviews:
-- task review: CLEAN
-- pisct-root-integration-reviewer: CLEAN
-- holistic review: CLEAN
+- task review: exact attempt and typed accepted verdict
+- holistic review: exact attempt and typed accepted verdict
+- advisory findings: exact identities, if any; no implementation authority
 
 publication:
 - authority remote, branch, push result, and readback evidence
 
-working_tree: clean
+working_tree: observed state and any preserved unrelated changes
 ```
 
 An integration promotion is invalid when a source candidate is not fetchable,
 the dependency identity differs from its handoff, generated output was
 hand-edited, required checks or reviews are missing, or the integration range
 contains another repository's implementation.
+
+Integration and promotion criteria belong to the ordinary task and containing
+holistic reviews. No separate root-integration profile or delegated subreviewer
+is required. A receiving repository must not turn a transfer packet into a
+manual plane mutation, generated-plan edit, or alternate lifecycle record.

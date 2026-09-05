@@ -1,0 +1,4 @@
+interface:
+  display_name: "Architectural Review"
+  short_description: "Review consolidation and decomposition boundaries"
+  default_prompt: "Use $pisct:architectural-review for this workspace-qualified R attempt."

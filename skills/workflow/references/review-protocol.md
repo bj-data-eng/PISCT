@@ -1,65 +1,86 @@
 # PISCT Review Protocol
 
-Use this protocol for every correctness, planning, integration, adjudication,
-and instruction review. The role skill owns only its rubric and scope boundary.
+Use this protocol for every plane-assigned planning, correctness, architectural,
+or adjudication review. The focused skill owns the rubric, not transport.
 
-## Scope And Evidence
+## Assignment And Authority
 
-- Receive one canonical P/I/S/C/T action path; a revision, finding, or source
-  location never replaces it. Call `reviewer_prompt` and obey its frozen role,
-  scope, revisions, Git basis, derived span, checks, stop condition, and return
-  contract. Missing, stale, contradictory, or uninspectable material evidence is
-  not clean.
-- Remain read-only and independent. Do not edit, coordinate, implement, publish,
-  mutate Git or the plane, or delegate. Use a fresh identity that did not author,
-  coordinate, implement, or previously review the assignment.
-- Verify every artifact belongs to the immutable coordinator envelope. A useful
-  script, policy, mirror, cleanup, or enforcement mechanism remains out of scope
-  when the envelope did not authorize that artifact class.
-- Inspect the exact supplied snapshot or Git range first, then affected direct
-  callers, providers, and public surfaces. Expand only from concrete evidence of
-  a violated rubric item and name the trigger. Unrelated pre-existing defects are
-  not findings against the reviewed scope.
-- Resolve implementation evidence in Git. Require the frozen span's ancestry,
-  parents, changed paths, trees, and scope to match. Projection order and worker
-  summaries never replace Git evidence.
-- External software acquisition without exact user permission is P0. Evidence
-  produced by it is invalid until the agent-created acquisition is removed and
-  the gate is rerun with authorized or already-present tooling.
+Receive one `{workspace, attempt}` handoff and use `inspect.read` for that exact
+role. Do not infer the workspace from cwd or the action from the attempt string.
+The frozen assignment identifies profile, target, accepted/candidate revisions,
+source bases, prerequisites, checks, and return contract. Read the current epoch,
+disposition, prior outcome, and findings/resolutions before acting.
 
-Stop when every applicable rubric item has an evidence-backed decision. Another
-pass requires new evidence, an invalidated gate, or an unresolved finding.
+A planning assignment includes a complete frozen candidate package. A lifecycle
+assignment may refer to exact published documents, prerequisite outcomes and an
+originating worker attempt; retrieve those through addressed reads as needed.
+Adjudication includes the original review evidence and disputed finding.
+Current documents and summaries never replace missing frozen material.
 
-## Findings And Result
+Remain independent and read-only against repository source, Git and planning.
+Do not implement, publish, edit reports, allocate work, answer attestations, or
+delegate. Use a fresh identity that did not author, coordinate, implement or
+previously review this assignment. Only exact assignment submission/return
+through `action` is permitted as a role mutation.
 
-The frozen prompt owns the exact return contract. Apply these severity meanings:
+Inspect the exact frozen scope first, then affected direct callers, providers
+and public surfaces. Broaden only from a concrete violated requirement.
+Whole-repository architectural scope is defined by its own rubric, never an
+invented Git span. Unrelated pre-existing defects do not expand a correctness
+review; report an owning-boundary issue only when it materially affects the result.
 
-- **P0:** likely corruption, security or safety violation, unusable core
-  behavior, forbidden unsafe, or fundamental ownership-boundary break.
-- **P1:** material correctness gap, incomplete requirement, API or model flaw,
-  integration break, or missing proof for significant behavior.
-- **P2:** localized but real quality, maintainability, documentation, diagnostic,
-  or test defect within scope.
-- **P3:** narrow actionable inconsistency with low immediate impact that still
-  violates an explicit in-scope contract.
+## Evidence And Findings
 
-Every actionable finding blocks, regardless of severity. Admit one only with a
-tight location, concrete evidence, violated contract, material consequence, and
-smallest in-scope remediation. Consolidate findings with one cause and never cap
-valid findings.
+Resolve implementation evidence through Git: ancestry, parents, trees, changed
+paths, repository identity and scope must agree. Worker summaries and projection
+order are not source evidence. Required checks run externally through
+`$pisct:process`, using the assigned verification tier and repository policy.
+Reuse only current evidence with the same relevant source, planning, check policy
+and toolchain/configuration. Do not rerun initiative suites at every review.
 
-An observation is optional future work, a preference without a violated
-contract, or an unrelated pre-existing condition. Omit observations by default;
-retain at most three one-line observations only when they materially change the
-next coordinator action.
+Applicable safety includes scope, ownership, no unauthorized acquisition,
+generated-source authority, no owned unsafe, and adopted lint policy. A required
+artifact class is not authorized merely because it would improve the result.
+No review, test, or build authority grants permission to install, download,
+update, bootstrap, vendor, or enable external software. Prove artifacts are
+already present and use offline, locked, frozen, or no-fetch modes. Missing
+software is a blocker. If unauthorized acquisition occurred, stop, report it,
+invalidate every dependent gate, and require safe removal of that exact acquired
+installation and an authorized rerun before accepting its evidence.
 
-For an explicitly authorized red-pointer cycle, the reviewer still returns
-`NOT CLEAN` for the named failing integration evidence. Only the coordinator may
-map that exact finding to its special completion state after every non-waivable
-gate passes.
+Use the exact typed return contract and immutable finding addresses. Each finding
+needs a location, concrete evidence, violated contract, material consequence and
+smallest in-scope correction. Consolidate one cause; do not cap valid findings
+to hide a limit. If the bounded contract cannot hold necessary evidence, block
+rather than omit it.
 
-Call `reviewer_verify` with the exact path, generation, and context digest, then
-terminate and wait for every process and session it starts. Never sweep
-processes or kill by command resemblance; unknown ownership is a blocker. Then
-return exactly the frozen contract. Actionable prose outside its finding
-structure, a mixed result, or missing material input fails closed.
+- `blocking`: a real violated in-scope requirement; prevents acceptance.
+- `advisory`: an optional improvement without such a violation; grants no work
+  authority. Do not downgrade a defect to make progress.
+- `accepted`: sufficient evidence, no blocking findings.
+- `changes_requested`: at least one blocking finding.
+- `blocked`: evidence is insufficient to decide; not a substitute for a known
+  blocking defect.
+
+Architectural and adjudication verdicts use their focused contracts instead.
+Never submit obsolete CLEAN/NOT CLEAN aliases or unmodeled priority fields.
+Stop when every applicable criterion has evidence; another pass needs new
+evidence, an invalidated criterion or an unresolved finding.
+
+## Submit Or Return
+
+Terminate and wait for every process/session you started before either outcome.
+Cleanup failure is an operational blocker, not a failed assertion. Unknown
+interfering processes are never kill targets.
+
+For `submit_or_return`, submit the exact qualified role identity, observed epoch
+and typed outcome through `action.submit_role`, or explicitly return it.
+For `return_only`, do not submit a verdict: use `action.return_role`.
+For `terminal`, inspect the existing outcome; do not act again.
+An adjudication with unavailable evidence returns blocked rather than inventing
+a third adjudication verdict or changing the original finding's severity.
+
+On an unknown outcome, retry the original request unchanged. On stale context,
+follow the supplied recovery read and reassess disposition; never patch an epoch
+blindly. Missing tools or evidence are blockers, not permission to inspect
+configuration/storage or use legacy prompt/verify operations.

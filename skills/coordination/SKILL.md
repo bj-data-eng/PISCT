@@ -1,228 +1,211 @@
 ---
 name: coordination
-description: "Use for live path-driven PISCT coordination: starting or inspecting a project, selecting the next action, compiling role prompts, editing and publishing planning documents, running registered verification, submitting outcomes, generating plans, opening the dashboard, or performing an explicitly authorized administrative operation."
+description: Operate the standalone PISCT host for scoped inspection, planning candidates, exact role checkout and completion, external-work attestations, typed ledgers, passive repository attachment, and authorized purge. Does not execute repository work or provide a dashboard, generator, or command runner.
 ---
 
 # PISCT Coordination Plane
 
-Operate the callable coordination MCP by canonical `Pxx/Ixx/Sxx/Cxx/Txx`
-paths. This skill grants plane-operation authority only, never product-code,
-review-verdict, publication, purge, or direct-database authority.
+Use the already-callable standalone `pisct-host` contract. It exposes exactly six
+tools and 22 operations, with requests shaped as `{op, request}` and successful
+structured results as `{op, value}`. Live tool schemas and returned addresses
+own request details; there is no tool-help operation or alternate command API.
 
-## Authority And Admission
+This skill explains plane use. It does not grant product-code, review-verdict,
+publication, installation, purge, or direct-storage authority. Resolve authority
+from the user's assignment before a mutation.
 
-- Turso documents and immutable revisions own planning semantics; the append-only
-  ledger owns accepted coordination history; rebuildable projections own current
-  lifecycle, assignment, evidence, issue, and dashboard views.
-- Git owns source objects, topology, history, and commit identity. Generated
-  `plans/Pxx-*` files are deterministic projections, never planning or status
-  authority. Accepted-tree repository policy owns available verification.
-- The coordinator is the sole plane writer. Workers and reviewers are transient
-  read-only clients. No role queries or edits storage directly.
-- Every stateful call derives its workspace from the request's current trusted
-  worktree map. A path, role, process directory, client label, or frozen prompt
-  never supplies caller authority. The frozen prompt supplies task data and Git
-  basis only after admission.
-- Use the already-callable tools only. Do not configure a server, process,
-  database, transport, or host registration. If an operation is absent, return
-  the tool-unavailable blocker; do not reconstruct it from source or storage.
+## Authority And Identity
 
-Contract identity is MCP `2026-07-28`, RMCP `=3.1.2`, workflow catalog v10,
-persistence family `pisct:coordination:v12`, schema digest
-`sha256:79842b1989042b5137c1512f40b0398c6f14856c9216a51126306ea42058bad6`,
-`workflow_contract_digest`
-`sha256:4ea7509734f026ff6b52925d20501a4f782dcc2f9f2a6436cbdaa76f10891fdc`,
-and the exact 28-tool surface. The validated compiled source definition owns the
-workflow digest and lifecycle-stage schemas.
-
-The hierarchy is `Workspace -> Project -> Initiative -> Sequence -> Cycle ->
-Task`. Lifecycle, prompt, verification, and submission tools accept complete
-P/I/S/C/T **action paths**. Append `Vxx` only for immutable document revisions
-used by `document_read` or returned evidence. Never dispatch a revision path,
-internal ID, section number, record key, or repository path.
-
-A workspace is a local coordination and concurrency partition identified by its
-full `WorkspaceProvenanceKey`; display labels never authorize or select it. A
-project is a logical planning scope independent of repositories, branches,
-worktrees, tasks, and Codex projects. Multiple projects may target one repository,
-but one canonical worktree may hold only one active assignment. Parallel writes
-require independent actions, distinct registered worktrees, and disjoint scope.
+- Core owns accepted planning, immutable revisions, attempts, findings,
+  resolutions, and lifecycle state. The typed ledger owns its own tabular data.
+  Neither generated files nor conversation notes replace those authorities.
+- Git owns source history and identity. The host performs passive observation
+  and reconciliation only. It never runs tests, mutates Git, publishes remotely,
+  cleans processes, renders plans, or invokes skills.
+- Coordinators own planning, role checkout, finding resolution, repository
+  reconciliation, purge, attestation, and administration. An assigned role owns
+  only `action.submit_role` or `action.return_role` for its own frozen attempt;
+  the coordinator cannot submit or return for it. No role accesses storage
+  directly or reconstructs a missing operation from implementation code.
+- The hierarchy is workspace, project, initiative, sequence, cycle, task.
+  Planning uses canonical P/I/S/C/T paths; an exact role address is
+  `{workspace, attempt}`, including its immutable revision and W/R attempt.
+  Its project is derived from that qualified address. A repository path, Codex
+  task name, display label, or revision alone is not a role identity.
+- Logical repositories and repository-relative Git scopes describe ownership;
+  physical worktrees are replaceable attachments. Separate concurrent physical
+  writes externally. Checkout does not create a branch or worktree.
 
 ## Choose The Operation
 
-Use `tool_help` when an operation or parameter is unclear. Live discovery owns
-tool schemas, result representations, bounds, continuations, retry details, and
-error recovery; copy returned continuation and recovery requests exactly.
-
-| Intent | Operation |
+| Tool | Operations |
 | --- | --- |
-| Inspect workspace or scoped state | `coordinator_status` |
-| Select or reserve eligible work | `coordinator_next` |
-| Start or bind a project | `coordinator_start` |
-| Compile current coordinator authority | `coordinator_prompt` |
-| Compile worker or reviewer authority | `worker_prompt`, `reviewer_prompt` |
-| Allocate one modeled entity | `coordinator_create` |
-| Edit documents, declarations, or dependencies | `coordinator_edit` |
-| Freeze a revision or record authorized publication | `coordinator_publish` |
-| Run typed accepted-tree checks | `coordinator_verify`, `worker_verify`, `reviewer_verify` |
-| Submit a bounded role outcome | `coordinator_submit` |
-| Search or read documents | `document_search`, `document_read` |
-| Search, create, read, or update issues | `issue_search`, `issue_create`, `issue_read`, `issue_update` |
-| Reuse a completed generation | `coordinator_reopen` |
-| Preview or apply deterministic plans | `coordinator_generate` |
-| Validate a commit message | `commit_validate` |
-| Obtain or copy the loopback UI URL | `dashboard_open` |
-| Perform explicit recovery, import, or purge | `admin_correct`, `admin_import`, `admin_purge` |
+| `inspect` | `status`, `read`, `preview` |
+| `plan` | `create_project_draft`, `start_draft`, `patch_draft`, `rebase_draft`, `abandon_draft`, `publish_draft`, `establish_lifecycle_basis`, `resolve_finding`, `confirm_candidate`, `abandon_candidate`, `set_project_archived` |
+| `action` | `checkout_role`, `submit_role`, `return_role`, `answer_attestation` |
+| `ledger` | `create`, `apply_batch` |
+| `repository` | `confirm` |
+| `purge` | `confirm` |
 
-## Canonical Lifecycle
+All passive reads and previews use `inspect`. Mutating-tool annotations apply
+to the whole tool, so do not infer a hidden read or preview variant. Removed
+operation names and envelopes have no compatibility route. Missing required
+tools are blockers; do not configure another server, transport, database, or
+host registration to work around them.
 
-1. For a new project, obtain the allocation cursor from unscoped
-   `coordinator_status`, call `coordinator_create`, then call
-   `coordinator_start` from the owner repository. For an existing project, start
-   its path and name a separate execution workspace only when current evidence
-   requires one. Start binds repository identity and execution workspace; it
-   does not allocate, load policy, reserve work, or freeze Git basis.
-2. Call `coordinator_next` in inspect mode at the smallest intended scope.
-   Inspection is read-only. Copy one returned checkout request; checkout alone
-   revalidates eligibility, registers the selected worktree when necessary,
-   freezes Git basis, and reserves the action. Never choose an internal identity.
-3. For coordinator work, call `coordinator_prompt`. For child work, dispatch the
-   exact checked-in role profile with only `Assignment path: <action-path>` in a
-   fresh context. The child calls its own prompt operation. A finding or revision
-   path never substitutes for the action path.
-4. Obey the frozen envelope. Coordinator actions use only its authorized create,
-   edit, publish, verify, or generate operation. Workers implement and commit
-   only their write scope, then call `worker_verify`; reviewers inspect read-only
-   and call `reviewer_verify`. Child verification does not persist plane state.
-5. The coordinator consumes the role result and calls `coordinator_submit` with
-   the exact generation and context guards. The plane derives changed paths,
-   Git spans, and attribution from the reserved worktree; agents never author
-   that evidence.
-6. Inspect again. Dependencies become eligible only after accepted task review.
-   Review every completed task immediately rather than batching at cycle end.
-   Read fresh state for each decision; never reconstruct it from chat, generated
-   files, old responses, or local bookkeeping.
+## Scoped Navigation
 
-The nine checked-in profiles are source artifacts, not proof that the host can
-dispatch them. When exact profile dispatch is rejected, return this diagnostic
-exactly:
+1. Start with `inspect.status` for the smallest known scope. If no workspace is
+   known, use the `workspaces` selector; use `workspace` to find projects or
+   ledgers, then `planning` for the relevant project or path.
+2. Planning status defaults to accepted planning and an action page. Select a
+   draft explicitly for authoring. Children, actions, live owners, and
+   relationships have separate navigation.
+3. Copy returned `read`, `select`, and `next` requests into `inspect`. Preserve
+   each continuation's owner, source, collection, and guard; do not turn a
+   scoped recovery into a global scan or reconstruct cursor fields.
+4. Follow deferred exact reads. A bounded page is not proof of full coverage;
+   consume the relevant continuations. Large exact documents and frozen
+   packages are complete or fail, never silently clipped. Increase a supported
+   navigation budget after a resource-limit response when appropriate.
+5. Core and ledger workspace cursors are independent, not one atomic snapshot.
+   After server-binary or compiled-declaration replacement, start fresh status;
+   navigation cursors are not durable cross-binary bookmarks.
 
-`P14-EXT01: this Codex host does not expose plugin-relative agent-profile registration, so exact PISCT profile dispatch is unavailable.`
+Read exact documents or clauses with `inspect.read` using their returned
+immutable addresses. Read a candidate package by its exact candidate identity.
+Read roles by their qualified attempt, including completed originating attempts
+needed to understand a later lifecycle review. No separate document search or
+dashboard tool is provided.
 
-Do not substitute a generic agent, copy profiles into a target
-`.codex/agents/` directory, edit global Codex configuration, or add an installer
-hook. Do not attempt registration or installation from a plane operation.
+## Planning Lifecycle
 
-A newly launched PISCT server reopens valid durable state, but it cannot write on
-or rebind an already-closed Codex stdio channel. The host must invoke its existing
-MCP reload facility. Do not start a PISCT supervisor or promise automatic
-reconnection. Report the blocker exactly:
+1. Inspect existing names, paths, selected planning, and owners. Coordinators
+   choose every P/I/S/C/T code; sparse numbering is valid. Never infer an
+   allocation cursor or require contiguous codes.
+2. Use `plan.create_project_draft` for a new project or `plan.start_draft` for
+   an existing project. One project may have one mutable draft and one
+   published, unconfirmed candidate.
+3. Apply coherent atomic `plan.patch_draft` changes using the current epoch and
+   draft guards. Documents, subtrees, dependencies, named references, lineage,
+   and Git scopes are modeled edits. Rebase or abandon only the exact intended
+   draft through its typed operation.
+4. `plan.publish_draft` freezes immutable documents, dependency and lineage
+   facts, reference expansions, affected scopes, and a complete bounded review
+   package. Its compact acknowledgement supplies an exact candidate read.
+   This publishes planning evidence, not Git or the remote repository.
+5. Check out the offered planning review and dispatch the exact role as below.
+   An accepted review is evidence only; it does not select the candidate.
+6. Inspect the exact confirmation preview, affected source and live owners, then
+   use `plan.confirm_candidate` for the reviewed candidate. Confirmation
+   rechecks its accepted basis and affected owners before atomic promotion.
+   Unaffected work may continue; do not impose project-wide quiescence where
+   the returned confirmation contract requires only affected-owner exclusion.
+7. Establish the initial lifecycle basis with
+   `plan.establish_lifecycle_basis` when accepted planning and current source
+   evidence call for it. Supply only the typed basis supported by the contract.
+   This does not execute verification or acquire repository authority.
 
-`P14-EXT02: PISCT can reopen durable state, but cannot rebind an already-closed Codex stdio transport; the host must invoke MCP reload.`
+Issued path prefixes retain semantic lineage. Moves of unissued subtrees must
+use compatible unused paths and the modeled lineage operation. Numeric order
+does not create a dependency. Use `plan.resolve_finding` to bind an exact
+blocking finding to its permitted retry, confirmed replacement, or remediation
+path; prose promises never resolve it. Candidate abandonment and project archive
+changes use their own guarded operations and do not imply completion.
 
-Stale prompts, changed Git bases, superseded revisions, and mismatched worktrees
-fail closed. Refresh the prompt or status and rebuild the guarded request; never
-guess a generation or cursor. A returned child result releases its reservation,
-and the next checkout creates a fresh generation. Administrative recovery never
-substitutes for an ordinary return.
+## Exact Role Handoff
 
-### Reviewed Sequence Declarations
+Ready actions contain exact guarded checkout parameters. Offers reserve nothing;
+the coordinator copies one into `action.checkout_role`. Check live availability
+of the exact offered profile before checkout. Only these six role profiles are
+assigned: `pisct-worker`, `pisct-planning-reviewer`, `pisct-task-reviewer`,
+`pisct-holistic-reviewer`, `pisct-adjudicator`, and
+`pisct-architectural-reviewer`. Checked-in files do not prove host registration.
+Report an unavailable profile and the observed rejection; do not use a generic
+production fallback, install profiles, or hard-code a historical diagnostic.
 
-At an existing sequence, one atomic `coordinator_edit` batch may declare, revise,
-or remove cycles and add or remove task predecessors. Use the live allocation
-cursor only when allocating. Publish the sequence document to freeze its exact
-generation, revision, graph digest, and Markdown candidate; planning review
-accepts or rejects that identity.
+Give each fresh role only its `{workspace, attempt}`. It begins with the exact
+`inspect.read` role selector or the checkout's returned read request. The role
+view contains the current epoch, disposition, frozen assignment and evidence,
+outcome, and findings/resolutions. Planning-review evidence is complete frozen
+content. A lifecycle assignment may require exact selected document or
+originating-attempt reads; use addresses from its evidence, not reconstructed
+mutable context.
 
-The accepted sequence planning review freezes this candidate. Every declared
-predecessor must have accepted publication evidence; numeric path order creates
-no edge. Independent ready cycles may proceed in parallel. A declaration is not
-work, assignment, document, or file. Copy the exact ready `materialize_cycle`
-request returned by inspection into `coordinator_create`. Any stale generation,
-graph, predecessor, availability, or cursor writes nothing and requires fresh
-inspection. A materialized declaration cannot later be revised or removed.
+The role obeys `submit_or_return`, `return_only`, or `terminal`. It submits its
+typed outcome and observed epoch through `action.submit_role`, or returns its
+reason through `action.return_role`. A return produces no successful work or
+review verdict. A terminal attempt is not reusable. No role delegates. The
+coordinator inspects the submitted result and current readiness instead of
+submitting a second result.
 
-## Issues And Reuse
+Review outcomes use `accepted`, `changes_requested`, or `blocked` and typed
+`blocking`/`advisory` finding severity. Acceptance may include advisory findings;
+advisory text grants no implementation authority. Architectural review uses
+`clean`, `report`, `report_with_escalations`, or `blocked`, with one
+`consolidation` or `decomposition` direction per finding. Adjudication uses
+`uphold` or `dismiss` for its one frozen finding. Follow the matching focused
+skill and constructor-valid live schema rather than substituting free-form
+`CLEAN` or `completed` for a review verdict.
 
-Search before creating an issue at the smallest useful scope. Issue mutations
-use the returned workspace cursor and per-issue guards; preserve a normalized
-request until its result is confirmed so an exact retry remains idempotent.
-After a stale result, reread and rebuild from the returned guard. Batch
-preflight is atomic.
+## External Work And Attestation
 
-Issues may attach to completed or archived entities, but issue text is neither a
-finding, task, document, nor implementation authority. It never changes
-lifecycle, eligibility, reviews, assignments, or planning evidence. Convert
-accepted intent into canonical planning and task authoring before implementation.
+The seven external actions are `cycle_verification`, `cycle_publication`,
+`cycle_cleanup`, `initiative_verification`, `project_finalization`,
+`plan_generation`, and `project_publication`. A ready action exposes an exact
+yes/no prompt and its logical guidance; the host maps that guidance to
+`$pisct:workflow` or `$pisct:versioning`.
 
-Use `coordinator_reopen` only for direct reuse of one completed project,
-initiative, sequence, cycle, or task. Read fresh scoped status, submit its exact
-generation and one reason, and preserve the request for retry. The receipt owns
-the reopened ancestors, invalidated reviews, reseeded actions, and retained
-sibling proof. Reopen never allocates paths, rewrites immutable history, grants a
-role, or implies planning, implementation, review, or publication authority.
-Task reuse creates task-scoped work; sequence reuse returns to graph authoring
-without revising materialized declarations. Complete every reseeded gate in
-dependency order.
+The coordinator performs the authorized work under that skill, using existing
+repository-owned tooling and `$pisct:process` for noninteractive commands. Only
+after evidence supports the entire proposition may it call
+`action.answer_attestation` with `yes`. `no` persists nothing and returns the
+pending prompt. Answering is not a request to execute the work.
 
-## Reviews, Documents, And Git
+The plane records attested completion and applies the prompt's passive Git
+observation: unchanged source where required, or descendant reconciliation
+inside declared scopes for finalization and generation. It does not establish
+remote readback, process cleanup, test success, or generated-byte equality.
+External evidence freshness remains the agent's responsibility; do not claim
+plane-enforced check-policy or toolchain digests. No managed-effect, check
+runner, publication executor, generator, commit validator, or dashboard is
+exposed. Use `$pisct:git-commits` for local commit validation. If required
+repository-owned tooling is missing, leave the action pending and report the
+exact blocker.
 
-A planning reviewer evaluates only revision paths and section IDs in its frozen
-snapshot. Submit one atomic authored decision: accepted with a clean planning
-report, or changes requested with bounded findings tied to those exact frozen
-targets. Preserve the complete request for idempotent retry; never alter an
-occupied retry. Read authoritative history with `coordinator_status` review
-records. The dashboard is a bounded current view, not review-history authority.
+## Typed Ledgers And Passive Repositories
 
-Task, cycle, initiative, project, planning, and integration reviews remain
-distinct. A sequence receives planning review only. Review decisions never use
-`completed`; their accepted or changes-requested disposition closes the decision.
-A role result is evidence for coordinator submission, not a child plane mutation.
+Inspect the exact ledger definition and current revision before `ledger.create`
+or an atomic `ledger.apply_batch`. Preserve schema types, returned row identities,
+and revision guards. Large imports use successive guarded batches within the
+transport bounds. Ledger notes and defects are not planning, assignments,
+findings, or authorization; accepted implementation intent must enter canonical
+planning separately. Do not invent issue CRUD or a script-specific import API.
 
-Use `document_search` before `document_read`; copy returned source and
-continuation tokens exactly. Immutable revision sources remain stable while
-draft guards stale after change. Create one child with `coordinator_create`, then
-author it with a separate atomic section edit. Generated plans are applied only
-from their matching preview.
+Preview attach, adopt, or reattach through `inspect.preview`, inspect the
+affected owners and source identity, then confirm through `repository.confirm`.
+Confirmation changes passive attachment authority, never files, branches,
+commits, or remote state. Source divergence requires the returned reconciliation
+path; do not relabel it as equivalent attachment or synthesize Git evidence.
 
-Verification runs only registered providers from the accepted Git tree. Agents
-never supply shell strings, executables, or replacement checks, and a worktree
-edit cannot redefine its gates. Git evidence must prove ancestry, identity,
-scope, planning/check freshness, and assignment ownership. The prompt's
-`repository_basis.authorized_write_paths` is exact; absence is a contract
-failure. Hook execution, signing, integrity checks, and push remain canonical Git
-operations. Publication requires separate explicit authority and an unused
-attestation; implementation or coordinator authority never implies it.
+## Recovery And Purge
 
-Registered verification selects the action's explicit profile: exact task
-RED/GREEN and deterministic checks, affected cycle component unit plus necessary
-focused integration, complete initiative repository gate, or project-finalization
-SemVer/lockfile/manifest/generated-artifact/Git/publication checks. Reuse requires
-the exact tree, planning snapshot, check-policy digest, and toolchain basis; no
-path-impact graph is modeled.
+Failures retain `domain`, `kind`, `message`, and `retryable`, and may include a
+typed recovery. Preserve the complete original mutation until its outcome is
+known. `retry_original_unchanged` requires exactly that request, including its
+original epoch and payload. An `inspect` recovery supplies the read-only next
+request for current scope, assignment disposition, or a blocking preview.
 
-Current status and dashboard projections expose bounded planning-session,
-sprawl, resolution, cycle-cleanup, and project-finalization facts. These are
-current read models only; closure events and receipts retain authority.
+A current epoch alone never restores an obsolete assignment. After a stale
+role result, read that same exact attempt and obey its disposition. Never patch
+guards, invent a retry, automatically return an owner, confirm a candidate, or
+repeat external side effects to compensate for an unknown acknowledgement.
+If no safe recovery is supplied, preserve state and report the exact failure.
 
-## Administration And Stop Conditions
-
-- `admin_correct` performs only its modeled, guarded recovery. Returning or
-  releasing a planning-review assignment creates no review decision or evidence.
-- `admin_import` atomically accepts only its strict canonical project packet and
-  complete allocation history. It is bootstrap, not ordinary authoring or
-  migration.
-- `admin_purge` destroys one whole workspace. Use it only when the user names the
-  exact target and the tool's preview and confirmation contract passes.
-- `dashboard_open` is URL-only and never launches a browser. For obtain/copy
-  intent, return its URL. For explicit open/show intent, use an already-callable
-  system-default-browser facility after retrieving the URL; never use the Codex
-  embedded browser or panel. If that facility is unavailable, return the URL and
-  the exact presentation blocker. Do not install an opener, invent a shell
-  command, or start a development server. The loopback dashboard remains a
-  read-only `GET`/`HEAD` surface with no alternate business, review, SQL, or
-  mutation authority.
-
-If a required tool is unavailable, Git basis conflicts with scope, a worktree is
-reserved, or frozen evidence is stale, return the exact blocker. Never fall back
-to manual coordination, direct storage, or generated-plan bookkeeping.
+Purge requires explicit authority for the exact planning path or ledger target,
+followed by its separate `inspect.preview` and `purge.confirm` contract. Read the
+complete impact and workspace-wide live owners; confirmation rechecks
+quiescence. A planning purge removes that path and descendants, not implicitly
+the whole workspace. Never use purge as routine stale-attempt recovery, direct
+storage cleanup, or a substitute for returning an assignment. Report what was
+removed and the actual recoverability without promising restoration.

@@ -1,4 +1,4 @@
 interface:
   display_name: "PISCT Worker"
-  short_description: "Implement one frozen coordination assignment"
-  default_prompt: "Use $pisct:worker to implement the exact canonical task path from its frozen worker prompt."
+  short_description: "Implement one exact PISCT worker attempt"
+  default_prompt: "Use $pisct:worker for this workspace-qualified W attempt."

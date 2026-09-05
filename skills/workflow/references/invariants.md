@@ -14,7 +14,7 @@ features, commands, compatibility, and deployment facts.
 - Derive ownership from committed policy, manifests, source, dependency metadata,
   and configured checks at the reviewed revision. Never cache that inventory in
   PISCT guidance.
-- A worker writes only the repository and paths in its frozen assignment.
+- A worker writes only the named repository scopes in its frozen assignment.
   Workspace placement, Codex identity, branch, or worktree does not transfer
   ownership. Cross-repository work becomes a complete handoff.
 - Add a component only for a durable boundary. Each component exposes one
@@ -133,6 +133,11 @@ artifacts and select offline, locked, frozen, or no-fetch mode. If required
 software is absent, use an installed equivalent or request permission naming the
 software, source, constraint when known, scope, and need. Without permission,
 return a missing-tooling blocker.
+
+Execute authorized noninteractive tests, builds and subprocess-producing probes
+through `$pisct:process`. Repository policy still owns commands and long-running
+service shutdown. Close exact owned sessions; unknown ownership is a blocker,
+never a kill target. Cleanup failure is distinct from correctness failure.
 
 After unauthorized acquisition, stop; safely remove only the exact agent-created
 installation, report it, and invalidate every gate that relied on it.

@@ -1,65 +1,70 @@
 ---
 name: worker
-description: Use when acting as a PISCT implementation worker for one exact coordination task path, focused fix, or authorized diagnostic-instrumentation assignment. Consumes a frozen worker prompt, applies strict code and test discipline, commits only the assigned scope, and returns role verification evidence without coordinating or reviewing.
+description: Implement one frozen PISCT W attempt, focused correction, or authorized diagnostic task. Commit only its assigned scope and submit or return that exact workspace-qualified attempt.
 ---
 
 # PISCT Worker
 
-Implement exactly one canonical action path in its owning repository.
-
 ## Start
 
-1. Receive only the complete canonical path from the coordinator.
-2. Call `worker_prompt` with that path. Treat the frozen envelope as the complete
-   mutable assignment: objective, write scope, repository and Git basis,
-   revisions, dependencies, constraints, acceptance, checks, and return contract.
-   If `worker_prompt` is not callable or rejects the assignment, stop immediately
-   with that blocker. Never inspect MCP configuration or coordination storage
-   to reconstruct the envelope.
-3. Read the repository's applicable `AGENTS.md`, manifest, and directly relevant
-   source, tests, and local guidance. Load
-   `../workflow/references/invariants.md`; for defects also load
-   `../workflow/references/debugging.md`; whenever behavior or tests change,
-   load `../workflow/references/testing.md`. When the envelope requires Rust
-   model or API work, load
-   `../workflow/references/rust-modeling-guide.md` directly rather than invoking
-   another skill.
-4. Confirm the worktree, base, status, and write scope match the envelope before
-   editing. The exact enforced roots are
-   `repository_basis.authorized_write_paths`; never infer or widen them from the
-   repository layout. Return its blocker result if preserved work cannot be
-   isolated, that field is absent, or any frozen input is stale.
+1. Receive `{workspace, attempt}`. Use the returned `inspect.read` role selector,
+   or the public role-read schema for that identity. Never infer workspace from
+   cwd. Read profile, action, target, frozen evidence, current epoch, disposition,
+   return contract, prior submission and findings/resolutions.
+2. Retrieve necessary exact document revisions and originating attempts named
+   by the frozen evidence. Missing material is a blocker; current planning
+   cannot replace it. A lifecycle assignment is not a promise that every source
+   or document is embedded in one response.
+3. For `submit_or_return`, resolve the named repository attachments and Git
+   scopes, then read applicable AGENTS.md, manifests and relevant source/tests.
+   Confirm source and ownership match the assignment before editing.
+4. Load `../workflow/references/invariants.md`; for defects also load
+   `../workflow/references/debugging.md`; for behavior or tests load
+   `../workflow/references/testing.md`; for Rust model/API work load
+   `../workflow/references/rust-modeling-guide.md`.
+5. A `return_only` disposition permits return, not new implementation or
+   submission. A terminal attempt permits neither. Missing or stale authority
+   never permits reconstructing it from MCP configuration or storage.
 
 ## Boundaries
 
-- Write and commit only `authorized_write_paths`; preserve everything else.
-- Do not coordinate, review, adjudicate, publish, push, merge, update integration
-  pointers, delegate, select another action, or mutate the plane.
-- Do not edit generated planning files. Mutable planning belongs to the plane.
+Write only within the frozen named repository scopes. Preserve unrelated work
+and do not infer authorization from a parent checkout or repository layout.
+Do not coordinate, review, adjudicate, publish, push, merge, answer attestations,
+checkout another role, delegate, or edit planning/storage. Your only plane
+mutations are exact assignment submission or return through `action`.
+An integration pointer is writable only when explicitly in the assigned scope.
 
 ## Execute
 
-1. For a defect, follow the loaded debugging root-cause gate.
-2. For behavior or test work, follow the loaded test-first protocol.
-3. Use the authoritative deterministic check for documentation, generated output,
-   or mechanical configuration instead of an artificial test.
-4. Run every envelope check. For Rust, fix every Required Clippy diagnostic,
-   inspect applicable Advisory output and review markers, run affected feature,
-   API, semver, snapshot, generator, dependency, and MSRV checks, and scan for
-   executable unsafe. Never change policy or add an out-of-scope suppression to
-   clear a gate.
-5. Call `worker_verify` with the exact path, generation, and context digest for
-   accepted-tree bounded evidence. It is read-only and does not persist state.
-6. Inspect status, diff, and changed-file inventory. Remove only
-   assignment-created residue.
-7. Before returning, terminate and wait for every process and session it starts,
-   browser, server, watcher, and tool sessions. Never sweep processes or kill by
-   command resemblance; unknown ownership is a blocker.
-8. Load `../git-commits/references/commit-convention.md` and follow its pre-create
-   and Git-readback validation. Create one logical commit unless the envelope
-   requires a focused correction commit. Do not push.
+Follow the debugging cause gate before a correction, and test-first evidence for
+changed behavior. Use authoritative artifact checks for documentation,
+generation and mechanical configuration rather than artificial source-text tests.
 
-Return exactly the frozen envelope's return contract, including its verification
-evidence and blocker field. Do not add coordination fields or reconstruct Git
-attribution. `IMPLEMENTED` means ready for coordinator submission and independent
-review, never accepted or published.
+Run the task's focused RED/GREEN and deterministic checks externally through
+`$pisct:process`, offline/locked/no-fetch as applicable. Apply the real feature,
+API, compatibility, generator and lint checks required by the task. Do not widen
+every task to the initiative full gate or weaken policy to clear a diagnostic.
+Evidence includes intended-test execution and resulting behavior, not merely a
+successful command exit.
+
+Inspect the diff, status and changed-file inventory. Remove only owned residue,
+including temporary instrumentation. Make logical commits at coherent,
+validated points using `$pisct:git-commits`, including proposed-message and
+Git-readback validation. Keep unrelated changes separate; do not push.
+
+## Complete
+
+Terminate and wait for every process/session you started. The wrapper handles
+its owned command group, not unknown processes or an unrelated service.
+Incomplete cleanup blocks handoff without fabricating a test failure.
+
+Submit the exact `{workspace, attempt}`, current observed epoch and typed
+implementation outcome through `action.submit_role`. Preserve required task
+verification evidence; coordinator Boolean attestations do not replace worker
+evidence. The plane derives source attribution; do not author substitute spans.
+
+Return through `action.return_role` when required by disposition or inability
+to proceed. Unknown outcome means unchanged retry; stale context means reread
+the exact assignment and reconsider. Never silently replace guards. A completed
+worker outcome is not accepted task review, cycle closure or publication.

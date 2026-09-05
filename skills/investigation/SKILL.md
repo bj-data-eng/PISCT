@@ -29,7 +29,9 @@ cross-repository integration.
 For a failure, intermittent test, or unexpected result, load
 `../workflow/references/debugging.md` and complete only its read-only root-cause
 gate. If a probe requires mutation, return the exact proposed
-mutation as a scope-authority blocker for the coordinator. For Rust type, state,
+mutation as a scope-authority blocker for the authorizing user or coordinator.
+Run authorized subprocess-producing probes through `$pisct:process`; close
+every owned process before returning. For Rust type, state,
 conversion, ownership, or error-model analysis, load
 `../workflow/references/rust-modeling-guide.md` directly. Use
 `$pisct:rust-modeling` only as the standalone modeling entry point, never as an

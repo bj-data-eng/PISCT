@@ -1,4 +1,0 @@
-interface:
-  display_name: "Sprawl Review"
-  short_description: "Review initiative-wide mechanical sprawl"
-  default_prompt: "Use $pisct:sprawl-review to review this canonical initiative action read-only for mechanical sprawl."
