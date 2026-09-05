@@ -95,6 +95,14 @@ instructions; the [coordination skill](../skills/coordination/SKILL.md) owns
 launch policy. Roles launch as fresh default agents with their focused skill
 and exact `{workspace, attempt}`, without custom Codex profiles.
 
+The standalone host also exposes `plan.generate` for one accepted project. It
+resolves an explicitly named workspace repository and refreshes
+`plans/<workspace>/Pnn.md`; local edits there are overwritten. The pure formatter
+is [`pisct-generation`](../crates/pisct-generation/), and the
+[standalone host contract](../crates/pisct-host/README.md#accepted-project-generation)
+owns request guards and write behavior. This is separate from the root's 28
+operations and legacy snapshot format.
+
 ## Dashboard
 
 The runtime binds only a loopback address. `dashboard_open` returns its canonical

@@ -1,12 +1,12 @@
 ---
 name: coordination
-description: Operate the standalone PISCT host for scoped inspection, planning candidates, exact role checkout and completion, external-work attestations, typed ledgers, passive repository attachment, and authorized purge. Does not execute repository work or provide a dashboard, generator, or command runner.
+description: Operate the standalone PISCT host for scoped inspection, planning and generated snapshots, exact role completion, attestations, typed ledgers, passive repository attachment, and authorized purge. Does not provide a dashboard or general repository command runner.
 ---
 
 # PISCT Coordination Plane
 
 Use the already-callable standalone `pisct-host` contract. It exposes exactly six
-tools and 22 operations, with requests shaped as `{op, request}` and successful
+tools and 23 operations, with requests shaped as `{op, request}` and successful
 structured results as `{op, value}`. Live tool schemas and returned addresses
 own request details; there is no tool-help operation or alternate command API.
 
@@ -19,9 +19,9 @@ from the user's assignment before a mutation.
 - Core owns accepted planning, immutable revisions, attempts, findings,
   resolutions, and lifecycle state. The typed ledger owns its own tabular data.
   Neither generated files nor conversation notes replace those authorities.
-- Git owns source history and identity. The host performs passive observation
-  and reconciliation only. It never runs tests, mutates Git, publishes remotely,
-  cleans processes, renders plans, or invokes skills.
+- Git owns source history and identity. Git observation and reconciliation are
+  passive. The host can refresh its fixed generated planning file; it never
+  runs tests, mutates Git, publishes remotely, cleans processes, or invokes skills.
 - Coordinators own planning, role checkout, finding resolution, repository
   reconciliation, purge, attestation, and administration. An assigned role owns
   only `action.submit_role` or `action.return_role` for its own frozen attempt;
@@ -41,7 +41,7 @@ from the user's assignment before a mutation.
 | Tool | Operations |
 | --- | --- |
 | `inspect` | `status`, `read`, `preview` |
-| `plan` | `create_project_draft`, `start_draft`, `patch_draft`, `rebase_draft`, `abandon_draft`, `publish_draft`, `establish_lifecycle_basis`, `resolve_finding`, `confirm_candidate`, `abandon_candidate`, `set_project_archived` |
+| `plan` | `create_project_draft`, `start_draft`, `patch_draft`, `rebase_draft`, `abandon_draft`, `publish_draft`, `establish_lifecycle_basis`, `resolve_finding`, `confirm_candidate`, `abandon_candidate`, `set_project_archived`, `generate` |
 | `action` | `checkout_role`, `submit_role`, `return_role`, `answer_attestation` |
 | `ledger` | `create`, `apply_batch` |
 | `repository` | `confirm` |
@@ -113,6 +113,20 @@ blocking finding to its permitted retry, confirmed replacement, or remediation
 path; prose promises never resolve it. Candidate abandonment and project archive
 changes use their own guarded operations and do not imply completion.
 
+## Generated Planning
+
+Use `plan.generate` for an accepted project at any lifecycle stage. Supply its
+observed epoch and an explicitly named repository in that workspace; obtain the
+attachment revision with `inspect.read`'s `repository` selector. The host writes
+only `plans/<workspace>/Pnn.md` beneath that registered root. It always refreshes
+this generator-owned file, including local edits; identical bytes are a no-op.
+Drafts and candidates are excluded. Conflicting live assignments block the write;
+inspect the returned owners rather than returning them automatically.
+
+Generation does not commit, adopt source, or answer an attestation. Do not hand-edit
+the output. Follow the workflow closure gate for final checking, an authorized
+commit inside declared Git scopes, and the separate generation attestation.
+
 ## Exact Role Handoff
 
 Ready actions contain exact guarded checkout parameters. Offers reserve nothing;
@@ -173,14 +187,14 @@ skill and constructor-valid live schema rather than substituting free-form
 
 ## External Work And Attestation
 
-The seven external actions are `cycle_verification`, `cycle_publication`,
+The seven attested actions are `cycle_verification`, `cycle_publication`,
 `cycle_cleanup`, `initiative_verification`, `project_finalization`,
 `plan_generation`, and `project_publication`. A ready action exposes an exact
 yes/no prompt and its logical guidance; the host maps that guidance to
 `$pisct:workflow` or `$pisct:versioning`.
 
-The coordinator performs the authorized work under that skill, using existing
-repository-owned tooling and `$pisct:process` for noninteractive commands. Only
+The coordinator performs the authorized work under that skill, using
+`plan.generate` for the planning file and `$pisct:process` for external commands. Only
 after evidence supports the entire proposition may it call
 `action.answer_attestation` with `yes`. `no` persists nothing and returns the
 pending prompt. Answering is not a request to execute the work.
@@ -191,7 +205,7 @@ inside declared scopes for finalization and generation. It does not establish
 remote readback, process cleanup, test success, or generated-byte equality.
 External evidence freshness remains the agent's responsibility; do not claim
 plane-enforced check-policy or toolchain digests. No managed-effect, check
-runner, publication executor, generator, commit validator, or dashboard is
+runner, publication executor, commit validator, or dashboard is
 exposed. Use `$pisct:git-commits` for local commit validation. If required
 repository-owned tooling is missing, leave the action pending and report the
 exact blocker.
@@ -219,6 +233,11 @@ typed recovery. Preserve the complete original mutation until its outcome is
 known. `retry_original_unchanged` requires exactly that request, including its
 original epoch and payload. An `inspect` recovery supplies the read-only next
 request for current scope, assignment disposition, or a blocking preview.
+`inspect_all` supplies every required read when independent project/repository
+guards or multiple blocking owners must be inspected; it is not a mutation batch.
+For generation `write_outcome_unknown`, retry the original request unchanged.
+`cleanup_failed` blocks handoff: resolve the exact reported owned temporary,
+never sweep similarly named files or repeatedly generate around the failure.
 
 A current epoch alone never restores an obsolete assignment. After a stale
 role result, read that same exact attempt and obey its disposition. Never patch

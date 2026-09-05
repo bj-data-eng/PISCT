@@ -8,8 +8,9 @@ description: Coordinate complete PISCT planning, implementation, review, and pub
 Coordinate one bounded change from semantic planning through evidenced
 publication. `$pisct:coordination` owns use of the standalone host's six tools;
 the current declaration and exact frozen assignments own lifecycle authority.
-External skills perform repository work before the coordinator records the
-corresponding yes/no attestation. The host does not execute that work.
+Skills direct repository work before the coordinator records the corresponding
+yes/no attestation. The host can generate its fixed planning snapshot; other
+repository work remains external.
 
 ## Establish The Envelope
 
@@ -85,10 +86,10 @@ revisions, authorized Git scopes, acceptance, verification profile, and typed
 result contract. Inspect current state before each decision; ready offers
 reserve nothing.
 
-The phase gates own the external work for coordination's seven attestation
+The phase gates own the work for coordination's seven attestation
 actions. Complete that work and inspect its evidence before answering the exact
-prompt under coordination's yes/no contract. The plane does not execute or
-independently verify this work.
+prompt under coordination's yes/no contract. Generating a file through the host
+does not independently establish checking, commit, or publication success.
 
 ## Roles And Cadence
 
@@ -156,6 +157,6 @@ its exact commit is published and fetchable; pointer changes belong to their
 owning repository and authorized scope.
 
 Return the state or typed verdict, evidence or changed artifacts, and the next
-mandatory transition or exact blocker. Missing repository-owned execution or
+mandatory transition or exact blocker. Missing required execution or
 generation tooling is a blocker, not permission to invent an effect tool or
 manually maintain generated planning.

@@ -121,14 +121,19 @@ fn document(path: PlanningPath) -> PlanningDocument {
     .expect("planning document")
 }
 
-fn plan(paths: &Paths, task_scope: &GitScope, project_scope: &GitScope) -> DraftPlan {
+fn plan(
+    paths: &Paths,
+    task_scope: &GitScope,
+    project_scope: &GitScope,
+    generation_scope: &GitScope,
+) -> DraftPlan {
     DraftPlan::new(
         paths.project.project(),
         vec![
             DraftEntity::scoped(
                 paths.project,
                 document(paths.project),
-                vec![project_scope.clone()],
+                vec![project_scope.clone(), generation_scope.clone()],
             )
             .expect("project scope"),
             DraftEntity::new(paths.initiative, document(paths.initiative)),
@@ -566,8 +571,13 @@ fn run_attestation_lifecycle() {
         GitSelector::Exact(RepoPath::parse("task.txt").expect("task path")),
     );
     let project_scope = GitScope::new(
-        repository_name,
+        repository_name.clone(),
         GitSelector::Exact(RepoPath::parse("project.txt").expect("project path")),
+    );
+    let generation_relative = format!("plans/{}/P01.md", project.workspace());
+    let generation_scope = GitScope::new(
+        repository_name,
+        GitSelector::Exact(RepoPath::parse(&generation_relative).expect("generated plan path")),
     );
 
     let mut leader = HostProcess::spawn(&state);
@@ -576,8 +586,11 @@ fn run_attestation_lifecycle() {
     let attachment = attach_repository(&mut leader, &repository_key, &repository_root);
 
     let create = Command::CreateProjectDraft(
-        CreateProjectDraft::new(project.clone(), plan(&paths, &task_scope, &project_scope))
-            .expect("create project draft"),
+        CreateProjectDraft::new(
+            project.clone(),
+            plan(&paths, &task_scope, &project_scope, &generation_scope),
+        )
+        .expect("create project draft"),
     );
     let created: pisct_core::DraftCurrent =
         plan_call(&mut follower, "create_project_draft", &create);
@@ -614,6 +627,7 @@ fn run_attestation_lifecycle() {
     let source = SourceBasis::new(vec![
         SourceRevision::new(task_scope, attachment.current_revision()),
         SourceRevision::new(project_scope, attachment.current_revision()),
+        SourceRevision::new(generation_scope, attachment.current_revision()),
     ])
     .expect("initial source authority");
     let establish = Command::EstablishLifecycleBasis(
@@ -1024,11 +1038,101 @@ fn run_attestation_lifecycle() {
     )
     .clone();
     record_guidance(&mut guidance_registry, &generation_prompt);
-    fs::write(
-        repository_root.join("project.txt"),
-        b"generated project plan\n",
-    )
-    .expect("write generation change");
+    let status_before_generation = inspect_call(
+        &mut leader,
+        "status",
+        "planning",
+        json!({"project":project}),
+    );
+    let observed_epoch: ProjectEpoch =
+        serde_json::from_value(status_before_generation["snapshot"]["epoch"].clone())
+            .expect("current project epoch from public status");
+    assert_eq!(observed_epoch, epoch);
+    let generate_call = json!({"op":"generate","request":{
+        "project":status_before_generation["snapshot"]["project"],
+        "epoch":status_before_generation["snapshot"]["epoch"],
+        "repository":before_generation.repository().repository(),
+        "repository_revision":before_generation.current_revision(),
+    }});
+    let generated = domain_value(&follower.call("plan", generate_call.clone()));
+    assert_eq!(generated["outcome"], "written");
+    assert_eq!(generated["epoch"], json!(observed_epoch));
+    assert_eq!(
+        generated["accepted"],
+        status_before_generation["snapshot"]["accepted"]
+    );
+    assert_eq!(
+        generated["repository_revision"],
+        json!(before_generation.current_revision())
+    );
+    assert_eq!(generated["destination"], generation_relative);
+    assert_eq!(generated["documents"], 5);
+    let generated_path = repository_root.join(
+        generated["destination"]
+            .as_str()
+            .expect("relative generated destination"),
+    );
+    let markdown = fs::read_to_string(&generated_path).expect("host generated the accepted plan");
+    assert_eq!(generated["bytes"], markdown.len());
+    assert_eq!(
+        markdown
+            .lines()
+            .filter(|line| line.starts_with("# "))
+            .collect::<Vec<_>>(),
+        [
+            "# P01 plan",
+            "# P01/I01 plan",
+            "# P01/I01/S01 plan",
+            "# P01/I01/S01/C01 plan",
+            "# P01/I01/S01/C01/T01 plan"
+        ],
+    );
+    assert_eq!(
+        markdown
+            .lines()
+            .filter(|line| line.starts_with("*`"))
+            .collect::<Vec<_>>(),
+        [
+            "*`P01/V01`*",
+            "*`P01/I01/V01`*",
+            "*`P01/I01/S01/V01`*",
+            "*`P01/I01/S01/C01/V01`*",
+            "*`P01/I01/S01/C01/T01/V01`*"
+        ],
+    );
+    assert!(markdown.contains("\nExercise the exact host lifecycle for `P01/I01/S01/C01/T01`.\n"));
+    assert_eq!(
+        fs::read(repository_root.join("project.txt")).expect("finalization file"),
+        b"finalized project\n"
+    );
+    assert_eq!(
+        guarded_project_status(&mut leader, &project, observed_epoch),
+        status_before_generation,
+        "writing generated bytes must not change the project epoch or readiness",
+    );
+    assert_eq!(
+        action_authority(
+            &mut leader,
+            &project,
+            ActionKind::PlanGeneration,
+            selected.project
+        ),
+        generation_authority,
+        "generation does not answer its pending attestation",
+    );
+    assert_eq!(
+        read_repository(&mut follower, &repository_key),
+        before_generation,
+        "generation does not adopt dirty generated source into repository authority",
+    );
+    let generated_again = domain_value(&leader.call("plan", generate_call));
+    assert_eq!(generated_again["outcome"], "unchanged");
+    assert_eq!(generated_again["epoch"], generated["epoch"]);
+    assert_eq!(generated_again["bytes"], generated["bytes"]);
+    assert_eq!(
+        fs::read_to_string(&generated_path).expect("idempotent generated file"),
+        markdown
+    );
     commit_all(&repository_root, "plan generation");
     let (_, generation_request) = attestation_request(
         &project,

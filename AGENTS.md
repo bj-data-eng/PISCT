@@ -22,7 +22,7 @@ inventory below as the standalone host's tool surface.
 
 `pisct` owns the Rust library and `pisct-mcp` binary that implement the current
 local PISCT coordination runtime. The workspace also owns the standalone
-`pisct-commit`, `pisct-core`, `pisct-db`, `pisct-git`, `pisct-host`, `pisct-ledger`, `pisct-mcp`,
+`pisct-commit`, `pisct-core`, `pisct-db`, `pisct-generation`, `pisct-git`, `pisct-host`, `pisct-ledger`, `pisct-mcp`,
 `pisct-process`, `pisct-runtime`, and `pisct-state-machine` crates plus the state
 machine's private procedural-macro crate. Together the repository owns the MCP contracts,
 persistence kernels, Git evidence, verification boundary, local runtime,
@@ -46,6 +46,7 @@ generators, deployment, or hosting.
 | Development CLI and MCP process entry points | `src/main.rs` and `crates/pisct-host/src/main.rs` |
 | Standalone agent-operated command wrapper and native skill packaging | `crates/pisct-process/README.md`, `crates/pisct-process/src/main.rs`, `skills/process/`, and `checks/build-process-skill` |
 | Standalone commit syntax helper and shared native packaging | `crates/pisct-commit/README.md`, `skills/git-commits/`, `checks/build-commit-skill`, and `checks/package-native-skill` |
+| Standalone accepted-plan presentation and constrained file generation | `crates/pisct-generation/src/lib.rs`, `crates/pisct-generation/README.md`, and `crates/pisct-host/README.md` |
 | Coordination behavior and transport contract | `src/coordination/` |
 | Declarative lifecycle and verification profiles | `src/coordination/workflow.rs` |
 | Persistence schema and append-only state | `src/coordination/schema.rs` and `src/coordination/store/` |
@@ -84,6 +85,13 @@ coordination data. The coordination ledger and accepted document revisions are
 authoritative; `src/coordination/renderer.rs` and the guarded
 `coordinator_generate` operation own refresh behavior. Never hand-edit a
 generated snapshot.
+
+The standalone host's `plan.generate` separately owns
+`plans/<workspace>/Pnn.md` in the explicitly selected attached repository.
+`pisct-core` owns its accepted input, `pisct-generation` its deterministic Markdown,
+and the host its constrained file write. Regeneration overwrites local edits;
+never hand-edit these files. It does not refresh the legacy snapshots above,
+commit Git changes, or complete a lifecycle attestation.
 
 ## Command Inventory
 
