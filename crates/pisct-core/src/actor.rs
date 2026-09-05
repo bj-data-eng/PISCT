@@ -269,7 +269,12 @@ impl CoreOwner {
     /// Loads authoritative state and constructs one bounded owner.
     pub async fn open(database: Database, git: GitRuntime, config: CoreConfig) -> Result<Self> {
         let capacity = config.limits().mailbox_capacity();
-        let (persistence, domain) = Persistence::open(database, config.limits().clone()).await?;
+        let (persistence, domain) = Persistence::open(
+            database,
+            config.limits().clone(),
+            config.storage_record_limit(),
+        )
+        .await?;
         let projects = projection::rebuild(&domain)?;
         let lifecycles = projection::rebuild_lifecycle(&domain, &projects)?;
         if lifecycles

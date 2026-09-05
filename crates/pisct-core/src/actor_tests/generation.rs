@@ -352,24 +352,9 @@ async fn generation_snapshot_reports_only_live_owners_intersecting_its_destinati
 
 #[tokio::test]
 async fn generation_snapshot_supports_large_accepted_projects_and_survives_restart() {
-    // The existing storage bound also applies to a whole serialized draft.
-    // Keep the review bound at 1 MiB while configuring enough storage for the
-    // valid aggregate draft; this test does not change the storage contract.
-    let limits = crate::CoreLimits::new(
-        4096,
-        128,
-        512,
-        8,
-        2 * 1024 * 1024,
-        1024 * 1024,
-        128,
-        1024,
-        64,
-        64,
-        64,
-    )
-    .unwrap();
-    let config = CoreConfig::new(limits).unwrap();
+    // Aggregate storage capacity is independent of the default 1 MiB logical
+    // document and planning-review bounds; no custom semantic limits are needed.
+    let config = CoreConfig::default();
     let database_directory = tempfile::tempdir().unwrap();
     let database = Database::open(database_directory.path().join("core.db"))
         .await

@@ -49,7 +49,7 @@ pub use api::{
     WorkspaceNamesQuery, WorkspaceProjectsPage, WorkspaceProjectsQuery, WorkspaceQuiescence,
     WorkspaceQuiescenceQuery,
 };
-pub use config::CoreConfig;
+pub use config::{CoreConfig, StorageRecordLimit};
 pub use document::{
     DocumentDraft, DocumentError, DocumentSection, Heading, MarkdownBody, NamedReference,
     NamedReferenceSet, PlanningDocument, ReferenceName, SectionEdit,

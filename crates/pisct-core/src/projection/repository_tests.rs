@@ -16,9 +16,13 @@ async fn persistence() -> (TempDir, Persistence, DomainState) {
     let database = Database::open(directory.path().join("core.db"))
         .await
         .expect("database opens");
-    let (persistence, state) = Persistence::open(database, CoreLimits::default())
-        .await
-        .expect("core persistence opens");
+    let (persistence, state) = Persistence::open(
+        database,
+        CoreLimits::default(),
+        crate::StorageRecordLimit::default(),
+    )
+    .await
+    .expect("core persistence opens");
     (directory, persistence, state)
 }
 

@@ -3,12 +3,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use pisct_db::{
-    BatchError, Database, DocumentCreate, DocumentRevision, Error as DatabaseError,
+    BatchError, Database, DocumentBody, DocumentCreate, DocumentRevision, Error as DatabaseError,
     ErrorKind as DatabaseErrorKind, Revision, WriteBatch,
 };
 use pisct_state_machine::Value;
 
 use crate::{
+    StorageRecordLimit,
     codec::{self, Relation},
     error::{CoreError, ErrorKind, Phase, Result},
     identity::ProjectKey,
@@ -26,6 +27,7 @@ use crate::{
 pub(crate) struct Persistence {
     database: Database,
     limits: CoreLimits,
+    storage_record_limit: StorageRecordLimit,
 }
 
 /// An immutable document whose database identity has been reserved by this
@@ -266,6 +268,7 @@ impl Persistence {
     pub(crate) async fn open(
         database: Database,
         limits: CoreLimits,
+        storage_record_limit: StorageRecordLimit,
     ) -> Result<(Self, DomainState)> {
         limits.validate().map_err(|error| {
             CoreError::with_source(
@@ -275,7 +278,11 @@ impl Persistence {
                 error,
             )
         })?;
-        let persistence = Self { database, limits };
+        let persistence = Self {
+            database,
+            limits,
+            storage_record_limit,
+        };
         let state = match persistence.load_optional().await? {
             Some(state) => state,
             None => persistence.initialize().await?,
@@ -290,16 +297,31 @@ impl Persistence {
             .ok_or_else(|| corrupt("core storage contract disappeared"))
     }
 
-    /// Reserves an immutable document identity without committing it.
-    pub(crate) fn prepare_document(&self, value: Value) -> Result<PreparedDocument> {
-        let body = codec::document_body(value.clone());
-        if body.as_bytes().len() > self.limits.max_document_bytes() {
+    fn check_record_size(&self, body: &DocumentBody, phase: Phase) -> Result<()> {
+        if body.as_bytes().len() > self.storage_record_limit.get() {
             return Err(CoreError::message(
                 ErrorKind::ResourceLimit,
-                Phase::Normalize,
-                "immutable core document exceeds the configured byte limit",
+                phase,
+                "encoded core record exceeds the operational storage record byte limit",
             ));
         }
+        Ok(())
+    }
+
+    fn encode_record(&self, value: Value) -> Result<DocumentBody> {
+        let body = codec::document_body(value);
+        self.check_record_size(&body, Phase::Normalize)?;
+        Ok(body)
+    }
+
+    fn decode_record(&self, body: &DocumentBody, label: &str) -> Result<Value> {
+        self.check_record_size(body, Phase::Load)?;
+        codec::decode_document(body, label)
+    }
+
+    /// Reserves an immutable document identity without committing it.
+    pub(crate) fn prepare_document(&self, value: Value) -> Result<PreparedDocument> {
+        let body = self.encode_record(value.clone())?;
         let create = self
             .database
             .prepare_document(body)
@@ -435,7 +457,7 @@ impl Persistence {
                 .revise_document(DocumentRevision::new(
                     anchor.document_id(),
                     anchor.revision(),
-                    codec::document_body(body.clone()),
+                    self.encode_record(body.clone())?,
                 ))
                 .map_err(map_batch_error)?;
             replace_guard_fact(
@@ -468,7 +490,7 @@ impl Persistence {
                         .revise_document(DocumentRevision::new(
                             anchor.document().document_id(),
                             anchor.document().revision(),
-                            codec::document_body(body.clone()),
+                            self.encode_record(body.clone())?,
                         ))
                         .map_err(map_batch_error)?;
                     replace_guard_fact(
@@ -535,7 +557,7 @@ impl Persistence {
                         .revise_document(DocumentRevision::new(
                             anchor.document().document_id(),
                             anchor.document().revision(),
-                            codec::document_body(body.clone()),
+                            self.encode_record(body.clone())?,
                         ))
                         .map_err(map_batch_error)?;
                     replace_guard_fact(
@@ -584,7 +606,7 @@ impl Persistence {
                     })?;
                 documents.insert(
                     *reference,
-                    codec::decode_document(record.body(), "referenced immutable document")?,
+                    self.decode_record(record.body(), "referenced immutable document")?,
                 );
             }
         }
@@ -658,7 +680,7 @@ impl Persistence {
                 })?;
             documents.insert(
                 reference,
-                codec::decode_document(record.body(), "immutable core document")?,
+                self.decode_record(record.body(), "immutable core document")?,
             );
         }
         let state = DomainState::from_parts(self.limits.clone(), facts, documents)?;

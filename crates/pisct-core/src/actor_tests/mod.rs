@@ -283,9 +283,10 @@ async fn seed_foreign_current_attachment(
     let database = Database::open(database_path)
         .await
         .expect("database reopens");
-    let (persistence, state) = Persistence::open(database, limits)
-        .await
-        .expect("persistence reopens");
+    let (persistence, state) =
+        Persistence::open(database, limits, crate::StorageRecordLimit::default())
+            .await
+            .expect("persistence reopens");
     let repositories =
         crate::projection::rebuild_repositories(&state).expect("repository projection rebuilds");
     let current = repositories

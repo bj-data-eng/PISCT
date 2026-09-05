@@ -72,10 +72,10 @@ candidates are never exported. Its positive, non-persisted content bound default
 to 64 MiB independently of the review-package limit. Per-document and structural
 limits remain unchanged. `content_bytes` counts the complete JSON planning-and-
 scope frame, not generated Markdown or a transport response.
-The existing immutable-storage document limit also bounds a complete serialized
-draft, not just an individual planning document. Its default 1 MiB can therefore
-constrain which large projects can be accepted before generation; the larger
-generation bound does not raise that persisted limit.
+Each logical planning document and each review package retains its independent
+1 MiB default. These are not whole-project limits: an aggregate draft can contain
+many individually valid documents. Encoded storage records have a separate
+operational bound, described below; generation bounds do not change either policy.
 
 The host supplies an explicit workspace-local repository name and its attachment
 revision alongside the project epoch. The snapshot returns a non-serializable
@@ -163,6 +163,16 @@ acknowledgements trigger authoritative reload and semantic reconciliation;
 equal retries recover the existing result, while divergent meaning fails
 closed. The exact `CoreLimits` value is a persisted storage contract, so a
 different limit set cannot silently reinterpret an existing database.
+
+`CoreConfig::with_storage_record_limit` independently bounds each encoded
+immutable record, including complete drafts, frozen candidates, and epoch records.
+Its positive `StorageRecordLimit` defaults to 64 MiB. This operational setting is
+not persisted and can change on reopening without changing the storage contract.
+Writes exceeding it fail before commit; stored records exceeding it fail with
+`ResourceLimit` before decoding. Raising it does not relax per-document,
+review-package, or structural validation. It bounds encoded record bytes, not
+total database size or peak memory; the database returns each body before core
+checks it, and values are encoded before write-size validation.
 
 The standalone core currently uses the fresh `pisct.core.v3` storage family.
 It rejects every prior family, including v1 and v2, and provides no migration
