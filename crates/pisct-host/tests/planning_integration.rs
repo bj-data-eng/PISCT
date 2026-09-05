@@ -204,8 +204,9 @@ fn planning_review_return_quiescence_purge_restart_and_v01_reuse() {
         "planning_purge",
         preview_query.clone(),
     );
-    let live_preview: pisct_core::PlanningPurgePreview =
-        serde_json::from_value(live_context["impact"].clone()).expect("purge preview impact");
+    let live_guard: pisct_core::PlanningPurgeGuard =
+        serde_json::from_value(live_context["impact"]["guard"].clone())
+            .expect("purge preview guard");
     let owners: pisct_core::WorkspaceQuiescence =
         serde_json::from_value(live_context["owners"].clone())
             .expect("workspace ownership preview");
@@ -215,7 +216,7 @@ fn planning_review_return_quiescence_purge_restart_and_v01_reuse() {
     );
     assert_eq!(owners.live_owners().len(), 1);
     assert_eq!(owners.live_owners()[0].project(), project.project());
-    assert_eq!(live_context["guard"]["purge"], json!(live_preview.guard()));
+    assert_eq!(live_context["guard"]["purge"], json!(live_guard));
     let owner_context = inspect_call(
         &mut host,
         "read",
@@ -228,8 +229,7 @@ fn planning_review_return_quiescence_purge_restart_and_v01_reuse() {
     );
     assert_eq!(owner_context["role"]["disposition"], "submit_or_return");
     let blocked_purge = Command::PurgePlanningPath(
-        PurgePlanningPath::new(project.clone(), task, live_preview.guard())
-            .expect("blocked purge request"),
+        PurgePlanningPath::new(project.clone(), task, live_guard).expect("blocked purge request"),
     );
     let blocked = host.call(
         "purge",
@@ -247,8 +247,9 @@ fn planning_review_return_quiescence_purge_restart_and_v01_reuse() {
     assert_eq!(role_call(&mut host, &returned).role.attempt, attempt);
 
     let context = inspect_call(&mut host, "preview", "planning_purge", preview_query);
-    let preview: pisct_core::PlanningPurgePreview =
-        serde_json::from_value(context["impact"].clone()).expect("refreshed preview");
+    let guard: pisct_core::PlanningPurgeGuard =
+        serde_json::from_value(context["impact"]["guard"].clone())
+            .expect("refreshed preview guard");
     let owners: pisct_core::WorkspaceQuiescence =
         serde_json::from_value(context["owners"].clone()).expect("refreshed ownership preview");
     assert!(
@@ -256,7 +257,7 @@ fn planning_review_return_quiescence_purge_restart_and_v01_reuse() {
         "explicit role return makes the workspace quiescent"
     );
     let purge = Command::PurgePlanningPath(
-        PurgePlanningPath::new(project.clone(), task, preview.guard()).expect("purge request"),
+        PurgePlanningPath::new(project.clone(), task, guard).expect("purge request"),
     );
     let purged: pisct_core::PlanningPathPurged = {
         let response = host.call(

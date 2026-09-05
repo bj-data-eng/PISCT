@@ -117,7 +117,7 @@ fn every_typed_operation_and_result_has_native_resolved_schema() {
 fn direct_results_have_no_secondary_result_envelope() {
     let current =
         serde_json::from_value::<pisct_core::DraftCurrent>(json!({"epoch":1,"draft":1})).unwrap();
-    let value = serde_json::to_value(plan::PlanOutput::Create(current)).unwrap();
+    let value = serde_json::to_value(plan::PlanOutput::Create(Box::new(current))).unwrap();
     assert_eq!(
         value,
         json!({"op":"create_project_draft","value":{"epoch":1,"draft":1}})

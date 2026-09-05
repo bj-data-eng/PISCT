@@ -11,7 +11,7 @@ pub(super) enum Request {
         response: oneshot::Sender<Result<QueryResult>>,
     },
     Navigation {
-        query: crate::NavigationQuery,
+        query: Box<crate::NavigationQuery>,
         response: oneshot::Sender<Result<crate::NavigationResult>>,
     },
 }

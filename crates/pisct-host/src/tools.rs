@@ -8,11 +8,14 @@ use serde::Deserialize;
 use std::borrow::Cow;
 
 mod action;
+mod budget;
 mod error;
 mod inspect;
 mod ledger;
 mod plan;
 mod purge;
+mod recovery;
+mod recovery_routes;
 mod registry;
 mod repository;
 mod workspaces;

@@ -120,7 +120,7 @@ async fn publish(host: &ToolHost, input: PublishDraft) -> Result<Publication, To
         .map_err(ToolFailure::mutation)?;
     match result {
         CommandResult::CandidatePublished(value) => Ok(Publication {
-            read: super::inspect::ReadLink::Read(super::inspect::Read::Candidate(
+            read: super::inspect::ReadLink::new(super::inspect::Read::Candidate(
                 pisct_core::CandidatePackageQuery::new(project.clone())
                     .with_candidate(value.candidate())
                     .expect("owner candidate belongs to its project"),

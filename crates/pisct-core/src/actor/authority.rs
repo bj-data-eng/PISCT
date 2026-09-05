@@ -8,6 +8,7 @@ impl CoreOwner {
     }
 
     pub(super) fn lifecycle(&self, key: &ProjectKey) -> Result<&LifecycleState> {
+        self.project(key)?;
         self.lifecycles
             .get(key)
             .ok_or_else(|| corrupt("project planning exists without lifecycle authority"))
@@ -73,6 +74,7 @@ impl CoreOwner {
     }
 
     pub(super) fn current_epoch(&self, key: &ProjectKey) -> Result<ProjectEpoch> {
+        self.project(key)?;
         self.project_epoch(key)?
             .ok_or_else(|| corrupt("project planning exists without a project epoch"))
     }

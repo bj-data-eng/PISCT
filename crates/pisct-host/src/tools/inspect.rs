@@ -5,14 +5,22 @@ use pisct_ledger as ledger;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use super::budget::{Budget, NavigationRequest, ResponseBudget};
 use super::{ToolFailure, ToolHost, action::PromptView, registry::operation_tool};
+
+mod ledger_pages;
+mod planning;
+mod purge_page;
+mod recovery_input;
+#[cfg(test)]
+mod tests;
 
 operation_tool! {
     Inspect, Input, Output,
-    "inspect", "Start with status. Read an exact document, assignment, or ledger page using read; preview never confirms a mutation. Accepted planning is the default, drafts are explicit.", pisct_mcp::ToolPolicy::READ_ONLY;
-    Status => "status" (Status) -> StatusResult = status,
-    Read => "read" (Read) -> ReadResult = read,
-    Preview => "preview" (Preview) -> PreviewResult = preview,
+    "inspect", "Start with status. Read an exact document, assignment, or ledger page using read; preview never confirms a mutation. Accepted planning is the default, drafts are explicit. Start fresh status after replacing the server binary; navigation cursors are not cross-binary bookmarks.", pisct_mcp::ToolPolicy::READ_ONLY;
+    Status => "status" (NavigationRequest<Status>) -> StatusResult = status [context],
+    Read => "read" (NavigationRequest<Read>) -> ReadResult = read [context],
+    Preview => "preview" (NavigationRequest<Preview>) -> PreviewResult = preview [context],
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
@@ -65,100 +73,10 @@ enum WorkspaceCursor {
 #[serde(tag = "kind", content = "value", rename_all = "snake_case")]
 pub(super) enum StatusResult {
     Workspaces(super::workspaces::Page),
-    Projects(Box<core::WorkspaceDirectoryPage>),
-    Ledgers(ledger::LedgerDirectory),
-    Planning(PlanningStatus),
-    Ledger(ledger::LedgerStatus),
-}
-
-#[derive(Debug, Serialize, JsonSchema)]
-pub(super) struct PlanningStatus {
-    snapshot: core::ProjectSnapshot,
-    scope: core::PlanningPath,
-    title: Option<core::Heading>,
-    source: core::ResolvedPlanningSource,
-    entries: PlanningEntries,
-    next: Option<core::NavigationCursor>,
-}
-
-#[derive(Debug, Serialize, JsonSchema)]
-#[serde(tag = "kind", content = "entries", rename_all = "snake_case")]
-enum PlanningEntries {
-    Actions(Vec<Action>),
-    Children(Vec<core::PlanningChild>),
-    LiveOwners(Vec<core::LivePlanningOwner>),
-    Relationships(Vec<core::PlanningRelationship>),
-}
-
-#[derive(Debug, Serialize, JsonSchema)]
-struct Action {
-    action: core::ActionKind,
-    target: core::ActionTarget,
-    blockers: Vec<core::LifecycleBlocker>,
-    capability: Option<core::HostCapabilityId>,
-    next: Option<Next>,
-}
-
-#[derive(Debug, Serialize, JsonSchema)]
-#[serde(tag = "op", content = "request", rename_all = "snake_case")]
-enum Next {
-    CheckoutRole(core::CheckoutRole),
-    AnswerAttestation {
-        project: core::ProjectKey,
-        epoch: core::ProjectEpoch,
-        prompt: PromptView,
-    },
-}
-
-impl TryFrom<core::StatusView> for PlanningStatus {
-    type Error = ToolFailure;
-    fn try_from(value: core::StatusView) -> Result<Self, ToolFailure> {
-        let entries = match value.entries() {
-            core::StatusEntries::Actions(values) => PlanningEntries::Actions(
-                values
-                    .iter()
-                    .map(|offer| {
-                        Ok(Action {
-                            action: offer.action(),
-                            target: offer.target(),
-                            blockers: offer.blockers().to_vec(),
-                            capability: offer.capability(),
-                            next: offer
-                                .next()
-                                .map(|next| {
-                                    Ok(match next {
-                                        core::ReadyAction::Checkout(request) => {
-                                            Next::CheckoutRole(request.clone())
-                                        }
-                                        core::ReadyAction::Attestation(offer) => {
-                                            Next::AnswerAttestation {
-                                                project: offer.project().clone(),
-                                                epoch: offer.epoch(),
-                                                prompt: PromptView::new(offer.prompt().clone())?,
-                                            }
-                                        }
-                                    })
-                                })
-                                .transpose()?,
-                        })
-                    })
-                    .collect::<Result<Vec<_>, ToolFailure>>()?,
-            ),
-            core::StatusEntries::Children(values) => PlanningEntries::Children(values.to_vec()),
-            core::StatusEntries::LiveOwners(values) => PlanningEntries::LiveOwners(values.to_vec()),
-            core::StatusEntries::Relationships(values) => {
-                PlanningEntries::Relationships(values.to_vec())
-            }
-        };
-        Ok(Self {
-            snapshot: value.snapshot().clone(),
-            scope: value.scope(),
-            title: value.title().cloned(),
-            source: value.source(),
-            entries,
-            next: value.next().cloned(),
-        })
-    }
+    Projects(planning::ProjectPage),
+    Ledgers(ledger_pages::Directory),
+    Planning(Box<planning::PlanningStatus>),
+    Ledger(ledger_pages::LedgerStatus),
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
@@ -173,6 +91,8 @@ pub(super) enum Read {
     Candidate(core::CandidatePackageQuery),
     Role(core::RoleContextQuery),
     Execution(core::ExecutionContextQuery),
+    StatusEntry(planning::StatusEntryQuery),
+    LedgerProgress(ledger_pages::ProgressRead),
     LedgerDefinition(ledger::LedgerQuery),
     LedgerRows(ledger::LedgerTableQuery),
     Defect(ledger::DefectQuery),
@@ -182,11 +102,11 @@ pub(super) enum Read {
 }
 
 /// Copy this selector to the read-only inspect tool.
-#[derive(Debug, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Serialize, JsonSchema)]
 #[serde(tag = "op", content = "request")]
 pub(super) enum ReadLink {
     #[serde(rename = "read")]
-    Read(Read),
+    Read(NavigationRequest<Read>),
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -196,8 +116,10 @@ pub(super) enum ReadResult {
     Candidate(Box<core::CandidatePackageView>),
     Role(Box<core::RoleContextView>),
     Execution(Box<core::ExecutionContextView>),
+    StatusEntry(Box<planning::PlanningStatus>),
+    LedgerProgress(ledger::LedgerStatus),
     LedgerDefinition(ledger::LedgerView),
-    LedgerRows(ledger::LedgerTable),
+    LedgerRows(Box<ledger_pages::Table>),
     Defect(ledger::DefectView),
     Repository(core::RepositoryAttachment),
     FileReference(core::RepositoryFileReference),
@@ -214,7 +136,7 @@ pub(super) enum ReadResult {
 pub(super) enum Preview {
     Confirmation(core::ConfirmationContextQuery),
     Repository(core::RepositoryPreviewQuery),
-    PlanningPurge(core::PlanningPurgeContextQuery),
+    PlanningPurge(Box<core::PlanningPurgeContextQuery>),
     LedgerPurge(ledger::PurgeTarget),
 }
 
@@ -223,29 +145,103 @@ pub(super) enum Preview {
 pub(super) enum PreviewResult {
     Confirmation(Box<core::ConfirmationContextView>),
     Repository(core::RepositoryChangePreview),
-    PlanningPurge(Box<core::PlanningPurgeContextView>),
+    PlanningPurge(Box<purge_page::Page>),
     LedgerPurge {
         impact: ledger::PurgePreview,
         owners: core::WorkspaceQuiescence,
     },
 }
 
-async fn status(host: &ToolHost, request: Status) -> Result<StatusResult, ToolFailure> {
+impl ReadLink {
+    pub(super) fn new(selector: Read) -> Self {
+        Self::Read(NavigationRequest::new(selector))
+    }
+    pub(super) fn with_budget(selector: Read, bytes: Budget) -> Self {
+        Self::Read(NavigationRequest::new(selector).with_budget(bytes))
+    }
+}
+
+#[derive(Clone, Debug, Serialize, JsonSchema)]
+#[serde(tag = "op", content = "request")]
+pub(super) enum StatusLink {
+    #[serde(rename = "status")]
+    Status(NavigationRequest<Status>),
+}
+impl StatusLink {
+    pub(super) fn new(selector: Status, bytes: Budget) -> Self {
+        Self::Status(NavigationRequest::new(selector).with_budget(bytes))
+    }
+}
+#[derive(Clone, Debug, Serialize, JsonSchema)]
+#[serde(tag = "op", content = "request")]
+pub(super) enum PreviewLink {
+    #[serde(rename = "preview")]
+    Preview(NavigationRequest<Preview>),
+}
+impl PreviewLink {
+    fn new(selector: Preview, bytes: Budget) -> Self {
+        Self::Preview(NavigationRequest::new(selector).with_budget(bytes))
+    }
+}
+impl Workspace {
+    pub(super) fn projects(name: &str) -> Result<Self, ToolFailure> {
+        Ok(Self {
+            workspace: core::WorkspaceName::new(name).map_err(ToolFailure::core)?,
+            collection: WorkspaceCollection::Projects,
+            limit: core::NavigationPageSize::default(),
+            after: None,
+        })
+    }
+    pub(super) fn ledgers(name: &str) -> Result<Self, ToolFailure> {
+        Ok(Self {
+            workspace: core::WorkspaceName::new(name).map_err(ToolFailure::core)?,
+            collection: WorkspaceCollection::Ledgers,
+            limit: core::NavigationPageSize::default(),
+            after: None,
+        })
+    }
+}
+pub(super) fn fits_tagged<T: Serialize>(
+    budget: &ResponseBudget,
+    op: &str,
+    kind: &str,
+    value: &T,
+) -> Result<bool, ToolFailure> {
+    #[derive(Serialize)]
+    struct Tagged<'a, T> {
+        kind: &'a str,
+        value: &'a T,
+    }
+    budget.fits(op, &Tagged { kind, value })
+}
+
+async fn status(
+    host: &ToolHost,
+    request: NavigationRequest<Status>,
+    context: &pisct_mcp::ToolContext,
+) -> Result<StatusResult, ToolFailure> {
+    let (request, bytes) = request.into_parts();
+    let budget = ResponseBudget::new(bytes, context)?;
     match request {
-        Status::Workspaces(query) => super::workspaces::read(host, query)
+        Status::Workspaces(query) => super::workspaces::read(host, query, bytes, &budget)
             .await
             .map(StatusResult::Workspaces),
-        Status::Workspace(request) => workspace(host, request).await,
+        Status::Workspace(request) => workspace(host, request, bytes, &budget).await,
         Status::Planning(query) => {
             let core::NavigationResult::Status(value) = host
                 .core
-                .navigate(core::NavigationQuery::Status(query))
+                .navigate(core::NavigationQuery::Status(query.clone()))
                 .await
                 .map_err(ToolFailure::core)?
             else {
                 return Err(ToolFailure::internal("incorrect planning status result"));
             };
-            Ok(StatusResult::Planning((*value).try_into()?))
+            Ok(StatusResult::Planning(Box::new(planning::render(
+                *value,
+                &query,
+                bytes,
+                Some(&budget),
+            )?)))
         }
         Status::Ledger(query) => {
             let ledger::NavigationResult::Status(value) = host
@@ -256,23 +252,28 @@ async fn status(host: &ToolHost, request: Status) -> Result<StatusResult, ToolFa
             else {
                 return Err(ToolFailure::internal("incorrect ledger status result"));
             };
-            Ok(StatusResult::Ledger(value))
+            Ok(StatusResult::Ledger(ledger_pages::status(value, &budget)?))
         }
     }
 }
 
-async fn workspace(host: &ToolHost, request: Workspace) -> Result<StatusResult, ToolFailure> {
+async fn workspace(
+    host: &ToolHost,
+    request: Workspace,
+    bytes: Budget,
+    budget: &ResponseBudget,
+) -> Result<StatusResult, ToolFailure> {
     match request.collection {
         WorkspaceCollection::Projects => {
-            let mut query =
-                core::WorkspaceDirectoryQuery::new(request.workspace).with_limit(request.limit);
-            if let Some(after) = request.after {
+            let mut query = core::WorkspaceDirectoryQuery::new(request.workspace.clone())
+                .with_limit(request.limit);
+            if let Some(after) = &request.after {
                 let WorkspaceCursor::Projects(after) = after else {
                     return Err(ToolFailure::invalid(
                         "workspace cursor belongs to a different collection",
                     ));
                 };
-                query = query.continuing(after).map_err(ToolFailure::core)?;
+                query = query.continuing(after.clone()).map_err(ToolFailure::core)?;
             }
             let core::NavigationResult::Directory(value) = host
                 .core
@@ -282,13 +283,16 @@ async fn workspace(host: &ToolHost, request: Workspace) -> Result<StatusResult, 
             else {
                 return Err(ToolFailure::internal("incorrect project directory result"));
             };
-            Ok(StatusResult::Projects(value))
+            Ok(StatusResult::Projects(planning::projects(
+                *value, &request, bytes, budget,
+            )?))
         }
         WorkspaceCollection::Ledgers => {
             let after = request
                 .after
+                .as_ref()
                 .map(|after| match after {
-                    WorkspaceCursor::Ledgers(after) => Ok(after),
+                    WorkspaceCursor::Ledgers(after) => Ok(after.clone()),
                     _ => Err(ToolFailure::invalid(
                         "workspace cursor belongs to a different collection",
                     )),
@@ -312,7 +316,9 @@ async fn workspace(host: &ToolHost, request: Workspace) -> Result<StatusResult, 
             else {
                 return Err(ToolFailure::internal("incorrect ledger directory result"));
             };
-            Ok(StatusResult::Ledgers(value))
+            Ok(StatusResult::Ledgers(ledger_pages::directory(
+                value, &request, bytes, budget,
+            )?))
         }
     }
 }
@@ -331,7 +337,12 @@ macro_rules! navigation {
     }};
 }
 
-async fn read(host: &ToolHost, request: Read) -> Result<ReadResult, ToolFailure> {
+async fn read(
+    host: &ToolHost,
+    request: NavigationRequest<Read>,
+    context: &pisct_mcp::ToolContext,
+) -> Result<ReadResult, ToolFailure> {
+    let (request, bytes) = request.into_parts();
     match request {
         Read::Document(query) => navigation!(host, core, core, Document, query, Document),
         Read::Candidate(query) => navigation!(host, core, core, Candidate, query, Candidate),
@@ -340,7 +351,50 @@ async fn read(host: &ToolHost, request: Read) -> Result<ReadResult, ToolFailure>
         Read::LedgerDefinition(query) => {
             navigation!(host, ledger, ledger, Definition, query, LedgerDefinition)
         }
-        Read::LedgerRows(query) => navigation!(host, ledger, ledger, Table, query, LedgerRows),
+        Read::LedgerRows(query) => {
+            let budget = ResponseBudget::new(bytes, context)?;
+            let ledger::NavigationResult::Table(value) = host
+                .ledger
+                .navigate(ledger::NavigationQuery::Table(query.clone()))
+                .await
+                .map_err(ToolFailure::ledger)?
+            else {
+                return Err(ToolFailure::internal("incorrect ledger table read"));
+            };
+            Ok(ReadResult::LedgerRows(Box::new(ledger_pages::table(
+                value, &query, bytes, &budget,
+            )?)))
+        }
+        Read::LedgerProgress(query) => {
+            let ledger::NavigationResult::Status(value) = host
+                .ledger
+                .navigate(ledger::NavigationQuery::Status(query.ledger().clone()))
+                .await
+                .map_err(ToolFailure::ledger)?
+            else {
+                return Err(ToolFailure::internal("incorrect ledger progress read"));
+            };
+            if value.guard() != query.guard() {
+                return Err(ToolFailure::stale(
+                    "ledger progress read uses a stale workspace guard",
+                ));
+            }
+            Ok(ReadResult::LedgerProgress(value))
+        }
+        Read::StatusEntry(query) => {
+            let query = query.into_query();
+            let core::NavigationResult::Status(value) = host
+                .core
+                .navigate(core::NavigationQuery::Status(query.clone()))
+                .await
+                .map_err(ToolFailure::core)?
+            else {
+                return Err(ToolFailure::internal("incorrect status entry read"));
+            };
+            Ok(ReadResult::StatusEntry(Box::new(planning::render(
+                *value, &query, bytes, None,
+            )?)))
+        }
         Read::Defect(query) => navigation!(host, ledger, ledger, Defect, query, Defect),
         Read::Repository(query) => {
             let core::QueryResult::Repository(value) = host
@@ -378,8 +432,14 @@ async fn read(host: &ToolHost, request: Read) -> Result<ReadResult, ToolFailure>
     }
 }
 
-async fn preview(host: &ToolHost, request: Preview) -> Result<PreviewResult, ToolFailure> {
-    match request {
+async fn preview(
+    host: &ToolHost,
+    request: NavigationRequest<Preview>,
+    context: &pisct_mcp::ToolContext,
+) -> Result<PreviewResult, ToolFailure> {
+    let (request, bytes) = request.into_parts();
+    let budget = ResponseBudget::new(bytes, context)?;
+    let result = match request {
         Preview::Confirmation(query) => {
             let core::NavigationResult::Confirmation(value) = host
                 .core
@@ -389,7 +449,7 @@ async fn preview(host: &ToolHost, request: Preview) -> Result<PreviewResult, Too
             else {
                 return Err(ToolFailure::internal("incorrect confirmation preview"));
             };
-            Ok(PreviewResult::Confirmation(value))
+            PreviewResult::Confirmation(value)
         }
         Preview::Repository(query) => {
             let core::QueryResult::RepositoryPreview(value) = host
@@ -400,18 +460,20 @@ async fn preview(host: &ToolHost, request: Preview) -> Result<PreviewResult, Too
             else {
                 return Err(ToolFailure::internal("incorrect repository preview"));
             };
-            Ok(PreviewResult::Repository(value))
+            PreviewResult::Repository(value)
         }
         Preview::PlanningPurge(query) => {
             let core::NavigationResult::PlanningPurge(value) = host
                 .core
-                .navigate(core::NavigationQuery::PlanningPurge(query))
+                .navigate(core::NavigationQuery::PlanningPurge((*query).clone()))
                 .await
                 .map_err(ToolFailure::core)?
             else {
-                return Err(ToolFailure::internal("incorrect planning purge preview"));
+                return Err(ToolFailure::internal("incorrect planning purge context"));
             };
-            Ok(PreviewResult::PlanningPurge(value))
+            PreviewResult::PlanningPurge(Box::new(purge_page::render(
+                *value, &query, bytes, &budget,
+            )?))
         }
         Preview::LedgerPurge(query) => {
             let workspace =
@@ -431,8 +493,11 @@ async fn preview(host: &ToolHost, request: Preview) -> Result<PreviewResult, Too
             else {
                 return Err(ToolFailure::internal("incorrect quiescence preview"));
             };
-            // These are independently observed owners; confirmation rechecks inside the mutation gate.
-            Ok(PreviewResult::LedgerPurge { impact, owners })
+            PreviewResult::LedgerPurge { impact, owners }
         }
+    };
+    if !budget.fits("preview", &result)? {
+        return Err(super::budget::exhausted());
     }
+    Ok(result)
 }

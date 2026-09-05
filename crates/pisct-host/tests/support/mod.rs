@@ -164,7 +164,7 @@ pub fn role_call(host: &mut HostProcess, input: &pisct_core::SubmitRole) -> Role
 pub fn inspect_call(host: &mut HostProcess, op: &str, kind: &str, target: Value) -> Value {
     let response = host.call(
         "inspect",
-        json!({"op":op,"request":{"kind":kind,"target":target}}),
+        json!({"op":op,"request":{"selector":{"kind":kind,"target":target}}}),
     );
     inspect_value(&response, kind)
 }

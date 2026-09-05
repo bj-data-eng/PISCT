@@ -192,7 +192,7 @@ fn real_stdio_discovery_lists_exactly_six_typed_tools_and_closes_cleanly() {
 
     let workspaces = host.call(
         "inspect",
-        json!({"op": "status", "request": {"kind": "workspaces", "target": {"limit": 8}}}),
+        json!({"op": "status", "request": {"selector":{"kind": "workspaces", "target": {"limit": 8}}}}),
     );
     assert_eq!(structured(&workspaces)["op"], "status");
     assert_eq!(
@@ -249,7 +249,7 @@ fn authenticated_follower_uses_the_same_catalog_and_eof_does_not_stop_leader() {
         "inspect",
         json!({
             "op": "status",
-            "request": {"kind": "workspace", "target": {"collection": "ledgers", "workspace": workspace.as_str()}}
+            "request": {"selector":{"kind": "workspace", "target": {"collection": "ledgers", "workspace": workspace.as_str()}}}
         }),
     );
     assert_eq!(
@@ -263,7 +263,7 @@ fn authenticated_follower_uses_the_same_catalog_and_eof_does_not_stop_leader() {
     follower.close_input_and_wait();
     let still_serving = leader.call(
         "inspect",
-        json!({"op": "status", "request": {"kind": "workspaces", "target": {"limit": 1}}}),
+        json!({"op": "status", "request": {"selector":{"kind": "workspaces", "target": {"limit": 1}}}}),
     );
     assert_eq!(structured(&still_serving)["op"], "status");
     leader.close_input_and_wait();

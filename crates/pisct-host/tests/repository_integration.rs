@@ -61,7 +61,7 @@ fn repository_preview_confirm_and_restart_read_use_passive_host_routing() {
     );
     let preview_response = host.call(
         "inspect",
-        json!({"op": "preview", "request": {"kind": "repository", "target": query_request(&preview_query)}}),
+        json!({"op": "preview", "request": {"selector":{"kind": "repository", "target": query_request(&preview_query)}}}),
     );
     let preview = serde_json::from_value(inspect_value(&preview_response, "repository"))
         .expect("preview result");
@@ -80,7 +80,7 @@ fn repository_preview_confirm_and_restart_read_use_passive_host_routing() {
     let read = Query::Repository(RepositoryQuery::new(key));
     let read_response = restarted.call(
         "inspect",
-        json!({"op": "read", "request": {"kind": "repository", "target": query_request(&read)}}),
+        json!({"op": "read", "request": {"selector":{"kind": "repository", "target": query_request(&read)}}}),
     );
     let attachment: RepositoryAttachment =
         serde_json::from_value(inspect_value(&read_response, "repository"))

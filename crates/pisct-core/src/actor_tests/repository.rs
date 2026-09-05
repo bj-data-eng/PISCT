@@ -110,6 +110,16 @@ async fn attestation_repository_fixture_with_scopes(
     )
     .expect("lifecycle projection");
     let project = ProjectKey::new(key.workspace().clone(), target.path().project());
+    owner
+        .execute(Command::CreateProjectDraft(
+            CreateProjectDraft::new(
+                project.clone(),
+                draft_plan(&project, "Passive attestation source-observation fixture."),
+            )
+            .expect("project draft request"),
+        ))
+        .await
+        .expect("create project authority before installing isolated lifecycle fixture");
     owner.lifecycles.insert(
         project.clone(),
         LifecycleState::from_projection(&projection, &crate::CoreLimits::default())

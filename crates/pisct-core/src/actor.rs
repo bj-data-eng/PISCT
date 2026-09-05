@@ -197,7 +197,7 @@ impl CoreHandle {
     pub async fn navigate(&self, query: crate::NavigationQuery) -> Result<crate::NavigationResult> {
         let (sender, receiver) = oneshot::channel();
         self.admit(Request::Navigation {
-            query,
+            query: Box::new(query),
             response: sender,
         })
         .await?;
@@ -422,7 +422,7 @@ impl CoreOwner {
                 }
             }
             Request::Navigation { query, response } => {
-                let result = self.execute_navigation(query);
+                let result = self.execute_navigation(*query);
                 match result {
                     Err(error) if is_fatal(error.kind()) => {
                         let _ = response.send(Err(error.clone()));

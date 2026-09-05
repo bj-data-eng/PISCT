@@ -155,7 +155,7 @@ fn attach_repository(
     );
     let preview_response = host.call(
         "inspect",
-        json!({"op": "preview", "request": {"kind":"repository","target":query_request(&preview_query)}}),
+        json!({"op": "preview", "request": {"selector":{"kind":"repository","target":query_request(&preview_query)}}}),
     );
     let preview = serde_json::from_value(inspect_value(&preview_response, "repository"))
         .expect("preview result");
@@ -352,8 +352,23 @@ fn pending_prompt(authority: &Value, action: ActionKind, target: RevisionPath) -
         "ready attestation authority"
     );
     assert_eq!(authority["capability"], "attestation");
-    assert_eq!(authority["next"]["op"], "answer_attestation");
-    let prompt = &authority["next"]["request"]["prompt"];
+    assert_eq!(
+        authority["next"]["answers"]["yes"]["op"],
+        "answer_attestation"
+    );
+    assert_eq!(
+        authority["next"]["answers"]["no"]["op"],
+        "answer_attestation"
+    );
+    assert_eq!(
+        authority["next"]["answers"]["yes"]["request"]["answer"],
+        "yes"
+    );
+    assert_eq!(
+        authority["next"]["answers"]["no"]["request"]["answer"],
+        "no"
+    );
+    let prompt = &authority["next"]["prompt"];
     assert_eq!(
         prompt["action"],
         serde_json::to_value(action).expect("action JSON")
@@ -476,10 +491,12 @@ fn answer_yes(
         prompt,
         AttestationAnswer::Yes,
     );
-    let response = host.call(
-        "action",
-        json!({"op": "answer_attestation", "request": request}),
+    let offered = authority["next"]["answers"]["yes"].clone();
+    assert_eq!(
+        offered["request"], request,
+        "complete answer identity comes from the same readiness snapshot"
     );
+    let response = host.call("action", offered);
     let accepted = accepted_attestation(&response);
     *epoch = accepted.receipt.attested_at();
     accepted
@@ -656,7 +673,130 @@ fn run_attestation_lifecycle() {
         ActionTarget::Revision(selected.task),
         pisct_core::AttemptNumber::INITIAL,
     );
-    submit_review(&mut follower, &project, &mut epoch, &task_review);
+    let finding_number = pisct_core::FindingNumber::new(1).expect("first finding");
+    let finding = pisct_core::Finding::new(
+        finding_number,
+        pisct_core::FindingKind::Correctness,
+        pisct_core::FindingSeverity::Blocking,
+        selected.task,
+        pisct_core::FindingText::new("The task fixture needs a second observable behavior.")
+            .expect("finding text"),
+    );
+    let changes_requested = ReviewDecision::new(
+        task_review.attempt(),
+        ReviewVerdict::ChangesRequested,
+        vec![finding],
+        &pisct_core::CoreLimits::default(),
+    )
+    .expect("changes-requested review");
+    submit_role(
+        &mut follower,
+        &project,
+        &mut epoch,
+        RoleSubmission::Review(changes_requested),
+    );
+    let review_context = inspect_call(
+        &mut leader,
+        "read",
+        "role",
+        json!({"workspace":project.workspace(),"attempt":task_review.attempt()}),
+    );
+    assert_eq!(review_context["disposition"], "terminal");
+    assert_eq!(
+        review_context["findings"]
+            .as_array()
+            .expect("review findings")
+            .len(),
+        1
+    );
+    assert!(review_context["findings"][0]["resolution"].is_null());
+
+    let reference = pisct_core::FindingReference::new(task_review.attempt(), finding_number)
+        .expect("exact finding");
+    let resolution = pisct_core::FindingResolution::new(
+        reference,
+        pisct_core::ResolutionKind::SameVersionRetry,
+        vec![selected.task],
+        &pisct_core::CoreLimits::default(),
+    )
+    .expect("same-version rework resolution");
+    let resolve = Command::ResolveFinding(
+        pisct_core::ResolveFinding::new(project.clone(), epoch, resolution)
+            .expect("finding resolution request"),
+    );
+    let resolved: pisct_core::FindingResolved = plan_call(&mut leader, "resolve_finding", &resolve);
+    epoch = resolved.epoch();
+    let rework_authority = action_authority(
+        &mut follower,
+        &project,
+        ActionKind::TaskImplementation,
+        selected.task,
+    );
+    assert_eq!(rework_authority["next"]["request"]["expected_attempt"], 2);
+    let rework = checkout_role(
+        &mut follower,
+        &project,
+        &mut epoch,
+        ActionKind::TaskImplementation,
+        ActionTarget::Revision(selected.task),
+        pisct_core::AttemptNumber::new(2).expect("W02"),
+    );
+    assert_eq!(rework.attempt().to_string(), "P01/I01/S01/C01/T01/V01/W02");
+    fs::write(
+        repository_root.join("task.txt"),
+        b"implemented task\nsecond observable behavior\n",
+    )
+    .expect("write same-version rework");
+    commit_all(&repository_root, "task review rework");
+    let rework_outcome = ImplementationOutcome::new(
+        rework.attempt(),
+        ImplementationStatus::Completed,
+        Some(
+            VerificationEvidence::new(
+                VerificationProfile::Task,
+                lifecycle_basis(&rework),
+                EvidenceIdentity::new("task-rework-red-green").expect("rework evidence identity"),
+            )
+            .expect("rework verification"),
+        ),
+    )
+    .expect("rework implementation outcome");
+    submit_role(
+        &mut leader,
+        &project,
+        &mut epoch,
+        RoleSubmission::Implementation(rework_outcome),
+    );
+    let review_authority = action_authority(
+        &mut follower,
+        &project,
+        ActionKind::TaskReview,
+        selected.task,
+    );
+    assert_eq!(review_authority["next"]["request"]["expected_attempt"], 2);
+    let rework_review = checkout_role(
+        &mut follower,
+        &project,
+        &mut epoch,
+        ActionKind::TaskReview,
+        ActionTarget::Revision(selected.task),
+        pisct_core::AttemptNumber::new(2).expect("R02"),
+    );
+    assert_eq!(
+        rework_review.attempt().to_string(),
+        "P01/I01/S01/C01/T01/V01/R02"
+    );
+    submit_review(&mut leader, &project, &mut epoch, &rework_review);
+    let resolved_context = inspect_call(
+        &mut follower,
+        "read",
+        "role",
+        json!({"workspace":project.workspace(),"attempt":task_review.attempt()}),
+    );
+    assert_eq!(
+        resolved_context["findings"][0]["resolution"]["kind"],
+        "same_version_retry"
+    );
 
     let mut guidance_registry = BTreeMap::new();
     let cycle_authority = action_authority(
@@ -680,6 +820,10 @@ fn run_attestation_lifecycle() {
         selected.cycle,
         &cycle_prompt,
         AttestationAnswer::No,
+    );
+    assert_eq!(
+        cycle_authority["next"]["answers"]["no"]["request"],
+        no_request
     );
     let no_response = follower.call(
         "action",
@@ -710,6 +854,10 @@ fn run_attestation_lifecycle() {
         selected.cycle,
         &cycle_prompt,
         AttestationAnswer::Yes,
+    );
+    assert_eq!(
+        cycle_authority["next"]["answers"]["yes"]["request"],
+        yes_request
     );
     let arguments = json!({"op": "answer_attestation", "request": yes_request});
     let leader_request = leader.begin_call("action", arguments.clone());

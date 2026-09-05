@@ -429,6 +429,7 @@ fn project_git_scope_union(planning: &ProjectPlanning) -> Vec<crate::GitScope> {
         .collect()
 }
 
+mod absent_scope;
 mod generated;
 mod lifecycle;
 mod machine;

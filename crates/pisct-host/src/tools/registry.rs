@@ -17,7 +17,7 @@ macro_rules! operation_tool {
         #[derive(Debug, serde::Serialize, schemars::JsonSchema)]
         #[serde(tag = "op", content = "value", deny_unknown_fields)]
         pub(super) enum $output {
-            $( #[serde(rename = $wire)] $variant($result) ),+
+            $( #[serde(rename = $wire)] $variant(Box<$result>) ),+
         }
 
         impl $input {
@@ -39,7 +39,11 @@ macro_rules! operation_tool {
                 context: pisct_mcp::ToolContext,
             ) -> Result<Self::Success, Self::Failure> {
                 match input.0 {
-                    $( $input::$variant(request) => super::registry::invoke_handler!($handler, host, request, &context $(, $context)?).await.map($output::$variant) ),+
+                    $( $input::$variant(request) => {
+                        let recovery = super::recovery::RecoveryInput::recovery_context(&request);
+                        super::registry::invoke_handler!($handler, host, request, &context $(, $context)?).await
+                            .map(Box::new).map($output::$variant).map_err(|error| error.with_recovery(recovery))
+                    } ),+
                 }
             }
         }

@@ -35,7 +35,7 @@ fn call_ledger(host: &mut HostProcess, op: &str, command: &Command) -> serde_jso
 fn inspect_purge(host: &mut HostProcess, query: &Query) -> PurgePreview {
     let response = host.call(
         "inspect",
-        json!({"op": "preview", "request": {"kind": "ledger_purge", "target": ledger_input(query)}}),
+        json!({"op": "preview", "request": {"selector":{"kind": "ledger_purge", "target": ledger_input(query)}}}),
     );
     serde_json::from_value(inspect_value(&response, "ledger_purge")["impact"].clone())
         .expect("ledger purge preview")

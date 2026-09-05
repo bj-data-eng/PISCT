@@ -38,11 +38,39 @@ pub(super) struct ToolFailure {
     kind: FailureKind,
     message: String,
     retryable: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    recovery: Option<super::recovery::Recovery>,
 }
 
 impl ToolFailure {
+    pub(super) fn with_recovery(mut self, context: super::recovery::RecoveryContext) -> Self {
+        self.recovery = context.for_kind(self.kind);
+        self
+    }
+
+    pub(super) fn resource_limit(message: impl Into<String>) -> Self {
+        Self {
+            domain: FailureDomain::Host,
+            kind: FailureKind::ResourceLimit,
+            message: message.into(),
+            retryable: false,
+            recovery: None,
+        }
+    }
+
+    pub(super) fn stale(message: impl Into<String>) -> Self {
+        Self {
+            domain: FailureDomain::Host,
+            kind: FailureKind::Stale,
+            message: message.into(),
+            retryable: false,
+            recovery: None,
+        }
+    }
+
     pub(super) fn invalid(message: impl Into<String>) -> Self {
         Self {
+            recovery: None,
             domain: FailureDomain::Host,
             kind: FailureKind::InvalidInput,
             message: message.into(),
@@ -52,6 +80,7 @@ impl ToolFailure {
 
     pub(super) fn internal(message: impl Into<String>) -> Self {
         Self {
+            recovery: None,
             domain: FailureDomain::Host,
             kind: FailureKind::Internal,
             message: message.into(),
@@ -79,6 +108,7 @@ impl ToolFailure {
             _ => FailureKind::Internal,
         };
         Self {
+            recovery: None,
             domain: FailureDomain::Core,
             kind,
             message: error.to_string(),
@@ -107,6 +137,7 @@ impl ToolFailure {
             _ => FailureKind::Internal,
         };
         Self {
+            recovery: None,
             domain: FailureDomain::Ledger,
             kind,
             message: error.to_string(),
@@ -120,29 +151,68 @@ impl ToolFailure {
             MutationFailure::Ledger(error) => Self::ledger(error),
             MutationFailure::Invalid(message) => Self::invalid(message),
             MutationFailure::NotQuiescent => Self {
+                recovery: None,
                 domain: FailureDomain::Core,
                 kind: FailureKind::InvalidTransition,
                 message: "workspace has live lifecycle executions".to_owned(),
                 retryable: false,
             },
             MutationFailure::MalformedQuiescence => Self {
+                recovery: None,
                 domain: FailureDomain::Core,
                 kind: FailureKind::CorruptState,
                 message: "core returned a malformed workspace-quiescence projection".to_owned(),
                 retryable: false,
             },
             MutationFailure::Shutdown => Self {
+                recovery: None,
                 domain: FailureDomain::Host,
                 kind: FailureKind::Shutdown,
                 message: "host mutation admission is closed".to_owned(),
                 retryable: false,
             },
             MutationFailure::Unavailable => Self {
+                recovery: None,
                 domain: FailureDomain::Host,
                 kind: FailureKind::Unavailable,
                 message: "host mutation owner is unavailable".to_owned(),
                 retryable: true,
             },
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recovery_is_optional_and_does_not_change_the_failure_contract() {
+        let value =
+            serde_json::to_value(ToolFailure::resource_limit("bounded navigation")).unwrap();
+        assert_eq!(
+            value,
+            serde_json::json!({
+                "domain": "host", "kind": "resource_limit", "message": "bounded navigation",
+                "retryable": false
+            })
+        );
+        let failure = ToolFailure {
+            domain: FailureDomain::Core,
+            kind: FailureKind::CommitOutcomeUnknown,
+            message: "acknowledgement lost".to_owned(),
+            retryable: true,
+            recovery: None,
+        }
+        .with_recovery(super::super::recovery::RecoveryContext::none());
+        let value = serde_json::to_value(failure).unwrap();
+        assert_eq!(
+            value,
+            serde_json::json!({
+                "domain": "core", "kind": "commit_outcome_unknown",
+                "message": "acknowledgement lost", "retryable": true,
+                "recovery": {"kind": "retry_original_unchanged"}
+            })
+        );
     }
 }

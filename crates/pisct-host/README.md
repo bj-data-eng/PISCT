@@ -53,6 +53,71 @@ owner guards, and stale continuation fails instead of mixing states. Planning
 purge previews pair their impact and workspace-wide live owners in one core
 snapshot. Ledger purge confirms quiescence again inside the host mutation gate.
 
+## Response-driven navigation
+
+An inspection request contains a closed selector and an optional navigation
+budget. For example, these are `tools/call` arguments for `inspect`:
+
+```json
+{
+  "op": "status",
+  "request": {
+    "selector": {
+      "kind": "planning",
+      "target": {"project": {"workspace": "example", "project": "P01"}}
+    }
+  }
+}
+```
+
+Start with `status/workspaces` when no workspace is known, or
+`status/workspace` to discover its projects or ledgers. Planning status exposes
+separate navigation for children, actions, live owners, and relationships.
+Follow returned `read`, `select`, and `next` requests by copying them into
+`inspect`; do not reconstruct their guards. A continuation preserves its owner,
+source, collection, and guard. Independent core and ledger cursors are not a
+combined transaction snapshot.
+
+Navigation cursors are not durable bookmarks across replacement of the server
+binary or its compiled workflow declaration: begin a fresh status read after
+such a replacement. Project epochs do not encode declaration changes. Exact
+published revision/clause addresses remain durable; ordinary same-binary
+restart recovery is covered by the acceptance tests.
+
+Navigation defaults to 32 entries, at most 128, with `budget_bytes` defaulting
+to 65,536 and adjustable up to 1,048,576. Accounting includes the encoded
+operation result, metadata, continuations, escaped request ID, and a conservative
+allowance for JSON-RPC/MCP framing. Pages stop at entry boundaries. An entry too
+large to inline is returned as a `deferred` exact-read request, never clipped or
+silently skipped. Metadata that cannot fit causes a read-only resource-limit
+failure; the caller can increase the budget.
+
+Exact document, clause, row, assignment, candidate-package, and explicitly
+addressed evidence reads retain their domain bounds, outside the navigation
+cap. A semantic document-byte limit is not a JSON-wire byte limit. Reviewer
+packages remain complete frozen evidence or fail; they never become an omission
+list. Ledger table pages carry the exact definition needed to interpret rows,
+and continuations retain that revision. Mutation acknowledgements are not
+navigation pages: even a successful 1,024-row batch retains every allocated
+identity and guard rather than becoming a post-commit budget error.
+
+## Recovery and authority
+
+Failures retain `{domain, kind, message, retryable}` and may include typed
+`recovery`. `retry_original_unchanged` means repeat the original request without
+editing its epoch or payload. `inspect` supplies a complete read-only request
+for current context, an assignment disposition, or a blocking preview. Recovery
+never changes an epoch, retries a mutation, returns an owner, or confirms a
+candidate automatically.
+
+Ready action offers carry exact submission parameters from the readiness
+snapshot. They are choices, not reservations. A role is addressed once by
+`{workspace, attempt}`; `submit_role` additionally supplies the observed epoch
+and typed outcome, while `return_role` supplies the epoch and reason. A role
+read distinguishes `submit_or_return`, `return_only`, and `terminal`; old
+assignments cannot regain authority by receiving a fresh epoch. A committed
+result's historical epoch remains distinct from a subsequent observation.
+
 The host accepts encoded MCP input frames up to 16 MiB. This admits the
 repository's adversarial 388-row parity-batch fixture, including multi-kibibyte
 row content. It does not imply that every multi-gibibyte batch allowed by the

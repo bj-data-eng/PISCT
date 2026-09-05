@@ -68,7 +68,7 @@ fn cancelled_mcp_waiter_emits_no_response_but_admitted_batch_reconciles() {
         "inspect",
         json!({
             "op": "status",
-            "request": {"kind": "workspace", "target": {"collection": "ledgers", "workspace": workspace.as_str()}}
+            "request": {"selector":{"kind": "workspace", "target": {"collection": "ledgers", "workspace": workspace.as_str()}}}
         }),
     );
     let view = inspect_value(&workspace_view, "ledgers");

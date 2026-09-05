@@ -100,7 +100,7 @@ struct RoleWire {
 /// Intrinsic domain validation occurs during MCP argument decoding, before admission.
 #[derive(Debug)]
 pub(super) struct RoleInput {
-    role: RoleAddress,
+    pub(super) role: RoleAddress,
     epoch: ProjectEpoch,
     submission: RoleSubmission,
 }
@@ -132,7 +132,7 @@ impl JsonSchema for RoleInput {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(super) struct ReturnInput {
-    role: RoleAddress,
+    pub(super) role: RoleAddress,
     epoch: ProjectEpoch,
     reason: ReturnReason,
 }
@@ -226,7 +226,7 @@ async fn checkout(host: &ToolHost, input: CheckoutRole) -> Result<CheckedOut, To
     {
         CommandResult::RoleCheckedOut(value) => Ok(CheckedOut {
             epoch: value.epoch(),
-            read: super::inspect::ReadLink::Read(super::inspect::Read::Role(
+            read: super::inspect::ReadLink::new(super::inspect::Read::Role(
                 pisct_core::RoleContextQuery::new(workspace.clone(), value.assignment().attempt()),
             )),
             role: RoleAddress {
