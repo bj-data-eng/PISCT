@@ -10,13 +10,26 @@ pub(super) struct MachineInputs {
     lifecycle_facts: BTreeMap<ProjectKey, crate::lifecycle::LifecycleMachineFacts>,
 }
 
+#[cfg(test)]
 pub(super) fn validate_repository_span_bijection(
     domain: &DomainState,
     lifecycles: &BTreeMap<ProjectKey, LifecycleState>,
     repositories: &BTreeMap<RepositoryKey, RepositoryLedger>,
 ) -> Result<()> {
+    validate_repository_spans(
+        &projection::DecodedLifecycle::new(domain)?,
+        lifecycles,
+        repositories,
+    )
+}
+
+fn validate_repository_spans(
+    decoded: &projection::DecodedLifecycle<'_>,
+    lifecycles: &BTreeMap<ProjectKey, LifecycleState>,
+    repositories: &BTreeMap<RepositoryKey, RepositoryLedger>,
+) -> Result<()> {
     let mut claimed = BTreeSet::<(RepositoryKey, RepositoryRevision)>::new();
-    let completion_references = projection::compatibility_completion_references(domain)?;
+    let completion_references = decoded.completion_references()?;
 
     for (project, lifecycle) in lifecycles {
         for record in lifecycle.role_attempts() {
@@ -264,6 +277,22 @@ impl MachineInputs {
         repositories: &BTreeMap<RepositoryKey, RepositoryLedger>,
         limits: &crate::CoreLimits,
     ) -> Result<Self> {
+        Self::from_decoded_authority(
+            &projection::DecodedLifecycle::new(domain)?,
+            projects,
+            lifecycles,
+            repositories,
+            limits,
+        )
+    }
+
+    pub(super) fn from_decoded_authority(
+        decoded: &projection::DecodedLifecycle<'_>,
+        projects: &BTreeMap<ProjectKey, ProjectPlanning>,
+        lifecycles: &BTreeMap<ProjectKey, LifecycleState>,
+        repositories: &BTreeMap<RepositoryKey, RepositoryLedger>,
+        limits: &crate::CoreLimits,
+    ) -> Result<Self> {
         use crate::program::coordination;
 
         if projects.keys().ne(lifecycles.keys()) {
@@ -271,8 +300,8 @@ impl MachineInputs {
                 "planning and lifecycle projections have different project identities",
             ));
         }
-        projection::validate_lifecycle_basis_history_sources(domain, repositories)?;
-        validate_repository_span_bijection(domain, lifecycles, repositories)?;
+        decoded.validate_basis_history_sources(repositories)?;
+        validate_repository_spans(decoded, lifecycles, repositories)?;
         let mut inputs = Self {
             basis: MachineSourceBasis::from_bytes(&[]),
             candidates: BTreeSet::new(),

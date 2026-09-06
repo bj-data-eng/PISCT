@@ -29,10 +29,7 @@ use super::{
         project_revision, record_fields, resolve_document, revision_path, text, workspace,
         workspace_value,
     },
-    lifecycle::{
-        DecodedLifecycleRows, decode_lifecycle_rows, decode_lifecycle_rows_for_proposal,
-        lifecycle_locked_prefixes,
-    },
+    lifecycle::{DecodedLifecycle, DecodedLifecycleRows, lifecycle_locked_prefixes},
 };
 
 const DRAFT_STATE_TYPE: &str = "pisct.core.v3.draft_state";
@@ -361,22 +358,18 @@ fn planning_review_completion_epoch(
 /// exact immutable documents. No derived readiness or whole aggregate cache is
 /// consulted.
 pub(crate) fn rebuild(domain: &DomainState) -> Result<BTreeMap<ProjectKey, ProjectPlanning>> {
-    rebuild_with_epoch_policy(domain, true, None)
+    DecodedLifecycle::new(domain)?.rebuild_planning()
 }
 
-pub(super) fn rebuild_with_epoch_policy(
+pub(super) fn rebuild_from_lifecycle(
     domain: &DomainState,
-    require_epochs: bool,
+    lifecycle_rows: &DecodedLifecycleRows,
     proposed_project: Option<&ProjectKey>,
 ) -> Result<BTreeMap<ProjectKey, ProjectPlanning>> {
-    let rows = decode_rows_with_epoch_policy(domain, require_epochs, proposed_project)?;
-    let lifecycle_rows = match proposed_project {
-        Some(project) => decode_lifecycle_rows_for_proposal(domain, project)?,
-        None => decode_lifecycle_rows(domain)?,
-    };
+    let rows = decode_rows_with_epoch_policy(domain, proposed_project.is_none(), proposed_project)?;
     let mut projects = BTreeMap::new();
     for key in rows.projects.keys() {
-        let planning = rebuild_project(domain, &rows, &lifecycle_rows, key)?;
+        let planning = rebuild_project(domain, &rows, lifecycle_rows, key)?;
         if projects.insert(key.clone(), planning).is_some() {
             return Err(corrupt("duplicate rebuilt project identity"));
         }

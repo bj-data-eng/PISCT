@@ -17,10 +17,9 @@ pub(crate) use authority::{
 };
 #[allow(unused_imports)]
 pub(crate) use lifecycle::{
-    DecodedLifecycleRows, compatibility_completion_references, completion_inspection,
-    execution_inspection, finding_resolution_epoch, initial_lifecycle_basis, rebuild_lifecycle,
-    role_checkout_epoch, role_completion_reference, role_outcome_epoch,
-    validate_lifecycle_basis_history_sources,
+    DecodedLifecycle, DecodedLifecycleRows, compatibility_completion_references,
+    completion_inspection, execution_inspection, finding_resolution_epoch, initial_lifecycle_basis,
+    rebuild_lifecycle, role_checkout_epoch, role_completion_reference, role_outcome_epoch,
 };
 #[cfg(test)]
 pub(crate) use lifecycle::{

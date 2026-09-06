@@ -130,6 +130,62 @@ pub(crate) struct DecodedLifecycleRows {
         BTreeMap<(ProjectKey, u64), (CandidateReference, LifecycleBasisAuthority)>,
 }
 
+/// Canonically decoded lifecycle rows for one immutable state and epoch policy.
+/// The borrow prevents reuse across a state mutation; proposed and committed
+/// authority must each construct and validate their own stage.
+pub(crate) struct DecodedLifecycle<'state> {
+    domain: &'state DomainState,
+    proposed_project: Option<&'state ProjectKey>,
+    rows: DecodedLifecycleRows,
+}
+
+impl<'state> DecodedLifecycle<'state> {
+    pub(crate) fn new(domain: &'state DomainState) -> Result<Self> {
+        Ok(Self {
+            domain,
+            proposed_project: None,
+            rows: decode_lifecycle_rows(domain)?,
+        })
+    }
+
+    pub(super) fn for_proposal(
+        domain: &'state DomainState,
+        project: &'state ProjectKey,
+    ) -> Result<Self> {
+        Ok(Self {
+            domain,
+            proposed_project: Some(project),
+            rows: decode_lifecycle_rows_with_epoch_policy(domain, Some(project))?,
+        })
+    }
+
+    pub(super) fn rows(&self) -> &DecodedLifecycleRows {
+        &self.rows
+    }
+
+    pub(crate) fn rebuild_planning(&self) -> Result<BTreeMap<ProjectKey, ProjectPlanning>> {
+        super::planning::rebuild_from_lifecycle(self.domain, &self.rows, self.proposed_project)
+    }
+
+    pub(crate) fn rebuild_lifecycle(
+        &self,
+        projects: &BTreeMap<ProjectKey, ProjectPlanning>,
+    ) -> Result<BTreeMap<ProjectKey, LifecycleState>> {
+        rebuild_lifecycle_from_rows(self.domain, &self.rows, projects, self.proposed_project)
+    }
+
+    pub(crate) fn completion_references(&self) -> Result<CompatibilityCompletionReferences> {
+        completion_references_from_rows(&self.rows)
+    }
+
+    pub(crate) fn validate_basis_history_sources(
+        &self,
+        repositories: &BTreeMap<RepositoryKey, RepositoryLedger>,
+    ) -> Result<()> {
+        validate_basis_history_sources_from_rows(&self.rows, repositories)
+    }
+}
+
 /// Provider-neutral completion identities indexed by the compatibility
 /// role/effect keys retained at the public API boundary.
 pub(crate) struct CompatibilityCompletionReferences {
@@ -159,9 +215,15 @@ pub(crate) fn compatibility_completion_references(
     domain: &DomainState,
 ) -> Result<CompatibilityCompletionReferences> {
     let rows = decode_lifecycle_rows(domain)?;
+    completion_references_from_rows(&rows)
+}
+
+fn completion_references_from_rows(
+    rows: &DecodedLifecycleRows,
+) -> Result<CompatibilityCompletionReferences> {
     let mut roles = BTreeMap::new();
     let mut effects = BTreeMap::new();
-    for (reference, (record, _, _)) in rows.executions {
+    for (reference, (record, _, _)) in &rows.executions {
         let completion = CompletionReference::new(reference.clone());
         match record.assignment() {
             ExecutionAssignment::Role(assignment) => {
@@ -197,36 +259,28 @@ pub(crate) fn rebuild_lifecycle(
     domain: &DomainState,
     projects: &BTreeMap<ProjectKey, ProjectPlanning>,
 ) -> Result<BTreeMap<ProjectKey, LifecycleState>> {
-    rebuild_lifecycle_with_epoch_policy(domain, projects, None)
+    DecodedLifecycle::new(domain)?.rebuild_lifecycle(projects)
 }
 
-pub(super) fn rebuild_lifecycle_for_proposal(
+fn rebuild_lifecycle_from_rows(
     domain: &DomainState,
-    projects: &BTreeMap<ProjectKey, ProjectPlanning>,
-    project: &ProjectKey,
-) -> Result<BTreeMap<ProjectKey, LifecycleState>> {
-    rebuild_lifecycle_with_epoch_policy(domain, projects, Some(project))
-}
-
-fn rebuild_lifecycle_with_epoch_policy(
-    domain: &DomainState,
+    rows: &DecodedLifecycleRows,
     projects: &BTreeMap<ProjectKey, ProjectPlanning>,
     proposed_project: Option<&ProjectKey>,
 ) -> Result<BTreeMap<ProjectKey, LifecycleState>> {
-    let rows = decode_lifecycle_rows_with_epoch_policy(domain, proposed_project)?;
     let planning_rows = super::planning::decode_rows_with_epoch_policy(
         domain,
         proposed_project.is_none(),
         proposed_project,
     )?;
-    validate_planning_reconciliations(&rows, projects)?;
-    validate_resolution_bindings(&rows, &planning_rows, projects)?;
+    validate_planning_reconciliations(rows, projects)?;
+    validate_resolution_bindings(rows, &planning_rows, projects)?;
     let mut rebuilt = BTreeMap::new();
     for key in projects.keys() {
-        let state = lifecycle_state_for(domain, &rows, key)?;
+        let state = lifecycle_state_for(domain, rows, key)?;
         rebuilt.insert(key.clone(), state);
     }
-    for key in lifecycle_project_keys(&rows) {
+    for key in lifecycle_project_keys(rows) {
         if !projects.contains_key(&key) {
             return Err(corrupt(format!(
                 "lifecycle authority exists for missing project `{}/{}`",
@@ -399,11 +453,10 @@ pub(super) fn validate_project_planning_reconciliations<'a>(
 /// retained in the current `LifecycleState` projection. Historical authority
 /// may be stale, but every source revision must have been effective in the
 /// exact attached repository ledger.
-pub(crate) fn validate_lifecycle_basis_history_sources(
-    domain: &DomainState,
+fn validate_basis_history_sources_from_rows(
+    rows: &DecodedLifecycleRows,
     repositories: &BTreeMap<RepositoryKey, RepositoryLedger>,
 ) -> Result<()> {
-    let rows = decode_lifecycle_rows(domain)?;
     for ((project, _), (state, _, _, _, _)) in &rows.basis_history {
         let LifecycleBasisState::Current(authority) = state else {
             continue;
@@ -430,13 +483,6 @@ pub(crate) fn validate_lifecycle_basis_history_sources(
 
 pub(super) fn decode_lifecycle_rows(domain: &DomainState) -> Result<DecodedLifecycleRows> {
     decode_lifecycle_rows_with_epoch_policy(domain, None)
-}
-
-pub(super) fn decode_lifecycle_rows_for_proposal(
-    domain: &DomainState,
-    project: &ProjectKey,
-) -> Result<DecodedLifecycleRows> {
-    decode_lifecycle_rows_with_epoch_policy(domain, Some(project))
 }
 
 fn decode_lifecycle_rows_with_epoch_policy(

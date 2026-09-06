@@ -10,11 +10,8 @@ use crate::{
 
 use super::{
     common::{conflict, corrupt},
-    lifecycle::{
-        decode_lifecycle_rows, desired_lifecycle, lifecycle_facts, rebuild_lifecycle,
-        rebuild_lifecycle_for_proposal,
-    },
-    planning::{decode_rows, desired_project, project_facts, rebuild, rebuild_with_epoch_policy},
+    lifecycle::{DecodedLifecycle, desired_lifecycle, lifecycle_facts},
+    planning::{decode_rows, desired_project, project_facts},
 };
 
 pub(crate) struct PreparedAuthorityProjection {
@@ -105,10 +102,10 @@ fn prepare_authority_project_with_transition(
             "planning and lifecycle authority must be created or removed together",
         ));
     }
-    let current_projects = rebuild(domain)?;
-    let current_lifecycles = rebuild_lifecycle(domain, &current_projects)?;
+    let current = DecodedLifecycle::new(domain)?;
+    let current_projects = current.rebuild_planning()?;
+    let current_lifecycles = current.rebuild_lifecycle(&current_projects)?;
     let planning_rows = decode_rows(domain)?;
-    let lifecycle_rows = decode_lifecycle_rows(domain)?;
     let current_facts = project_facts(domain, key)?
         .into_iter()
         .chain(lifecycle_facts(domain, key)?)
@@ -121,7 +118,7 @@ fn prepare_authority_project_with_transition(
         let (lifecycle_facts, lifecycle_documents) = desired_lifecycle(
             persistence,
             domain,
-            &lifecycle_rows,
+            current.rows(),
             key,
             planning.expect("planning and lifecycle presence checked above"),
             lifecycle,
@@ -161,8 +158,9 @@ fn prepare_authority_project_with_transition(
     let referenced = referenced_documents_in_facts(&facts)?;
     values.retain(|reference, _| referenced.contains(reference));
     let proposed = DomainState::from_parts(domain.limits().clone(), facts, values)?;
-    let rebuilt_projects = rebuild_with_epoch_policy(&proposed, false, Some(key))?;
-    let rebuilt_lifecycles = rebuild_lifecycle_for_proposal(&proposed, &rebuilt_projects, key)?;
+    let proposed_stage = DecodedLifecycle::for_proposal(&proposed, key)?;
+    let rebuilt_projects = proposed_stage.rebuild_planning()?;
+    let rebuilt_lifecycles = proposed_stage.rebuild_lifecycle(&rebuilt_projects)?;
 
     let mut expected_projects = current_projects;
     let mut expected_lifecycles = current_lifecycles;

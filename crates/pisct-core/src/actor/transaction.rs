@@ -36,11 +36,12 @@ impl CoreOwner {
         let disposition = committed.disposition();
         let domain = committed.into_state();
         let rebuilt = projection::rebuild_repositories(&domain)?;
-        let rebuilt_projects = projection::rebuild(&domain)?;
-        let rebuilt_lifecycles = projection::rebuild_lifecycle(&domain, &rebuilt_projects)?;
+        let decoded = projection::DecodedLifecycle::new(&domain)?;
+        let rebuilt_projects = decoded.rebuild_planning()?;
+        let rebuilt_lifecycles = decoded.rebuild_lifecycle(&rebuilt_projects)?;
         if let CommitDisposition::Diverged(kind) = disposition {
-            let machine_inputs = MachineInputs::from_authority(
-                &domain,
+            let machine_inputs = MachineInputs::from_decoded_authority(
+                &decoded,
                 &rebuilt_projects,
                 &rebuilt_lifecycles,
                 &rebuilt,
@@ -67,8 +68,8 @@ impl CoreOwner {
                 "committed repository authority differs from its prevalidated rebuild",
             ));
         }
-        let committed_inputs = MachineInputs::from_authority(
-            &domain,
+        let committed_inputs = MachineInputs::from_decoded_authority(
+            &decoded,
             &rebuilt_projects,
             &rebuilt_lifecycles,
             &rebuilt,
@@ -344,12 +345,13 @@ impl CoreOwner {
         let committed = self.persistence.commit(&self.domain, mutation).await?;
         let disposition = committed.disposition();
         let domain = committed.into_state();
-        let rebuilt = projection::rebuild(&domain)?;
-        let rebuilt_lifecycles = projection::rebuild_lifecycle(&domain, &rebuilt)?;
+        let decoded = projection::DecodedLifecycle::new(&domain)?;
+        let rebuilt = decoded.rebuild_planning()?;
+        let rebuilt_lifecycles = decoded.rebuild_lifecycle(&rebuilt)?;
         let rebuilt_repositories = projection::rebuild_repositories(&domain)?;
         if let CommitDisposition::Diverged(kind) = disposition {
-            let authoritative_inputs = MachineInputs::from_authority(
-                &domain,
+            let authoritative_inputs = MachineInputs::from_decoded_authority(
+                &decoded,
                 &rebuilt,
                 &rebuilt_lifecycles,
                 &rebuilt_repositories,
@@ -383,8 +385,8 @@ impl CoreOwner {
                 "committed repository authority differs from its prevalidated delta",
             ));
         }
-        let committed_inputs = MachineInputs::from_authority(
-            &domain,
+        let committed_inputs = MachineInputs::from_decoded_authority(
+            &decoded,
             &rebuilt,
             &rebuilt_lifecycles,
             &rebuilt_repositories,
