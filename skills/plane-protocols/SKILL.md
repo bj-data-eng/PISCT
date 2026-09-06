@@ -52,7 +52,7 @@ independent and read-only against repository source, Git, and planning. A holist
 also independent of contributing task and adjudication reviews.
 
 Except for `$pisct:architectural-review`'s bounded read-only evidence helpers,
-no assigned role delegates. No role coordinates, edits planning/storage, checks out work,
+no assigned role delegates. No role takes coordinator authority, edits planning/storage, checks out work,
 resolves findings, publishes, or answers attestations. Its only plane mutations
 are submission or return of its own attempt. The focused discipline cannot
 expand this envelope, and a neutral finding cannot allocate remediation.
