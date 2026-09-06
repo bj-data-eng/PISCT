@@ -97,9 +97,11 @@ interval, tolerance, and reason.
 Use `$pisct:process` for test, build, and other noninteractive local commands;
 it owns the wrapper, session, and bounded cleanup procedure. Missing or incompatible
 wrapper tooling blocks execution; never bypass it. Use already-present tooling
-offline; do not download, install, compile replacement tooling, or acquire missing
-dependencies. Report command and cleanup outcomes separately: cleanup failure
-blocks handoff, not a test assertion.
+offline. Missing software grants no acquisition authority; an approved plan or
+earlier explicit permission is sufficient for its scoped setup without asking
+again. Complete that setup before testing; do not acquire unapproved replacements
+or dependencies to clear a gate. Report command and cleanup outcomes separately:
+cleanup failure blocks handoff, not a test assertion.
 
 ## Report Test Evidence
 

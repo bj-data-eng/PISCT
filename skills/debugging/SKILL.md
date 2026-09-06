@@ -25,9 +25,10 @@ Distinguish a request to diagnose from a request to fix before choosing probes:
   incompatible wrapper blocks execution. Report cleanup failure separately from
   command or test failure; unfinished cleanup blocks handoff.
 - Use available tooling and offline inputs. Preserve locked dependency resolution
-  where supported. Do not automatically download or install tools or dependencies;
-  report the exact missing prerequisite instead. A command is not read-only merely
-  because it is called a probe: its effects must fit the caller's authority.
+  where supported. Separately approved software setup, including in a user-approved
+  plan, needs no renewed approval; otherwise report the missing prerequisite and
+  request acquisition authority. A command is not read-only merely because it is
+  called a probe: its effects must fit the caller's authority.
 
 ## Establish The Cause
 

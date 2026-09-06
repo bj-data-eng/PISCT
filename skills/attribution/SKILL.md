@@ -50,10 +50,13 @@ preserve its required text and a working layout for any included relative links.
 Do not copy unrelated upstream examples or bindings merely because they share a
 repository, or drop required notices to reduce size.
 
-Use already-present exact source files first. Obtain missing license/notice files
-only with acquisition authority for those sources; do not install tooling or
-download code/dependencies. Conflicting or unavailable material remains an explicit
-gap, never a fabricated license or permission to overwrite unrelated files.
+Use already-present exact source files first. Download missing license/notice
+text from the selected upstream version without separate approval unless the
+caller restricts downloads. This is reference retrieval, not software acquisition;
+it does not authorize downloading code/dependencies or installing tooling.
+Conflicting or unavailable material remains an explicit gap, never a fabricated
+license or permission to overwrite unrelated files. Check mode leaves repository
+files unchanged.
 
 ## Notice Style
 

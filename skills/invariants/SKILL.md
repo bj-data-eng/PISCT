@@ -115,11 +115,27 @@ current source establishes that topology.
   classification, and markers. Never alter policy, suppress output broadly, or
   use a candidate configuration to clear an implementation or review gate.
 
-## External Software Acquisition
+## Downloads And Software Acquisition
 
-No agent may acquire or enable external software without explicit permission for
-that exact software and scope. Implementation, debugging, testing, review,
-validation, build, or publication authority is not installation authority.
+Task-relevant documentation, license/notice text, and other non-executable
+reference material may be downloaded without separate approval. Prefer exact
+authoritative sources and already-present files; retrieve only what the task
+needs. This does not authorize execution, installation, unrelated writes, or
+changing a read-only assignment. Explicit network or download restrictions still
+apply.
+
+External software requires explicit approval for the software and acquisition
+scope. Approval in a user-approved plan or earlier instruction is sufficient
+at acquisition time; do not ask again when the planned acquisition remains within
+that approval. A proposal or incidental mention is not approval. Ask only for an
+uncovered acquisition or a change outside the approved scope, source, or version
+constraints; respect later restrictions or withdrawn permission. Download
+approval does not authorize installation or enabling software unless covered too.
+General implementation, testing, review, or publication authority alone is not
+software-acquisition authority.
+
+Approval to add a dependency covers package-manager retrieval of its required
+dependency graph within the stated constraints, not unrelated tools or upgrades.
 
 Acquisition includes package or dependency installs and updates, toolchains,
 binaries, scripts, plugins, MCP servers, extensions, services, containers,
@@ -127,11 +143,15 @@ models, bootstrap commands, vendoring, source builds, and downloaded executables
 even in temporary environments or caches. Authorized fetch or publication of the
 in-scope Git repository is not installation.
 
-Before a command that could acquire dependencies, prove it uses already-present
-artifacts and select offline, locked, frozen, or no-fetch mode. If required
-software is absent, use an installed equivalent or request permission naming the
-software, source, constraint when known, scope, and need. Without permission,
-return a missing-tooling blocker.
+Classify by intended use, not extension: scripts or source bundles for execution,
+building, or vendoring are software, not reference-file downloads.
+
+Before acquisition, match the software and operation to existing approval.
+Complete approved acquisition as a bounded setup step, then validate with
+already-present artifacts and offline, locked, frozen, or no-fetch mode. If
+required software is absent and not approved, use a permitted installed equivalent
+or request permission naming the software, source, constraint when known, scope,
+and need. Without permission, return a missing-tooling blocker.
 
 Execute authorized noninteractive tests, builds, and subprocess-producing probes
 through `$pisct:process`. Repository policy still owns commands and long-running

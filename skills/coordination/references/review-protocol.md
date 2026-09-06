@@ -42,9 +42,12 @@ Reuse check evidence only when its source, relevant inputs, configuration,
 features, dependencies, and toolchain still match. Run only narrow commands the
 caller authorized and the focused rubric needs; do not repeat broad suites merely
 because they exist. Use `$pisct:process` for noninteractive commands and report
-the command outcome separately from cleanup. Do not install, download, update,
-bootstrap, vendor, or enable missing software. Missing necessary evidence or
-tooling is an evidence limitation, not new authority.
+the command outcome separately from cleanup. Review authority alone does not
+authorize software acquisition. Honor explicit setup permission, including an
+approved plan, without asking again; setup must preserve the frozen review basis
+and read-only boundaries. Otherwise missing evidence or tooling is a limitation,
+not new authority. Task-relevant non-executable reference downloads need no separate
+approval unless restricted; they do not authorize editing the reviewed artifact.
 
 Inspect applicable scope, ownership, generated-source authority, safety, and
 adopted diagnostic policy rather than trusting a passing command. If review

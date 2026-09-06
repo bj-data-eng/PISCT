@@ -11,8 +11,10 @@ path for this workflow. Check its `--version` once; the supported output is
 version evidence if another PISCT skill already resolved it in this workflow.
 Do not invoke a shell alias or function in place of the executable. If it is
 missing, incompatible, or not executable, report a CLI availability blocker
-with the observed PATH/version problem. Do not download, build, install, or
-fall back to an unwrapped command during skill use.
+with the observed PATH/version problem. Do not acquire a replacement or fall back
+to an unwrapped command merely to unblock execution. If CLI setup is already
+explicitly approved, including in a plan, complete that separate setup without
+asking again, then repeat discovery before using this skill.
 
 ## Run
 

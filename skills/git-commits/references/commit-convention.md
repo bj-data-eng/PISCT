@@ -109,8 +109,9 @@ path for this workflow. Check its `--version` once; the supported output is
 version evidence when `$pisct:process` has already resolved it. Do not invoke a
 shell alias or function in place of the executable. A missing, non-executable,
 or incompatible binary is a CLI availability blocker; report the observed
-PATH/version problem. Never download, build, install, or substitute manual or
-plane validation during skill use.
+PATH/version problem. Never substitute manual or plane validation or acquire a
+replacement merely to unblock a commit. Explicitly pre-approved CLI setup needs
+no renewed approval; complete it separately, then repeat discovery and validation.
 
 Before creation, write the exact full proposal to an invocation-owned temporary
 message file. Run the following through `$pisct:process` and correct every error:
