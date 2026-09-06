@@ -1,12 +1,31 @@
 use crate::BuildError;
+use std::num::NonZeroUsize;
 
 const ABSOLUTE_PATH_LIMIT: usize = u16::MAX as usize;
 pub(crate) const OBJECT_ALLOCATION_LIMIT: usize = 64 * 1024 * 1024;
 
+/// An admission capacity that Tokio can accept without panicking.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct OperationCapacity(NonZeroUsize);
+
+impl OperationCapacity {
+    fn new(value: usize) -> Result<Self, BuildError> {
+        let value = NonZeroUsize::new(value)
+            .filter(|value| value.get() <= tokio::sync::Semaphore::MAX_PERMITS)
+            .ok_or_else(|| {
+                BuildError::invalid(format!(
+                    "max_concurrent_operations must be in 1..={}",
+                    tokio::sync::Semaphore::MAX_PERMITS
+                ))
+            })?;
+        Ok(Self(value))
+    }
+}
+
 /// Bounded resources used by passive Git operations.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GitLimits {
-    max_concurrent_operations: usize,
+    max_concurrent_operations: OperationCapacity,
     max_status_entries: usize,
     max_status_file_bytes: u64,
     max_total_status_bytes: u64,
@@ -22,7 +41,7 @@ pub struct GitLimits {
 impl Default for GitLimits {
     fn default() -> Self {
         Self {
-            max_concurrent_operations: 4,
+            max_concurrent_operations: OperationCapacity(NonZeroUsize::new(4).expect("nonzero")),
             max_status_entries: 16_384,
             max_status_file_bytes: 64 * 1024 * 1024,
             max_total_status_bytes: 256 * 1024 * 1024,
@@ -38,7 +57,8 @@ impl Default for GitLimits {
 }
 
 impl GitLimits {
-    /// Construct limits. Every value must be positive and path sizes must fit the model.
+    /// Construct limits. Admission must fit Tokio's semaphore capacity; every
+    /// resource must be positive and path/object sizes must fit the model.
     #[expect(
         clippy::too_many_arguments,
         reason = "each independent resource limit is explicit"
@@ -57,7 +77,7 @@ impl GitLimits {
         max_commit_subject_bytes: usize,
     ) -> Result<Self, BuildError> {
         let limits = Self {
-            max_concurrent_operations,
+            max_concurrent_operations: OperationCapacity::new(max_concurrent_operations)?,
             max_status_entries,
             max_status_file_bytes,
             max_total_status_bytes,
@@ -75,7 +95,6 @@ impl GitLimits {
 
     pub(crate) fn validate(&self) -> Result<(), BuildError> {
         let values = [
-            ("max_concurrent_operations", self.max_concurrent_operations),
             ("max_status_entries", self.max_status_entries),
             ("max_blob_bytes", self.max_blob_bytes),
             ("max_span_commits", self.max_span_commits),
@@ -112,7 +131,7 @@ impl GitLimits {
     }
 
     pub const fn max_concurrent_operations(&self) -> usize {
-        self.max_concurrent_operations
+        self.max_concurrent_operations.0.get()
     }
     pub const fn max_status_entries(&self) -> usize {
         self.max_status_entries
