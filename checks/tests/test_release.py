@@ -420,6 +420,37 @@ class ReleaseTests(unittest.TestCase):
         self.assertTrue(all(not Path(path).exists() for path in target_dirs))
         self.fixture.assert_owned_temporaries_cleaned()
 
+    def test_prefix_sibling_licenses_are_packaged_in_serialized_path_order(self) -> None:
+        licenses = {
+            "licenses/serde/LICENSE": b"Serde fixture license\n\n",
+            "licenses/serde-json/LICENSE": b"Serde JSON fixture license\r\n",
+        }
+        for relative, contents in licenses.items():
+            path = self.fixture.root / relative
+            path.parent.mkdir(parents=True)
+            path.write_bytes(contents)
+        added = run("git", "add", *licenses, cwd=self.fixture.root)
+        self.assertEqual(added.returncode, 0, added.stderr)
+        committed = run("git", "commit", "-m", "prefix sibling license fixture", cwd=self.fixture.root)
+        self.assertEqual(committed.returncode, 0, committed.stderr)
+
+        result = self.fixture.release()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        archive = self.fixture.root / "release/pisct-0.10.0-aarch64-apple-darwin.tar.gz"
+        root = "pisct-0.10.0-aarch64-apple-darwin"
+        with tarfile.open(archive, "r:gz") as package:
+            metadata = json.load(package.extractfile(f"{root}/RELEASE-METADATA.json"))
+            paths = [entry["path"] for entry in metadata["files"]]
+            self.assertEqual(paths, sorted(paths))
+            self.assertEqual([path for path in paths if path in licenses], [
+                "licenses/serde-json/LICENSE",
+                "licenses/serde/LICENSE",
+            ])
+            for relative, contents in licenses.items():
+                self.assertEqual(package.extractfile(f"{root}/{relative}").read(), contents)
+                self.assertEqual((self.fixture.root / relative).read_bytes(), contents)
+        self.fixture.assert_owned_temporaries_cleaned()
+
     def test_license_source_rejects_links_and_special_files(self) -> None:
         from release_lib import package as release_package
 

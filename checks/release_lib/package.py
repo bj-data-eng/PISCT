@@ -157,6 +157,7 @@ def _stage(source: Source, repository: Path, root: Path, target_dir: Path) -> No
         relative = path.relative_to(root).as_posix()
         mode = stat.S_IMODE(path.stat().st_mode)
         rows.append({"path": relative, "size": path.stat().st_size, "sha256": sha256(path), "mode": mode})
+    rows.sort(key=lambda row: row["path"])
     metadata = {
         "schemaVersion": 1,
         "sourceCommit": source.commit,
