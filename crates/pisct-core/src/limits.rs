@@ -1,8 +1,36 @@
+use std::num::NonZeroUsize;
+
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 
 use crate::{error::BuildError, path::MAX_CLAUSE_DEPTH};
 
 const ONE_MEBIBYTE: usize = 1024 * 1024;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct MailboxCapacity(NonZeroUsize);
+
+impl MailboxCapacity {
+    const MAX: Self = Self(
+        NonZeroUsize::new(tokio::sync::Semaphore::MAX_PERMITS)
+            .expect("Tokio's maximum semaphore capacity is positive"),
+    );
+
+    fn new(value: usize) -> std::result::Result<Self, BuildError> {
+        let value = NonZeroUsize::new(value)
+            .ok_or_else(|| BuildError::invalid("mailbox_capacity must be positive"))?;
+        if value.get() > tokio::sync::Semaphore::MAX_PERMITS {
+            return Err(BuildError::invalid(format!(
+                "mailbox_capacity must not exceed {}",
+                tokio::sync::Semaphore::MAX_PERMITS
+            )));
+        }
+        Ok(Self(value))
+    }
+
+    const fn get(self) -> usize {
+        self.0.get()
+    }
+}
 
 /// Semantic and operational bounds enforced by one core database family.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -17,7 +45,7 @@ pub struct CoreLimits {
     max_sequence_edges: usize,
     max_findings_per_review: usize,
     max_remediation_targets: usize,
-    mailbox_capacity: usize,
+    mailbox_capacity: MailboxCapacity,
 }
 
 impl Default for CoreLimits {
@@ -33,7 +61,8 @@ impl Default for CoreLimits {
             max_sequence_edges: 1_024,
             max_findings_per_review: 64,
             max_remediation_targets: 64,
-            mailbox_capacity: 64,
+            mailbox_capacity: MailboxCapacity::new(64)
+                .expect("default mailbox capacity satisfies the owner bounds"),
         }
     }
 }
@@ -54,7 +83,7 @@ impl CoreLimits {
             max_sequence_edges: usize::MAX,
             max_findings_per_review: usize::MAX,
             max_remediation_targets: usize::MAX,
-            mailbox_capacity: usize::MAX,
+            mailbox_capacity: MailboxCapacity::MAX,
         }
     }
     /// Constructs a complete validated limit set.
@@ -86,7 +115,7 @@ impl CoreLimits {
             max_sequence_edges,
             max_findings_per_review,
             max_remediation_targets,
-            mailbox_capacity,
+            mailbox_capacity: MailboxCapacity::new(mailbox_capacity)?,
         };
         limits.validate()?;
         Ok(limits)
@@ -113,7 +142,6 @@ impl CoreLimits {
             ("max_sequence_edges", self.max_sequence_edges),
             ("max_findings_per_review", self.max_findings_per_review),
             ("max_remediation_targets", self.max_remediation_targets),
-            ("mailbox_capacity", self.mailbox_capacity),
         ];
         if let Some((name, _)) = values.into_iter().find(|(_, value)| *value == 0) {
             return Err(BuildError::invalid(format!("{name} must be positive")));
@@ -183,7 +211,7 @@ impl CoreLimits {
 
     #[must_use]
     pub const fn mailbox_capacity(&self) -> usize {
-        self.mailbox_capacity
+        self.mailbox_capacity.get()
     }
 }
 
@@ -258,7 +286,7 @@ impl From<&CoreLimits> for LimitsWire {
             max_sequence_edges: value.max_sequence_edges,
             max_findings_per_review: value.max_findings_per_review,
             max_remediation_targets: value.max_remediation_targets,
-            mailbox_capacity: value.mailbox_capacity,
+            mailbox_capacity: value.mailbox_capacity.get(),
         }
     }
 }
