@@ -1,5 +1,6 @@
 mod config;
 mod error;
+mod reader;
 mod runtime;
 mod writer;
 
@@ -54,6 +55,7 @@ impl Client {
         }
         let service = shutdown.token().child_token();
         let (reader, read) = BoundedReader::new(reader, config.limits.frame, service.clone());
+        let (reader, protocol) = reader::ValidatedReader::new(reader, service.clone());
         let tracker = TaskTracker::new();
         let writer = writer::CancellableWriter::new(writer, service.clone(), tracker.token());
         let running = serve_client_with_lifecycle_and_ct(
@@ -66,13 +68,16 @@ impl Client {
         )
         .await
         .map_err(|error| {
-            runtime::read_error(&read, ClientPhase::Discover)
+            protocol
+                .error(ClientPhase::Discover)
+                .or_else(|| runtime::read_error(&read, ClientPhase::Discover))
                 .unwrap_or_else(|| ClientError::startup(error))
         })?;
         let peer = running.peer().clone();
         let shared = Arc::new(Shared {
             service,
             read,
+            protocol,
             admission: Mutex::new(Admission {
                 tracker: Some(tracker),
                 permits: Arc::new(Semaphore::new(config.limits.calls.get())),
@@ -99,7 +104,7 @@ impl Client {
         F: DeserializeOwned,
     {
         if self.shared.service.is_cancelled() {
-            return Err(runtime::closed());
+            return Err(runtime::closed_or_error(&self.shared));
         }
         if cancellation.is_cancelled() {
             return Err(runtime::cancelled(ClientPhase::Call));
@@ -134,7 +139,7 @@ impl Client {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             if self.shared.service.is_cancelled() {
-                return Err(runtime::closed());
+                return Err(runtime::closed_or_error(&self.shared));
             }
             let tracker = admission.tracker.as_ref().ok_or_else(runtime::closed)?;
             let permit = Arc::clone(&admission.permits)

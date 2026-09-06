@@ -1,0 +1,174 @@
+use std::collections::BTreeMap;
+
+use egui_extras::{Column, TableBuilder};
+
+use super::WidgetAction;
+use crate::model::Table;
+
+#[derive(Default)]
+pub(super) struct TableState {
+    widths: BTreeMap<String, Vec<f32>>,
+}
+
+impl TableState {
+    pub(super) fn begin_frame(&mut self, table: Option<&Table>) {
+        self.widths
+            .retain(|address, _| table.is_some_and(|table| &table.address == address));
+    }
+
+    pub(super) fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        table: &Table,
+        search: &str,
+    ) -> Vec<WidgetAction> {
+        let mut actions = Vec::new();
+        ui.push_id((&table.address, "ledger"), |ui| {
+            ui.heading(&table.title);
+            ui.horizontal(|ui| {
+                ui.monospace(&table.address);
+                if ui.small_button("Copy table address").clicked() {
+                    ui.ctx().copy_text(table.address.clone());
+                }
+            });
+            if !table.progress.is_empty() {
+                ui.strong("Owner progress");
+                for (owner, progress) in &table.progress {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.monospace(owner);
+                        ui.label(progress);
+                    });
+                }
+            }
+            let query = search.to_lowercase();
+            let rows = table
+                .rows
+                .iter()
+                .filter(|row| {
+                    query.is_empty()
+                        || row.address.to_lowercase().contains(&query)
+                        || row
+                            .cells
+                            .iter()
+                            .any(|cell| cell.to_lowercase().contains(&query))
+                })
+                .collect::<Vec<_>>();
+            let widths = self.widths.entry(table.address.clone()).or_default();
+            egui::ScrollArea::horizontal()
+                .id_salt(("ledger-columns", &table.address))
+                .show(ui, |ui| {
+                    let mut builder = TableBuilder::new(ui)
+                        .id_salt((&table.address, &table.columns))
+                        .striped(true)
+                        .resizable(true)
+                        .max_scroll_height(420.0);
+                    for index in 0..table.columns.len() + 2 {
+                        let width = widths.get(index).copied().unwrap_or(if index == 0 {
+                            210.0
+                        } else {
+                            160.0
+                        });
+                        builder =
+                            builder.column(Column::initial(width).range(72.0..=640.0).clip(true));
+                    }
+                    builder
+                        .header(28.0, |mut header| {
+                            header.col(|ui| {
+                                ui.strong("Address");
+                            });
+                            for column in &table.columns {
+                                header.col(|ui| {
+                                    ui.strong(column);
+                                });
+                            }
+                            header.col(|ui| {
+                                ui.strong("Detail");
+                            });
+                        })
+                        .body(|body| {
+                            *widths = body.widths().to_vec();
+                            body.rows(26.0, rows.len(), |mut rendered| {
+                                let row = rows[rendered.index()];
+                                rendered.col(|ui| {
+                                    ui.add(
+                                        egui::Label::new(
+                                            egui::RichText::new(&row.address).monospace(),
+                                        )
+                                        .selectable(true)
+                                        .truncate(),
+                                    )
+                                    .on_hover_text(&row.address);
+                                });
+                                for index in 0..table.columns.len() {
+                                    let cell =
+                                        row.cells.get(index).map(String::as_str).unwrap_or("—");
+                                    rendered.col(|ui| {
+                                        ui.add(egui::Label::new(cell).selectable(true).truncate())
+                                            .on_hover_text(cell);
+                                    });
+                                }
+                                rendered.col(|ui| {
+                                    if ui.link(&row.read.label).clicked() {
+                                        actions.push(WidgetAction::Navigate(
+                                            row.read.location.clone(),
+                                        ));
+                                    }
+                                });
+                            });
+                        });
+                });
+            if rows.is_empty() {
+                ui.weak("No rows in this view.");
+            }
+            if let Some(next) = &table.next
+                && ui.link(&next.label).clicked()
+            {
+                actions.push(WidgetAction::Navigate(next.location.clone()));
+            }
+        });
+        actions
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{Link, Location, Row};
+    use egui_kittest::{Harness, kittest::Queryable};
+
+    #[test]
+    fn ledger_renders_visible_rows_and_dispatches_the_exact_row_link() {
+        let table = Table {
+            title: "Issues".into(),
+            address: "workspace/issues".into(),
+            columns: vec!["Status".into()],
+            rows: (0..1_000)
+                .map(|index| Row {
+                    address: format!("issues/{index:04}"),
+                    cells: vec!["Open".into()],
+                    read: Link {
+                        label: format!("Read row{index:04}"),
+                        location: Location::Workspace(format!("exact-row-{index}")),
+                    },
+                })
+                .collect(),
+            progress: vec![("P01/I01".into(), "3 of 8 complete".into())],
+            next: None,
+        };
+        let mut harness = Harness::new_ui_state(
+            |ui, state: &mut (TableState, Table, Vec<WidgetAction>)| {
+                state.2.extend(state.0.show(ui, &state.1, ""));
+            },
+            (TableState::default(), table, Vec::new()),
+        );
+        assert!(
+            harness.query_by_label("Read row0999").is_none(),
+            "offscreen rows must not be rendered"
+        );
+        harness.get_by_label("Read row0000").click();
+        harness.run();
+        assert!(
+            matches!(harness.state().2.last(), Some(WidgetAction::Navigate(Location::Workspace(target))) if target == "exact-row-0")
+        );
+    }
+}

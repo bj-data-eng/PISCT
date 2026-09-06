@@ -14,8 +14,8 @@ mod transport;
 pub use catalog::Catalog;
 #[cfg(feature = "client")]
 pub use client::{
-    Client, ClientBuildError, ClientConfig, ClientError, ClientErrorKind, ClientLimits, ClientPhase,
-    ClientResult,
+    Client, ClientBuildError, ClientConfig, ClientError, ClientErrorKind, ClientLimits,
+    ClientPhase, ClientResult,
 };
 pub use config::{BuildError, ServerConfig, ServerIdentity, ServerLimits};
 pub use model::{ClientIdentity, RequestId, ToolContext};

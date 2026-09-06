@@ -246,6 +246,29 @@ impl ToolFailure {
     }
 }
 
+impl ToolFailure {
+    #[must_use]
+    pub fn domain(&self) -> FailureDomain {
+        self.domain
+    }
+    #[must_use]
+    pub fn kind(&self) -> FailureKind {
+        self.kind
+    }
+    #[must_use]
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+    #[must_use]
+    pub fn retryable(&self) -> bool {
+        self.retryable
+    }
+    #[must_use]
+    pub fn recovery(&self) -> Option<&super::recovery::Recovery> {
+        self.recovery.as_ref()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -278,28 +301,5 @@ mod tests {
                 "recovery": {"kind": "retry_original_unchanged"}
             })
         );
-    }
-}
-
-impl ToolFailure {
-    #[must_use]
-    pub fn domain(&self) -> FailureDomain {
-        self.domain
-    }
-    #[must_use]
-    pub fn kind(&self) -> FailureKind {
-        self.kind
-    }
-    #[must_use]
-    pub fn message(&self) -> &str {
-        &self.message
-    }
-    #[must_use]
-    pub fn retryable(&self) -> bool {
-        self.retryable
-    }
-    #[must_use]
-    pub fn recovery(&self) -> Option<&super::recovery::Recovery> {
-        self.recovery.as_ref()
     }
 }

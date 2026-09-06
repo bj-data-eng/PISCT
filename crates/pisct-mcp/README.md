@@ -39,6 +39,9 @@ The `client` feature adds `Client` without changing server behavior. Its
 only modern `server/discover` with protocol `2026-07-28`. An incompatible server
 fails; the client never attempts `initialize` or a legacy fallback. RMCP owns
 JSON-RPC correlation, parsing, discovery, request metadata, and cancellation.
+A client-only preflight uses RMCP's message codec to surface malformed JSON or
+response envelopes immediately and close admission, instead of silently skipping
+invalid lines. The original protocol failure remains available through shutdown.
 
 `ClientConfig` supplies non-authoritative identity metadata and validated
 `ClientLimits` (default: 2 MiB per incoming frame and 32 concurrent calls).

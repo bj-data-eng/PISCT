@@ -13,7 +13,7 @@ path = "src/lib.rs"
 
 [features]
 default = []
-client = ["rmcp/client", "tokio-util/rt"]
+client = ["rmcp/client", "tokio-util/rt", "tokio-util/codec"]
 
 [dependencies]
 rmcp = { version = "=3.1.2", default-features = false, features = ["server", "transport-io", "schemars"] }

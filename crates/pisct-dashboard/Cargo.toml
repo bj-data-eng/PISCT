@@ -1,0 +1,45 @@
+[package]
+name = "pisct-dashboard"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97"
+license = "MIT"
+description = "Read-only native dashboard for the standalone PISCT host"
+publish = false
+
+[lib]
+name = "pisct_dashboard"
+path = "src/lib.rs"
+
+[[bin]]
+name = "pisct-dashboard"
+path = "src/main.rs"
+
+[dependencies]
+eframe = { version = "=0.36.1", default-features = false, features = ["wgpu", "default_fonts", "accesskit"] }
+egui = "=0.36.1"
+egui_extras = { version = "=0.36.1", default-features = false }
+egui_ltreeview = "=0.9.0"
+egui_commonmark = { version = "=0.25.0", default-features = false, features = ["pulldown_cmark"] }
+egui_graphs = "=0.32.0"
+petgraph = "0.8"
+pulldown-cmark = { version = "=0.13.4", default-features = false }
+pisct-core = { path = "../pisct-core", version = "=0.1.0" }
+pisct-host = { path = "../pisct-host", version = "=0.1.0" }
+pisct-ledger = { path = "../pisct-ledger", version = "=0.1.0" }
+pisct-mcp = { path = "../pisct-mcp", version = "=0.1.0", features = ["client"] }
+pisct-runtime = { path = "../pisct-runtime", version = "=0.1.0" }
+tokio = { version = "1.48", features = ["rt-multi-thread", "sync", "time", "io-util", "macros"] }
+
+[dev-dependencies]
+egui_kittest = { version = "=0.36.1", default-features = false, features = ["wgpu", "snapshot"] }
+tempfile = "3.20"
+serde_json = "1.0"
+
+[lints.rust]
+unsafe_code = "forbid"
+unfulfilled_lint_expectations = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+disallowed_methods = "deny"

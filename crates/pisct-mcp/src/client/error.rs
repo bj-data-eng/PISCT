@@ -43,6 +43,10 @@ pub struct ClientError {
 }
 
 impl ClientError {
+    pub(super) fn at_phase(mut self, phase: ClientPhase) -> Self {
+        self.phase = phase;
+        self
+    }
     /// Stable failure classification.
     #[must_use]
     pub fn kind(&self) -> ClientErrorKind {

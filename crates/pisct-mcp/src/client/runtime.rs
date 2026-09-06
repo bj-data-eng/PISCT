@@ -59,6 +59,7 @@ impl Service<RoleClient> for PassiveClient {
 pub(super) struct Shared {
     pub(super) service: CancellationToken,
     pub(super) read: ReadState,
+    pub(super) protocol: super::reader::ProtocolState,
     pub(super) admission: Mutex<Admission>,
 }
 
@@ -122,7 +123,11 @@ pub(super) async fn drain(
         tracker.close();
         tracker.wait().await;
     }
-    if let Some(error) = read_error(&shared.read, ClientPhase::Shutdown) {
+    if let Some(error) = shared
+        .protocol
+        .error(ClientPhase::Shutdown)
+        .or_else(|| read_error(&shared.read, ClientPhase::Shutdown))
+    {
         return Err(error);
     }
     if matches!(
@@ -185,20 +190,24 @@ async fn cancel_request(
 }
 
 fn connection_end(shared: &Shared) -> ClientError {
-    read_error(&shared.read, ClientPhase::Call).unwrap_or_else(|| {
-        if matches!(
-            shared.read.termination(),
-            Some(ReadTermination::InputClosed)
-        ) {
-            ClientError::plain(
-                ClientErrorKind::Transport,
-                ClientPhase::Call,
-                "server closed the transport",
-            )
-        } else {
-            cancelled(ClientPhase::Call)
-        }
-    })
+    shared
+        .protocol
+        .error(ClientPhase::Call)
+        .or_else(|| read_error(&shared.read, ClientPhase::Call))
+        .unwrap_or_else(|| {
+            if matches!(
+                shared.read.termination(),
+                Some(ReadTermination::InputClosed)
+            ) {
+                ClientError::plain(
+                    ClientErrorKind::Transport,
+                    ClientPhase::Call,
+                    "server closed the transport",
+                )
+            } else {
+                cancelled(ClientPhase::Call)
+            }
+        })
 }
 
 pub(super) fn read_error(read: &ReadState, phase: ClientPhase) -> Option<ClientError> {
@@ -231,4 +240,12 @@ pub(super) fn closed() -> ClientError {
         ClientPhase::Call,
         "client admission is closed",
     )
+}
+
+pub(super) fn closed_or_error(shared: &Shared) -> ClientError {
+    shared
+        .protocol
+        .error(ClientPhase::Call)
+        .or_else(|| read_error(&shared.read, ClientPhase::Call))
+        .unwrap_or_else(closed)
 }
