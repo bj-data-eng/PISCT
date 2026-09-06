@@ -245,6 +245,23 @@ impl Dashboard {
                     }
                 }
             });
+        egui::Panel::bottom("dashboard-repository").show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Repository (logical name)");
+                ui.add(egui::TextEdit::singleline(&mut self.repository).desired_width(200.0));
+                if ui.button("Inspect repository").clicked() {
+                    let workspace = if self.view.current.is_some() {
+                        self.displayed_location.workspace()
+                    } else {
+                        self.location.workspace()
+                    };
+                    next = Some(Location::Repository {
+                        workspace: workspace.into(),
+                        name: self.repository.clone(),
+                    });
+                }
+            });
+        });
         egui::CentralPanel::default().show(ui, |ui| {
             ui.horizontal(|ui| {
                 if let Location::Planning { workspace, path, source } = &self.location {
@@ -287,14 +304,6 @@ impl Dashboard {
                 ui.label(&self.notice);
                 ui.label("Start the standalone host separately using the same state path. This app will never start it for you.");
             }
-            ui.horizontal(|ui| {
-                ui.label("Repository (logical name)");
-                ui.text_edit_singleline(&mut self.repository);
-                if ui.button("Inspect repository").clicked() {
-                    let workspace = if self.view.current.is_some() { self.displayed_location.workspace() } else { self.location.workspace() };
-                    next = Some(Location::Repository { workspace: workspace.into(), name: self.repository.clone() });
-                }
-            });
         });
         if context.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::R)) {
             next = Some(crate::assembly::fresh_location(&self.location));

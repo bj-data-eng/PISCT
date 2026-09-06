@@ -417,32 +417,186 @@ fn exact_row_transition_keeps_workspace_roots_painted_inside_sidebar() {
     sidebar_transition();
 }
 
-fn sidebar_transition() {
-    fn painted_text(output: &egui::FullOutput, label: &str) -> Vec<(egui::Rect, egui::Rect)> {
-        fn visit(
-            shape: &egui::epaint::Shape,
-            clip: egui::Rect,
-            label: &str,
-            found: &mut Vec<(egui::Rect, egui::Rect)>,
-        ) {
-            match shape {
-                egui::epaint::Shape::Text(text) if text.galley.text() == label => {
-                    found.push((shape.visual_bounding_rect(), clip))
-                }
-                egui::epaint::Shape::Vec(shapes) => {
-                    for shape in shapes {
-                        visit(shape, clip, label, found);
-                    }
-                }
-                _ => {}
-            }
-        }
-        let mut found = Vec::new();
-        for shape in &output.shapes {
-            visit(&shape.shape, shape.clip_rect, label, &mut found);
-        }
-        found
+#[test]
+fn repository_footer_is_visible_and_usable_below_long_documents() {
+    for size in [egui::vec2(1280.0, 820.0), egui::vec2(760.0, 520.0)] {
+        repository_footer(
+            Snapshot {
+                title: "Long initiative".into(),
+                documents: vec![std::sync::Arc::new(crate::model::Document {
+                    address: "alpha/P01/I01/V01".into(),
+                    title: "Initiative".into(),
+                    sections: vec![crate::model::Section {
+                        clause: "1".into(),
+                        heading: "Full document".into(),
+                        body: "A complete authored paragraph remains independently scrollable.\n\n"
+                            .repeat(96),
+                        depth: 1,
+                    }],
+                    links: vec![],
+                    notes: vec![],
+                    source_lease: None,
+                })],
+                ..Snapshot::default()
+            },
+            size,
+        );
     }
+}
+
+#[test]
+fn repository_footer_is_visible_and_usable_below_ledger_pages() {
+    for size in [egui::vec2(1280.0, 820.0), egui::vec2(760.0, 520.0)] {
+        repository_footer(
+            Snapshot {
+                title: "Ledger".into(),
+                table: Some(crate::model::Table {
+                    title: "Parity rows".into(),
+                    address: "alpha/L01/V01".into(),
+                    columns: vec!["Status".into()],
+                    rows: (1..=32)
+                        .map(|index| crate::model::Row {
+                            address: format!("alpha/L01/D{index:02}/V01"),
+                            cells: vec!["Open".into()],
+                            read: crate::model::Link {
+                                label: "Detail".into(),
+                                location: Location::Workspace("alpha".into()),
+                            },
+                        })
+                        .collect(),
+                    ..crate::model::Table::default()
+                }),
+                ..Snapshot::default()
+            },
+            size,
+        );
+    }
+}
+
+#[test]
+fn repository_footer_is_visible_and_usable_below_long_activity() {
+    for size in [egui::vec2(1280.0, 820.0), egui::vec2(760.0, 520.0)] {
+        repository_footer(
+            Snapshot {
+                title: "Inspection activity".into(),
+                activity: (1..=96)
+                    .map(|index| {
+                        (
+                            format!("Entry {index}"),
+                            "Complete read-only inspection detail".into(),
+                        )
+                    })
+                    .collect(),
+                ..Snapshot::default()
+            },
+            size,
+        );
+    }
+}
+
+fn repository_footer(snapshot: Snapshot, size: egui::Vec2) {
+    let (mut app, _, mut updates) = fixture();
+    app.location = Location::Workspace("alpha".into());
+    app.displayed_location = app.location.clone();
+    app.repository = "known-repository".into();
+    app.notice = "Footer status marker".into();
+    app.view.stale = false;
+    app.view.current = Some(snapshot);
+    let mut harness = Harness::builder()
+        .with_size(size)
+        .build_ui_state(|ui, app| app.show(ui), app);
+    harness.run_steps(3);
+    let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+    let status = harness.get_by_label("Footer status marker").rect();
+    let button = harness.get_by_label("Inspect repository").rect();
+    let controls = [
+        (
+            "repository label",
+            harness.get_by_label("Repository (logical name)").rect(),
+        ),
+        (
+            "repository input",
+            harness
+                .get(
+                    egui_kittest::kittest::By::new()
+                        .role(egui::accesskit::Role::TextInput)
+                        .value("known-repository"),
+                )
+                .rect(),
+        ),
+        ("repository button", button),
+    ];
+    for (label, bounds) in controls {
+        assert!(
+            viewport.contains_rect(bounds) && bounds.bottom() <= status.top(),
+            "{label} must remain wholly inside {viewport:?} above status {status:?}, observed {bounds:?}"
+        );
+    }
+    for text in [
+        "Repository (logical name)",
+        "known-repository",
+        "Inspect repository",
+    ] {
+        let painted = painted_text(harness.output(), text);
+        assert!(
+            !painted.is_empty(),
+            "footer text {text:?} must be painted, not only present in AX"
+        );
+        assert!(
+            painted.iter().all(
+                |(bounds, clip)| clip.contains_rect(*bounds) && viewport.contains_rect(*bounds)
+            ),
+            "footer text {text:?} must be unclipped: {painted:?}"
+        );
+    }
+    let point = button.center();
+    harness.hover_at(point);
+    harness.event(egui::Event::PointerButton {
+        pos: point,
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: egui::Modifiers::NONE,
+    });
+    harness.step();
+    harness.event(egui::Event::PointerButton {
+        pos: point,
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    harness.step();
+    assert!(
+        matches!(&updates.borrow_and_update().location, Location::Repository { workspace, name } if workspace == "alpha" && name == "known-repository")
+    );
+}
+
+fn painted_text(output: &egui::FullOutput, label: &str) -> Vec<(egui::Rect, egui::Rect)> {
+    fn visit(
+        shape: &egui::epaint::Shape,
+        clip: egui::Rect,
+        label: &str,
+        found: &mut Vec<(egui::Rect, egui::Rect)>,
+    ) {
+        match shape {
+            egui::epaint::Shape::Text(text) if text.galley.text() == label => {
+                found.push((shape.visual_bounding_rect(), clip))
+            }
+            egui::epaint::Shape::Vec(shapes) => {
+                for shape in shapes {
+                    visit(shape, clip, label, found);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut found = Vec::new();
+    for shape in &output.shapes {
+        visit(&shape.shape, shape.clip_rect, label, &mut found);
+    }
+    found
+}
+
+fn sidebar_transition() {
     let (mut app, events, _) = fixture();
     app.view.connection = 1;
     let names = ["sample-other", "sample-smoke"];
