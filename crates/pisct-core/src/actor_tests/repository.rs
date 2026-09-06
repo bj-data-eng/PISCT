@@ -972,6 +972,35 @@ async fn completed_multi_repository_worker_retains_only_changed_span_evidence() 
         Some(BasisObservation::Known(authority.clone())),
     )
     .expect("completed implementation record");
+    // Routine navigation is an output-only completion summary. The originating
+    // record above remains the independent authority for exact span evidence.
+    let routine = crate::RoleContextView::new(
+        ProjectKey::new(
+            WorkspaceName::new("workspace").expect("workspace"),
+            target.path().project(),
+        ),
+        ProjectEpoch::new(2).expect("completion epoch"),
+        &completed_record,
+        crate::RoleDisposition::Terminal,
+        Box::new([]),
+    );
+    let routine = serde_json::to_value(routine).expect("routine role JSON");
+    let summary = &routine["submission"]["implementation"];
+    assert!(
+        summary.is_object(),
+        "existing external variant tag is preserved"
+    );
+    assert_eq!(summary["attempt"], serde_json::json!(attempt));
+    assert_eq!(summary["status"], "completed");
+    assert_eq!(summary["span_count"], 1);
+    assert_eq!(
+        summary["verification"]["identity"], "task-green",
+        "routine summaries retain the submitted verification identity"
+    );
+    assert!(
+        summary.get("repository_spans").is_none(),
+        "routine completion never repeats full commit/tree/blob evidence"
+    );
     let query_result = crate::QueryResult::RoleAttempt(Box::new(completed_record));
     assert_eq!(
         serde_json::from_slice::<crate::QueryResult>(
