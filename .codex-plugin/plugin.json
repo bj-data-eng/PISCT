@@ -1,7 +1,7 @@
 {
   "name": "pisct",
   "version": "0.9.0+codex.20260830160641",
-  "description": "PISCT planning, skill-directed role attempts, local command hygiene, and standalone engineering skills.",
+  "description": "Standalone repository coordination, optional PISCT plane delivery, source-focused engineering skills, and local command hygiene.",
   "author": {
     "name": "bj-data-eng",
     "url": "https://github.com/bj-data-eng"
@@ -19,8 +19,8 @@
   "mcpServers": "./.mcp.json",
   "interface": {
     "displayName": "PISCT",
-    "shortDescription": "Coordinate reviewed PISCT paths",
-    "longDescription": "Repository guidance targets the standalone six-tool host: inspect, plan, action, ledger, repository, and purge. Coordinators use response-driven planning and explicit confirmation; workers and reviewers act only on their workspace-qualified frozen attempts. Skills perform authorized repository work externally and the plane records attestations plus passive Git observations. Six core roles cover implementation, planning, task, holistic, architectural, and adjudication work. Codex launches these roles as default agents under the coordination skill's launch policy, with each focused skill owning its role instructions. Architectural review covers consolidation and decomposition without sub-reviewer delegation. Native process and commit helpers are packaged separately from build caches. This repository-stage guidance rework does not change MCP startup or activate the standalone host; installation and root cutover are separate operations.",
+    "shortDescription": "Coordinate standalone or plane delivery",
+    "longDescription": "Standalone coordination is the default for ordinary repository work, and focused engineering skills operate from caller-authorized briefs without a plane dependency. When explicitly selected, plane-coordination drives the standalone six-tool MCP host: inspect, plan, action, ledger, repository, and purge. Plane-protocols is the sole adapter for workspace-qualified role attempts and owns the fixed bindings from plane roles to neutral focused skills. Skills perform authorized repository work externally; the plane records its own attestations and passive Git observations. Native process and commit helpers are packaged separately from build caches. This source guidance does not change MCP startup, activate the standalone host, or cut over the legacy root application; installation and runtime cutover remain separate operations.",
     "developerName": "bj-data-eng",
     "category": "Developer Tools",
     "capabilities": [
@@ -31,9 +31,9 @@
       "Interactive"
     ],
     "defaultPrompt": [
-      "Use $pisct:workflow to coordinate this authorized repository outcome.",
-      "Use $pisct:coordination to inspect the current workspace and follow its returned actions.",
-      "Use $pisct:planning-review for this workspace-qualified R attempt."
+      "Use $pisct:coordination to coordinate this authorized repository outcome as standalone work.",
+      "Use $pisct:plane-coordination to coordinate this outcome through the PISCT MCP plane.",
+      "Use $pisct:plane-protocols for this workspace-qualified role attempt."
     ]
   }
 }

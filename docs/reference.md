@@ -89,11 +89,17 @@ Verification profiles are `task_focused`, `cycle_unit`, `initiative_full`, and
 output limits are registered in
 [`.pisct/checks.json`](../.pisct/checks.json).
 
-The standalone core's six roles are implementation, planning review, task review,
-holistic review, architectural review, and adjudication. Their focused skills own role
-instructions; the [coordination skill](../skills/coordination/SKILL.md) owns
-launch policy. Roles launch as fresh default agents with their focused skill
-and exact `{workspace, attempt}`, without custom Codex profiles.
+The standalone core's six plane roles are implementation, planning review, task
+review, holistic review, architectural review, and adjudication. Their neutral
+focused skills own source discipline and accept ordinary briefs outside the
+plane. [`plane-protocols`](../skills/plane-protocols/SKILL.md) is the sole plane
+role adapter and owns the
+[fixed role bindings](../skills/plane-protocols/references/role-bindings.md);
+[`plane-coordination`](../skills/plane-coordination/SKILL.md) owns coordinator
+lifecycle work. Plane roles launch as fresh default agents with only the adapter
+and exact `{workspace, attempt}` in the handoff; the adapter loads its matching
+focused skill itself. Custom Codex profiles are not required. Standalone repository work defaults to
+[`coordination`](../skills/coordination/SKILL.md).
 
 The standalone host also exposes `plan.generate` for one accepted project. It
 resolves an explicitly named workspace repository and refreshes

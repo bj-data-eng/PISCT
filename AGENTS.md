@@ -1,22 +1,25 @@
 # PISCT Repository Guide
 
-Use `$pisct:workflow` for complete coordinated delivery and the smallest focused
-`$pisct:<skill>` for standalone work. This guide supplies current repository
-facts; it does not grant mutation, installation, commit, publication, or
-cross-repository authority.
+Use `$pisct:coordination` for complete standalone delivery and the smallest
+focused `$pisct:<skill>` for focused work. Use `$pisct:plane-coordination` only
+when the user explicitly selects delivery through the PISCT MCP plane. This guide
+supplies current repository facts; it does not grant mutation, installation,
+commit, publication, or cross-repository authority.
 
 ## Authority Split
 
 This file is the repository's committed discovery entry point. It owns the
 mapping from mutable repository facts to authoritative sources, the
-evidence-backed product boundary, and the configured command inventory. PISCT
-owns workflow and role behavior. Higher-priority user and system instructions
-still apply.
+evidence-backed product boundary, the configured command inventory, and this
+repository's explicit coordination default. PISCT skills supply reusable
+coordination and engineering guidance. Higher-priority user and system
+instructions still apply.
 
-Bundled skills and their role launch policy target the standalone six-tool host.
-That source alignment does not replace the installed server or the root
-application; their cutover remains separate. Do not treat the root command
-inventory below as the standalone host's tool surface.
+Bundled `$pisct:plane-coordination` and `$pisct:plane-protocols` guidance and the
+fixed role bindings target the standalone six-tool host. That source alignment
+does not replace the installed server or the root application; their cutover
+remains separate. Do not treat the root command inventory below as the standalone
+host's tool surface or infer plane selection from the plugin's presence.
 
 ## Repository Identity And Ownership
 
@@ -51,7 +54,7 @@ generators, deployment, or hosting.
 | Declarative lifecycle and verification profiles | `src/coordination/workflow.rs` |
 | Persistence schema and append-only state | `src/coordination/schema.rs` and `src/coordination/store/` |
 | Plugin and MCP registration | `.codex-plugin/plugin.json` and `.mcp.json` |
-| Bundled skills and role launch policy | `skills/` and `skills/coordination/SKILL.md` |
+| Bundled skills and plane role launch bindings | `skills/` and `skills/plane-protocols/references/role-bindings.md` |
 | Dashboard assets | `assets/` |
 | Repository checks and their lifecycle applicability | `.pisct/checks.json` and `checks/` |
 | Focused and conformance verification | Tests in `src/` and `tests/` |
@@ -95,9 +98,9 @@ commit Git changes, or complete a lifecycle attestation.
 
 ## Command Inventory
 
-These commands describe current local verification capability. PISCT determines
-their exact gate and order and whether already-present tooling can run without
-unauthorized acquisition.
+These commands describe current local verification capability. The selected
+workflow and focused skills determine their exact gate and order and whether
+already-present tooling can run without unauthorized acquisition.
 
 ```sh
 cargo fmt --check

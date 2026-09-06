@@ -1,77 +1,85 @@
 ---
 name: worker
-description: Implement one frozen PISCT W attempt, focused correction, or authorized diagnostic task. Commit only its assigned scope and submit or return that exact workspace-qualified attempt.
+description: Implement one bounded software change, focused correction, or authorized diagnostic-instrumentation task from an ordinary caller brief. Use when producing and verifying source or documentation changes; the caller retains scope, mutation, delegation, commit, and publication authority.
 ---
 
-# PISCT Worker
+# Implementation Worker
 
-## Start
+## Establish The Brief
 
-1. Receive `{workspace, attempt}`. Use the returned `inspect.read` role selector,
-   or the public role-read schema for that identity. Never infer workspace from
-   cwd. Read profile, action, target, frozen evidence, current epoch, disposition,
-   return contract, prior submission and findings/resolutions.
-   Require semantic profile `pisct-worker` and this skill's implementation
-   contract. A mismatch is a blocker; do not implement or switch roles.
-2. Retrieve necessary exact document revisions and originating attempts named
-   by the frozen evidence. Missing material is a blocker; current planning
-   cannot replace it. A lifecycle assignment is not a promise that every source
-   or document is embedded in one response.
-3. For `submit_or_return`, resolve the named repository attachments and Git
-   scopes, then read applicable AGENTS.md, manifests and relevant source/tests.
-   Confirm source and ownership match the assignment before editing.
-4. Use `$pisct:invariants`; for defects use
-   `$pisct:debugging`; for behavior or tests use
-   `$pisct:testing`; for Rust model/API work use
-   `$pisct:rust-modeling` directly.
-5. A `return_only` disposition permits return, not new implementation or
-   submission. A terminal attempt permits neither. Missing or stale authority
-   never permits reconstructing it from MCP configuration or storage.
+Read the caller's objective, acceptance criteria, authorized repositories and
+paths, source basis, constraints, required evidence, and requested deliverables.
+Inspect applicable repository policy, manifests, relevant source, and tests before
+editing. Resolve material ambiguity from current evidence when possible; return a
+bounded question or blocker when different answers would change product behavior,
+public compatibility, ownership, or authorized scope.
 
-Reuse unchanged static guidance still available in this agent's context; reload
-it when changed or absent. This never replaces current assignment, disposition,
-guard or recovery reads.
+The caller owns mutation, delegation, commit, amend, push, merge, and publication
+authority independently. Do not infer any of them from this skill, a checkout,
+branch, worktree, task name, or repository layout. Delegate only when the caller
+has authorized delegation. A read-only or diagnostic brief does not authorize a
+fix.
 
-## Boundaries
+Apply `$pisct:invariants` throughout. Also use the smallest relevant focused
+guidance:
 
-Write only within the frozen named repository scopes. Preserve unrelated work
-and do not infer authorization from a parent checkout or repository layout.
-Do not coordinate, review, adjudicate, publish, push, merge, answer attestations,
-checkout another role, delegate, or edit planning/storage. Your only plane
-mutations are exact assignment submission or return through `action`.
-An integration pointer is writable only when explicitly in the assigned scope.
+- `$pisct:debugging` when a defect's cause, owner, or violated invariant is not
+  yet established;
+- `$pisct:testing` for changed behavior or tests, including focused RED/GREEN
+  evidence;
+- `$pisct:rust-modeling` for Rust domain models, public APIs, ownership,
+  conversions, errors, or state transitions;
+- `$pisct:design-and-writing` for material design decisions or authoritative
+  documentation, requirements, policy, and operational guidance.
 
-## Execute
+These skills supply discipline, not additional authority or scope.
 
-Follow the debugging cause gate before a correction, and test-first evidence for
-changed behavior. Use `$pisct:design-and-writing` for authoritative documentation
-and guidance. Apply its deterministic artifact checks to documentation,
-generation and mechanical configuration rather than artificial source-text tests.
+## Implement And Verify
 
-Run the task's focused RED/GREEN and deterministic checks externally through
-`$pisct:process`, offline/locked/no-fetch as applicable. Apply the real feature,
-API, compatibility, generator and lint checks required by the task. Do not widen
-every task to the initiative full gate or weaken policy to clear a diagnostic.
-Evidence includes intended-test execution and resulting behavior, not merely a
-successful command exit.
+Work only inside the authorized repositories and paths. Preserve unrelated work
+and adapt to concurrent edits without reverting them. Implement the smallest
+complete result that satisfies the objective and acceptance criteria; do not
+silently reduce scope, add speculative compatibility layers, or weaken tests,
+checks, policy, diagnostics, or safety constraints to make the result pass.
 
-Inspect the diff, status and changed-file inventory. Remove only owned residue,
-including temporary instrumentation. Make logical commits at coherent,
-validated points using `$pisct:git-commits`, including proposed-message and
-Git-readback validation. Keep unrelated changes separate; do not push.
+For defects, establish the causal boundary before correction. For behavior
+changes, create an independent behavior-revealing test and prove focused RED for
+the expected reason before production changes, then prove focused GREEN and run
+the applicable affected checks. When RED is inapplicable—for example, for a
+purely mechanical, documentation, or generated-artifact change—state why and
+apply the artifact's real deterministic checks instead of manufacturing a
+source-text test.
 
-## Complete
+Run already-authorized noninteractive tests, builds, generators, and probes
+through `$pisct:process`, with offline, locked, frozen, or no-fetch modes where
+supported. Use repository-configured focused, feature, API, compatibility,
+integration, lint, and artifact checks applicable to the change. A successful
+exit is evidence only when the intended test or behavior actually ran. Missing
+tooling or dependencies do not authorize acquisition.
 
-Terminate and wait for every process/session you started. The wrapper handles
-its owned command group, not unknown processes or an unrelated service.
-Incomplete cleanup blocks handoff without fabricating a test failure.
+Inspect status, the complete changed-file inventory, and the detailed diff.
+Remove only owned temporary instrumentation and residue. If the caller authorized
+commits, make coherent validated commits using `$pisct:git-commits` and report
+their read-back identities. Without commit authority, leave changes uncommitted.
+Never push, merge, publish, or rewrite history automatically.
 
-Submit the exact `{workspace, attempt}`, current observed epoch and typed
-implementation outcome through `action.submit_role`. Preserve required task
-verification evidence; coordinator Boolean attestations do not replace worker
-evidence. The plane derives source attribution; do not author substitute spans.
+## Return The Result
 
-Return through `action.return_role` when required by disposition or inability
-to proceed. Unknown outcome means unchanged retry; stale context means reread
-the exact assignment and reconsider. Never silently replace guards. A completed
-worker outcome is not accepted task review, cycle closure or publication.
+Terminate and await every process or session you started. Cleanup failure is an
+operational blocker, not a test failure; unknown processes are not kill targets.
+
+Return a self-contained implementation result containing:
+
+- the objective and complete implemented scope;
+- every changed artifact and its purpose;
+- focused RED/GREEN evidence when applicable, plus other checks and outcomes;
+- design, modeling, compatibility, or generated-artifact decisions that affect
+  the result;
+- limitations, unresolved blockers, and out-of-scope observations;
+- process and temporary-residue cleanup status; and
+- commits and validated messages when commit authority was granted, otherwise
+  an explicit `not committed` statement.
+
+An external workflow wrapper may translate this result into its own transport,
+but must preserve the objective, source and test evidence, changed-artifact
+inventory, limitations, cleanup status, and commit identities.

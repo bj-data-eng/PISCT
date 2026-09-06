@@ -1,4 +1,4 @@
 interface:
   display_name: "Planning Review"
-  short_description: "Review a frozen candidate planning package"
-  default_prompt: "Use $pisct:planning-review for this workspace-qualified R attempt."
+  short_description: "Review a supplied planning candidate independently"
+  default_prompt: "Use $pisct:planning-review to review this planning candidate against the supplied objective, basis, scope, and criteria."

@@ -99,15 +99,15 @@ blocker, never permission to narrow evidence.
 
 ## Retained Evaluation
 
-Retain evaluation as one coordinator-authored structured plane document at its
-owning project or initiative path. From the frozen accepted Git basis, finish all
-read-only probes before the coordinator patches its draft. Normal candidate
-publication, planning review and explicit confirmation apply; publishing alone
-does not select the report. A reviewer never authors it. Never create a parallel
-planning file or report commit.
+Retain an evaluation only at the destination explicitly authorized by the
+caller. Finish all read-only probes against the exact selected Git basis before
+writing that report. The caller owns its artifact class, location, review,
+commit, and publication cadence. If no report destination is authorized, return
+the structured evaluation without writing it. Never create a parallel report,
+planning file, or report commit merely because the evaluation exists.
 
 Use this section order and content. Author heading names without embedded
-numbers; the structured document owns clause numbering and exact locators:
+numbers; the selected destination may supply numbering and exact locators:
 
 1. `Scope`: status, owner path, repository, remote, branch, evaluated SHA.
 2. `Toolchain`: versions, provenance, catalog digest.
@@ -174,7 +174,7 @@ stronger only from fresh documentation and diagnostics. Pending is never adopted
 
 Return repository/SHA, toolchain/catalog, matrix, Required/Advisory results,
 class counts, Pending blockers, report identity or `none`, freshness, and next
-legal transition. Block on dirty input, incomplete catalog/matrix, unavailable
-tooling, stale evidence, unlike comparison catalogs, Pending adoption,
-unauthorized mutation, unowned config, or weakened unsafe policy. Never replace
-a blocker with a partial baseline.
+caller-authorized action. Block on dirty input, incomplete catalog/matrix,
+unavailable tooling, stale evidence, unlike comparison catalogs, Pending
+adoption, unauthorized mutation, unowned config, or weakened unsafe policy.
+Never replace a blocker with a partial baseline.

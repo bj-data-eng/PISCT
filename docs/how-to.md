@@ -46,21 +46,25 @@ MCP reload facility to establish a new connection in the same application
 session. Do not add a PISCT process supervisor or expect the plugin process to
 restart its own host transport.
 
-## Start coordinated work
+## Choose coordinated work
 
-Once the plugin is available in the agent environment:
+These routes describe the current source bundle. Use them only when the matching
+skills and, for plane work, the standalone host are actually available; source
+changes do not update an installed plugin or activate the new host.
 
-1. Use `$pisct:workflow` for an end-to-end delivery or the smallest focused
-   `$pisct:<skill>` for standalone work.
-2. Let the coordinator inspect ready actions and check out an exact guarded
-   role offer through the MCP. Do not construct assignment state from generated
-   files.
-3. Follow the [coordination skill's launch policy](../skills/coordination/SKILL.md)
-   to launch a fresh default agent with the matching focused role skill and
-   exact returned `{workspace, attempt}`. The coordination skill owns the model,
-   reasoning effort, and launch arguments; custom Codex profiles are not required.
-4. Have each role submit or return its own checked-out attempt. The coordinator
-   inspects the result and current readiness before continuing.
+1. Use `$pisct:coordination` by default for standalone end-to-end delivery, or
+   use the smallest focused `$pisct:<skill>` for bounded source work.
+2. When the user explicitly selects the PISCT MCP plane, use
+   `$pisct:plane-coordination`. Let it inspect ready actions and check out an
+   exact guarded role offer through the MCP. Do not construct assignment state
+   from generated files.
+3. Launch the qualified plane attempt with only `$pisct:plane-protocols` and
+   `{workspace, attempt}` in the handoff. Its
+   [fixed role bindings](../skills/plane-protocols/references/role-bindings.md)
+   select spawn settings and the neutral discipline the adapter loads itself.
+   Outside the plane, focused skills receive ordinary caller-authorized briefs.
+4. Have each plane role submit or return its own checked-out attempt. The plane
+   coordinator inspects the result and current readiness before continuing.
 
 The installed skills own the complete operating rules. The bundled copies under
 [`skills/`](../skills/) are plugin product source, not a substitute for a live
@@ -95,8 +99,9 @@ Codex validators. It does not run the Rust or Node test suites.
 
 ## Run the complete repository gate
 
-Use the initiative-level gate selected by PISCT rather than treating every edit
-as a full-gate event. Its registered required checks are defined in
+Select checks proportionately from repository policy for standalone work. When
+using the PISCT plane, use its initiative-level gate rather than treating every
+edit as a full-gate event. Its registered required checks are defined in
 [`.pisct/checks.json`](../.pisct/checks.json) and include formatting, Rust tests,
 conformance, required Clippy, release build, Node tests, plugin validation, and
 Git integrity.

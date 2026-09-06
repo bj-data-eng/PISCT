@@ -1,57 +1,59 @@
 ---
 name: architectural-review
-description: Review a completed initiative's whole-repository architecture for consolidation and decomposition under its exact PISCT architectural-reviewer assignment. Read-only, no Git span, no delegation.
+description: Independently review a complete owning repository for justified consolidation and decomposition opportunities at a caller-supplied source basis. Read-only and suitable for ordinary briefs without a change span or project hierarchy.
 ---
 
-# PISCT Architectural Review
+# Architectural Review
 
-For semantic profile `pisct-architectural-reviewer`, load
-`../workflow/references/review-protocol.md`. Review the complete owning
-repository at the frozen accepted basis after initiative review. The assignment
-receives no Git span: recent changed files do not limit its architectural scope.
-Only this R attempt owns the result. Do not delegate or implement an opportunity.
+Load [the neutral review protocol](../coordination/references/review-protocol.md)
+directly. Review the complete owning repository identified by the caller at the
+supplied source basis. Recent changed files or a Git span do not limit its
+whole-repository architectural scope. Do not delegate the judgment or implement
+an opportunity.
 
 ## Complete Coverage
 
 Inventory owned production code, tests, fixtures, examples, benches, build
-scripts, generators, UI and repository tools. Inspect owned sources of generated
-output; dependencies, vendored roots and caches are not refactor targets.
-Organize your own inspection into coherent responsibility partitions and cover
-their union, including interfaces and cross-partition ownership. Missing
-coverage or material evidence is blocked, not clean.
+scripts, generators, UI, and repository tools within scope. Inspect owned sources
+of generated output; dependencies, vendored roots, and caches are not refactor
+targets. Organize inspection into coherent responsibility partitions and cover
+their union, including interfaces and cross-partition ownership. Missing material
+coverage is an evidence limitation, not a clean result.
 
-Use current initiative gate evidence where applicable and inspect required and
-adopted advisory diagnostics/markers. Run necessary additional checks only at
-their narrow owning boundary through `$pisct:process`; do not automatically
-repeat the complete initiative gate. Required lint violations, unsafe and real
-correctness/safety defects cannot become harmless advice. Lint policy remains
-with its owner; a candidate configuration or broad suppression cannot clear a gate.
+Reuse current broad-gate evidence when it matches the reviewed basis. Inspect
+required and adopted advisory diagnostics and review markers. Run necessary
+additional checks only at their narrow owning boundary through `$pisct:process`;
+do not automatically repeat the complete gate. Required lint violations, unsafe,
+and real correctness or safety defects cannot become harmless advice. Lint policy
+remains with its owner; a candidate configuration or broad suppression cannot
+clear a finding.
 
 ## Two Directions
 
 Every architectural finding carries exactly one `change_kind`:
 
 - `consolidation`: duplicated or drifting semantic ownership, validation,
-  conversion, serialization, dispatch, adapters or test infrastructure needs
+  conversion, serialization, dispatch, adapters, or test infrastructure needs
   one coherent owner.
-- `decomposition`: responsibilities with distinct invariants, owners,
-  lifecycles, dependency directions or reasons to change need separate boundaries.
+- `decomposition`: responsibilities with distinct invariants, owners, lifecycles,
+  dependency directions, or reasons to change need separate boundaries.
 
-The inner finding's kind identifies the concern; severity alone determines
-blocking. Direction is not severity or an automatic demand for a new crate.
-Prefer the smallest justified boundary; private modules may suffice.
+The finding's concern and `change_kind` are distinct from severity. Direction is
+not severity and never automatically demands a new crate or package. Prefer the
+smallest justified boundary; private modules may suffice.
 
-Inspect functional duplication, multi-responsibility functions/modules, repeated
-policy interpretation, coherent shared test setup, ripple-edit coupling, and
-obsolete indirection. Require exact source, maintenance consequence, proposed
-ownership boundary, behavior to preserve and characterization evidence.
-Size, lint output, tiny repetition, style, hypothetical reuse and unsupported
-performance claims alone do not justify a finding. Do not prescribe a broad
-rewrite or unresolved product choice as a mechanical refactor.
+Inspect functional duplication, multi-responsibility functions and modules,
+repeated policy interpretation, coherent shared test setup, ripple-edit coupling,
+and obsolete indirection. Each finding must include the shared protocol's evidence
+plus the maintenance consequence, proposed ownership boundary, behavior to
+preserve, and needed characterization evidence. Size, lint output, tiny
+repetition, style, hypothetical reuse, and unsupported performance claims alone
+do not justify a finding. Do not prescribe a broad rewrite or unresolved product
+choice as a mechanical refactor.
 
-Read relevant prior findings/resolutions at their exact identities. Preserve
-unresolved blocking evidence without inventing a second opportunity ledger or
-unmodeled reconciliation fields.
+Read relevant prior findings and resolutions at their exact identities when the
+caller supplies them. Preserve unresolved blocking evidence without inventing a
+second opportunity ledger or reconciliation mechanism.
 
 ## Verdict
 
@@ -63,10 +65,10 @@ unmodeled reconciliation fields.
 | `blocked` | Incomplete evidence; no blocking findings in this verdict. |
 
 A known violated requirement remains blocking regardless of refactor direction.
-An advisory report permits closure and does not require remediation merely to
-advance. Escalations require coordinator-owned exact resolution bindings and
-completed remediation before finalization.
+An advisory report permits approval and does not require remediation merely to
+advance. Escalations require the owning caller to select and authorize exact
+follow-up; the review does not allocate or implement work.
 
-Follow shared cleanup and exact submission/return. Never allocate remediation,
-edit planning, create a report commit, or submit another role's outcome.
-The coordinator decides authorized follow-up; the reviewer supplies evidence.
+Never edit planning, source, reports, or Git state, and do not create a report
+commit. Return the self-contained report required by the shared protocol using
+the verdict vocabulary above.

@@ -1,4 +1,4 @@
 interface:
   display_name: "Holistic Review"
-  short_description: "Review a complete PISCT implementation boundary"
-  default_prompt: "Use $pisct:holistic-review for this workspace-qualified R attempt."
+  short_description: "Review a complete composed implementation boundary"
+  default_prompt: "Use $pisct:holistic-review to review this complete implementation boundary against its supplied objective, basis, and evidence."

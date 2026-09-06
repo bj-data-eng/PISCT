@@ -1,4 +1,4 @@
 interface:
   display_name: "Finding Adjudication"
-  short_description: "Decide one exact disputed review finding"
-  default_prompt: "Use $pisct:adjudication for this workspace-qualified R attempt."
+  short_description: "Decide one disputed finding from original evidence"
+  default_prompt: "Use $pisct:adjudication to decide whether this disputed finding remains actionable under its supplied original evidence, scope, and criterion."

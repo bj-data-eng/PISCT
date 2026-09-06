@@ -7,7 +7,7 @@ or when the declared plan-generation action becomes ready.
 Enter at the currently ready action; do not repeat already accepted earlier steps.
 
 1. Check out the offered architectural review and dispatch one fresh
-   `pisct-architectural-reviewer` with only `{workspace, attempt}`. It reads
+   reviewer through `$pisct:plane-protocols` with only `{workspace, attempt}`. It reads
    its exact assignment and uses `$pisct:architectural-review` for the complete
    owning-repository boundary. This review has no implementation Git span and
    does not delegate.
@@ -23,11 +23,16 @@ Enter at the currently ready action; do not repeat already accepted earlier step
    applicable version work. Resolve version authority and coupled lockfiles
    or plugin manifests from current repository policy. Any non-version
    implementation returns to the normal task and review gates.
+   SemVer work belongs here, not to task, cycle, or initiative transitions.
+   A source-backed no-change decision needs no artificial version edit or span.
 4. Run the applicable project-finalization checks and inspect the exact source
    result. Existing full-gate evidence may be reused only with a supported
    freshness assessment; do not rerun the entire initiative gate automatically
    for version-only changes. Answer the exact finalization prompt only after
    the work succeeds.
+   Finalization reconciles only committed descendant changes within declared
+   scopes; do not use the versioning skill to widen those scopes, adopt unrelated
+   source, or publish the version commit before the declared project review.
 5. Dispatch the ready project holistic review for the complete frozen boundary,
    including finalization evidence. It submits its own result. A version-only
    exception does not bypass this declared project review.

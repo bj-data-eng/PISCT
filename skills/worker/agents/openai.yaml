@@ -1,4 +1,4 @@
 interface:
   display_name: "PISCT Worker"
-  short_description: "Implement one exact PISCT worker attempt"
-  default_prompt: "Use $pisct:worker for this workspace-qualified W attempt."
+  short_description: "Implement and verify one bounded software task"
+  default_prompt: "Use $pisct:worker to implement this bounded task from the supplied objective, scope, constraints, and evidence requirements."

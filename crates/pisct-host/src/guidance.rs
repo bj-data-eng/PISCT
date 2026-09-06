@@ -17,7 +17,7 @@ macro_rules! guidance_registry {
 // This invocation is the sole owner of user-facing skill spellings in the
 // standalone host. Core persists only the stable logical GuidanceId.
 guidance_registry! {
-    Workflow => "pisct:workflow",
+    Workflow => "pisct:plane-coordination",
     Versioning => "pisct:versioning",
 }
 

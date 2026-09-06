@@ -1,0 +1,4 @@
+interface:
+  display_name: "PISCT Plane Protocols"
+  short_description: "Execute one exact assigned plane role"
+  default_prompt: "Use $pisct:plane-protocols for the supplied workspace and exact W/R attempt; retrieve its assignment and submit or return only that attempt."

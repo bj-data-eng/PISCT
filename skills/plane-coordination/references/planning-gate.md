@@ -2,7 +2,7 @@
 
 Load this reference while authoring, reviewing, or confirming planning.
 
-Use `$pisct:coordination` for scoped inspection, draft selection and editing,
+Use the already-loaded plane coordinator for scoped inspection, draft selection and editing,
 identity and lineage rules, frozen review, affected confirmation, and recovery.
 Planning publication, candidate confirmation, and external file generation are
 separate transitions. Review acceptance alone does not promote a candidate;
@@ -31,4 +31,5 @@ Planning review covers the complete frozen candidate package: affected documents
 and their before state, scopes, dependencies, lineage, expanded references,
 source basis, and active conflicts. Do not reconstruct or supplement it with
 newer planning. Guarded rebase, candidate replacement, or abandonment follows
-current state and the authorized planning decision through `$pisct:coordination`.
+current state and the authorized planning decision. Assigned planning reviewers
+enter through `$pisct:plane-protocols`, not through this coordinator gate.

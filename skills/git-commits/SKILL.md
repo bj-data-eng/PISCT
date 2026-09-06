@@ -16,8 +16,7 @@ rewrite, or publish.
 - The packaged `scripts/pisct-commit` owns syntax acceptance; missing tooling or
   invalid syntax blocks acceptance.
 - The agent verifies semantic truth against the staged/committed diff. Git owns
-  tree, ancestry, author, object ID, and message readback; the plane derives
-  assignment attribution at submission.
+  tree, ancestry, author, object ID, and message readback.
 - This skill grants no hook, CI, release, branch, merge, or publication policy.
   Apply it to new authored commits without normalizing old history.
 
@@ -35,15 +34,17 @@ rewrite, or publish.
    confirm one intentional logical change from the actual object and diff.
 6. Return full SHA or `not-created`, exact message, parsed trailers, paths,
    proposed/readback validation, semantic checks, and any blocker. This evidence
-   neither replaces plane submission nor grants publication.
+   neither grants review acceptance nor publication.
 
 ## Correction
 
 A message defect does not authorize history rewriting. Amend unpublished work
-only with explicit amend authority and no dependent concurrent work. Never amend
-an already-submitted assignment; return it for a modeled correction and fresh
-Git basis. Never rewrite or force-push published history. Temporary autosquash
-subjects must not survive into reviewed or published candidates.
+only with explicit amend authority and no dependent concurrent work. Do not amend
+a commit already used as a review, integration, publication, or dependent-work
+basis without explicit authority covering those consequences; otherwise create
+a corrective commit or return the conflict. Never rewrite or force-push published
+history. Temporary autosquash subjects must not survive into reviewed or published
+candidates.
 
 For message-only work, return the proposed subject, body requirement, trailers,
 and validation result.

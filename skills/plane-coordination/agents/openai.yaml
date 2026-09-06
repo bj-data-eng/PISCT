@@ -1,0 +1,4 @@
+interface:
+  display_name: "PISCT Plane Coordination"
+  short_description: "Coordinate guarded PISCT-plane lifecycle work"
+  default_prompt: "Use $pisct:plane-coordination to inspect this workspace and perform the authorized plane transition using returned requests and guards."

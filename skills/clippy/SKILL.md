@@ -18,18 +18,20 @@ the procedure matching the authorized scope:
 
 ## Boundary
 
-- Only an explicit lint-policy assignment may classify lints, change settings,
-  or add review markers. Ordinary implementation, correctness review, and architectural
-  review remain with their focused skills and reuse adopted policy.
+- Only explicit caller authority for lint-policy work may classify lints, change
+  settings, or add review markers. Ordinary implementation, correctness review,
+  and architectural review remain with their focused skills and reuse adopted
+  policy.
 - `unsafe_code = "forbid"` is outside lint classes. Executable owned unsafe
   always blocks and cannot be reviewed, disabled, or migrated.
 - Use installed tools offline and locked. Never run `cargo clippy --fix` or
   acquire a toolchain, component, dependency, or parser without exact permission.
 - Run authorized commands through `$pisct:process`; prove owned cleanup before
-  returning. The coordination host does not execute the probes.
+  returning.
 - Read-only evaluation changes no tracked source, manifest, configuration,
   toolchain, generated artifact, or policy. Only the reference's disposable
-  candidate config and coordinator-authored plane report are permitted.
+  candidate config is implicit; retaining a report or changing policy requires
+  separate caller authority for that exact destination or mutation.
 - Accept no evidence until configuration ownership and precedence resolve. An
   unowned effective config blocks; Required, adopted Advisory, correctness, and
   architectural commands never use a candidate config.
@@ -41,5 +43,5 @@ the procedure matching the authorized scope:
 Return repository and evaluated SHA, toolchain/catalog identity, matrix,
 Required and Advisory results, classification counts, Pending blockers,
 configuration-resolution digest, candidate cleanup evidence, retained report
-identity or `none`, freshness, and next legal transition. Probe output alone
-never proves adoption.
+identity or `none`, freshness, and next caller-authorized action. Probe output
+alone never proves adoption.

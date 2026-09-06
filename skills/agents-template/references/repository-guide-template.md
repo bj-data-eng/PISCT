@@ -27,18 +27,20 @@ syntax. Omit an inapplicable field. Report a source conflict instead of guessing
 ````markdown
 # [[repository-name]] Repository Guide
 
-Use `$pisct:workflow` for a complete coordinated delivery and the smallest
-focused `$pisct:<skill>` for standalone work. This guide supplies current
-repository facts; it does not grant mutation, installation, commit, publication,
-or cross-repository authority.
+Preserve any workflow explicitly selected by the user, higher instructions, or
+committed repository policy. Otherwise use `$pisct:coordination` for standalone
+delivery and the smallest focused `$pisct:<skill>` for focused work. Use
+`$pisct:plane-coordination` only when plane coordination is explicitly selected.
+This guide supplies current repository facts; it does not grant mutation,
+installation, commit, publication, or cross-repository authority.
 
 ## Authority Split
 
 This file is the repository's committed discovery entry point. It owns the
 mapping from mutable repository facts to their authoritative sources, the
-evidence-backed product boundary, and the configured command inventory. PISCT
-owns workflow and role behavior. Higher-priority user and system instructions
-still apply.
+evidence-backed product boundary, configured command inventory, and any explicit
+repository workflow selection. PISCT skills supply reusable coordination and
+engineering guidance. Higher-priority user and system instructions still apply.
 
 ## Repository Identity And Ownership
 
@@ -78,7 +80,7 @@ hand-edit a generated artifact.
 
 These commands describe current local verification capability. The assigned
 scope and PISCT skill guidance select the verification tier. Agents run commands
-externally with already-present tooling; the plane never executes them.
+externally with caller-authorized, already-present tooling.
 
 ```sh
 [[command-lines]]
@@ -107,6 +109,8 @@ applicable command inventory are established from current source.
   ownership boundary; do not copy its mutable inventory.
 - Preserve stricter local rules and configured checks without paraphrasing them
   into a competing workflow.
+- Preserve an explicit repository workflow selection. Without one, use
+  standalone `$pisct:coordination`; never silently adopt plane coordination.
 - Keep commands copyable and exact. Explain platform or feature constraints next
   to the command that requires them.
 - Optional source-backed long-running commands must document start, stop, and

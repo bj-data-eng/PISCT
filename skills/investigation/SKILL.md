@@ -7,7 +7,7 @@ description: Investigate repository behavior, ownership, or source evidence read
 
 Investigate one bounded question in the owning repository and return
 source-backed evidence. Remain read-only; this skill does not authorize planning
-artifacts, implementation, coordination-plane writes, commits, publication, or
+artifacts, implementation, repository mutation, commits, publication, or
 cross-repository integration.
 
 ## Scope
@@ -29,7 +29,7 @@ cross-repository integration.
 For a failure, intermittent test, or unexpected result, load
 `$pisct:debugging` and complete only its read-only root-cause
 gate. If a probe requires mutation, return the exact proposed
-mutation as a scope-authority blocker for the authorizing user or coordinator.
+mutation as a scope-authority blocker for the caller.
 Run authorized subprocess-producing probes through `$pisct:process`; close
 every owned process before returning. For Rust type, state,
 conversion, ownership, or error-model analysis, load
@@ -42,8 +42,8 @@ Return:
 1. the direct answer or confirmed current state;
 2. the smallest evidence chain supporting it;
 3. the owning boundary and impact;
-4. the next required coordinator transition or exact blocker, only when one
-   follows from the evidence.
+4. an exact blocker or useful next in-scope action only when one follows from
+   the evidence or the caller requests it.
 
 Do not brainstorm unrelated improvements, prescribe publication procedure, or
 claim a defect is fixed from diagnosis alone.

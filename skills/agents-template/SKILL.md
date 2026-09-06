@@ -1,6 +1,6 @@
 ---
 name: agents-template
-description: Use when creating, replacing, normalizing, or checking a repository AGENTS.md against the project-agnostic PISCT repository-guide template. Does not load the complete delivery workflow or invent mutable repository facts.
+description: Create, normalize, or check a repository AGENTS.md against the project-agnostic PISCT repository-guide template while preserving an explicitly selected workflow and defaulting otherwise to standalone coordination. Does not invent mutable repository facts or silently opt into plane coordination.
 ---
 
 # PISCT AGENTS.md Template
@@ -15,8 +15,12 @@ workspace topology, or integration model.
 - Use this skill only for an `AGENTS.md` in the explicitly scoped repository.
 - Do not edit source, manifests, planning, generated artifacts, plugin policy,
   or another repository unless separately authorized.
-- When the caller authorizes a commit, load
-  `../git-commits/references/commit-convention.md` and follow its complete gate.
+- Preserve a workflow explicitly selected by the user, higher instructions, or
+  committed repository policy. When none is selected, route complete delivery
+  to `$pisct:coordination`. Never infer `$pisct:plane-coordination` from the
+  presence of PISCT, an MCP registration, planning artifacts, or prior history.
+- When the caller authorizes a commit, use `$pisct:git-commits` and follow its
+  complete proposal and readback gate.
   This skill does not itself grant commit authority.
 
 ## Procedure
@@ -25,11 +29,13 @@ workspace topology, or integration model.
 2. Read the nearest applicable instructions, repository manifests or package
    metadata, public entry points, README, tracked tests, task runner, CI, and
    configured check policy when present.
-3. Load `references/repository-guide-template.md` and resolve every field from
+3. Identify any explicit repository workflow selection and preserve it unless
+   the caller authorizes a routing change.
+4. Load `references/repository-guide-template.md` and resolve every field from
    current source. Omit inapplicable rows instead of inventing placeholders.
-4. Name every external repository or integration boundary only when current
+5. Name every external repository or integration boundary only when current
    committed evidence establishes it and the guide needs it.
-5. Validate every named path and command against the current tree. Preserve LF
+6. Validate every named path and command against the current tree. Preserve LF
    endings, one final newline, and no unresolved fields.
 
 ## Required Result
@@ -37,7 +43,8 @@ workspace topology, or integration model.
 The completed guide must:
 
 - identify one repository and its evidence-backed ownership boundary;
-- distinguish committed repository facts from PISCT workflow authority;
+- distinguish committed repository facts from reusable PISCT skill guidance and
+  any explicitly selected workflow;
 - derive package, workspace, integration, generator, and deployment facts only
   when the current repository proves they apply;
 - list only executable or source-supported commands; and

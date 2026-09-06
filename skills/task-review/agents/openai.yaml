@@ -1,4 +1,4 @@
 interface:
   display_name: "Task Review"
-  short_description: "Review exact task implementation evidence"
-  default_prompt: "Use $pisct:task-review for this workspace-qualified R attempt."
+  short_description: "Review one bounded implementation result"
+  default_prompt: "Use $pisct:task-review to review this implementation against the supplied objective, acceptance criteria, source basis, and evidence."

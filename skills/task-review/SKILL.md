@@ -1,16 +1,19 @@
 ---
 name: task-review
-description: Review one PISCT task-review assignment's complete derived implementation span read-only against its acceptance and resulting source.
+description: Independently review one bounded implementation result and its complete derived change span against supplied acceptance criteria, source, and verification evidence. Use for focused correctness review from an ordinary caller brief.
 ---
 
-# PISCT Task Review
+# Focused Implementation Review
 
-For semantic profile `pisct-task-reviewer`, load
-`../workflow/references/review-protocol.md` and follow it for the supplied
-task-review path. Use `$pisct:testing` when behavior or test
-evidence is in scope, then apply this rubric.
+Load [the neutral review protocol](../coordination/references/review-protocol.md)
+directly. Review the complete caller-supplied implementation basis and resulting
+source against the objective, acceptance criteria, repository policy, and
+affected contracts. Use `$pisct:testing` when behavior or test evidence is in
+scope, then apply this rubric.
 
-Return `accepted` only when all applicable items pass without blocking findings:
+Return `accepted` only when every applicable item has sufficient evidence and no
+blocking finding. Any demonstrated violation is a blocking finding even when
+tests are green:
 
 1. Every acceptance criterion is implemented without placeholder or silent scope
    reduction.
@@ -25,21 +28,22 @@ Return `accepted` only when all applicable items pass without blocking findings:
    host/backend separation remain correct.
 6. Reexports, errors, traits, documentation, examples, defaults, features,
    compatibility, and API checks are correct where affected.
-7. Diagnostics, cancellation, lifecycle/state behavior, fake/real parity,
+7. Diagnostics, cancellation, lifecycle and state behavior, fake/real parity,
    capabilities, test-double semantics, and bounded observable waits are correct.
 8. Dependencies are justified; feature commands are valid; generated, snapshot,
-   and fixture changes come from their owner.
+   and fixture changes come from their authoritative owner.
 9. Applicable safety invariants hold. PISCT-owned Rust contains no unsafe;
    Required Clippy is clean; new Advisory sites and affected review markers were
    inspected; no policy change or suppression hides a defect.
-10. The complete diff is minimal, intentional, formatted, residue-free, and
-    represented by logical commits.
+10. The complete diff is minimal, intentional, formatted, residue-free, and,
+    when commits are in scope, represented by coherent commits.
 11. Focused and configured verification matches the task and is credible.
 
-Green tests alone never establish a clean result.
-
 For instruction changes, also verify one owner per decision, discriminating
-triggers, direct conditional routing, exact role/skill bindings, preserved
-authority and safety boundaries, complete evidence, and independent realistic
-route tests. Configuration presence or matching prose is not behavioral proof.
-No additional instruction-review action is required.
+triggers, direct routing only where a real condition exists, exact skill or role
+bindings when the system defines them, preserved authority and safety boundaries,
+complete evidence, and independent realistic route tests. Configuration presence
+or matching prose is not behavioral proof. Do not invent a separate instruction
+review merely because instructions changed.
+
+Return the self-contained neutral report required by the shared protocol.

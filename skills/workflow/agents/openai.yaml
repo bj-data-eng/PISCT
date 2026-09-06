@@ -1,4 +1,0 @@
-interface:
-  display_name: "PISCT Workflow"
-  short_description: "Coordinate PISCT delivery"
-  default_prompt: "Use $pisct:workflow to coordinate this PISCT change through confirmed planning, assigned implementation and review, and evidenced external publication."

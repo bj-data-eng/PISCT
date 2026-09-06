@@ -1,76 +1,84 @@
 ---
 name: planning-review
-description: Review one frozen PISCT planning candidate assignment. Evaluate its affected documents and dependencies without authoring planning or confirming acceptance.
+description: Independently review a supplied planning candidate and its affected dependencies without authoring or adopting the plan. Use for objectives, sequencing, work-package, replacement, and evidence-strategy review from an ordinary caller brief.
 ---
 
-# PISCT Planning Review
+# Planning Review
 
-For semantic profile `pisct-planning-reviewer`, load
-`../workflow/references/review-protocol.md` for the exact R attempt.
-Review the complete frozen candidate delta, changed before/current documents,
-necessary ancestors, affected dependency closure, conflicts, Git scopes and
-expanded references. Do not replace them with current documents or load unrelated
-sibling planning. Missing required package evidence is blocked.
+Load [the neutral review protocol](../coordination/references/review-protocol.md)
+directly, then apply this rubric to the caller-supplied candidate, exact base or
+before state, changed documents, necessary ancestors, affected dependency
+closure, repository scopes, and expanded references. Do not substitute a newer
+document or summary for missing basis evidence. Missing material needed for a
+criterion is an evidence limitation under the shared protocol.
 
-One candidate review can contain several planning levels. Apply the relevant
-criteria below to each changed level and their composition; there is no separate
-sequence-review action. Findings correct planning, not demand implementation
-during review. Acceptance does not confirm or select the candidate.
+Review every changed level and their composition as one candidate. The package
+may use projects, initiatives, cycles, tasks, milestones, or no named hierarchy;
+apply only the structures actually supplied. Do not invent a separate sequencing
+review. Findings correct planning and do not grant implementation authority or
+select, confirm, publish, or adopt the candidate. An accepted review is a judgment,
+not the caller's decision to adopt the plan.
 
 ## Objectives And Design
 
-- Project objectives, initiative outcomes, non-goals, acceptance and affected
-  repositories describe finite work with explicit ownership.
-- Current-state claims, component roles, dependency direction, adapters and
+- Objectives, outcomes, non-goals, acceptance, and affected repositories describe
+  finite work with explicit ownership.
+- Current-state claims, component roles, dependency direction, adapters, and
   host/backend boundaries are source-backed.
 - Material public/API, compatibility, type/phase, invariant, construction,
-  conversion, state, command, error and capability decisions are settled.
+  conversion, state, command, error, and capability decisions are settled.
 - Applicable normal, edge, invalid, failure, concurrency, feature, dependency,
-  fixture/real and generated-artifact behavior has a credible evidence strategy.
-- Documentation, installation, policy and artifact classes remain within user
+  fixture/real, and generated-artifact behavior has a credible evidence strategy.
+- Documentation, installation, policy, and artifact classes remain within caller
   authority. No proposed convenience silently widens scope.
-- Detail resolves decisions without copied ancestor documents, logs, arbitrary
-  line quotas, task choreography in objectives, or speculative contingency lists.
+- Detail resolves decisions without copying ancestor documents or logs, imposing
+  arbitrary line quotas, mixing task choreography into objectives, or listing
+  speculative contingencies.
 
 ## Sequence And Dependencies
 
-- Cycle-sized outcomes cover the initiative without gaps, duplicate ownership
-  or hidden work. Numeric codes are stable addresses, not dependency edges.
+- Sequenced outcomes cover the objective without gaps, duplicate ownership, or
+  hidden work. Numeric or symbolic identifiers are stable addresses, not implicit
+  dependency edges.
 - Dependencies reflect real ordering; independent work is not needlessly
-  serialized. Task edges remain cycle-local and cycle edges sequence-local.
-- Each cycle has a cohesive outcome, required context, owning repository scopes,
-  observable exit evidence and handoff. Dependencies require full predecessor
-  cycle closure, not task completion alone.
-- Sequence documents explain the dependency structure rather than duplicate
-  task implementation instructions.
+  serialized. Edges do not cross a supplied hierarchy boundary unless the
+  candidate explicitly models and justifies that relationship.
+- Each delivery unit has a cohesive outcome, required context, owning repository
+  scope, observable exit evidence, and handoff. A dependency on a larger unit
+  requires that unit's complete stated outcome, not an arbitrary internal step.
+- Sequence material explains dependency structure instead of duplicating
+  implementation instructions.
 - Future detail is permitted when justified. Prefer enough near-term detail to
-  act and stable later outcomes; neither sparse planning nor more than eight
-  tasks is automatically a defect. Empty aggregates cannot claim closure.
+  act and stable later outcomes; neither sparse planning nor a particular number
+  of work items is automatically a defect. Empty aggregates cannot claim closure.
 
-## Cycles And Tasks
+## Work Packages
 
-- Each task is independently implementable and reviewable, with bounded scope,
-  acceptance, focused evidence, dependencies and intended logical commit points.
-- Tasks compose into the cycle outcome without requiring a worker to invent a
-  material product or architecture decision.
-- Task RED/GREEN, affected-cycle unit/necessary integration, initiative full
-  gates and project-finalization checks are correctly allocated.
-- Source scopes name repositories explicitly and respect ownership, API,
-  feature, toolchain, artifact, integration and safety boundaries.
-- Publication, process cleanup and genuine blockers are observable; the plan
-  does not substitute prose progress for lifecycle authority.
+- Each smallest assigned work item is independently implementable and reviewable,
+  with bounded scope, acceptance, focused evidence, dependencies, and intended
+  logical commit points when commits are part of the delivery method.
+- Work items compose into their containing outcome without requiring an
+  implementer to invent a material product or architecture decision.
+- Focused RED/GREEN, containing-boundary unit and necessary integration evidence,
+  full-goal gates, and finalization checks are allocated to the appropriate owner
+  and cadence in the candidate.
+- Source scopes name repositories explicitly and respect ownership, API, feature,
+  toolchain, artifact, integration, and safety boundaries.
+- Publication, process cleanup, and genuine blockers are observable; prose
+  progress does not substitute for the candidate's declared completion evidence.
 
 ## Replacement Planning
 
-Check the exact accepted base, changed selection, incident references and
-lineage. Preserve issued identity, immutable history and unaffected work.
-Move/reallocate only where the modeled path semantics permit it. Review the
-proposed exact replacement/remediation targets and lineage for blocking findings.
-The coordinator binds those resolutions after the required planning is confirmed;
-do not require that binding before candidate acceptance. A same-candidate retry
-uses its existing permitted resolution. Advice is not implementation authority.
+When the candidate replaces accepted or already-issued planning, inspect the
+exact base, changed selection, incident or defect references, and lineage.
+Preserve issued identity, immutable history, and unaffected work. Move or
+reallocate work only where the supplied model permits it. Review exact
+replacement and remediation targets and their lineage for blocking findings.
+Do not require later execution bindings or remediation completion before the
+replacement candidate itself can be judged. Advice is not implementation
+authority.
 
-Concurrent drafting/review is valid. Affected live-owner conflicts are handled
-by coordinator confirmation; do not demand project-wide shutdown or prematurely
-promote an accepted candidate. Return the typed review decision through the
-shared protocol, with exact frozen locations for findings.
+Concurrent drafting and review are valid when permitted by the caller. Identify
+concrete live-owner conflicts from the supplied evidence; do not demand a global
+shutdown or prematurely promote the candidate. Return the neutral report with
+exact locations for every finding.
