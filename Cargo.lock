@@ -4357,6 +4357,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "pisct-cli"
+version = "0.1.0"
+dependencies = [
+ "pisct-commit",
+ "pisct-process",
+ "rustix 1.1.4",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "pisct-commit"
 version = "0.1.0"
 

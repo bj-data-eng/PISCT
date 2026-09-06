@@ -1,0 +1,31 @@
+[package]
+name = "pisct-cli"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97"
+license = "MIT"
+publish = false
+description = "Agent-operated PISCT process and commit tools"
+
+[[bin]]
+name = "pisct"
+path = "src/main.rs"
+
+[dependencies]
+pisct-commit = { path = "../pisct-commit" }
+pisct-process = { path = "../pisct-process" }
+
+[dev-dependencies]
+tempfile = "3.20"
+tokio = { version = "1.48", features = ["macros", "rt", "signal", "time"] }
+
+[target.'cfg(any(target_os = "macos", target_os = "linux"))'.dev-dependencies]
+rustix = { version = "=1.1.4", default-features = false, features = ["std", "process"] }
+
+[lints.rust]
+unsafe_code = "forbid"
+unfulfilled_lint_expectations = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+disallowed_methods = "deny"

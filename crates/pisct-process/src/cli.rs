@@ -1,11 +1,10 @@
 use std::{ffi::OsString, fmt, process::Command, time::Duration};
 
-pub(crate) const HELP: &str = "pisct-process: bounded cleanup of one noninteractive command group
+pub(crate) const HELP: &str = "pisct run: bounded cleanup of one noninteractive command group
 
 Usage:
-  pisct-process run [--timeout-seconds N] [--grace-seconds N] -- PROGRAM [ARGS...]
-  pisct-process --help
-  pisct-process --version
+  pisct run [--timeout-seconds N] [--grace-seconds N] -- PROGRAM [ARGS...]
+  pisct run --help
 
 Timeout: 1..86400 seconds (default 900). TERM grace: 0..30 seconds (default 2).
 Inherits current directory, environment, stdout and stderr; stdin is closed.
@@ -53,6 +52,15 @@ pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Invocati
         Some("--version") if args.next().is_none() => return Ok(Invocation::Version),
         Some("run") => {}
         _ => return Err(UsageError("expected run, --help, or --version")),
+    }
+    let mut args = args.peekable();
+    if args.peek().is_some_and(|arg| arg == "--help") {
+        args.next();
+        return if args.next().is_none() {
+            Ok(Invocation::Help)
+        } else {
+            Err(UsageError("unexpected arguments after --help"))
+        };
     }
     let mut timeout = None;
     let mut grace = None;

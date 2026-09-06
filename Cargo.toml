@@ -44,6 +44,7 @@ disallowed_methods = "deny"
 [workspace]
 members = [
     ".",
+    "crates/pisct-cli",
     "crates/pisct-commit",
     "crates/pisct-core",
     "crates/pisct-dashboard",
@@ -60,6 +61,7 @@ members = [
 ]
 default-members = [
     ".",
+    "crates/pisct-cli",
     "crates/pisct-commit",
     "crates/pisct-core",
     "crates/pisct-dashboard",
