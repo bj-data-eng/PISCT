@@ -4,7 +4,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::BuildError;
+use crate::{BuildError, ErrorKind, Phase, ServeError};
 
 const MAX_AUTHORITY_PATH_BYTES: usize = 4_096;
 const MAX_AUTHORITY_NAME_BYTES: usize = 160;
@@ -224,13 +224,13 @@ impl RuntimeLimits {
         Ok(())
     }
 
-    /// Total election convergence deadline.
+    /// Total election or attach-only discovery convergence deadline.
     #[must_use]
     pub const fn election_timeout(&self) -> Duration {
         self.election_timeout
     }
 
-    /// Delay between unsuccessful election probes.
+    /// Delay between unsuccessful election or attach-only discovery probes.
     #[must_use]
     pub const fn retry_interval(&self) -> Duration {
         self.retry_interval
@@ -265,6 +265,20 @@ impl RuntimeLimits {
     pub const fn max_followers(&self) -> usize {
         self.max_followers
     }
+}
+
+pub(crate) fn deadline_from(
+    start: tokio::time::Instant,
+    duration: Duration,
+    phase: Phase,
+) -> Result<tokio::time::Instant, ServeError> {
+    start.checked_add(duration).ok_or_else(|| {
+        ServeError::message(
+            ErrorKind::InvalidConfiguration,
+            phase,
+            "runtime deadline exceeds the platform monotonic clock range",
+        )
+    })
 }
 
 impl Default for RuntimeLimits {

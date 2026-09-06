@@ -10,7 +10,7 @@ pub enum ErrorKind {
     InvalidConfiguration,
     /// Local authority state is malformed, insecure, or was replaced.
     Authority,
-    /// Election could not discover or acquire an owner before its deadline.
+    /// Election or attach-only discovery could not reach an owner before its deadline.
     Unavailable,
     /// A loopback connection or application byte stream failed.
     Transport,

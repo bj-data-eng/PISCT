@@ -22,7 +22,9 @@ use tokio_util::{sync::CancellationToken, task::TaskTracker};
 use crate::{
     ErrorKind, Host, HostFactory, LeaderContext, Phase, Role, RuntimeConfig, ServeError, ServeExit,
     Session, ShutdownReason,
-    authority::{Authority, Discovery, DiscoveryState, LeaseAcquisition, RuntimeLease},
+    authority::{Authority, DiscoveryState, LeaseAcquisition, RuntimeLease},
+    config::deadline_from,
+    connection::{ConnectionAttempt, connect_follower},
     protocol,
     session::Cancellation,
 };
@@ -268,7 +270,9 @@ async fn elect(
                 () = shutdown.token.cancelled() => return Ok(Election::Shutdown),
                 connection = connect_follower(discovery, limits, deadline) => connection,
             }?;
-            if let Some(stream) = connection {
+            // Election retries both unreachable endpoints and failed
+            // authentication as before; attach-only callers retain the fault.
+            if let ConnectionAttempt::Connected(stream) = connection {
                 return Ok(Election::Follower(stream));
             }
         }
@@ -291,56 +295,6 @@ async fn elect(
             () = sleep_until(retry) => {}
         }
     }
-}
-
-async fn connect_follower(
-    discovery: Discovery,
-    limits: &crate::RuntimeLimits,
-    election_deadline: Instant,
-) -> Result<Option<TcpStream>, ServeError> {
-    let connect_deadline = deadline_from(Instant::now(), limits.connect_timeout(), Phase::Connect)?
-        .min(election_deadline);
-    let stream = timeout_at(connect_deadline, TcpStream::connect(discovery.endpoint()))
-        .await
-        .ok()
-        .and_then(Result::ok);
-    let Some(mut stream) = stream else {
-        return Ok(None);
-    };
-    let authentication_deadline = deadline_from(
-        Instant::now(),
-        limits.authentication_timeout(),
-        Phase::Authentication,
-    )?
-    .min(election_deadline);
-    let generation = *discovery.generation();
-    let result = timeout_at(authentication_deadline, async {
-        stream
-            .write_all(&protocol::encode_request(&generation))
-            .await?;
-        let mut acknowledgement = [0_u8; protocol::FRAME_LEN];
-        tokio::io::AsyncReadExt::read_exact(&mut stream, &mut acknowledgement).await?;
-        protocol::verify_acknowledgement(&acknowledgement, &generation).map_err(io::Error::other)
-    })
-    .await;
-    match result {
-        Ok(Ok(())) => Ok(Some(stream)),
-        Ok(Err(_)) | Err(_) => Ok(None),
-    }
-}
-
-fn deadline_from(
-    start: Instant,
-    duration: std::time::Duration,
-    phase: Phase,
-) -> Result<Instant, ServeError> {
-    start.checked_add(duration).ok_or_else(|| {
-        ServeError::message(
-            ErrorKind::InvalidConfiguration,
-            phase,
-            "runtime deadline exceeds the platform monotonic clock range",
-        )
-    })
 }
 
 async fn serve_follower<Reader, Writer>(
