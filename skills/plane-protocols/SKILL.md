@@ -44,9 +44,11 @@ cached disposition, guard, or evidence reads.
 ## Role Authority And Evidence
 
 An assigned worker implements only its scope, makes required logical local
-commits with the commit helper, and supplies the exact task's external
-verification evidence. It does not push. A reviewer remains independent and
-read-only against repository source, Git, and planning. A holistic reviewer is
+commits under `$pisct:testing`'s applicable checkpoint procedure and the commit
+helper, and supplies the exact task's external verification evidence. The focused
+reviewer uses that same skill to examine the Git checkpoints; plane storage is
+not a command-log archive. The worker does not push. A reviewer remains
+independent and read-only against repository source, Git, and planning. A holistic reviewer is
 also independent of contributing task and adjudication reviews.
 
 No assigned role delegates, coordinates, edits planning/storage, checks out work,

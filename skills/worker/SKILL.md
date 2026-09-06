@@ -42,13 +42,10 @@ complete result that satisfies the objective and acceptance criteria; do not
 silently reduce scope, add speculative compatibility layers, or weaken tests,
 checks, policy, diagnostics, or safety constraints to make the result pass.
 
-For defects, establish the causal boundary before correction. For behavior
-changes, create an independent behavior-revealing test and prove focused RED for
-the expected reason before production changes, then prove focused GREEN and run
-the applicable affected checks. When RED is inapplicable—for example, for a
-purely mechanical, documentation, or generated-artifact change—state why and
-apply the artifact's real deterministic checks instead of manufacturing a
-source-text test.
+For defects, establish the causal boundary before correction. Apply
+`$pisct:testing`'s test-first loop, committed checkpoints when commits are
+authorized, and evidence exceptions. It alone owns the ordering and proof;
+the worker does not substitute an uncommitted test or retrospective narrative.
 
 Run already-authorized noninteractive tests, builds, generators, and probes
 through `$pisct:process`, with offline, locked, frozen, or no-fetch modes where

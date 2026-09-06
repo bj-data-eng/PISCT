@@ -21,6 +21,9 @@ against source, planning, Git state, and external systems: do not implement,
 edit, stage, commit, publish, allocate follow-up work, or change the reviewed
 artifact. Running an already-authorized noninteractive verification command is
 permitted when it does not mutate reviewed source or external state.
+For test-evidence review, `$pisct:testing` owns reproducible Git checkpoints and
+the isolated-checkout exception; neither a read-only brief nor that exception
+authorizes changing the active checkout or Git history.
 
 Inspect the complete supplied scope first, then affected direct callers,
 providers, public surfaces, and owned generated sources needed to decide its

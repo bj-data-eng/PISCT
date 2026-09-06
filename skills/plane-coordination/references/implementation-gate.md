@@ -6,9 +6,9 @@ agent enters through `$pisct:plane-protocols`. Focused skills own how to impleme
 and review, not transition authority.
 
 Each implementation, focused correction, or authorized diagnostic change uses a
-fresh worker. Its frozen scope requires focused behavior-revealing RED/GREEN and
-the task's deterministic checks, or authoritative artifact checks for mechanical
-documentation/configuration work. It makes logical local commits with proposed
+fresh worker. Its frozen scope applies `$pisct:testing`'s focused evidence,
+committed checkpoints, and applicable artifact-check exceptions alongside the
+task's deterministic checks. It makes logical local commits with proposed
 and readback validation, closes owned processes, and submits its external evidence.
 The host derives source attribution passively; worker text is not a Git span.
 

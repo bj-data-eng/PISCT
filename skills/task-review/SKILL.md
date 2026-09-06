@@ -18,10 +18,10 @@ tests are green:
 1. Every acceptance criterion is implemented without placeholder or silent scope
    reduction.
 2. Resulting behavior handles relevant normal, edge, invalid, and failure paths.
-3. Behavior work has focused test-first evidence that failed for the expected
-   missing behavior and now passes through a real front door. Tests assert
-   outcomes, introduce no production surface solely for testing, and
-   characterization covers affected behavior-preserving refactors.
+3. Behavior work satisfies `$pisct:testing`'s focused evidence and applicable
+   committed-checkpoint review. Tests assert outcomes through a real front door,
+   introduce no production surface solely for testing, and characterization
+   covers affected behavior-preserving refactors.
 4. Types encode intended semantics and phases; invalid states, conversions, and
    errors are constrained and explicitly owned.
 5. Repository ownership, component roles, dependency direction, adapters, and

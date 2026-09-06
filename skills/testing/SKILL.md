@@ -57,12 +57,48 @@ behavior:
 1. Create the smallest behavior-revealing test for the contract defined above.
 2. Run it and prove RED for the expected missing behavior or confirmed cause,
    rather than setup, timing noise, or a different failure.
-3. Implement the smallest complete behavior or correction.
-4. Prove focused GREEN, run the affected regression evidence within the caller's
-   command scope, then refactor while the focused behavior remains green.
-5. If a defect's original symptom or focused RED persists, follow the
+3. In an authorized commit-based workflow, atomically commit the applicable
+   tests and necessary fixtures or test-only support before changing production
+   behavior. Use `$pisct:git-commits` for validation. Inspect the staged diff:
+   the RED checkpoint must compile, execute the intended failing test, and contain
+   no production correction or unrelated changes. A planned commit or uncommitted
+   test is not this checkpoint; wait for its confirmed creation before code work.
+4. Implement the smallest complete behavior or correction.
+5. Prove focused GREEN with the same test and command, run the affected regression
+   evidence within the caller's command scope, and commit the complete correction.
+   Preserve the RED checkpoint in its ancestry; do not squash it into GREEN or
+   rewrite existing history to manufacture test-first evidence. Refactor while
+   the focused behavior remains green.
+6. If a defect's original symptom or focused RED persists, follow the
    failed-correction procedure in `$pisct:debugging` with the new evidence.
    Do not widen the correction by guessing.
+
+The caller retains commit authority. If the delivery requires a RED checkpoint
+but commit authority or validated tooling is missing, stop before production
+changes and report that blocker. An explicitly authorized no-commit workflow may
+retain the test-first sequence without claiming a committed checkpoint.
+
+For mechanical, documentation, generated-artifact, or other changes where a
+behavioral RED is inapplicable, state the reason and use the real deterministic
+artifact or characterization checks. Do not create a failing proxy test merely
+to produce a RED commit.
+
+## Review Reproducible Checkpoints
+
+For applicable commit-based work, identify the test-only RED commit and GREEN
+descendant inside the supplied implementation range. Inspect their diff and
+reproduce the named focused command at each exact Git state in invocation-owned
+temporary checkouts. This permits temporary extraction and build artifacts, not
+changes to the active worktree, its Git administration, or reviewed history.
+Use existing offline tooling and close/remove only owned temporary resources.
+
+Require the expected behavioral failure at RED and the same test passing at
+GREEN. Git supplies reproducible source states, not proof that a past command
+ran. Do not require committed command logs or a coordination service to store
+diagnostics. If historical work combines tests and implementation, preserve it:
+an explicitly authorized isolated backtest may supply regression evidence but
+must not be described as a historical RED commit. Unavailable proof is an
+evidence limitation; a finding requires a demonstrated violated criterion.
 
 ## Test-Double Discipline
 
@@ -116,6 +152,7 @@ existing behavior, structural-contract for a declared artifact check, or unsuppo
 when the intended test did not run or the evidence does not establish the claim.
 
 Report the claim and authority, focused RED and GREEN commands and outcomes,
-affected command matrix, any exact-artifact exception, and remaining coverage gap.
+their exact commits when applicable, affected command matrix, any exact-artifact
+exception, and remaining coverage gap.
 A passing broad suite without focused evidence does not complete the claimed
 regression proof.
