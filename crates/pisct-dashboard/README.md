@@ -1,18 +1,25 @@
 # PISCT Dashboard
 
-A read-only native viewer for the **standalone** PISCT host. The initial platform
-is Apple Silicon/macOS with Wgpu/Metal, default fonts, and accessibility enabled.
-This is not the legacy web dashboard or a root-application cutover.
+A read-only native viewer for the current PISCT host. The packaged dashboard
+initially targets Apple Silicon/macOS with Wgpu/Metal, default fonts, and
+accessibility enabled.
 
 ```sh
 cargo build --offline --locked --release -p pisct-dashboard
-target/release/pisct-dashboard --state /absolute/path/to/standalone-state.db
+target/release/pisct-dashboard
 ```
 
-Start the standalone host separately with that same state path. The dashboard
-uses the runtime's validated discovery sidecar and authenticated attach-only
-connection. It does not require a stable TCP port. It never starts a server,
-enters election, opens the database, or writes target repositories.
+With no arguments the dashboard uses the host application's shared state
+resolver: absolute `PISCT_STATE`, absolute `XDG_DATA_HOME` plus
+`pisct/state.db`, then the platform user-data default. An explicit
+`--state /absolute/path` remains the highest-precedence selection. Start the
+standalone host separately with that same state path. The dashboard never
+creates a missing default or explicit directory; it opens in its waiting state
+and observes a subsequently started host instead.
+
+The dashboard uses the runtime's validated discovery sidecar and authenticated
+attach-only connection. It does not require a stable TCP port. It never starts
+a server, enters election, opens the database, or writes target repositories.
 
 ## Reading
 
@@ -65,6 +72,6 @@ wire views; core and ledger retain all domain authority. MCP owns modern protoco
 handling, and runtime owns discovery/authentication. The client API is read-only;
 the shared local authentication mechanism does **not** provide a new server-side
 read-only role. Closing the window drains this client's work and leaves the host
-running. Release assets, installers, plugin registration, and cutover are separate.
+running. Repository packaging installs this native dashboard with the current host.
 
 See [validation](validation.md) for measured coverage and native observations.

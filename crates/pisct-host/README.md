@@ -213,7 +213,7 @@ declared-scope Git checks; generation never silently extends those scopes.
 Filesystem checks provide optimistic stability for trusted local repositories,
 not isolation against hostile concurrent filesystem replacement. Errors after
 atomic replacement identify an uncertain outcome; pre-replacement errors leave
-the previous document intact. Legacy root generation remains unchanged.
+the previous document intact. No alternate generation path owns these writes.
 
 ## Ownership
 
@@ -245,12 +245,25 @@ before the shared database is released.
 ## Process entry point
 
 ```text
-pisct-host serve --state /absolute/path/to/pisct.db
+pisct-host serve [--state /absolute/path/to/pisct.db]
 ```
 
+State selection is centralized in this application layer and uses the first
+present source: explicit `--state`, absolute `PISCT_STATE`, absolute
+`XDG_DATA_HOME` plus `pisct/state.db`, then the platform user-data location.
+The macOS default is `~/Library/Application Support/pisct/state.db`; the Linux
+default is `~/.local/share/pisct/state.db`; Windows remains beneath absolute
+`LOCALAPPDATA`. Relative environment values fail instead of silently falling
+through.
+
 The state path is also the normalized local runtime authority selector; runtime
-sidecars are derived from it. Its containing directory must already exist and
-meet `pisct-runtime`'s platform security requirements.
+sidecars are derived from it. Explicit paths and `PISCT_STATE` retain the
+library contract that their secure containing directory already exists. For a
+default selection only, startup may create the single `pisct` application
+directory with private `0700` Unix permissions. It does not recursively create
+the data base and rejects symbolic links, non-directories, redirected paths,
+insecure parents, or an existing redirected state file before host startup.
+`--help` and `--version` do not resolve state or start the host.
 
 See [public-contract acceptance](docs/acceptance.md) for executable examples,
 coverage boundaries, response-size measurements, and reproduction commands.

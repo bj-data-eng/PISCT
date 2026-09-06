@@ -251,6 +251,24 @@ async fn absent_host_never_allocates_authority_and_close_drains_waiter() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn missing_default_directory_waits_without_creating_it() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = directory.path().join("missing/pisct/state.db");
+    let (owner, mut backend) = BackendOwner::start(
+        DashboardConfig::new(&state).unwrap(),
+        egui::Context::default(),
+    )
+    .unwrap();
+    let event = tokio::time::timeout(Duration::from_secs(3), backend.events.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(event, Event::Waiting(message) if message == "Waiting for PISCT host"));
+    owner.finish().unwrap();
+    assert!(!directory.path().join("missing").exists());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn replacement_refreshes_discovery_and_dashboard_close_leaves_host_alive() {
     tokio::time::timeout(Duration::from_secs(60), async {
         let directory = tempfile::tempdir().unwrap();

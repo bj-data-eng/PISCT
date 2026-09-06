@@ -129,8 +129,39 @@ async fn serve(
         })
         .map_err(|error| DashboardError::with_source(ErrorKind::Configuration, error))?;
     while !shutdown.is_cancelled() {
+        let authority = match config.authority() {
+            Ok(authority) => authority,
+            Err(_) if config.containing_directory_is_missing() => {
+                if !deliver(
+                    &events,
+                    &context,
+                    &shutdown,
+                    Event::Waiting("Waiting for PISCT host".into()),
+                )
+                .await
+                {
+                    break;
+                }
+                tokio::select! { () = shutdown.cancelled() => break, () = tokio::time::sleep(Duration::from_secs(2)) => {} }
+                continue;
+            }
+            Err(error) => {
+                if !deliver(
+                    &events,
+                    &context,
+                    &shutdown,
+                    Event::Waiting(format!("Connection configuration failed: {error}")),
+                )
+                .await
+                {
+                    break;
+                }
+                tokio::select! { () = shutdown.cancelled() => break, () = tokio::time::sleep(Duration::from_secs(2)) => {} }
+                continue;
+            }
+        };
         let connection = pisct_runtime::connect_existing(
-            pisct_runtime::RuntimeConfig::new(config.authority()),
+            pisct_runtime::RuntimeConfig::new(authority),
             shutdown.cancelled(),
         )
         .await;
