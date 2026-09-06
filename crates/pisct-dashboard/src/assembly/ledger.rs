@@ -243,6 +243,55 @@ fn row_cells(
         .collect())
 }
 
+fn column_type(value: &ledger::ColumnType) -> String {
+    match value {
+        ledger::ColumnType::Text => "text".into(),
+        ledger::ColumnType::Integer => "integer".into(),
+        ledger::ColumnType::Boolean => "boolean".into(),
+        ledger::ColumnType::Reference => "opaque reference".into(),
+        ledger::ColumnType::Choice(options) => format!(
+            "choice: {}",
+            options
+                .values()
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    }
+}
+fn table_bytes(value: &Table) -> usize {
+    value.title.len()
+        + value.address.len()
+        + value.columns.iter().map(String::len).sum::<usize>()
+        + value
+            .rows
+            .iter()
+            .map(|row| {
+                row.address.len()
+                    + row.cells.iter().map(String::len).sum::<usize>()
+                    + row.read.label.len()
+                    + row.read.location.key().len()
+            })
+            .sum::<usize>()
+        + value
+            .progress
+            .iter()
+            .map(|(a, b)| a.len() + b.len())
+            .sum::<usize>()
+        + value
+            .next
+            .as_ref()
+            .map(|link| link.label.len() + link.location.key().len())
+            .unwrap_or_default()
+}
+fn stale() -> DashboardError {
+    DashboardError::message(
+        ErrorKind::Inspection,
+        "ledger changed during assembly; refresh its current table",
+    )
+}
+
 #[cfg(test)]
 mod row_validation_tests {
     use super::*;
@@ -329,52 +378,4 @@ mod row_validation_tests {
             ["true", "7", "clear", "", "cases.rs#valid", "open"]
         );
     }
-}
-fn column_type(value: &ledger::ColumnType) -> String {
-    match value {
-        ledger::ColumnType::Text => "text".into(),
-        ledger::ColumnType::Integer => "integer".into(),
-        ledger::ColumnType::Boolean => "boolean".into(),
-        ledger::ColumnType::Reference => "opaque reference".into(),
-        ledger::ColumnType::Choice(options) => format!(
-            "choice: {}",
-            options
-                .values()
-                .iter()
-                .map(ToString::to_string)
-                .collect::<Vec<_>>()
-                .join(", ")
-        ),
-    }
-}
-fn table_bytes(value: &Table) -> usize {
-    value.title.len()
-        + value.address.len()
-        + value.columns.iter().map(String::len).sum::<usize>()
-        + value
-            .rows
-            .iter()
-            .map(|row| {
-                row.address.len()
-                    + row.cells.iter().map(String::len).sum::<usize>()
-                    + row.read.label.len()
-                    + row.read.location.key().len()
-            })
-            .sum::<usize>()
-        + value
-            .progress
-            .iter()
-            .map(|(a, b)| a.len() + b.len())
-            .sum::<usize>()
-        + value
-            .next
-            .as_ref()
-            .map(|link| link.label.len() + link.location.key().len())
-            .unwrap_or_default()
-}
-fn stale() -> DashboardError {
-    DashboardError::message(
-        ErrorKind::Inspection,
-        "ledger changed during assembly; refresh its current table",
-    )
 }
