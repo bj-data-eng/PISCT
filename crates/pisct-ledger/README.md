@@ -12,6 +12,12 @@ caller-owned `pisct-db::Database`; table pages and progress counts are derived.
 `pisct-state-machine` independently validates the selected ledger/row
 projection after loading and before every commit.
 
+After an apply acknowledgement is unknown, persistence reloads authoritative
+state. An exact post-state reconciles success; an exact pre-state permits at
+most one identical retry. If either authoritative readback fails, the result
+remains `CommitOutcomeUnknown` so callers can retry the original request
+unchanged without treating the write as known to have failed.
+
 The crate does not own scripts, import formats, test runs, workflow state, MCP,
 Git, process control, or raw SQL. A caller may translate external data into one
 ordinary typed batch, but receives no alternate storage or authority path.

@@ -1,6 +1,9 @@
 mod navigation;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    future::Future,
+};
 
 use pisct_db::{
     BatchError, Database, DocumentBody, DocumentCreate, DocumentId, DocumentRevision,
@@ -1177,45 +1180,20 @@ impl Persistence {
         batch: &WriteBatch,
         error: DatabaseError,
     ) -> Result<CommitResult> {
-        if !matches!(
-            error.kind(),
-            DatabaseErrorKind::CommitOutcomeUnknown
-                | DatabaseErrorKind::Stale
-                | DatabaseErrorKind::Conflict
-        ) {
-            return Err(map_database_error(error));
-        }
-        let stored = self.load().await?;
-        if stored == proposed {
-            return Ok(CommitResult::Applied(stored));
-        }
-        if error.kind() == DatabaseErrorKind::CommitOutcomeUnknown && stored == *current {
-            match self.database.apply(batch).await {
-                Ok(_) => return Ok(CommitResult::Applied(proposed)),
-                Err(retry)
-                    if matches!(
-                        retry.kind(),
-                        DatabaseErrorKind::CommitOutcomeUnknown
-                            | DatabaseErrorKind::Stale
-                            | DatabaseErrorKind::Conflict
-                    ) =>
-                {
-                    let reloaded = self.load().await?;
-                    if reloaded == proposed {
-                        return Ok(CommitResult::Applied(reloaded));
-                    }
-                    return Ok(CommitResult::Diverged(
-                        reloaded,
-                        stale("ledger authority diverged while reconciling an unknown commit"),
-                    ));
-                }
-                Err(retry) => return Err(map_database_error(retry)),
-            }
-        }
-        Ok(CommitResult::Diverged(
-            stored,
-            stale("ledger authority changed concurrently"),
-        ))
+        reconcile_after_commit_error(
+            current,
+            proposed,
+            map_database_error(error),
+            || self.load(),
+            || async {
+                self.database
+                    .apply(batch)
+                    .await
+                    .map(|_| ())
+                    .map_err(map_database_error)
+            },
+        )
+        .await
     }
 
     async fn load(&self) -> Result<Authority> {
@@ -1459,6 +1437,74 @@ impl Persistence {
     }
 }
 
+async fn reconcile_after_commit_error<Reload, ReloadFuture, Retry, RetryFuture>(
+    current: &Authority,
+    proposed: Authority,
+    error: LedgerError,
+    mut reload: Reload,
+    mut retry: Retry,
+) -> Result<CommitResult>
+where
+    Reload: FnMut() -> ReloadFuture,
+    ReloadFuture: Future<Output = Result<Authority>>,
+    Retry: FnMut() -> RetryFuture,
+    RetryFuture: Future<Output = Result<()>>,
+{
+    let kind = error.kind();
+    if !matches!(
+        kind,
+        ErrorKind::CommitOutcomeUnknown | ErrorKind::Stale | ErrorKind::Conflict
+    ) {
+        return Err(error);
+    }
+    let stored = reload()
+        .await
+        .map_err(|load_error| reconciliation_readback_error(kind, load_error))?;
+    if stored == proposed {
+        return Ok(CommitResult::Applied(stored));
+    }
+    if kind == ErrorKind::CommitOutcomeUnknown && stored == *current {
+        match retry().await {
+            Ok(()) => return Ok(CommitResult::Applied(proposed)),
+            Err(retry)
+                if matches!(
+                    retry.kind(),
+                    ErrorKind::CommitOutcomeUnknown | ErrorKind::Stale | ErrorKind::Conflict
+                ) =>
+            {
+                let reloaded = reload()
+                    .await
+                    .map_err(|load_error| reconciliation_readback_error(kind, load_error))?;
+                if reloaded == proposed {
+                    return Ok(CommitResult::Applied(reloaded));
+                }
+                return Ok(CommitResult::Diverged(
+                    reloaded,
+                    stale("ledger authority diverged while reconciling an unknown commit"),
+                ));
+            }
+            Err(retry) => return Err(retry),
+        }
+    }
+    Ok(CommitResult::Diverged(
+        stored,
+        stale("ledger authority changed concurrently"),
+    ))
+}
+
+fn reconciliation_readback_error(kind: ErrorKind, load_error: LedgerError) -> LedgerError {
+    if kind == ErrorKind::CommitOutcomeUnknown {
+        LedgerError::with_source(
+            ErrorKind::CommitOutcomeUnknown,
+            Phase::Persist,
+            "ledger authority could not be reloaded after an unknown commit outcome",
+            load_error,
+        )
+    } else {
+        load_error
+    }
+}
+
 fn canonical_body<T: Serialize>(type_name: &'static str, value: &T) -> Result<DocumentBody> {
     let bytes = serde_json::to_vec(value).map_err(|error| {
         LedgerError::with_source(
@@ -1641,4 +1687,274 @@ fn corrupt(message: impl Into<String>) -> LedgerError {
 }
 fn exhausted() -> LedgerError {
     resource("ledger identity or revision space is exhausted")
+}
+
+#[cfg(test)]
+mod reconciliation_tests {
+    use std::{cell::Cell, collections::VecDeque, error::Error as _, future::ready};
+
+    use super::*;
+
+    fn authority(document_id: i64) -> Authority {
+        Authority {
+            contract: DocumentReference::new(
+                DocumentId::new(document_id).expect("positive document identity"),
+                Revision::INITIAL,
+            ),
+            workspaces: BTreeMap::new(),
+        }
+    }
+
+    fn error(kind: ErrorKind, phase: Phase, message: &'static str) -> LedgerError {
+        LedgerError::message(kind, phase, message)
+    }
+
+    #[tokio::test]
+    async fn unknown_commit_failed_initial_readback_preserves_uncertainty() {
+        let current = authority(1);
+        let proposed = authority(2);
+        let mut reloads = VecDeque::from([Err(error(
+            ErrorKind::Persistence,
+            Phase::Load,
+            "initial readback failed",
+        ))]);
+        let retries = Cell::new(0);
+
+        let failure = match reconcile_after_commit_error(
+            &current,
+            proposed,
+            error(
+                ErrorKind::CommitOutcomeUnknown,
+                Phase::Persist,
+                "apply acknowledgement was unknown",
+            ),
+            || ready(reloads.pop_front().expect("scripted readback")),
+            || {
+                retries.set(retries.get() + 1);
+                ready(Ok(()))
+            },
+        )
+        .await
+        {
+            Ok(_) => panic!("failed readback must retain commit uncertainty"),
+            Err(failure) => failure,
+        };
+
+        assert_eq!(failure.kind(), ErrorKind::CommitOutcomeUnknown);
+        assert_eq!(failure.phase(), Phase::Persist);
+        assert_eq!(
+            failure.source().expect("readback diagnosis").to_string(),
+            "initial readback failed"
+        );
+        assert_eq!(retries.get(), 0);
+    }
+
+    #[tokio::test]
+    async fn unknown_commit_failed_post_retry_readback_preserves_uncertainty() {
+        let current = authority(1);
+        let proposed = authority(2);
+        let mut reloads = VecDeque::from([
+            Ok(current.clone()),
+            Err(error(
+                ErrorKind::Persistence,
+                Phase::Load,
+                "post-retry readback failed",
+            )),
+        ]);
+        let retries = Cell::new(0);
+        let mut retry = Some(Err(error(
+            ErrorKind::CommitOutcomeUnknown,
+            Phase::Persist,
+            "retry acknowledgement was unknown",
+        )));
+
+        let failure = match reconcile_after_commit_error(
+            &current,
+            proposed,
+            error(
+                ErrorKind::CommitOutcomeUnknown,
+                Phase::Persist,
+                "apply acknowledgement was unknown",
+            ),
+            || ready(reloads.pop_front().expect("scripted readback")),
+            || {
+                retries.set(retries.get() + 1);
+                ready(retry.take().expect("single scripted retry"))
+            },
+        )
+        .await
+        {
+            Ok(_) => panic!("failed post-retry readback must retain commit uncertainty"),
+            Err(failure) => failure,
+        };
+
+        assert_eq!(failure.kind(), ErrorKind::CommitOutcomeUnknown);
+        assert_eq!(failure.phase(), Phase::Persist);
+        assert_eq!(
+            failure.source().expect("readback diagnosis").to_string(),
+            "post-retry readback failed"
+        );
+        assert_eq!(retries.get(), 1);
+    }
+
+    #[tokio::test]
+    async fn unknown_commit_with_committed_proposal_reconciles_without_retry() {
+        let current = authority(1);
+        let proposed = authority(2);
+        let mut reloads = VecDeque::from([Ok(proposed.clone())]);
+        let retries = Cell::new(0);
+
+        let outcome = reconcile_after_commit_error(
+            &current,
+            proposed.clone(),
+            error(
+                ErrorKind::CommitOutcomeUnknown,
+                Phase::Persist,
+                "apply acknowledgement was unknown",
+            ),
+            || ready(reloads.pop_front().expect("scripted readback")),
+            || {
+                retries.set(retries.get() + 1);
+                ready(Ok(()))
+            },
+        )
+        .await
+        .expect("committed proposal reconciles");
+
+        let CommitResult::Applied(stored) = outcome else {
+            panic!("committed proposal must be applied");
+        };
+        assert_eq!(stored, proposed);
+        assert_eq!(retries.get(), 0);
+    }
+
+    #[tokio::test]
+    async fn unknown_commit_with_exact_pre_state_retries_once() {
+        let current = authority(1);
+        let proposed = authority(2);
+        let mut reloads = VecDeque::from([Ok(current.clone())]);
+        let retries = Cell::new(0);
+
+        let outcome = reconcile_after_commit_error(
+            &current,
+            proposed.clone(),
+            error(
+                ErrorKind::CommitOutcomeUnknown,
+                Phase::Persist,
+                "apply acknowledgement was unknown",
+            ),
+            || ready(reloads.pop_front().expect("scripted readback")),
+            || {
+                retries.set(retries.get() + 1);
+                ready(Ok(()))
+            },
+        )
+        .await
+        .expect("exact pre-state permits one exact retry");
+
+        let CommitResult::Applied(stored) = outcome else {
+            panic!("successful exact retry must apply the proposal");
+        };
+        assert_eq!(stored, proposed);
+        assert_eq!(retries.get(), 1);
+    }
+
+    #[tokio::test]
+    async fn unknown_commit_with_divergent_state_does_not_retry() {
+        let current = authority(1);
+        let proposed = authority(2);
+        let divergent = authority(3);
+        let mut reloads = VecDeque::from([Ok(divergent.clone())]);
+        let retries = Cell::new(0);
+
+        let outcome = reconcile_after_commit_error(
+            &current,
+            proposed,
+            error(
+                ErrorKind::CommitOutcomeUnknown,
+                Phase::Persist,
+                "apply acknowledgement was unknown",
+            ),
+            || ready(reloads.pop_front().expect("scripted readback")),
+            || {
+                retries.set(retries.get() + 1);
+                ready(Ok(()))
+            },
+        )
+        .await
+        .expect("divergent authority is an observed result");
+
+        let CommitResult::Diverged(stored, failure) = outcome else {
+            panic!("divergent authority must not be applied");
+        };
+        assert_eq!(stored, divergent);
+        assert_eq!(failure.kind(), ErrorKind::Stale);
+        assert_eq!(retries.get(), 0);
+    }
+
+    #[tokio::test]
+    async fn stale_and_conflict_apply_failures_never_retry() {
+        for kind in [ErrorKind::Stale, ErrorKind::Conflict] {
+            let current = authority(1);
+            let proposed = authority(2);
+            let mut reloads = VecDeque::from([Ok(current.clone())]);
+            let retries = Cell::new(0);
+
+            let outcome = reconcile_after_commit_error(
+                &current,
+                proposed,
+                error(kind, Phase::Persist, "known apply failure"),
+                || ready(reloads.pop_front().expect("scripted readback")),
+                || {
+                    retries.set(retries.get() + 1);
+                    ready(Ok(()))
+                },
+            )
+            .await
+            .expect("authoritative state resolves known apply failure");
+
+            let CommitResult::Diverged(stored, failure) = outcome else {
+                panic!("known apply failure must not trigger a blind retry");
+            };
+            assert_eq!(stored, current);
+            assert_eq!(failure.kind(), ErrorKind::Stale);
+            assert_eq!(retries.get(), 0);
+        }
+    }
+
+    #[tokio::test]
+    async fn unknown_retry_with_committed_proposal_reconciles_after_readback() {
+        let current = authority(1);
+        let proposed = authority(2);
+        let mut reloads = VecDeque::from([Ok(current.clone()), Ok(proposed.clone())]);
+        let retries = Cell::new(0);
+        let mut retry = Some(Err(error(
+            ErrorKind::Conflict,
+            Phase::Persist,
+            "retry conflicted after committing",
+        )));
+
+        let outcome = reconcile_after_commit_error(
+            &current,
+            proposed.clone(),
+            error(
+                ErrorKind::CommitOutcomeUnknown,
+                Phase::Persist,
+                "apply acknowledgement was unknown",
+            ),
+            || ready(reloads.pop_front().expect("scripted readback")),
+            || {
+                retries.set(retries.get() + 1);
+                ready(retry.take().expect("single scripted retry"))
+            },
+        )
+        .await
+        .expect("post-retry proposal readback reconciles");
+
+        let CommitResult::Applied(stored) = outcome else {
+            panic!("post-retry proposal must be applied");
+        };
+        assert_eq!(stored, proposed);
+        assert_eq!(retries.get(), 1);
+    }
 }
