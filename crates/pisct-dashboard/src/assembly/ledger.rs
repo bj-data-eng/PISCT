@@ -86,27 +86,7 @@ pub(super) async fn table(
         }
         last_code = Some(value.revision().path().code());
         let address = format!("{workspace}/{}", value.revision());
-        let mut cells = Vec::new();
-        for column in definition.schema().columns() {
-            let cell = value
-                .row()
-                .cells()
-                .iter()
-                .find(|cell| cell.key() == column.key());
-            if cell.is_none() && column.required() {
-                return Err(protocol("required ledger cell is absent"));
-            }
-            cells.push(cell.map(|cell| cell_text(cell.value())).unwrap_or_default());
-        }
-        if value.row().cells().iter().any(|cell| {
-            !definition
-                .schema()
-                .columns()
-                .iter()
-                .any(|column| column.key() == cell.key())
-        }) {
-            return Err(protocol("ledger row contains a column outside its schema"));
-        }
+        let cells = row_cells(value.row(), definition.schema())?;
         let request = Request::read(Read::Defect(ledger::DefectQuery::new(
             value.revision().path().clone(),
             Some(value.revision().revision()),
@@ -242,6 +222,112 @@ fn cell_text(value: &ledger::CellValue) -> String {
         ledger::CellValue::Boolean(value) => value.to_string(),
         ledger::CellValue::Choice(value) => value.to_string(),
         ledger::CellValue::Reference(value) => value.to_string(),
+    }
+}
+fn row_cells(
+    row: &ledger::DefectRow,
+    schema: &ledger::LedgerSchema,
+) -> Result<Vec<String>, DashboardError> {
+    row.validate_against(schema)
+        .map_err(|error| DashboardError::with_source(ErrorKind::Protocol, error))?;
+    Ok(schema
+        .columns()
+        .iter()
+        .map(|column| {
+            row.cells()
+                .iter()
+                .find(|cell| cell.key() == column.key())
+                .map(|cell| cell_text(cell.value()))
+                .unwrap_or_default()
+        })
+        .collect())
+}
+
+#[cfg(test)]
+mod row_validation_tests {
+    use super::*;
+    use serde_json::{Value, json};
+
+    fn schema() -> ledger::LedgerSchema {
+        serde_json::from_value(json!([
+            {"key":"active","label":"Active","column_type":{"kind":"boolean"},"required":true},
+            {"key":"count","label":"Count","column_type":{"kind":"integer"},"required":true},
+            {"key":"note","label":"Note","column_type":{"kind":"text"},"required":true},
+            {"key":"optional","label":"Optional","column_type":{"kind":"text"},"required":false},
+            {"key":"source","label":"Source","column_type":{"kind":"reference"},"required":true},
+            {"key":"state","label":"State","column_type":{"kind":"choice","options":["open","closed"]},"required":true}
+        ]))
+        .expect("received schema")
+    }
+
+    fn valid_row() -> Value {
+        json!([
+            {"key":"active","value":{"kind":"boolean","value":true}},
+            {"key":"count","value":{"kind":"integer","value":7}},
+            {"key":"note","value":{"kind":"text","value":"clear"}},
+            {"key":"optional","value":{"kind":"text","value":"present"}},
+            {"key":"source","value":{"kind":"reference","value":"cases.rs#valid"}},
+            {"key":"state","value":{"kind":"choice","value":"open"}}
+        ])
+    }
+
+    fn received_row(value: Value) -> ledger::DefectRow {
+        serde_json::from_value(value).expect("received row has canonical keys and values")
+    }
+
+    fn assert_protocol_rejection(value: Value) {
+        let error = row_cells(&received_row(value), &schema()).expect_err("invalid received row");
+        assert_eq!(error.kind(), ErrorKind::Protocol);
+    }
+
+    #[test]
+    fn received_missing_required_or_unknown_cells_fail_before_rendering() {
+        let mut missing = valid_row();
+        missing.as_array_mut().unwrap().remove(0);
+        assert_protocol_rejection(missing);
+
+        let mut unknown = valid_row();
+        unknown
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"key":"unknown","value":{"kind":"text","value":"outside schema"}}));
+        assert_protocol_rejection(unknown);
+    }
+
+    #[test]
+    fn received_wrong_value_type_fails_before_rendering() {
+        let mut value = valid_row();
+        value[0]["value"] = json!({"kind":"text","value":"true"});
+        assert_protocol_rejection(value);
+    }
+
+    #[test]
+    fn received_choice_outside_schema_domain_fails_before_rendering() {
+        let mut value = valid_row();
+        value[5]["value"]["value"] = json!("paused");
+        assert_protocol_rejection(value);
+    }
+
+    #[test]
+    fn received_control_character_text_fails_before_rendering() {
+        let mut value = valid_row();
+        value[2]["value"]["value"] = json!("line one\nline two");
+        assert_protocol_rejection(value);
+    }
+
+    #[test]
+    fn received_valid_optional_cells_and_all_value_kinds_render_unchanged() {
+        assert_eq!(
+            row_cells(&received_row(valid_row()), &schema()).unwrap(),
+            ["true", "7", "clear", "present", "cases.rs#valid", "open"]
+        );
+
+        let mut without_optional = valid_row();
+        without_optional.as_array_mut().unwrap().remove(3);
+        assert_eq!(
+            row_cells(&received_row(without_optional), &schema()).unwrap(),
+            ["true", "7", "clear", "", "cases.rs#valid", "open"]
+        );
     }
 }
 fn column_type(value: &ledger::ColumnType) -> String {
