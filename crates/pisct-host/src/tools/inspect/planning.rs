@@ -50,6 +50,7 @@ pub struct Selectors {
     generation: Option<crate::generation::GenerationPreparation>,
     document: Option<ReadLink>,
     candidate: Option<ReadLink>,
+    accepted_review: Option<ReadLink>,
     draft: Option<ReadLink>,
     draft_status: Option<StatusLink>,
     actions: StatusLink,
@@ -106,6 +107,7 @@ impl Selectors {
         scope: core::PlanningPath,
         selected: core::ResolvedPlanningSource,
         bytes: Budget,
+        accepted_review: Option<&core::RoleContextQuery>,
     ) -> Result<Self, ToolFailure> {
         let link = |collection| {
             status_query(snapshot, scope, selected, collection)
@@ -118,6 +120,9 @@ impl Selectors {
                 .then(|| crate::generation::GenerationPreparation::new(snapshot))
                 .flatten(),
             document: document_link(snapshot, scope, selected, None)?,
+            accepted_review: accepted_review
+                .cloned()
+                .map(|query| ReadLink::new(Read::Role(query))),
             draft: draft
                 .map(|source| document_link(snapshot, root, source, None))
                 .transpose()?
@@ -454,7 +459,13 @@ pub(in crate::tools) fn render(
         value: &value,
         bytes,
         budget,
-        select: Selectors::new(value.snapshot(), value.scope(), value.source(), bytes)?,
+        select: Selectors::new(
+            value.snapshot(),
+            value.scope(),
+            value.source(),
+            bytes,
+            value.accepted_review(),
+        )?,
     };
     let entries = match value.entries() {
         core::StatusEntries::Actions(values) => Entries::Actions(
@@ -692,6 +703,10 @@ impl Selectors {
     #[must_use]
     pub fn candidate(&self) -> Option<&ReadLink> {
         self.candidate.as_ref()
+    }
+    #[must_use]
+    pub fn accepted_review(&self) -> Option<&ReadLink> {
+        self.accepted_review.as_ref()
     }
     #[must_use]
     pub fn draft(&self) -> Option<&ReadLink> {

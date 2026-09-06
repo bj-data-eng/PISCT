@@ -34,6 +34,7 @@ pub(super) async fn load(
             reviews::candidate(session, workspace, value.package())
         }
         ReadResult::Role(value) => reviews::role(session, workspace, &value).await,
+        ReadResult::RoleEvidence(value) => reviews::evidence(session, workspace, &value).await,
         ReadResult::Execution(value) => {
             let execution = value.execution();
             session.snapshot.title = format!(
@@ -154,6 +155,12 @@ pub(super) fn validate_response(
                 && query.epoch().is_none_or(|epoch| epoch == value.epoch())
         }
         (Read::Role(query), ReadResult::Role(value)) => {
+            value.project() == &query.project()
+                && value.project().workspace().as_str() == workspace
+                && value.assignment().attempt() == query.attempt()
+                && query.epoch().is_none_or(|epoch| epoch == value.epoch())
+        }
+        (Read::RoleEvidence(query), ReadResult::RoleEvidence(value)) => {
             value.project() == &query.project()
                 && value.project().workspace().as_str() == workspace
                 && value.assignment().attempt() == query.attempt()

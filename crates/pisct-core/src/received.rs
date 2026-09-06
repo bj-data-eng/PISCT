@@ -47,6 +47,12 @@ pub type CandidatePackageView = crate::CandidatePackageView<true>;
 pub type FindingContextView = crate::FindingContextView<true>;
 /// Received, read-only `RoleContextView`; never an owner-produced value.
 pub type RoleContextView = crate::RoleContextView<true>;
+/// Received completion summary; never an authoritative submission.
+pub type RoleSubmissionView = crate::RoleSubmissionView<true>;
+/// Received implementation summary without physical Git evidence.
+pub type ImplementationCompletionView = crate::ImplementationCompletionView<true>;
+/// Received exact frozen role evidence; never an originating record.
+pub type RoleEvidenceView = crate::RoleEvidenceView<true>;
 /// Received, read-only `ExecutionContextView`; never an owner-produced value.
 pub type ExecutionContextView = crate::ExecutionContextView<true>;
 /// Received, read-only `ConfirmationContextView`; never an owner-produced value.

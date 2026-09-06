@@ -16,6 +16,8 @@ pub enum ErrorKind {
     InvalidInput,
     /// An exact immutable identity could not be found.
     NotFound,
+    /// The project has no current planning candidate; refresh project status.
+    CandidateNotFound,
     /// The requested identity already has a different meaning.
     Conflict,
     /// An expected revision or accepted basis is no longer current.

@@ -31,6 +31,80 @@ fn hierarchy_plan(project: &ProjectKey) -> DraftPlan {
 }
 
 #[tokio::test]
+async fn accepted_status_without_erased_review_anchor_keeps_navigation_available() {
+    let (_directory, mut owner) = owner().await;
+    let (project, _) = draft_command();
+    let CommandResult::DraftCurrent(created) = owner
+        .execute(Command::CreateProjectDraft(
+            CreateProjectDraft::new(project.clone(), hierarchy_plan(&project)).unwrap(),
+        ))
+        .await
+        .unwrap()
+    else {
+        panic!("draft result");
+    };
+    let first = review_and_confirm_current_draft(
+        &mut owner,
+        &project,
+        created.epoch(),
+        created.draft(),
+        None,
+    )
+    .await;
+    // Model the normalized legacy boundary: the accepted cursor outlives an
+    // erased review, while surviving impact still names its retained G1 review.
+    // This tests the read owner's valid projection seam, not a new purge policy.
+    let purged = owner
+        .project(&project)
+        .unwrap()
+        .purge_subtree("P01/I02".parse().unwrap(), &BTreeSet::new())
+        .expect("valid purge projection without lifecycle retention")
+        .planning;
+    let projection = purged.to_projection();
+    let second = first.accepted().checked_next().unwrap();
+    let mut baseline = serde_json::to_value(projection.purge_baseline().unwrap()).unwrap();
+    baseline["accepted_revision"] = serde_json::json!(second);
+    baseline["last_project_revision"] = serde_json::json!(second);
+    let legacy =
+        crate::planning::PlanningProjection::new(crate::planning::PlanningProjectionParts {
+            project: project.project(),
+            accepted_revision: Some(second),
+            accepted: projection.accepted().clone(),
+            accepted_dependencies: projection.accepted_dependencies().clone(),
+            accepted_references: projection.accepted_references().clone(),
+            lineage: projection.lineage().clone(),
+            documents: projection.documents().clone(),
+            draft: projection.draft().cloned(),
+            draft_history: projection.draft_history().to_vec(),
+            candidate: projection.candidate().cloned(),
+            candidate_history: projection.candidate_history().to_vec(),
+            locked_prefixes: BTreeSet::new(),
+            archived: projection.is_archived(),
+            purge_baseline: Some(Box::new(serde_json::from_value(baseline).unwrap())),
+        });
+    let purged = ProjectPlanning::from_projection(legacy, owner.domain.limits().clone())
+        .expect("valid legacy planning projection");
+    let reviews = purged.confirmed_planning_reviews().unwrap();
+    assert!(reviews.contains_key(&first.accepted()));
+    assert!(!reviews.contains_key(&second));
+    owner.projects.insert(project.clone(), purged);
+    let result = owner.execute_navigation(NavigationQuery::Status(
+        StatusQuery::new(project.clone(), None).unwrap(),
+    ));
+    owner.git.shutdown().await.unwrap();
+    let NavigationResult::Status(view) =
+        result.expect("missing erased anchor is unavailable, not corrupt")
+    else {
+        panic!("status result");
+    };
+    assert_eq!(view.snapshot().accepted(), Some(second));
+    assert_eq!(
+        serde_json::to_value(view).unwrap()["accepted_review"],
+        serde_json::Value::Null
+    );
+}
+
+#[tokio::test]
 async fn accepted_status_explains_initial_basis_without_fabricating_an_action() {
     let (_directory, owner) = owner().await;
     let handle = owner.handle();
@@ -519,7 +593,7 @@ async fn navigation_candidate_confirmation_and_published_document_reads_share_fr
             .await
             .expect_err("confirmed candidate no longer current")
             .kind(),
-        ErrorKind::NotFound
+        ErrorKind::CandidateNotFound
     );
     shutdown.cancel();
     serving.await.expect("actor task").expect("shutdown");

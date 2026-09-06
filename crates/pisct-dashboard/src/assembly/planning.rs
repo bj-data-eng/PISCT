@@ -86,6 +86,16 @@ pub(super) async fn load(
             ),
         })?;
     }
+    if let Some(review) = page.select().accepted_review() {
+        session.link(Link {
+            label: "Accepted planning's successful review".into(),
+            location: address::read_location(
+                workspace,
+                "accepted planning review",
+                review.request(),
+            ),
+        })?;
+    }
     let first_children =
         collect_children(session, &guard, page.select().children().request()).await?;
     let root_document = resolve_document(

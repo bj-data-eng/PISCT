@@ -62,6 +62,10 @@ impl RecoveryInput for NavigationRequest<Read> {
                     query.workspace().clone(),
                     query.attempt(),
                 )),
+                Read::RoleEvidence(query) => Read::RoleEvidence(core::RoleContextQuery::new(
+                    query.workspace().clone(),
+                    query.attempt(),
+                )),
                 Read::Execution(query) => {
                     Read::Execution(core::ExecutionContextQuery::new(query.reference().clone()))
                 }

@@ -138,6 +138,14 @@ pub(crate) fn fresh_location(location: &Location) -> Location {
                     query.attempt(),
                 )),
             ),
+            Read::RoleEvidence(query) => read_location(
+                workspace,
+                &format!("{} evidence", query.attempt()),
+                Request::role_evidence(core::RoleContextQuery::new(
+                    query.workspace().clone(),
+                    query.attempt(),
+                )),
+            ),
             Read::LedgerDefinition(_)
             | Read::Defect(_)
             | Read::Repository(_)

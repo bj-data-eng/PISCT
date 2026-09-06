@@ -779,7 +779,7 @@ fn worker_span_advances_only_scopes_intersecting_derived_paths() {
 
 #[tokio::test]
 async fn completed_multi_repository_worker_retains_only_changed_span_evidence() {
-    let (_database_directory, owner) = owner().await;
+    let (_database_directory, mut owner) = owner().await;
     let first_repository = repository();
     let second_repository = repository();
     let first_path = repository_path(&first_repository);
@@ -1196,7 +1196,81 @@ async fn completed_multi_repository_worker_retains_only_changed_span_evidence() 
         implementation_authority.blockers(),
     );
 
+    // Install the independently built frozen record through the in-memory
+    // actor fixture seam, with a real project epoch for the public read guard.
+    owner
+        .execute(Command::CreateProjectDraft(
+            CreateProjectDraft::new(
+                project_key.clone(),
+                draft_plan(&project_key, "Exact retained implementation evidence."),
+            )
+            .expect("fixture project request"),
+        ))
+        .await
+        .expect("fixture project epoch");
+    owner.projects.insert(project_key.clone(), planning);
+    owner.lifecycles.insert(project_key.clone(), state);
+    let query = crate::NavigationQuery::RoleEvidence(crate::RoleContextQuery::new(
+        project_key.workspace().clone(),
+        attempt,
+    ));
+    let crate::NavigationResult::RoleEvidence(frozen) = owner
+        .execute_navigation(query.clone())
+        .expect("explicit frozen implementation evidence")
+    else {
+        panic!("exact evidence result");
+    };
+    let frozen = serde_json::to_value(frozen).expect("exact evidence JSON");
+    assert_eq!(
+        frozen["submission"],
+        serde_json::from_str::<serde_json::Value>(&public_submission)
+            .expect("independent submitted evidence JSON")
+    );
+    assert_eq!(frozen["assignment"], routine["assignment"]);
+    assert_eq!(
+        frozen["submission"]["implementation"]["repository_spans"]
+            .as_array()
+            .expect("full span evidence")
+            .len(),
+        1
+    );
+
+    std::fs::write(
+        first_repository.path().join("tracked.txt"),
+        b"later unrelated work\n",
+    )
+    .expect("later repository change");
+    commit_all(first_repository.path(), "later work after completion");
+    let later_span = owner
+        .git
+        .derive_span(&first_physical)
+        .await
+        .expect("later span");
+    assert_eq!(
+        frozen["submission"]["implementation"]["repository_spans"][0]["evidence"]["commits"]
+            .as_array()
+            .expect("one frozen commit")
+            .len(),
+        1
+    );
+    assert_eq!(later_span.commits().len(), 2);
+    assert_ne!(
+        serde_json::to_value(later_span.head()).expect("later observed head"),
+        frozen["submission"]["implementation"]["repository_spans"][0]["evidence"]["head"],
+        "the repository now has different physical evidence"
+    );
     owner.git.shutdown().await.expect("Git shutdown");
+    let crate::NavigationResult::RoleEvidence(retained) = owner
+        .execute_navigation(query)
+        .expect("frozen evidence does not require a running Git observer")
+    else {
+        panic!("exact evidence result");
+    };
+    assert_eq!(
+        serde_json::to_value(retained).expect("retained evidence JSON"),
+        frozen,
+        "later Git commits never replace the submitted frozen payload"
+    );
 }
 
 #[test]

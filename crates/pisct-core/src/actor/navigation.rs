@@ -52,7 +52,13 @@ impl CoreOwner {
                 let candidate = self
                     .project(request.project())?
                     .candidate()
-                    .ok_or_else(|| not_found("project has no current candidate"))?;
+                    .ok_or_else(|| {
+                        CoreError::message(
+                            ErrorKind::CandidateNotFound,
+                            Phase::Query,
+                            "project has no current candidate",
+                        )
+                    })?;
                 if request
                     .candidate()
                     .is_some_and(|expected| expected != candidate.reference())
@@ -70,6 +76,16 @@ impl CoreOwner {
             NavigationQuery::Role(request) => self
                 .navigation_role(&request)
                 .map(|value| NavigationResult::Role(Box::new(value))),
+            NavigationQuery::RoleEvidence(request) => {
+                let project = request.project();
+                let epoch = self.navigation_epoch(&project, request.epoch())?;
+                let record = self
+                    .role_record(&project, request.attempt())?
+                    .ok_or_else(|| not_found("role attempt was not found"))?;
+                Ok(NavigationResult::RoleEvidence(Box::new(
+                    RoleEvidenceView::new(project, epoch, &record),
+                )))
+            }
             NavigationQuery::Execution(request) => {
                 let reference = request.reference();
                 let project = reference.project();
@@ -350,6 +366,20 @@ impl CoreOwner {
                     .clone(),
             )
         });
+        let accepted_review = if let Some(accepted) = planning.accepted_revision() {
+            // Legacy purge roots can outlive an erased review anchor. Absence
+            // withholds the link; malformed retained history still fails below.
+            planning
+                .confirmed_planning_reviews()?
+                .get(&accepted)
+                .copied()
+                .map(|attempt| {
+                    RoleContextQuery::new(request.project().workspace().clone(), attempt)
+                        .with_epoch(epoch)
+                })
+        } else {
+            None
+        };
         Ok(StatusView::new(
             self.project_snapshot(request.project())?,
             request.scope(),
@@ -358,7 +388,8 @@ impl CoreOwner {
             entries,
             next,
         )
-        .with_preparation(preparation))
+        .with_preparation(preparation)
+        .with_accepted_review(accepted_review))
     }
 
     fn navigation_document(&self, request: &DocumentReadQuery) -> Result<DocumentView> {

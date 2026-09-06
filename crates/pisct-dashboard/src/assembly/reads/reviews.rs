@@ -152,7 +152,7 @@ pub(super) fn candidate(
 pub(super) async fn role(
     session: &mut Session<'_>,
     workspace: &str,
-    value: &core::RoleContextView<true>,
+    value: &pisct_host::inspection::RoleInspection,
 ) -> Result<(), DashboardError> {
     if value.project().workspace().as_str() != workspace
         || value.assignment().attempt().revision().path().project() != value.project().project()
@@ -184,7 +184,17 @@ pub(super) async fn role(
         },
     )?;
     if let Some(outcome) = value.submission() {
-        submission(session, workspace, "Recorded outcome", outcome)?;
+        completion_summary(session, workspace, outcome)?;
+    }
+    if let Some(link) = value.evidence_read() {
+        session.link(Link {
+            label: "Complete frozen completion evidence".into(),
+            location: address::read_location(
+                workspace,
+                &format!("{} evidence", assignment.attempt()),
+                link.request(),
+            ),
+        })?;
     }
     if let Some(observation) = value.basis_after() {
         match observation {
@@ -243,6 +253,70 @@ pub(super) async fn role(
             None => session.activity("Finding resolution", "No recorded resolution")?,
         }
     }
+    frozen_assignment(
+        session,
+        workspace,
+        value.project(),
+        value.epoch(),
+        assignment,
+        Request::role(core::RoleContextQuery::new(
+            value.project().workspace().clone(),
+            assignment.attempt(),
+        )),
+    )
+    .await
+}
+
+pub(super) async fn evidence(
+    session: &mut Session<'_>,
+    workspace: &str,
+    value: &core::RoleEvidenceView<true>,
+) -> Result<(), DashboardError> {
+    session.cache.epoch(value.project(), value.epoch());
+    session.snapshot.title = format!(
+        "{workspace}/{} · frozen evidence",
+        value.assignment().attempt()
+    );
+    session.text(session.snapshot.title.len())?;
+    if let Some(outcome) = value.submission() {
+        submission(session, workspace, "Frozen outcome", outcome)?;
+        session.activity(
+            "Complete frozen submission",
+            serde_json::to_string_pretty(outcome)
+                .map_err(|_| protocol("received frozen submission cannot be rendered"))?,
+        )?;
+    } else {
+        session.activity("Completion", "No submission has been recorded")?;
+    }
+    if let Some(basis) = value.basis_after() {
+        session.activity(
+            "Frozen post-outcome basis",
+            serde_json::to_string_pretty(basis)
+                .map_err(|_| protocol("received frozen basis cannot be rendered"))?,
+        )?;
+    }
+    frozen_assignment(
+        session,
+        workspace,
+        value.project(),
+        value.epoch(),
+        value.assignment(),
+        Request::role_evidence(core::RoleContextQuery::new(
+            value.project().workspace().clone(),
+            value.assignment().attempt(),
+        )),
+    )
+    .await
+}
+
+async fn frozen_assignment(
+    session: &mut Session<'_>,
+    workspace: &str,
+    project: &core::ProjectKey,
+    epoch: core::ProjectEpoch,
+    assignment: &core::RoleAssignmentView<true>,
+    guard: Request,
+) -> Result<(), DashboardError> {
     let mut pending = vec![assignment.evidence()];
     let mut revisions = std::collections::BTreeSet::new();
     while let Some(evidence) = pending.pop() {
@@ -317,18 +391,18 @@ pub(super) async fn role(
     }
     for revision in revisions {
         let query = core::DocumentReadQuery::new(
-            value.project().clone(),
+            project.clone(),
             core::DocumentSelection::Published(revision),
             None,
         )
         .map_err(input_error)?
-        .with_epoch(value.epoch());
+        .with_epoch(epoch);
         let request = Request::document(query);
         let ReadResult::Document(document) = session.ask_read(&request, workspace).await? else {
             return Err(protocol("frozen document selector returned another result"));
         };
-        if document.project() != value.project()
-            || document.epoch() != value.epoch()
+        if document.project() != project
+            || document.epoch() != epoch
             || document.revision() != Some(revision)
         {
             return Err(protocol(
@@ -339,14 +413,12 @@ pub(super) async fn role(
         session.document(Some(doc.address.clone()), doc)?;
     }
     // Final exact role read establishes that multi-call assembly has not mixed epochs.
-    let request = Request::role(core::RoleContextQuery::new(
-        value.project().workspace().clone(),
-        assignment.attempt(),
-    ));
-    let ReadResult::Role(current) = session.ask_read(&request, workspace).await? else {
-        return Err(protocol("role guard check returned another result"));
+    let (current_epoch, current_assignment) = match session.ask_read(&guard, workspace).await? {
+        ReadResult::Role(current) => (current.epoch(), current.assignment().clone()),
+        ReadResult::RoleEvidence(current) => (current.epoch(), current.assignment().clone()),
+        _ => return Err(protocol("role guard check returned another result")),
     };
-    if current.epoch() != value.epoch() || current.assignment() != assignment {
+    if current_epoch != epoch || &current_assignment != assignment {
         return Err(protocol(
             "role changed while assembling its frozen evidence",
         ));
@@ -431,6 +503,81 @@ fn verification_basis(
 ) -> Result<(), DashboardError> {
     session.activity(label,format!("Impact generation {}\nCheck policy: {}\nToolchain: {}\nConfiguration: {}\nPlanning revisions: {}",basis.target_impact_generation().get(),basis.check_policy(),basis.toolchain(),basis.configuration(),basis.revisions().iter().map(ToString::to_string).collect::<Vec<_>>().join(", ")))
 }
+fn completion_summary(
+    session: &mut Session<'_>,
+    workspace: &str,
+    value: &core::RoleSubmissionView<true>,
+) -> Result<(), DashboardError> {
+    match value {
+        core::RoleSubmissionView::Implementation(value) => {
+            session.activity(
+                "Recorded outcome",
+                format!(
+                    "{} · {:?} · {} frozen Git spans",
+                    value.attempt(),
+                    value.status(),
+                    value.span_count()
+                ),
+            )?;
+            if let Some(verification) = value.verification() {
+                session.activity(
+                    "Worker verification",
+                    format!("{:?} · {}", verification.profile(), verification.identity()),
+                )?;
+                verification_basis(session, "Worker verification basis", verification.basis())?;
+                source(
+                    session,
+                    workspace,
+                    "Worker implementation source",
+                    verification.basis().implementation_source(),
+                )?;
+                if let Some(basis) = verification.basis().finalization_source() {
+                    source(session, workspace, "Worker finalization source", basis)?;
+                }
+            }
+        }
+        core::RoleSubmissionView::Review(value) => {
+            session.activity(
+                "Recorded outcome",
+                format!("{} · {:?}", value.attempt(), value.verdict()),
+            )?;
+            for value in value.findings() {
+                finding(session, value)?;
+            }
+        }
+        core::RoleSubmissionView::ArchitecturalReview(value) => {
+            session.activity(
+                "Recorded outcome",
+                format!("{} · {:?}", value.attempt(), value.verdict()),
+            )?;
+            for value in value.findings() {
+                session.activity(
+                    "Architectural direction",
+                    match value.change_kind() {
+                        core::ArchitecturalChangeKind::Consolidation => "Consolidation",
+                        core::ArchitecturalChangeKind::Decomposition => "Decomposition",
+                    },
+                )?;
+                finding(session, value.finding())?;
+            }
+        }
+        core::RoleSubmissionView::Adjudication(value) => {
+            session.activity(
+                "Recorded outcome",
+                format!("{} · {:?}", value.attempt(), value.verdict()),
+            )?;
+            finding_link(session, workspace, "Adjudicated finding", value.finding())?;
+        }
+        core::RoleSubmissionView::Returned(value) => {
+            session.activity(
+                "Recorded outcome",
+                format!("{} · returned ({:?})", value.attempt(), value.reason()),
+            )?;
+        }
+    }
+    Ok(())
+}
+
 fn submission(
     session: &mut Session<'_>,
     workspace: &str,

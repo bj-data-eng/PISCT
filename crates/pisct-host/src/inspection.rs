@@ -32,6 +32,8 @@ pub use crate::tools::workspaces::{
 pub type Response = crate::tools::inspect::Output<true>;
 pub type StatusResult = crate::tools::inspect::StatusResult<true>;
 pub type ReadResult = crate::tools::inspect::ReadResult<true>;
+pub type RoleInspection = crate::tools::inspect::roles::RoleInspection<true>;
+pub type ExecutionInspectionView = crate::tools::inspect::roles::ExecutionInspectionView<true>;
 pub type PreviewResult = crate::tools::inspect::PreviewResult<true>;
 pub type Entries = crate::tools::inspect::planning::Entries<true>;
 pub type PlanningStatus = crate::tools::inspect::planning::PlanningStatus<Entries>;
@@ -105,6 +107,10 @@ impl Request {
     #[must_use]
     pub fn role(query: pisct_core::RoleContextQuery) -> Self {
         Self::read(Read::Role(query))
+    }
+    #[must_use]
+    pub fn role_evidence(query: pisct_core::RoleContextQuery) -> Self {
+        Self::read(Read::RoleEvidence(query))
     }
     #[must_use]
     pub fn repository(query: pisct_core::RepositoryQuery) -> Self {

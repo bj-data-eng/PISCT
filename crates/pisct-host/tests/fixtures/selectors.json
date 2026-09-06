@@ -14,6 +14,7 @@
   {"id":"read.published_clause","tool":"inspect","arguments":{"op":"read","request":{"selector":{"kind":"document","target":{"project":{"workspace":"wire-missing","project":"P01"},"selection":{"kind":"published","path":"P01/V01"},"clause":"1.1"}}}}},
   {"id":"read.candidate","tool":"inspect","arguments":{"op":"read","request":{"selector":{"kind":"candidate","target":{"project":{"workspace":"wire-missing","project":"P01"},"candidate":{"project":"P01","revision":1}}}}}},
   {"id":"read.role","tool":"inspect","arguments":{"op":"read","request":{"selector":{"kind":"role","target":{"workspace":"wire-missing","attempt":"P01/V01/R01"}}}}},
+  {"id":"read.role_evidence","tool":"inspect","arguments":{"op":"read","request":{"selector":{"kind":"role_evidence","target":{"workspace":"wire-missing","attempt":"P01/V01/R01"}}}}},
   {"id":"read.execution","tool":"inspect","arguments":{"op":"read","request":{"selector":{"kind":"execution","target":{"reference":{"project":{"workspace":"wire-missing","project":"P01"},"opened_at":1}}}}}},
   {"id":"read.ledger_definition","tool":"inspect","arguments":{"op":"read","request":{"selector":{"kind":"ledger_definition","target":{"path":{"workspace":"wire-missing","path":"L01"},"revision":1}}}}},
   {"id":"read.ledger_rows","tool":"inspect","arguments":{"op":"read","request":{"selector":{"kind":"ledger_rows","target":{"ledger":{"workspace":"wire-missing","path":"L01"}}}}}},

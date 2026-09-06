@@ -221,6 +221,7 @@ pub struct StatusView {
     entries: StatusEntries,
     next: Option<NavigationCursor>,
     preparation: Option<LifecycleBasisPreparation>,
+    accepted_review: Option<RoleContextQuery>,
 }
 impl StatusView {
     pub(crate) const fn new(
@@ -239,6 +240,7 @@ impl StatusView {
             entries,
             next,
             preparation: None,
+            accepted_review: None,
         }
     }
     pub(crate) fn with_preparation(
@@ -247,6 +249,14 @@ impl StatusView {
     ) -> Self {
         self.preparation = preparation;
         self
+    }
+    pub(crate) fn with_accepted_review(mut self, review: Option<RoleContextQuery>) -> Self {
+        self.accepted_review = review;
+        self
+    }
+    #[must_use]
+    pub const fn accepted_review(&self) -> Option<&RoleContextQuery> {
+        self.accepted_review.as_ref()
     }
     #[must_use]
     pub const fn preparation(&self) -> Option<&LifecycleBasisPreparation> {
@@ -441,7 +451,7 @@ pub struct RoleContextView<const RECEIVED: bool = false> {
     epoch: ProjectEpoch,
     assignment: RoleAssignmentView<RECEIVED>,
     disposition: RoleDisposition,
-    submission: Option<RoleSubmission>,
+    submission: Option<RoleSubmissionView<RECEIVED>>,
     basis_after: Option<BasisObservation>,
     findings: Box<[FindingContextView<RECEIVED>]>,
 }
@@ -458,7 +468,7 @@ impl RoleContextView {
             epoch,
             assignment: record.assignment().into(),
             disposition,
-            submission: record.submission().cloned(),
+            submission: record.submission().map(RoleSubmissionView::from),
             basis_after: record.basis_after().cloned(),
             findings,
         }
@@ -482,7 +492,7 @@ impl<const RECEIVED: bool> RoleContextView<RECEIVED> {
         self.disposition
     }
     #[must_use]
-    pub const fn submission(&self) -> Option<&RoleSubmission> {
+    pub const fn submission(&self) -> Option<&RoleSubmissionView<RECEIVED>> {
         self.submission.as_ref()
     }
     #[must_use]

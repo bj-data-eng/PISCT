@@ -12,6 +12,7 @@ pub(crate) mod ledger_pages;
 pub(crate) mod planning;
 pub(crate) mod purge_page;
 mod recovery_input;
+pub(crate) mod roles;
 #[cfg(test)]
 mod tests;
 
@@ -92,6 +93,7 @@ pub enum Read {
     Document(core::DocumentReadQuery),
     Candidate(core::CandidatePackageQuery),
     Role(core::RoleContextQuery),
+    RoleEvidence(core::RoleContextQuery),
     Execution(core::ExecutionContextQuery),
     StatusEntry(planning::StatusEntryQuery),
     LedgerProgress(ledger_pages::ProgressRead),
@@ -114,14 +116,15 @@ pub enum ReadLink {
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(tag = "kind", content = "value", rename_all = "snake_case")]
 #[serde(bound(
-    deserialize = "core::DocumentView<RECEIVED>: Deserialize<'de>, core::CandidatePackageView<RECEIVED>: Deserialize<'de>, core::RoleContextView<RECEIVED>: Deserialize<'de>, core::ExecutionContextView<RECEIVED>: Deserialize<'de>, planning::Entries<RECEIVED>: Deserialize<'de>, ledger::LedgerStatus<RECEIVED>: Deserialize<'de>"
+    deserialize = "core::DocumentView<RECEIVED>: Deserialize<'de>, core::CandidatePackageView<RECEIVED>: Deserialize<'de>, roles::RoleInspection<RECEIVED>: Deserialize<'de>, roles::ExecutionInspectionView<RECEIVED>: Deserialize<'de>, core::RoleEvidenceView<RECEIVED>: Deserialize<'de>, planning::Entries<RECEIVED>: Deserialize<'de>, ledger::LedgerStatus<RECEIVED>: Deserialize<'de>"
 ))]
 #[schemars(rename = "ReadResult")]
 pub enum ReadResult<const RECEIVED: bool = false> {
     Document(Box<core::DocumentView<RECEIVED>>),
     Candidate(Box<core::CandidatePackageView<RECEIVED>>),
-    Role(Box<core::RoleContextView<RECEIVED>>),
-    Execution(Box<core::ExecutionContextView<RECEIVED>>),
+    Role(Box<roles::RoleInspection<RECEIVED>>),
+    RoleEvidence(Box<core::RoleEvidenceView<RECEIVED>>),
+    Execution(Box<roles::ExecutionInspectionView<RECEIVED>>),
     StatusEntry(Box<planning::PlanningStatus<planning::Entries<RECEIVED>>>),
     LedgerProgress(ledger::LedgerStatus<RECEIVED>),
     LedgerDefinition(ledger::LedgerView),
@@ -407,9 +410,47 @@ async fn read(
     let (request, bytes) = request.into_parts();
     match request {
         Read::Document(query) => navigation!(host, core, core, Document, query, Document),
-        Read::Candidate(query) => navigation!(host, core, core, Candidate, query, Candidate),
-        Read::Role(query) => navigation!(host, core, core, Role, query, Role),
-        Read::Execution(query) => navigation!(host, core, core, Execution, query, Execution),
+        Read::Candidate(query) => {
+            let project = query.project().clone();
+            let core::NavigationResult::Candidate(value) = host
+                .core
+                .navigate(core::NavigationQuery::Candidate(query))
+                .await
+                .map_err(|error| ToolFailure::candidate_read(error, project))?
+            else {
+                return Err(ToolFailure::internal(
+                    "incorrect candidate navigation result",
+                ));
+            };
+            Ok(ReadResult::Candidate(value))
+        }
+        Read::Role(query) => {
+            let core::NavigationResult::Role(value) = host
+                .core
+                .navigate(core::NavigationQuery::Role(query))
+                .await
+                .map_err(ToolFailure::core)?
+            else {
+                return Err(ToolFailure::internal("incorrect role navigation result"));
+            };
+            Ok(ReadResult::Role(Box::new((*value).into())))
+        }
+        Read::RoleEvidence(query) => {
+            navigation!(host, core, core, RoleEvidence, query, RoleEvidence)
+        }
+        Read::Execution(query) => {
+            let core::NavigationResult::Execution(value) = host
+                .core
+                .navigate(core::NavigationQuery::Execution(query))
+                .await
+                .map_err(ToolFailure::core)?
+            else {
+                return Err(ToolFailure::internal(
+                    "incorrect execution navigation result",
+                ));
+            };
+            Ok(ReadResult::Execution(Box::new((*value).into())))
+        }
         Read::LedgerDefinition(query) => {
             navigation!(host, ledger, ledger, Definition, query, LedgerDefinition)
         }

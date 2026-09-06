@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::*;
 
 mod directory;
+mod evidence;
 mod input;
 mod preparation;
 mod purge;
@@ -12,6 +13,7 @@ mod view;
 mod workspaces;
 
 pub use directory::*;
+pub use evidence::*;
 pub use input::*;
 pub use preparation::*;
 pub use purge::*;
@@ -34,6 +36,7 @@ pub enum NavigationQuery {
     Document(DocumentReadQuery),
     Candidate(CandidatePackageQuery),
     Role(RoleContextQuery),
+    RoleEvidence(RoleContextQuery),
     Execution(ExecutionContextQuery),
     Confirmation(ConfirmationContextQuery),
     PlanningPurge(PlanningPurgeContextQuery),
@@ -50,6 +53,7 @@ pub enum NavigationResult {
     Document(Box<DocumentView>),
     Candidate(Box<CandidatePackageView>),
     Role(Box<RoleContextView>),
+    RoleEvidence(Box<RoleEvidenceView>),
     Execution(Box<ExecutionContextView>),
     Confirmation(Box<ConfirmationContextView>),
     PlanningPurge(Box<PlanningPurgeContextView>),

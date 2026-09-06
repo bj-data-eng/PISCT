@@ -68,7 +68,16 @@ workspace and exact W/R address. Its readable assignment includes complete,
 structured planning evidence, including frozen adjudication source evidence,
 without exposing private repository-span storage. Published whole documents
 and exact clauses remain readable. These views do not implement persistence
-deserialization and do not change the v3 codecs or stored records.
+deserialization and do not change the v3 codecs or stored records. Routine role
+and execution completion views retain implementation status, verification, and
+span count without full physical Git payloads. `RoleEvidence` reads the complete
+public frozen assignment/submission/basis from its originating role record,
+never substituting a current repository observation. The readable assignment
+continues to omit storage-only repository-span bases; submitted spans remain
+complete. Accepted status separately identifies the actual retained successful
+planning review, or withholds its link when an older purge erased the anchor;
+an absent current
+candidate is a typed `CandidateNotFound`, not historical-candidate storage.
 
 `CoreHandle::generation_snapshot` captures the exact accepted project selection,
 selected documents, declared Git scopes, dependencies, named references, and

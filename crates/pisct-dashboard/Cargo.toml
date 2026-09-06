@@ -29,12 +29,12 @@ pisct-host = { path = "../pisct-host", version = "=0.1.0" }
 pisct-ledger = { path = "../pisct-ledger", version = "=0.1.0" }
 pisct-mcp = { path = "../pisct-mcp", version = "=0.1.0", features = ["client"] }
 pisct-runtime = { path = "../pisct-runtime", version = "=0.1.0" }
+serde_json = "1.0"
 tokio = { version = "1.48", features = ["rt-multi-thread", "sync", "time", "io-util", "macros"] }
 
 [dev-dependencies]
 egui_kittest = { version = "=0.36.1", default-features = false, features = ["wgpu", "snapshot"] }
 tempfile = "3.20"
-serde_json = "1.0"
 
 [lints.rust]
 unsafe_code = "forbid"

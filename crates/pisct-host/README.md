@@ -45,7 +45,18 @@ and role assignments are readable frozen evidence, not private encoded bytes.
 Publication and checkout return compact acknowledgements and read selectors.
 A role handoff needs only `{workspace, attempt}`; its project is derived from
 that qualified identity. Role reads return the current epoch, disposition,
-frozen evidence, outcome, and exact findings/resolutions.
+frozen assignment, compact completion, and exact findings/resolutions. Submission
+remains nullable and keeps its existing variant names. Implementation completion
+includes attempt, status, verification, and span count; full commit/tree/blob
+evidence is available through `evidence_read` after completion. The explicit
+workspace-qualified `read` selector `role_evidence` also permits an exact read of
+a retained unsubmitted record. It preserves frozen source bases, review documents,
+and complete submitted spans, while continuing to omit storage-only assignment
+repository-span bases from the readable assignment. It never observes today's
+repository as a replacement for frozen evidence. `select.accepted_review` links
+accepted planning to its actual retained successful review attempt, or is null
+when an older purge erased that anchor. An unavailable current candidate returns
+a fresh project-status recovery link; canonical document selectors are unchanged.
 
 After first acceptance, status may return `preparation` for initial lifecycle
 establishment. Follow its source-inspection links, supply independently known

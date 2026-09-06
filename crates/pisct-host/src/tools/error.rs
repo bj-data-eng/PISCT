@@ -98,7 +98,7 @@ impl ToolFailure {
             CoreErrorKind::InvalidConfiguration | CoreErrorKind::InvalidInput => {
                 FailureKind::InvalidInput
             }
-            CoreErrorKind::NotFound => FailureKind::NotFound,
+            CoreErrorKind::NotFound | CoreErrorKind::CandidateNotFound => FailureKind::NotFound,
             CoreErrorKind::Conflict => FailureKind::Conflict,
             CoreErrorKind::Stale => FailureKind::Stale,
             CoreErrorKind::InvalidTransition => FailureKind::InvalidTransition,
@@ -122,6 +122,26 @@ impl ToolFailure {
                 FailureKind::Unavailable | FailureKind::CommitOutcomeUnknown
             ),
         }
+    }
+
+    pub(super) fn candidate_read(
+        error: pisct_core::CoreError,
+        project: pisct_core::ProjectKey,
+    ) -> Self {
+        let missing = error.kind() == CoreErrorKind::CandidateNotFound;
+        let mut failure = Self::core(error);
+        if missing {
+            failure.recovery = pisct_core::StatusQuery::new(project, None)
+                .ok()
+                .map(|query| {
+                    super::recovery::Recovery::Inspect(Box::new(
+                        super::recovery::InspectRequest::status(super::inspect::Status::Planning(
+                            query,
+                        )),
+                    ))
+                });
+        }
+        failure
     }
 
     pub(super) fn ledger(error: pisct_ledger::LedgerError) -> Self {

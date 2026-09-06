@@ -86,7 +86,7 @@ fn assert_catalog_coverage(listing: &Value, fixtures: &[Fixture]) {
     let inspect = &catalog["inspect"]["inputSchema"];
     for (op, definition, expected_count) in [
         ("status", "Status", 4),
-        ("read", "Read", 12),
+        ("read", "Read", 13),
         ("preview", "Preview", 4),
     ] {
         let covered: BTreeSet<String> = fixtures
