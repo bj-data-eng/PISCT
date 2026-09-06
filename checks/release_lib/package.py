@@ -12,27 +12,23 @@ import tarfile
 import tempfile
 from pathlib import PurePosixPath
 
-from lib.release_contract import BINARY_NAMES, METADATA, TARGET, validate_archive, validate_tree
+from lib.release_contract import BINARY_NAMES, METADATA, TARGET, safe_path, validate_archive, validate_tree
 
 from .common import ReleaseError, command, sha256
-from .licenses import collect, metadata as cargo_metadata
 from .smoke import run as smoke
 from .source import Source, require_target
 
 
 DATA_FILES = (
-    ".codex-plugin/plugin.json", ".mcp.json", "hooks/hooks.json", "README.md", "LICENSE",
+    ".codex-plugin/plugin.json", ".mcp.json", "hooks/hooks.json", "README.md", "LICENSE", "NOTICE.md",
     "docs/getting-started.md", "docs/how-to.md", "docs/reference.md", "docs/explanation.md",
 )
-NOTICE_FILES = {
-    "crates/pisct-state-machine/LICENSE-LEMMALOG": "notices/LICENSE-LEMMALOG",
-    "crates/pisct-state-machine/NOTICE.md": "notices/LEMMALOG-NOTICE.md",
-}
 
 
 def _copy(source: Path, destination: Path, mode: int) -> None:
-    if source.is_symlink() or not source.is_file():
-        raise ReleaseError(f"release source must be a regular file: {source}")
+    information = source.lstat()
+    if not stat.S_ISREG(information.st_mode) or information.st_nlink != 1:
+        raise ReleaseError(f"release source must be a regular single-link file: {source}")
     destination.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(source, destination)
     destination.chmod(mode)
@@ -50,6 +46,38 @@ def _skills(source: Path, destination: Path) -> None:
         if not path.is_file() or path.suffix not in (".md", ".yaml", ".yml", ".json"):
             raise ReleaseError(f"unsupported release skill artifact: {relative}")
         _copy(path, destination / relative, 0o644)
+
+
+def _copy_licenses(source: Path, destination: Path) -> None:
+    if source.is_symlink() or not source.is_dir():
+        raise ReleaseError("release licenses source must be a regular directory")
+    copied = 0
+    copied_bytes = 0
+    seen = set()
+    for path in sorted(source.rglob("*")):
+        relative = path.relative_to(source)
+        bundled = f"licenses/{relative.as_posix()}"
+        try:
+            safe_path(bundled)
+        except ValueError as error:
+            raise ReleaseError(f"unsafe release license path: {relative}") from error
+        if any(part.startswith(".") for part in relative.parts):
+            raise ReleaseError(f"hidden release license path is forbidden: {relative}")
+        folded = bundled.casefold()
+        if folded in seen:
+            raise ReleaseError(f"duplicate release license path including case: {relative}")
+        seen.add(folded)
+        information = path.lstat()
+        if stat.S_ISDIR(information.st_mode):
+            continue
+        if not stat.S_ISREG(information.st_mode) or information.st_nlink != 1:
+            raise ReleaseError(
+                f"release license source must be a regular single-link file: {relative}")
+        _copy(path, destination / relative, 0o644)
+        copied += 1
+        copied_bytes += information.st_size
+    if copied == 0 or copied_bytes == 0:
+        raise ReleaseError("release licenses source must contain nonempty bundled license material")
 
 
 def _snapshot(source: Source, work: Path) -> Path:
@@ -112,27 +140,14 @@ def _build(source: Source, repository: Path, target_dir: Path, environment: dict
     )
 
 
-def _stage(source: Source, repository: Path, root: Path, target_dir: Path,
-           target_licenses: Path) -> None:
+def _stage(source: Source, repository: Path, root: Path, target_dir: Path) -> None:
     for relative in DATA_FILES:
         _copy(repository / relative, root / relative, 0o644)
-    for original, packaged in NOTICE_FILES.items():
-        _copy(repository / original, root / packaged, 0o644)
+    _copy_licenses(repository / "licenses", root / "licenses")
     _skills(repository / "skills", root / "skills")
     profiles = {"pisct": "native-cli", "pisct-host": "native-release", "pisct-dashboard": "native-release"}
     for name in BINARY_NAMES:
         _copy(target_dir / TARGET / profiles[name] / name, root / "bin" / name, 0o755)
-    if target_licenses.is_symlink() or not target_licenses.is_dir():
-        raise ReleaseError("collected licenses must be a regular directory")
-    for path in sorted(target_licenses.rglob("*")):
-        relative = path.relative_to(target_licenses)
-        if path.is_symlink():
-            raise ReleaseError(f"collected license link is forbidden: {relative}")
-        if path.is_dir():
-            continue
-        if not path.is_file():
-            raise ReleaseError(f"collected license special file is forbidden: {relative}")
-        _copy(path, root / "licenses" / relative, 0o644)
     rows = []
     for path in sorted(root.rglob("*")):
         if path.is_dir():
@@ -213,12 +228,9 @@ def create(source: Source) -> tuple[Path, Path]:
     repository = None
     try:
         repository = _snapshot(source, work)
-        cargo = cargo_metadata(repository)
-        target_licenses = work / "licenses"
-        collect(repository, target_licenses, cargo)
         _build(source, repository, target_dir, environment)
         stage.mkdir(mode=0o755)
-        _stage(source, repository, stage, target_dir, target_licenses)
+        _stage(source, repository, stage, target_dir)
         smoke(stage, {
             "pisct": source.components["pisct-cli"],
             "pisct-host": source.components["pisct-host"],

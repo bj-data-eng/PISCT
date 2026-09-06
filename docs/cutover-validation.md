@@ -72,14 +72,26 @@ from the staged package without Cargo or source-tree access by those binaries.
 
 ## Release preconditions and deferred observations
 
-Dependency archives sometimes omit their upstream license files. Release
-assembly must retain applicable license and font notices, using locally
-available artifacts and hash-checked, committed supplements. It fails closed
-if an artifact is missing; ordinary release execution never downloads licenses.
-The initial local preflight found missing upstream texts. The exact Turso
-revision was available in a local checkout; its supplements were copied with
-byte-identity checks. Remaining acquisition requires explicit authorization
-before the archive and one-time machine cleanup can proceed.
+The initial local preflight was blocked by a broad dependency-license collector.
+The user-approved attribution workflow supersedes that design: ordinary source
+`NOTICE.md` links to tracked `licenses/` material for the explicitly scoped
+immediate dependencies, and release assembly copies both unchanged. The collector
+and supplemental provenance manifest have been removed. Existing local source
+supplies the license files except for four expressly authorized upstream text
+downloads for egui, egui_graphs, and RMCP. No software or dependencies were
+downloaded. PISCT's license and the independently retained Lemmalog adaptation
+notice/license remain packaged. A complete transitive license audit is outside
+this inventory's scope.
+
+Attribution follow-up validation: all 22 source skills and structured plugin
+checks passed. Independent create/normalize/check fixtures preserved exact license
+text, distinct copyrights and versions, dual alternatives, read-only behavior,
+and working repository/package links. PISCT's 40 local notice links resolve; its
+39 accompanying files total 194,046 bytes. The Python checks ran 49 tests: 47
+passed and the two optimized-package journeys remained explicitly skipped without
+their package input. No Rust rebuild was needed for this change.
+The Rustix LLVM-exception license retains its upstream trailing blank line;
+that one whitespace diagnostic is preserved intentionally for byte fidelity.
 
 A local cutover is permitted only after the actual optimized archive passes
 validation. That one-time procedure removes the exact old database without

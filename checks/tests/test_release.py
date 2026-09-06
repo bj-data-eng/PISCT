@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tarfile
 import tempfile
 import textwrap
@@ -16,6 +17,8 @@ import unittest
 
 
 SOURCE_ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(SOURCE_ROOT / "checks"))
+from release_lib.common import ReleaseError
 COMPONENTS = {
     "pisct-cli": "crates/pisct-cli",
     "pisct-commit": "crates/pisct-commit",
@@ -53,10 +56,8 @@ def run(*arguments: str, cwd: Path, env: dict[str, str] | None = None) -> subpro
 
 class Fixture:
     def __init__(self, *, bundle_version: str = "0.10.0",
-                 component_versions: dict[str, str] | None = None,
-                 dependency_version: str = "1.2.3") -> None:
+                 component_versions: dict[str, str] | None = None) -> None:
         self.bundle_version = bundle_version
-        self.dependency_version = dependency_version
         self.component_versions = {name: "0.1.0" for name in COMPONENTS}
         self.component_versions.update(component_versions or {})
         self.temporary = tempfile.TemporaryDirectory(prefix="pisct-release-test-")
@@ -65,9 +66,8 @@ class Fixture:
         self.origin = self.base / "origin.git"
         self.mock_bin = self.base / "mock-bin"
         self.tmp = self.base / "tmp"
-        self.dependency = self.base / "dependency"
         self.gh_state = self.base / "gh-state"
-        for path in [self.root, self.mock_bin, self.tmp, self.dependency, self.gh_state]:
+        for path in [self.root, self.mock_bin, self.tmp, self.gh_state]:
             path.mkdir()
         self._write_repository()
         self._write_artifacts()
@@ -119,9 +119,16 @@ class Fixture:
             "docs/reference.md": "# Reference\n",
             "docs/explanation.md": "# Explanation\n",
             "LICENSE": "MIT fixture license\n",
+            "NOTICE.md": (
+                "PISCT\n=====\n\nDependencies\n============\n\n"
+                "* [Acme license](licenses/acme/LICENSE.txt)\n"
+            ),
+            "licenses/acme/LICENSE.txt": "Acme license bytes\n",
+            "licenses/acme/legal/NOTICE": "Acme upstream notice bytes\n",
+            "licenses/lemmalog/LICENSE-LEMMALOG": "Lemmalog fixture license\n",
+            "licenses/lemmalog/NOTICE.md": "Lemmalog fixture notice\n",
             "crates/pisct-state-machine/LICENSE-LEMMALOG": "Lemmalog fixture license\n",
             "crates/pisct-state-machine/NOTICE.md": "Lemmalog fixture notice\n",
-            "distribution/license-supplements.json": '{"schemaVersion":1,"packages":[]}\n',
             ".gitignore": "release/\ncargo-log\nplugin-log\n",
         }
         for relative, contents in files.items():
@@ -140,11 +147,6 @@ class Fixture:
             manifest.write_text(
                 f'[package]\nname = "{name}"\nversion = "{self.component_versions[name]}"\nlicense = "MIT"\n'
             )
-        (self.dependency / "Cargo.toml").write_text(
-            f'[package]\nname = "outside"\nversion = "{self.dependency_version}"\nlicense = "Apache-2.0"\n'
-        )
-        (self.dependency / "LICENSE-APACHE").write_text("dependency license\n")
-
     def _write_artifacts(self) -> None:
         artifact_dir = self.base / "artifacts"
         artifact_dir.mkdir()
@@ -220,21 +222,6 @@ class Fixture:
             with (root / "cargo-log").open("a") as log:
                 log.write(json.dumps(args) + "\n")
             operation = args[0]
-            if operation == "metadata":
-                packages = []
-                for name, relative in json.loads(os.environ["PISCT_TEST_COMPONENTS"]).items():
-                    packages.append({"id": name, "name": name, "version": "0.1.0",
-                                     "manifest_path": str(root / relative / "Cargo.toml"),
-                                     "source": None, "license": "MIT"})
-                dependency = pathlib.Path(os.environ["PISCT_TEST_DEPENDENCY"])
-                packages.append({"id": "outside", "name": "outside",
-                                 "version": os.environ["PISCT_TEST_DEPENDENCY_VERSION"],
-                                 "manifest_path": str(dependency / "Cargo.toml"),
-                                 "source": "registry+https://example.invalid/index",
-                                 "license": "Apache-2.0"})
-                print(json.dumps({"packages": packages,
-                                  "workspace_members": list(json.loads(os.environ["PISCT_TEST_COMPONENTS"]))}))
-                raise SystemExit(0)
             target_dir = pathlib.Path(args[args.index("--target-dir") + 1])
             if operation == "build":
                 mode = os.environ.get("PISCT_TEST_CARGO_MODE", "success")
@@ -344,9 +331,6 @@ class Fixture:
             "PATH": os.pathsep.join([str(self.mock_bin), environment["PATH"]]),
             "TMPDIR": str(self.tmp),
             "PISCT_TEST_ROOT": str(self.root),
-            "PISCT_TEST_COMPONENTS": json.dumps(COMPONENTS),
-            "PISCT_TEST_DEPENDENCY": str(self.dependency),
-            "PISCT_TEST_DEPENDENCY_VERSION": self.dependency_version,
             "PISCT_TEST_ARTIFACTS": str(self.base / "artifacts"),
             "PISCT_TEST_GH_STATE": str(self.gh_state),
             "PISCT_TEST_ORIGIN": str(self.origin),
@@ -363,14 +347,6 @@ class Fixture:
             cwd=self.root,
             env=self.environment(**environment),
         )
-
-    def commit_changes(self, message: str = "fixture update") -> None:
-        added = run("git", "add", ".", cwd=self.root)
-        if added.returncode != 0:
-            raise AssertionError(added.stderr)
-        committed = run("git", "commit", "-m", message, cwd=self.root)
-        if committed.returncode != 0:
-            raise AssertionError(committed.stderr)
 
     def assert_owned_temporaries_cleaned(self) -> None:
         leftovers = [path.name for path in self.tmp.iterdir() if path.name.startswith("pisct-release-")]
@@ -403,7 +379,24 @@ class ReleaseTests(unittest.TestCase):
             names = package.getnames()
             root = "pisct-0.10.0-aarch64-apple-darwin"
             self.assertIn(f"{root}/RELEASE-METADATA.json", names)
-            self.assertIn(f"{root}/licenses/cargo/outside-1.2.3/LICENSE-APACHE", names)
+            self.assertEqual(package.extractfile(f"{root}/NOTICE.md").read(), (
+                b"PISCT\n=====\n\nDependencies\n============\n\n"
+                b"* [Acme license](licenses/acme/LICENSE.txt)\n"
+            ))
+            self.assertEqual(
+                package.extractfile(f"{root}/licenses/acme/LICENSE.txt").read(),
+                b"Acme license bytes\n")
+            self.assertEqual(
+                package.extractfile(f"{root}/licenses/acme/legal/NOTICE").read(),
+                b"Acme upstream notice bytes\n")
+            self.assertEqual(
+                package.extractfile(f"{root}/licenses/lemmalog/LICENSE-LEMMALOG").read(),
+                b"Lemmalog fixture license\n")
+            self.assertEqual(
+                package.extractfile(f"{root}/licenses/lemmalog/NOTICE.md").read(),
+                b"Lemmalog fixture notice\n")
+            self.assertFalse(any(name.startswith(f"{root}/notices/") for name in names))
+            self.assertFalse(any(name.startswith(f"{root}/distribution/") for name in names))
             self.assertNotIn(f"{root}/Cargo.toml", names)
             self.assertFalse(any("target" in name or name.endswith(".db") for name in names))
             metadata = json.load(package.extractfile(f"{root}/RELEASE-METADATA.json"))
@@ -416,6 +409,7 @@ class ReleaseTests(unittest.TestCase):
             self.assertNotIn("RELEASE-METADATA.json", paths)
             self.assertEqual(set(entry["mode"] for entry in metadata["files"]), {420, 493})
         cargo = [json.loads(line) for line in (self.fixture.root / "cargo-log").read_text().splitlines()]
+        self.assertEqual([args[0] for args in cargo], ["build", "build", "clean"])
         builds = [args for args in cargo if args[0] == "build"]
         self.assertEqual(len(builds), 2)
         self.assertTrue(all("--offline" in args and "--locked" in args for args in builds))
@@ -425,6 +419,37 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(len(target_dirs), 1)
         self.assertTrue(all(not Path(path).exists() for path in target_dirs))
         self.fixture.assert_owned_temporaries_cleaned()
+
+    def test_license_source_rejects_links_and_special_files(self) -> None:
+        from release_lib import package as release_package
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "licenses").mkdir()
+            with self.assertRaisesRegex(ReleaseError, "nonempty bundled license material"):
+                release_package._copy_licenses(root / "licenses", root / "staged/licenses")
+            (root / "licenses/upstream").mkdir()
+            (root / "licenses/upstream/LICENSE").write_bytes(b"")
+            with self.assertRaisesRegex(ReleaseError, "nonempty bundled license material"):
+                release_package._copy_licenses(root / "licenses", root / "second/licenses")
+        for kind in ("symlink", "hardlink", "fifo"):
+            with self.subTest(kind=kind), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                source = root / "licenses/upstream"
+                source.mkdir(parents=True)
+                candidate = source / "LICENSE"
+                if kind == "symlink":
+                    target = root / "outside"
+                    target.write_text("outside\n")
+                    candidate.symlink_to(target)
+                elif kind == "hardlink":
+                    target = root / "outside"
+                    target.write_text("outside\n")
+                    os.link(target, candidate)
+                else:
+                    os.mkfifo(candidate)
+                with self.assertRaisesRegex(ReleaseError, "license.*(link|regular)"):
+                    release_package._copy_licenses(root / "licenses", root / "staged/licenses")
 
     def test_future_bundle_and_independently_versioned_components_are_packaged_from_manifests(self) -> None:
         self.fixture.close()
@@ -444,119 +469,6 @@ class ReleaseTests(unittest.TestCase):
         expected = {name: versions.get(name, "0.1.0") for name in COMPONENTS}
         self.assertEqual(metadata["bundle"]["version"], "0.11.0")
         self.assertEqual(metadata["components"], expected)
-
-    def test_supplemental_license_is_authenticated_and_additive(self) -> None:
-        self.fixture.close()
-        dependency_version = "0.8.0-pre.1+sdk-1.4.341.0"
-        self.fixture = Fixture(dependency_version=dependency_version)
-        contents = b"supplemental dependency notice\n"
-        source = self.fixture.root / "distribution/licenses/outside-NOTICE.txt"
-        source.parent.mkdir(parents=True)
-        source.write_bytes(contents)
-        manifest = {
-            "schemaVersion": 1,
-            "packages": [{
-                "name": "outside",
-                "version": dependency_version,
-                "licenseExpression": "Apache-2.0",
-                "files": [{
-                    "sourcePath": "distribution/licenses/outside-NOTICE.txt",
-                    "sha256": hashlib.sha256(contents).hexdigest(),
-                    "upstreamUrl": "https://example.invalid/outside/NOTICE.txt",
-                }],
-            }],
-        }
-        (self.fixture.root / "distribution/license-supplements.json").write_text(
-            json.dumps(manifest) + "\n")
-        self.fixture.commit_changes("add license supplement")
-
-        result = self.fixture.release()
-        self.assertEqual(result.returncode, 0, result.stderr)
-        archive = self.fixture.root / "release/pisct-0.10.0-aarch64-apple-darwin.tar.gz"
-        package_root = "pisct-0.10.0-aarch64-apple-darwin"
-        with tarfile.open(archive, "r:gz") as package:
-            index = json.load(package.extractfile(f"{package_root}/licenses/THIRD-PARTY.json"))
-            record = next(value for value in index["packages"] if value["name"] == "outside")
-            self.assertEqual(len(record["files"]), 2)
-            self.assertEqual(record["supplementalSources"], [{
-                "packagedPath": next(path for path in record["files"] if "NOTICE" in path),
-                "sourcePath": "distribution/licenses/outside-NOTICE.txt",
-                "sha256": hashlib.sha256(contents).hexdigest(),
-                "upstreamUrl": "https://example.invalid/outside/NOTICE.txt",
-            }])
-            artifacts = [package.extractfile(f"{package_root}/licenses/{path}").read()
-                         for path in record["files"]]
-            self.assertIn(b"dependency license\n", artifacts)
-            self.assertIn(contents, artifacts)
-
-    def test_supplemental_license_rejects_tampered_or_missing_sources(self) -> None:
-        for case, create_file, digest, expected in [
-            ("tampered", True, "0" * 64, "digest mismatch"),
-            ("missing", False, hashlib.sha256(b"expected").hexdigest(), "regular file"),
-        ]:
-            with self.subTest(case=case):
-                fixture = Fixture()
-                try:
-                    relative = "distribution/licenses/outside-NOTICE.txt"
-                    if create_file:
-                        source = fixture.root / relative
-                        source.parent.mkdir(parents=True)
-                        source.write_text("different bytes\n")
-                    manifest = {
-                        "schemaVersion": 1,
-                        "packages": [{
-                            "name": "outside",
-                            "version": "1.2.3",
-                            "licenseExpression": "Apache-2.0",
-                            "files": [{
-                                "sourcePath": relative,
-                                "sha256": digest,
-                                "upstreamUrl": "https://example.invalid/outside/NOTICE.txt",
-                            }],
-                        }],
-                    }
-                    (fixture.root / "distribution/license-supplements.json").write_text(
-                        json.dumps(manifest) + "\n")
-                    fixture.commit_changes(f"{case} license supplement")
-                    result = fixture.release()
-                    self.assertEqual(result.returncode, 1, result.stderr)
-                    self.assertIn(expected, result.stderr)
-                    self.assertFalse((fixture.root / "release").exists())
-                    cargo = [json.loads(line) for line in
-                             (fixture.root / "cargo-log").read_text().splitlines()]
-                    self.assertEqual([arguments[0] for arguments in cargo], ["metadata"])
-                finally:
-                    fixture.close()
-
-    def test_license_discovery_includes_case_insensitive_and_font_notices(self) -> None:
-        font_directory = self.fixture.dependency / "fonts"
-        font_directory.mkdir()
-        expected_contents = {
-            "embedded license\n",
-            "open font license\n",
-            "ubuntu font license\n",
-            "hack font notice\n",
-        }
-        for name, contents in {
-            "emoji-MiT-LiCeNsE.txt": "embedded license\n",
-            "ofl.txt": "open font license\n",
-            "UfL.TxT": "ubuntu font license\n",
-            "Hack-Regular.txt": "hack font notice\n",
-        }.items():
-            (font_directory / name).write_text(contents)
-
-        result = self.fixture.release()
-        self.assertEqual(result.returncode, 0, result.stderr)
-        archive = self.fixture.root / "release/pisct-0.10.0-aarch64-apple-darwin.tar.gz"
-        package_root = "pisct-0.10.0-aarch64-apple-darwin"
-        with tarfile.open(archive, "r:gz") as package:
-            index = json.load(package.extractfile(f"{package_root}/licenses/THIRD-PARTY.json"))
-            record = next(value for value in index["packages"] if value["name"] == "outside")
-            artifacts = {
-                package.extractfile(f"{package_root}/licenses/{path}").read().decode()
-                for path in record["files"]
-            }
-        self.assertTrue(expected_contents.issubset(artifacts))
 
     def test_malformed_arguments_and_dirty_source_fail_before_commands(self) -> None:
         for arguments in [("--publish=yes",), ("--help",), ("--publish", "extra")]:

@@ -27,8 +27,11 @@ def package(directory, version="0.10.0", extra=None, change_metadata=None):
                 "skills": "./skills/", "mcpServers": "./.mcp.json"}).encode(),
         ".mcp.json": b'{"mcpServers":{}}', "hooks/hooks.json": b'{"hooks":{}}',
         "README.md": b"PISCT", "LICENSE": b"MIT", "skills/testing/SKILL.md": b"# Test",
-        "licenses/THIRD-PARTY.json": b"[]",
-        "notices/LICENSE-LEMMALOG": b"MIT", "notices/LEMMALOG-NOTICE.md": b"Notice",
+        "NOTICE.md": b"PISCT\n=====\n\nDependencies\n============\n\n* License: https://example.invalid/project/LICENSE\n",
+        "licenses/upstream/LICENSE.txt": b"upstream license bytes\n",
+        "licenses/upstream/legal/NOTICE": b"upstream notice bytes\n",
+        "licenses/lemmalog/LICENSE-LEMMALOG": b"MIT",
+        "licenses/lemmalog/NOTICE.md": b"Notice",
     }
     for name in ["pisct", "pisct-host", "pisct-dashboard"]:
         files[f"bin/{name}"] = b"#!/bin/sh\nexit 99\n"
@@ -162,6 +165,11 @@ class Installation(unittest.TestCase):
         self.assertEqual(document["plugins"][0]["category"], "Developer Tools")
         self.assertIn("0.10.0", output)
         self.assertIn("pisct-dashboard", output)
+        plugin = marketplace / "plugins/pisct"
+        self.assertEqual((plugin / "licenses/upstream/LICENSE.txt").read_bytes(),
+                         b"upstream license bytes\n")
+        self.assertEqual((plugin / "licenses/upstream/legal/NOTICE").read_bytes(),
+                         b"upstream notice bytes\n")
         self.assertFalse((self.home / ".codex").exists())
 
     def state_change(self, **changes):
@@ -309,6 +317,8 @@ class Installation(unittest.TestCase):
             {"change_metadata":lambda value:value["files"][0].update(sha256="0"*64)},
             {"change_metadata":lambda value:value["files"][0].update(mode=0o777)},
             {"change_metadata":lambda value:value["files"].pop()},
+            {"change_metadata":lambda value:value.update(files=[
+                row for row in value["files"] if not row["path"].startswith("licenses/")])},
         ]
         for arguments in cases:
             with self.subTest(arguments=arguments):

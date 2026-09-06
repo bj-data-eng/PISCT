@@ -49,6 +49,15 @@ Distribution version is plain SemVer in the plugin manifest; tags use
 contain native executables, skills, registration, hooks, usage docs, and licenses,
 not Cargo caches, source trees, databases, or debug symbols.
 
+The root `NOTICE.md` and `licenses/` are maintained together with
+`$pisct:attribution` and copied into each release unchanged. The notice covers
+immediate production dependencies of the shipped applications and their
+PISCT-owned libraries, linking to bundled license files and upstream homepages.
+Files are grouped by upstream project when their actual license and attribution
+material is identical. This is not an exhaustive transitive inventory. Release
+assembly does not crawl dependencies or acquire licenses. PISCT's own license and
+the separately retained Lemmalog adaptation notice/license remain included.
+
 ## Component Ownership
 
 | Concern | Owner |

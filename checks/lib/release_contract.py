@@ -14,8 +14,9 @@ COMPONENT_NAMES = tuple(sorted(("pisct-cli", "pisct-commit", "pisct-core", "pisc
     "pisct-db", "pisct-generation", "pisct-git", "pisct-host", "pisct-ledger", "pisct-mcp",
     "pisct-process", "pisct-runtime", "pisct-state-machine", "pisct-state-machine-macros")))
 REQUIRED_FILES = frozenset((".codex-plugin/plugin.json", ".mcp.json", "hooks/hooks.json",
-    "README.md", "LICENSE", "notices/LICENSE-LEMMALOG", "notices/LEMMALOG-NOTICE.md",
-    "licenses/THIRD-PARTY.json", *(f"bin/{name}" for name in BINARY_NAMES),
+    "README.md", "LICENSE", "NOTICE.md", "licenses/lemmalog/LICENSE-LEMMALOG",
+    "licenses/lemmalog/NOTICE.md",
+    *(f"bin/{name}" for name in BINARY_NAMES),
     *(f"docs/{name}.md" for name in ("getting-started", "how-to", "reference", "explanation"))))
 METADATA = "RELEASE-METADATA.json"
 MAX_BYTES = 512 * 1024 * 1024
@@ -71,7 +72,7 @@ def allowed_file(name):
         return False
     return (len(parts) >= 3 and parts[0] == "skills" and
             name.endswith((".md", ".yaml", ".yml", ".json"))) or (
-            len(parts) >= 4 and parts[:2] == ["licenses", "cargo"])
+            len(parts) >= 3 and parts[0] == "licenses")
 
 
 def validate_metadata(data, expected_version=None):
@@ -113,6 +114,8 @@ def validate_metadata(data, expected_version=None):
     require(names == sorted(names) and len({name.casefold() for name in names}) == len(names),
             "inventory paths must be sorted and unique (including case)")
     require(REQUIRED_FILES <= set(names), "release is missing required payload files")
+    require(any(row["path"].startswith("licenses/") and row["size"] > 0 for row in rows),
+            "release contains no bundled license material")
     require(any(name.startswith("skills/") and name.endswith("/SKILL.md") for name in names),
             "release contains no skills")
     return value
