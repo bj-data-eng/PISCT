@@ -1582,6 +1582,53 @@ fn lifecycle_state_rejects_initial_finalization_authority() {
 }
 
 #[test]
+fn missing_initial_basis_is_distinct_from_unknown_reconciliation_state() {
+    let (project, task, _) = paths();
+    let key = crate::ProjectKey::new(WorkspaceName::new("workspace").unwrap(), project);
+    let context = accepted_context(project);
+    for (basis, missing) in [
+        (LifecycleBasisState::Unestablished, true),
+        (LifecycleBasisState::Unknown, false),
+        (LifecycleBasisState::Current(authority("source-a")), false),
+    ] {
+        let mut state = LifecycleState::new(project);
+        state.basis = basis;
+        let authority = state
+            .authority(
+                &key,
+                &context,
+                ActionKind::TaskImplementation,
+                ActionTarget::Revision(task),
+            )
+            .expect("derive authority");
+        let blockers = serde_json::to_value(authority.blockers()).unwrap();
+        assert_eq!(
+            blockers
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|value| value == "missing_lifecycle_basis"),
+            missing,
+            "basis state {:?}: {blockers}",
+            state.basis_state(),
+        );
+        if missing {
+            assert!(
+                !blockers
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|value| value == "stale_evidence")
+            );
+        }
+        assert!(
+            !authority.is_ready(),
+            "missing planning-review history is not waived"
+        );
+    }
+}
+
+#[test]
 fn missing_finalization_plane_keeps_assignment_authority_before_external_drift() {
     let authority = authority("source-a");
     let drifted = source_basis("source-b");

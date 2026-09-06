@@ -31,6 +31,56 @@ fn hierarchy_plan(project: &ProjectKey) -> DraftPlan {
 }
 
 #[tokio::test]
+async fn accepted_status_explains_initial_basis_without_fabricating_an_action() {
+    let (_directory, owner) = owner().await;
+    let handle = owner.handle();
+    let shutdown = owner.shutdown();
+    let serving = tokio::spawn(owner.run());
+    let (project, command) = draft_command();
+    let CommandResult::DraftCurrent(created) = handle.command(command).await.unwrap() else {
+        panic!("draft result");
+    };
+    let before = status(&handle, StatusQuery::new(project.clone(), None).unwrap()).await;
+    let before = serde_json::to_value(before).unwrap();
+    assert!(
+        before
+            .get("preparation")
+            .is_none_or(serde_json::Value::is_null)
+    );
+    let confirmed =
+        accept_draft_through_handle(&handle, &project, created.epoch(), created.draft()).await;
+    let view = status(&handle, StatusQuery::new(project.clone(), None).unwrap()).await;
+    let value = serde_json::to_value(&view).unwrap();
+    let preparation = &value["preparation"];
+    assert_eq!(
+        preparation["project"],
+        serde_json::to_value(&project).unwrap()
+    );
+    assert_eq!(
+        preparation["epoch"],
+        serde_json::to_value(confirmed.epoch()).unwrap()
+    );
+    assert_eq!(
+        preparation["required_inputs"],
+        serde_json::json!([
+            "check_policy",
+            "toolchain",
+            "configuration",
+            "implementation_source"
+        ])
+    );
+    assert!(
+        value["entries"]["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|action| action["next"].is_null())
+    );
+    shutdown.cancel();
+    serving.await.unwrap().unwrap();
+}
+
+#[tokio::test]
 async fn navigation_first_read_guards_direct_children_and_never_substitutes_draft_for_accepted() {
     let (_directory, owner) = owner().await;
     let handle = owner.handle();
