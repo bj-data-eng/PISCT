@@ -1,7 +1,8 @@
 use std::future::Future;
 
 use pisct_mcp::{
-    Empty, Never, ServeExit, ServerConfig, ServerIdentity, Shutdown, Tool, ToolContext, ToolPolicy,
+    Empty, Never, ServeExit, ServerConfig, ServerIdentity, ServerLimits, Shutdown, Tool,
+    ToolContext, ToolPolicy,
 };
 
 struct Host;
@@ -28,6 +29,16 @@ impl Tool<Host> for Observe {
 
 pisct_mcp::tool_catalog! {
     catalog ExternalCatalog for Host { Observe }
+}
+
+#[test]
+fn downstream_catalog_binds_at_the_runtime_concurrency_capacity() {
+    let identity = ServerIdentity::new("external-host", "0.1.0").expect("valid identity");
+    let limits = ServerLimits::new(1, tokio::sync::Semaphore::MAX_PERMITS)
+        .expect("the runtime maximum is a valid server limit");
+
+    ExternalCatalog::bind(ServerConfig::new(identity).with_limits(limits), Host)
+        .expect("catalog binding must not panic at the supported maximum");
 }
 
 #[tokio::test]

@@ -54,6 +54,12 @@ impl ServerLimits {
             NonZeroUsize::new(max_concurrent_calls).ok_or(BuildError::ZeroLimit {
                 limit: "max_concurrent_calls",
             })?;
+        if !concurrency_within_runtime_capacity(max_concurrent_calls) {
+            return Err(BuildError::ConcurrencyLimitExceedsRuntimeCapacity {
+                configured: max_concurrent_calls.get(),
+                maximum: tokio::sync::Semaphore::MAX_PERMITS,
+            });
+        }
 
         Ok(Self {
             max_frame_bytes,
@@ -159,6 +165,13 @@ pub enum BuildError {
         /// The invalid limit.
         limit: &'static str,
     },
+    /// The tool-concurrency limit exceeds the server runtime's capacity.
+    ConcurrencyLimitExceedsRuntimeCapacity {
+        /// The rejected tool-concurrency limit.
+        configured: usize,
+        /// The largest tool-concurrency limit supported by the runtime.
+        maximum: usize,
+    },
     /// A catalog supplied an invalid tool name.
     InvalidToolName {
         /// The invalid statically declared name.
@@ -199,6 +212,15 @@ impl fmt::Display for BuildError {
                     "server limit `{limit}` must be greater than zero"
                 )
             }
+            Self::ConcurrencyLimitExceedsRuntimeCapacity {
+                configured,
+                maximum,
+            } => {
+                write!(
+                    formatter,
+                    "server limit `max_concurrent_calls` ({configured}) exceeds runtime capacity ({maximum})"
+                )
+            }
             Self::InvalidToolName { tool } => {
                 write!(formatter, "catalog contains invalid tool name `{tool}`")
             }
@@ -219,6 +241,10 @@ impl fmt::Display for BuildError {
 }
 
 impl std::error::Error for BuildError {}
+
+pub(crate) fn concurrency_within_runtime_capacity(limit: NonZeroUsize) -> bool {
+    limit.get() <= tokio::sync::Semaphore::MAX_PERMITS
+}
 
 fn require_non_blank_identity_field(field: &'static str, value: &str) -> Result<(), BuildError> {
     if value.trim().is_empty() {
@@ -258,6 +284,28 @@ mod tests {
                 limit: "max_concurrent_calls"
             })
         );
+    }
+
+    #[test]
+    fn concurrency_limit_rejects_values_above_the_runtime_capacity() {
+        let maximum = tokio::sync::Semaphore::MAX_PERMITS;
+
+        assert!(ServerLimits::new(1, maximum).is_ok());
+        for configured in [maximum + 1, usize::MAX] {
+            let expected = BuildError::ConcurrencyLimitExceedsRuntimeCapacity {
+                configured,
+                maximum,
+            };
+            let error = ServerLimits::new(1, configured).expect_err("capacity must be rejected");
+
+            assert_eq!(error, expected);
+            assert_eq!(
+                error.to_string(),
+                format!(
+                    "server limit `max_concurrent_calls` ({configured}) exceeds runtime capacity ({maximum})"
+                )
+            );
+        }
     }
 
     #[test]

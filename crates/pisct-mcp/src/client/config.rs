@@ -17,7 +17,7 @@ impl ClientLimits {
             .ok_or(ClientBuildError("response frame limit must be positive"))?;
         let calls = NonZeroUsize::new(max_in_flight_calls)
             .ok_or(ClientBuildError("in-flight call limit must be positive"))?;
-        if calls.get() > tokio::sync::Semaphore::MAX_PERMITS {
+        if !crate::config::concurrency_within_runtime_capacity(calls) {
             return Err(ClientBuildError(
                 "in-flight call limit exceeds runtime capacity",
             ));

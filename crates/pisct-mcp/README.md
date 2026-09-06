@@ -31,6 +31,8 @@ Every request is self-describing. The server supports `server/discover`,
 `tools/list`, `tools/call`, and request cancellation. It does not implement the
 legacy `initialize` handshake. EOF and explicit shutdown terminate the owned
 server runtime; request cancellation drops the corresponding invocation future.
+`ServerLimits` rejects zero values and tool-concurrency limits above the runtime's
+supported semaphore capacity before a catalog is bound.
 
 ## Optional typed client
 

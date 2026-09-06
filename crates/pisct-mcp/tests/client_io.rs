@@ -419,10 +419,14 @@ async fn shutdown_cancels_pending_calls_and_is_idempotently_drained() {
 
 #[test]
 fn validates_client_configuration() {
+    let maximum = tokio::sync::Semaphore::MAX_PERMITS;
+
     assert!(ClientConfig::new(" ", "1").is_err());
     assert!(ClientConfig::new("client", "\n").is_err());
     assert!(ClientLimits::new(0, 1).is_err());
     assert!(ClientLimits::new(1, 0).is_err());
+    assert!(ClientLimits::new(1, maximum).is_ok());
+    assert!(ClientLimits::new(1, maximum + 1).is_err());
     assert!(ClientLimits::new(1, usize::MAX).is_err());
     assert_eq!(ClientLimits::new(17, 3).unwrap().max_frame_bytes(), 17);
 }
