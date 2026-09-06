@@ -14,6 +14,12 @@ path = "src/main.rs"
 [dependencies]
 pisct-commit = { path = "../pisct-commit" }
 pisct-process = { path = "../pisct-process" }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+sha2 = { version = "=0.11.0", default-features = false }
+
+[target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
+rustix = { version = "=1.1.4", default-features = false, features = ["std", "fs", "process"] }
 
 [dev-dependencies]
 tempfile = "3.20"

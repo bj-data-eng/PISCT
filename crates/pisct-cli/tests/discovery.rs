@@ -7,6 +7,9 @@ fn every_command_level_explains_its_own_usage() {
         vec!["run", "--help"],
         vec!["commit", "--help"],
         vec!["commit", "validate", "--help"],
+        vec!["self", "--help"],
+        vec!["self", "install", "--help"],
+        vec!["self", "uninstall", "--help"],
     ] {
         let output = Command::new(env!("CARGO_BIN_EXE_pisct"))
             .args(&args)
