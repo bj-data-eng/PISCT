@@ -440,4 +440,5 @@ mod planning;
 mod purge;
 mod rebuild_harness;
 mod repository;
+mod retained_authority;
 mod runtime;
