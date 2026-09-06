@@ -286,6 +286,7 @@ impl CoreOwner {
                 lifecycle_context_for(
                     request.project(),
                     planning,
+                    lifecycle,
                     &self.repositories,
                     self.domain.limits(),
                 )?
@@ -450,6 +451,7 @@ impl CoreOwner {
         let context = lifecycle_context_for(
             &project,
             self.project(&project)?,
+            lifecycle,
             &self.repositories,
             self.domain.limits(),
         )?

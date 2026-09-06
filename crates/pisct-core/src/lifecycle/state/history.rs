@@ -78,6 +78,46 @@ impl LifecycleState {
             .collect()
     }
 
+    /// Returns every exact frozen revision and planning-impact generation
+    /// still named by a retained lifecycle assignment. The caller admits an
+    /// alias only when that exact revision remains currently selected.
+    pub(crate) fn demanded_impact_targets(&self) -> BTreeSet<(RevisionPath, ProjectRevision)> {
+        let mut demanded = BTreeSet::new();
+        for record in self.role_attempts.values() {
+            let ActionTarget::Revision(target) = record.assignment().target() else {
+                continue;
+            };
+            if let Some(basis) = record.assignment().evidence().basis() {
+                demanded.insert((target, basis.target_impact_generation()));
+            }
+        }
+        for record in self.effects.values() {
+            let target = record.assignment().checkout().target();
+            demanded.insert((
+                target,
+                record
+                    .assignment()
+                    .evidence()
+                    .basis()
+                    .target_impact_generation(),
+            ));
+        }
+        for record in self.attestations.values() {
+            let ActionTarget::Revision(target) = record.assignment().prompt().target() else {
+                continue;
+            };
+            demanded.insert((
+                target,
+                record
+                    .assignment()
+                    .evidence()
+                    .basis()
+                    .target_impact_generation(),
+            ));
+        }
+        demanded
+    }
+
     pub(crate) fn resolution_record(&self, finding: FindingReference) -> Option<&ResolutionRecord> {
         self.resolutions.get(&finding)
     }

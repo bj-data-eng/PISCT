@@ -1,4 +1,8 @@
-use std::{collections::BTreeSet, path::Path, process::Command as ProcessCommand};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+    process::Command as ProcessCommand,
+};
 
 use pisct_git::RepoPath;
 
@@ -167,6 +171,37 @@ fn revise_plan_document(plan: &DraftPlan, target: PlanningPath) -> DraftPlan {
         &crate::CoreLimits::default(),
     )
     .expect("revised planning draft")
+}
+
+fn three_sibling_task_plan(project: ProjectPath, task_two_scope: &GitScope) -> DraftPlan {
+    let paths = [
+        PlanningPath::Project(project),
+        "P01/I01".parse().expect("initiative"),
+        "P01/I01/S01".parse().expect("sequence"),
+        "P01/I01/S01/C01".parse().expect("cycle"),
+        "P01/I01/S01/C01/T01".parse().expect("first task"),
+        "P01/I01/S01/C01/T02".parse().expect("second task"),
+        "P01/I01/S01/C01/T03".parse().expect("third task"),
+    ];
+    DraftPlan::new(
+        project,
+        paths
+            .into_iter()
+            .map(|path| {
+                if path == "P01/I01/S01/C01/T02".parse().expect("second task") {
+                    DraftEntity::scoped(path, document(path), vec![task_two_scope.clone()])
+                        .expect("second task scope")
+                } else {
+                    DraftEntity::new(path, document(path))
+                }
+            })
+            .collect(),
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+        &crate::CoreLimits::default(),
+    )
+    .expect("three sibling task plan")
 }
 
 fn repository() -> tempfile::TempDir {
@@ -787,6 +822,14 @@ async fn action_authority(
     authority
 }
 
+fn assert_accepted_terminal(authority: &ActionAuthority, action: &str) {
+    assert_eq!(
+        authority.blockers(),
+        &[LifecycleBlocker::AcceptedTerminal],
+        "{action} must remain current and terminal rather than become stale or prerequisite-blocked",
+    );
+}
+
 #[test]
 fn persisted_architectural_review_remediation_closes_two_initiatives_before_project_completion() {
     std::thread::Builder::new()
@@ -802,6 +845,459 @@ fn persisted_architectural_review_remediation_closes_two_initiatives_before_proj
         .expect("spawn full-lifecycle test thread")
         .join()
         .expect("full-lifecycle test thread");
+}
+
+#[tokio::test]
+async fn legacy_broad_generation_keeps_unchanged_t02_work_after_t03_revision() {
+    let mut harness = CoreHarness::open().await;
+    let repository = repository();
+    let repository_root = std::fs::canonicalize(repository.path()).expect("repository root");
+    let workspace = WorkspaceName::new("legacy-impact").expect("workspace");
+    let repository_name = RepositoryName::new("source").expect("repository name");
+    let repository_key = RepositoryKey::new(workspace.clone(), repository_name.clone());
+    let attachment = harness
+        .attach_repository(&repository_key, &repository_root)
+        .await;
+    let project = ProjectKey::new(workspace, "P01".parse().expect("project"));
+    let task_one: PlanningPath = "P01/I01/S01/C01/T01".parse().expect("first task");
+    let task_two: PlanningPath = "P01/I01/S01/C01/T02".parse().expect("second task");
+    let task_three: PlanningPath = "P01/I01/S01/C01/T03".parse().expect("third task");
+    let task_two_scope = GitScope::new(
+        repository_name,
+        GitSelector::Exact(RepoPath::parse("initiative-two.txt").expect("second source path")),
+    );
+    let initial = three_sibling_task_plan(project.project(), &task_two_scope);
+    let CommandResult::DraftCurrent(created) = harness
+        .apply(Command::CreateProjectDraft(
+            CreateProjectDraft::new(project.clone(), initial.clone()).expect("create draft"),
+        ))
+        .await
+        .expect("create project")
+    else {
+        panic!("unexpected create result");
+    };
+    let first = accept_candidate(
+        &mut harness,
+        &project,
+        created.epoch(),
+        created.draft(),
+        None,
+    )
+    .await;
+
+    let CommandResult::LifecycleBasisEstablished(established) = harness
+        .apply(Command::EstablishLifecycleBasis(
+            EstablishLifecycleBasis::new(
+                project.clone(),
+                first.epoch(),
+                LifecycleBasisAuthority::new(
+                    CheckPolicyBasis::new("checks-v1").expect("check policy"),
+                    ToolchainBasis::new("toolchain-v1").expect("toolchain"),
+                    ConfigurationBasis::new("configuration-v1").expect("configuration"),
+                    SourceBasis::new(vec![SourceRevision::new(
+                        task_two_scope.clone(),
+                        attachment.current_revision(),
+                    )])
+                    .expect("source basis"),
+                    None,
+                ),
+            )
+            .expect("establish lifecycle basis"),
+        ))
+        .await
+        .expect("establish lifecycle basis")
+    else {
+        panic!("unexpected lifecycle basis result");
+    };
+
+    let CommandResult::DraftCurrent(second_draft) = harness
+        .apply(Command::StartDraft(StartDraft::new(
+            project.clone(),
+            established.epoch(),
+            Some(first.accepted()),
+        )))
+        .await
+        .expect("start second generation")
+    else {
+        panic!("unexpected second draft result");
+    };
+    let second_plan = revise_plan_document(&initial, task_one);
+    let CommandResult::DraftCurrent(second_replaced) = harness
+        .apply(Command::ReplaceDraft(
+            crate::ReplaceDraft::new(
+                project.clone(),
+                second_draft.epoch(),
+                second_draft.draft(),
+                second_plan.clone(),
+            )
+            .expect("replace second draft"),
+        ))
+        .await
+        .expect("replace second draft")
+    else {
+        panic!("unexpected second replacement result");
+    };
+    let second = accept_candidate(
+        &mut harness,
+        &project,
+        second_replaced.epoch(),
+        second_replaced.draft(),
+        Some(first.accepted()),
+    )
+    .await;
+    let selected_second = accepted_planning(&mut harness, &project, second.epoch()).await;
+    let selected_second = selected_second
+        .selection()
+        .iter()
+        .copied()
+        .collect::<BTreeMap<_, _>>();
+    let task_two_v1 = selected_second[&task_two];
+
+    let semantic_generation = harness
+        .owner()
+        .projects
+        .get(&project)
+        .expect("planning authority")
+        .accepted_impact_generations()
+        .expect("semantic impact generations")
+        .into_iter()
+        .find_map(|(path, generation)| (path == task_two).then_some(generation))
+        .expect("task two semantic impact generation");
+    assert_eq!(
+        semantic_generation,
+        first.accepted(),
+        "the corrected engine assigns unchanged T02 semantic S=G1",
+    );
+    let mut epoch = second.epoch();
+    let checked_out = harness
+        .checkout_role_into_legacy_fixture(
+            &project,
+            epoch,
+            ActionKind::TaskImplementation,
+            task_two_v1,
+            AttemptNumber::INITIAL,
+            second.accepted(),
+        )
+        .await;
+    assert_eq!(
+        lifecycle_package(&checked_out)
+            .basis()
+            .target_impact_generation(),
+        second.accepted(),
+        "the source-backed legacy fixture freezes its broad G2 assignment",
+    );
+    epoch = harness
+        .owner()
+        .current_epoch(&project)
+        .expect("legacy fixture epoch");
+    let implementation_basis = lifecycle_package(&checked_out).basis().clone();
+    std::fs::write(
+        repository_root.join("initiative-two.txt"),
+        b"legacy T02 completed\n",
+    )
+    .expect("write simulated implementation");
+    commit_all(&repository_root, "legacy T02 completed");
+    let implementation = ImplementationOutcome::new(
+        checked_out.attempt(),
+        ImplementationStatus::Completed,
+        Some(
+            VerificationEvidence::new(
+                VerificationProfile::Task,
+                implementation_basis,
+                EvidenceIdentity::new("legacy-t02-green").expect("evidence identity"),
+            )
+            .expect("verification evidence"),
+        ),
+    )
+    .expect("completed implementation");
+    let CommandResult::RoleSubmitted(_) = harness
+        .apply(Command::SubmitRole(
+            SubmitRole::new(
+                project.clone(),
+                epoch,
+                RoleSubmission::Implementation(implementation),
+            )
+            .expect("implementation submission"),
+        ))
+        .await
+        .expect("submit implementation")
+    else {
+        panic!("unexpected implementation submission result");
+    };
+
+    let mut review_epoch = harness
+        .owner()
+        .current_epoch(&project)
+        .expect("current epoch");
+    let review_authority =
+        action_authority(&mut harness, &project, ActionKind::TaskReview, task_two_v1).await;
+    assert!(
+        review_authority.is_ready(),
+        "legacy G2 implementation must remain current for its review: {:?}",
+        review_authority.blockers()
+    );
+    let review = harness
+        .checkout_role_into_legacy_fixture(
+            &project,
+            review_epoch,
+            ActionKind::TaskReview,
+            task_two_v1,
+            AttemptNumber::INITIAL,
+            second.accepted(),
+        )
+        .await;
+    review_epoch = harness
+        .owner()
+        .current_epoch(&project)
+        .expect("legacy review fixture epoch");
+    submit_review(&mut harness, &project, &mut review_epoch, &review).await;
+
+    let preserved_history = harness
+        .owner()
+        .projects
+        .get(&project)
+        .expect("legacy planning")
+        .history()
+        .to_vec();
+    let CommandResult::DraftCurrent(third_draft) = harness
+        .apply(Command::StartDraft(StartDraft::new(
+            project.clone(),
+            harness
+                .owner()
+                .current_epoch(&project)
+                .expect("current epoch"),
+            Some(second.accepted()),
+        )))
+        .await
+        .expect("start third generation")
+    else {
+        panic!("unexpected third draft result");
+    };
+    let CommandResult::DraftCurrent(third_replaced) = harness
+        .apply(Command::ReplaceDraft(
+            crate::ReplaceDraft::new(
+                project.clone(),
+                third_draft.epoch(),
+                third_draft.draft(),
+                revise_plan_document(&second_plan, task_three),
+            )
+            .expect("replace third draft"),
+        ))
+        .await
+        .expect("replace third draft")
+    else {
+        panic!("unexpected third replacement result");
+    };
+    let third = accept_candidate(
+        &mut harness,
+        &project,
+        third_replaced.epoch(),
+        third_replaced.draft(),
+        Some(second.accepted()),
+    )
+    .await;
+    let selected_third = accepted_planning(&mut harness, &project, third.epoch()).await;
+    let selected_third = selected_third
+        .selection()
+        .iter()
+        .copied()
+        .collect::<BTreeMap<_, _>>();
+    assert_eq!(selected_third[&task_two], task_two_v1);
+    assert_ne!(selected_third[&task_three], selected_second[&task_three]);
+
+    assert_accepted_terminal(
+        &action_authority(
+            &mut harness,
+            &project,
+            ActionKind::TaskImplementation,
+            task_two_v1,
+        )
+        .await,
+        "legacy T02 implementation after T03-only revision",
+    );
+    assert_accepted_terminal(
+        &action_authority(&mut harness, &project, ActionKind::TaskReview, task_two_v1).await,
+        "legacy T02 review after T03-only revision",
+    );
+
+    let lifecycle = harness
+        .owner()
+        .lifecycles
+        .get(&project)
+        .expect("replayed lifecycle");
+    let task_two_attempts = lifecycle
+        .role_attempts()
+        .filter(|record| {
+            record.assignment().action() == ActionKind::TaskImplementation
+                && record.assignment().target() == ActionTarget::Revision(task_two_v1)
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        task_two_attempts.len(),
+        1,
+        "legacy W01 is retained without W02"
+    );
+    assert!(!task_two_attempts[0].is_live());
+    assert!(
+        task_two_attempts[0].submission().is_some(),
+        "completed legacy implementation evidence remains retained",
+    );
+    assert_eq!(
+        lifecycle_package(task_two_attempts[0].assignment())
+            .basis()
+            .target_impact_generation(),
+        second.accepted(),
+        "the fixture retains old G2 while current semantic S is G1",
+    );
+    let task_two_reviews = lifecycle
+        .role_attempts()
+        .filter(|record| record.assignment().attempt() == review.attempt())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        task_two_reviews.len(),
+        1,
+        "legacy R01 is retained without R02"
+    );
+    assert!(
+        task_two_reviews[0].submission().is_some(),
+        "accepted legacy task-review evidence remains retained",
+    );
+    assert_eq!(
+        lifecycle_package(task_two_reviews[0].assignment())
+            .basis()
+            .target_impact_generation(),
+        second.accepted(),
+        "retained T02 review uses the same legacy broad G2 as W01",
+    );
+    let immutable_documents = harness.owner().domain.cloned_documents();
+    let retained_executions = lifecycle
+        .execution_references()
+        .cloned()
+        .collect::<Vec<_>>();
+    let retained_completions = lifecycle.completion_references().collect::<Vec<_>>();
+    let before_reopen_epoch = harness
+        .owner()
+        .current_epoch(&project)
+        .expect("current epoch");
+    harness.reopen().await;
+    assert_eq!(
+        harness
+            .owner()
+            .current_epoch(&project)
+            .expect("reopened epoch"),
+        before_reopen_epoch,
+    );
+    let replayed_history = harness
+        .owner()
+        .projects
+        .get(&project)
+        .expect("reopened planning")
+        .history()
+        .iter()
+        .take(preserved_history.len())
+        .cloned()
+        .collect::<Vec<_>>();
+    assert_eq!(
+        replayed_history, preserved_history,
+        "old candidate history is structurally unchanged"
+    );
+    assert_eq!(
+        harness.owner().domain.cloned_documents(),
+        immutable_documents,
+        "cold reopen preserves every immutable document record by id and revision"
+    );
+    let reopened_lifecycle = harness
+        .owner()
+        .lifecycles
+        .get(&project)
+        .expect("reopened lifecycle");
+    assert_eq!(
+        reopened_lifecycle
+            .execution_references()
+            .cloned()
+            .collect::<Vec<_>>(),
+        retained_executions,
+        "cold reopen preserves exact execution references",
+    );
+    assert_eq!(
+        reopened_lifecycle
+            .completion_references()
+            .collect::<Vec<_>>(),
+        retained_completions,
+        "cold reopen preserves exact completion references",
+    );
+    assert_accepted_terminal(
+        &action_authority(
+            &mut harness,
+            &project,
+            ActionKind::TaskImplementation,
+            task_two_v1,
+        )
+        .await,
+        "legacy T02 implementation after cold reopen",
+    );
+    assert_accepted_terminal(
+        &action_authority(&mut harness, &project, ActionKind::TaskReview, task_two_v1).await,
+        "legacy T02 review after cold reopen",
+    );
+
+    let QueryResult::PlanningPurgePreview(purge_preview) = harness
+        .query(Query::PlanningPurgePreview(
+            crate::PlanningPurgePreviewQuery::new(project.clone(), task_three)
+                .expect("unrelated purge preview"),
+        ))
+        .await
+        .expect("query unrelated purge preview")
+    else {
+        panic!("unexpected unrelated purge preview");
+    };
+    let CommandResult::PlanningPathPurged(_) = harness
+        .apply(Command::PurgePlanningPath(
+            crate::PurgePlanningPath::new(project.clone(), task_three, purge_preview.guard())
+                .expect("unrelated purge command"),
+        ))
+        .await
+        .expect("purge unrelated T03 history")
+    else {
+        panic!("unexpected unrelated purge result");
+    };
+    harness.reopen().await;
+    let purged_lifecycle = harness
+        .owner()
+        .lifecycles
+        .get(&project)
+        .expect("purged lifecycle");
+    assert_eq!(
+        purged_lifecycle
+            .role_attempts()
+            .filter(|record| record.assignment().attempt() == checked_out.attempt())
+            .count(),
+        1,
+        "unrelated purge retains the completed legacy W01 anchor",
+    );
+    assert_eq!(
+        purged_lifecycle
+            .role_attempts()
+            .filter(|record| record.assignment().attempt() == review.attempt())
+            .count(),
+        1,
+        "unrelated purge retains the accepted legacy R01 anchor",
+    );
+    assert_accepted_terminal(
+        &action_authority(
+            &mut harness,
+            &project,
+            ActionKind::TaskImplementation,
+            task_two_v1,
+        )
+        .await,
+        "legacy T02 implementation after unrelated purge and cold reopen",
+    );
+    assert_accepted_terminal(
+        &action_authority(&mut harness, &project, ActionKind::TaskReview, task_two_v1).await,
+        "legacy T02 review after unrelated purge and cold reopen",
+    );
+    harness.close().await;
 }
 
 #[tokio::test]

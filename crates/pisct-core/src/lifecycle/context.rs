@@ -90,6 +90,7 @@ pub struct LifecyclePlanningContext {
     dependencies: Box<[crate::Dependency]>,
     lineage: Box<[crate::Lineage]>,
     planning_reviews: Box<[(ProjectRevision, RoleAttemptPath)]>,
+    impact_aliases: Box<[(PlanningPath, ProjectRevision)]>,
     candidate: Option<CandidateLifecycleContext>,
 }
 
@@ -118,8 +119,17 @@ impl LifecyclePlanningContext {
             dependencies: dependencies.into(),
             lineage: lineage.into(),
             planning_reviews: planning_reviews.into(),
+            impact_aliases: Box::new([]),
             candidate,
         }
+    }
+
+    pub(crate) fn with_impact_aliases(
+        mut self,
+        impact_aliases: impl Into<Box<[(PlanningPath, ProjectRevision)]>>,
+    ) -> Self {
+        self.impact_aliases = impact_aliases.into();
+        self
     }
 
     /// Replaces the compatibility empty source context with the exact current
@@ -146,6 +156,7 @@ pub struct LifecycleContext {
     dependencies: Box<[crate::Dependency]>,
     lineage: Box<[crate::Lineage]>,
     planning_reviews: Box<[(ProjectRevision, RoleAttemptPath)]>,
+    impact_aliases: Box<[(PlanningPath, ProjectRevision)]>,
     candidate: Option<CandidateLifecycleContext>,
     occupied_attempts: Box<[RoleAttemptPath]>,
 }
@@ -165,6 +176,7 @@ impl LifecycleContext {
             dependencies,
             lineage,
             planning_reviews,
+            impact_aliases,
             candidate,
         } = planning;
         if selected.len() > limits.max_selected_entities_per_project() {
@@ -265,10 +277,25 @@ impl LifecycleContext {
                 ));
             }
         }
-        let impact_review_generations = impact_generations
+        let mut impact_review_generations = impact_generations
             .iter()
             .map(|(_, generation)| *generation)
             .collect::<BTreeSet<_>>();
+        if impact_aliases.windows(2).any(|pair| pair[0] >= pair[1])
+            || impact_aliases.iter().any(|(path, generation)| {
+                project_revision.is_none_or(|accepted| generation.get() > accepted.version().get())
+                    || impact_generations
+                        .binary_search_by_key(path, |(candidate, _)| *candidate)
+                        .ok()
+                        .is_none_or(|index| *generation <= impact_generations[index].1)
+            })
+        {
+            return Err(invalid(
+                Phase::Derive,
+                "planning-impact compatibility aliases are not retained current-path generations",
+            ));
+        }
+        impact_review_generations.extend(impact_aliases.iter().map(|(_, generation)| *generation));
         if planning_reviews
             .windows(2)
             .any(|pair| pair[0].0 >= pair[1].0)
@@ -353,6 +380,7 @@ impl LifecycleContext {
             dependencies,
             lineage,
             planning_reviews,
+            impact_aliases,
             candidate,
             occupied_attempts,
         })
@@ -387,6 +415,7 @@ impl LifecycleContext {
             dependencies: Box::new([]),
             lineage: Box::new([]),
             planning_reviews: Box::new([]),
+            impact_aliases: Box::new([]),
             candidate: None,
             occupied_attempts,
         })
@@ -469,11 +498,26 @@ impl LifecycleContext {
             .map(|index| self.impact_generations[index].1)
     }
 
-    pub(in crate::lifecycle) fn planning_review_for(
+    pub(in crate::lifecycle) fn impact_generation_matches(
         &self,
         path: PlanningPath,
+        generation: ProjectRevision,
+    ) -> bool {
+        self.impact_generation(path) == Some(generation)
+            || self
+                .impact_aliases
+                .binary_search(&(path, generation))
+                .is_ok()
+    }
+
+    pub(in crate::lifecycle) fn impact_aliases(&self) -> &[(PlanningPath, ProjectRevision)] {
+        &self.impact_aliases
+    }
+
+    pub(in crate::lifecycle) fn planning_review_for_generation(
+        &self,
+        generation: ProjectRevision,
     ) -> Option<RoleAttemptPath> {
-        let generation = self.impact_generation(path)?;
         self.planning_reviews
             .binary_search_by_key(&generation, |(candidate, _)| *candidate)
             .ok()
@@ -614,8 +658,10 @@ pub(in crate::lifecycle) fn assignment_scope_matches_context(
         AssignmentEvidence::Lifecycle(package) => {
             revision_scope_matches(package.basis().revisions(), required_revisions)
                 && context.selected_revision(target.revision().path()) == Some(target.revision())
-                && context.impact_generation(target.revision().path())
-                    == Some(package.basis().target_impact_generation())
+                && context.impact_generation_matches(
+                    target.revision().path(),
+                    package.basis().target_impact_generation(),
+                )
         }
         AssignmentEvidence::Candidate(_) | AssignmentEvidence::SourceReview(_) => true,
     }

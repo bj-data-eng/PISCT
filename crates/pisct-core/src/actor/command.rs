@@ -920,6 +920,7 @@ impl CoreOwner {
                 let proposed_context = lifecycle_context_for(
                     request.project(),
                     &planning,
+                    &lifecycle,
                     &self.repositories,
                     self.domain.limits(),
                 )?

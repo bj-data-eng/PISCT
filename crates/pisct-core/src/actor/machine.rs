@@ -342,9 +342,11 @@ impl MachineInputs {
                     .map(|(path, _)| *path)
                     .chain(candidate.selection().map(|(path, _)| path))
                     .collect::<BTreeSet<_>>();
-                for overlap in
-                    expanded_candidate_impact(candidate.delta().affected(), &impact_universe)
-                {
+                let affected = planning
+                    .candidate_semantic_impact()?
+                    .expect("candidate impact exists while candidate is present");
+                let affected = affected.into_iter().collect::<Vec<_>>();
+                for overlap in expanded_candidate_impact(&affected, &impact_universe) {
                     inputs
                         .candidate_effects
                         .insert(coordination::candidate_affects::Row {
@@ -410,7 +412,7 @@ impl MachineInputs {
             let immutable_revisions = planning
                 .immutable_document_revisions()
                 .collect::<BTreeSet<_>>();
-            match lifecycle_context_for(key, planning, repositories, limits)? {
+            match lifecycle_context_for(key, planning, lifecycle, repositories, limits)? {
                 Some(context) => {
                     lifecycle.validate_against_context(
                         key,

@@ -439,6 +439,12 @@ impl ProjectPlanning {
             .iter()
             .flat_map(|baseline| baseline.impact_generations().iter().copied())
             .collect::<BTreeMap<_, _>>();
+        let mut prior = self
+            .purge_baseline
+            .as_deref()
+            .map(|baseline| SemanticSnapshot::from_purge_baseline(baseline, &self.documents))
+            .transpose()?
+            .unwrap_or_else(SemanticSnapshot::empty);
         let mut confirmed = self
             .history
             .iter()
@@ -450,6 +456,8 @@ impl ProjectPlanning {
         confirmed.sort_by_key(|entry| entry.reference().revision());
         for entry in confirmed {
             let generation = entry.reference().revision();
+            let current = SemanticSnapshot::from_candidate(entry.candidate(), &self.documents)?;
+            let affected = semantic_changes(self.project, &prior, &current);
             let selection = entry
                 .candidate()
                 .selection()
@@ -457,7 +465,7 @@ impl ProjectPlanning {
                 .collect::<BTreeSet<_>>();
             generations.retain(|path, _| selection.contains(path));
             for path in selection {
-                if entry.candidate().delta().affected().iter().any(|affected| {
+                if affected.iter().any(|affected| {
                     path == *affected
                         || path.is_descendant_of(*affected)
                         || affected.is_descendant_of(path)
@@ -465,6 +473,7 @@ impl ProjectPlanning {
                     generations.insert(path, generation);
                 }
             }
+            prior = current;
         }
         if generations.keys().copied().collect::<BTreeSet<_>>()
             != self.accepted.keys().copied().collect()
@@ -474,6 +483,20 @@ impl ProjectPlanning {
             ));
         }
         Ok(generations)
+    }
+
+    /// Returns the exact current candidate impact derived from its immutable
+    /// accepted-basis and draft snapshots, rather than its frozen review
+    /// presentation delta.
+    pub(crate) fn candidate_semantic_impact(&self) -> Result<Option<BTreeSet<PlanningPath>>> {
+        let before = SemanticSnapshot::from_accepted(self)?;
+        self.candidate
+            .as_ref()
+            .map(|candidate| {
+                let current = SemanticSnapshot::from_candidate(candidate, &self.documents)?;
+                Ok(semantic_changes(self.project, &before, &current))
+            })
+            .transpose()
     }
 
     /// Returns every confirmed generation whose accepted review remains part
@@ -518,6 +541,7 @@ impl ProjectPlanning {
 
     /// Returns the exact accepted planning-review attempt for every confirmed
     /// candidate generation retained by current planning impact.
+    #[cfg(test)]
     pub(crate) fn accepted_planning_reviews(
         &self,
     ) -> Result<BTreeMap<ProjectRevision, RoleAttemptPath>> {
@@ -530,6 +554,20 @@ impl ProjectPlanning {
         if reviews.keys().copied().collect::<BTreeSet<_>>() != required {
             return Err(corrupt(
                 "accepted planning impact lacks exact review provenance",
+            ));
+        }
+        Ok(reviews)
+    }
+
+    pub(crate) fn planning_reviews_for(
+        &self,
+        required: &BTreeSet<ProjectRevision>,
+    ) -> Result<BTreeMap<ProjectRevision, RoleAttemptPath>> {
+        let mut reviews = self.confirmed_planning_reviews()?;
+        reviews.retain(|generation, _| required.contains(generation));
+        if reviews.keys().copied().collect::<BTreeSet<_>>() != *required {
+            return Err(corrupt(
+                "planning compatibility generation lacks exact accepted review provenance",
             ));
         }
         Ok(reviews)

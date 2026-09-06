@@ -4,7 +4,8 @@ use pisct_db::Database;
 use pisct_git::{GitLimits, GitRuntime};
 
 use super::super::{
-    Command, CommandResult, CoreConfig, CoreOwner, MachineInputs, Query, QueryResult, RepositoryKey,
+    Command, CommandResult, CoreConfig, CoreOwner, MachineInputs, ProjectKey, Query, QueryResult,
+    RepositoryKey,
 };
 
 /// File-backed actor fixture that proves both incremental derivation and cold
@@ -147,6 +148,116 @@ impl CoreHarness {
     pub(super) async fn reopen(&mut self) {
         self.assert_independent_rebuild();
         self.reopen_and_assert().await;
+    }
+
+    /// Installs a source-backed historical authority fixture through the same
+    /// persistence projection used by actor commands, then proves rebuild and
+    /// cold recovery. This is test-only support for legacy-record regression
+    /// cases; production transitions never use it.
+    pub(super) async fn replace_project_authority_for_fixture(
+        &mut self,
+        key: ProjectKey,
+        planning: crate::ProjectPlanning,
+        lifecycle: crate::lifecycle::LifecycleState,
+    ) {
+        self.owner_mut()
+            .persist_project(key, Some(planning), Some(lifecycle), true, &[])
+            .await
+            .expect("persist fixture authority");
+        self.assert_independent_rebuild();
+        self.reopen_and_assert().await;
+    }
+
+    /// Builds one source-backed historical checkout before it is persisted,
+    /// allowing a fixture to preserve an old frozen impact generation and its
+    /// matching immutable execution identity atomically. Production checkout
+    /// always derives its planning context from current authority.
+    pub(super) async fn checkout_role_into_legacy_fixture(
+        &mut self,
+        project: &ProjectKey,
+        epoch: crate::ProjectEpoch,
+        action: crate::ActionKind,
+        target: crate::RevisionPath,
+        expected_attempt: crate::AttemptNumber,
+        legacy_impact_generation: crate::ProjectRevision,
+    ) -> crate::RoleAssignment {
+        let (planning, lifecycle, assignment) = {
+            let owner = self.owner_mut();
+            owner
+                .guard_epoch(project, epoch)
+                .expect("fixture checkout epoch");
+            let current = owner
+                .lifecycle_context(project)
+                .expect("fixture lifecycle context");
+            let impact_generations = current
+                .impact_generations()
+                .iter()
+                .map(|(path, generation)| {
+                    (
+                        *path,
+                        if *path == target.path() {
+                            legacy_impact_generation
+                        } else {
+                            *generation
+                        },
+                    )
+                })
+                .collect::<Vec<_>>();
+            let planning_context = crate::LifecyclePlanningContext::new(
+                current.project(),
+                current.selected().to_vec(),
+                impact_generations,
+                current.dependencies().to_vec(),
+                current.lineage().to_vec(),
+                current.planning_reviews().to_vec(),
+                current.candidate().cloned(),
+            )
+            .with_source(
+                current.git_scopes().to_vec(),
+                current.current_source_basis().clone(),
+            );
+            let context = crate::LifecycleContext::new(
+                planning_context,
+                current.occupied_attempts().to_vec(),
+                owner.domain.limits(),
+            )
+            .expect("legacy fixture lifecycle context");
+            let planning = owner
+                .projects
+                .get(project)
+                .expect("fixture planning authority")
+                .clone();
+            let mut lifecycle = owner
+                .lifecycles
+                .get(project)
+                .expect("fixture lifecycle authority")
+                .clone();
+            let prepared = lifecycle
+                .prepare_role_assignment(
+                    project,
+                    &context,
+                    action,
+                    crate::ActionTarget::Revision(target),
+                    expected_attempt,
+                    owner.domain.limits(),
+                )
+                .expect("fixture prepared assignment");
+            owner
+                .observe_assignment_evidence(project.workspace(), prepared.evidence())
+                .await
+                .expect("fixture assignment observation");
+            let spans = owner
+                .capture_role_assignment_spans(project, &context, &prepared)
+                .await
+                .expect("fixture assignment spans");
+            let assignment = lifecycle
+                .checkout_role_with_spans(project, &context, prepared, spans, owner.domain.limits())
+                .expect("fixture checkout");
+            (planning, lifecycle, assignment)
+        };
+        self.replace_project_authority_for_fixture(project.clone(), planning, lifecycle)
+            .await;
+        assignment
     }
 
     /// Performs repository preview and confirmation on one owner because the

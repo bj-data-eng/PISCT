@@ -281,90 +281,272 @@ pub(in crate::planning) fn validate_acyclic<T: Copy + Ord>(
     }
 }
 
-pub(in crate::planning) fn derive_semantic_changes(
-    current: &ProjectPlanning,
-    draft: &DraftPlan,
-) -> Result<BTreeSet<PlanningPath>> {
-    let mut changed = BTreeSet::new();
-    for (path, document) in &draft.entities {
-        match current.accepted.get(path) {
-            None => {
-                changed.insert(*path);
-            }
-            Some(revision) if current.documents.get(revision) != Some(document) => {
-                changed.insert(*path);
-            }
-            Some(_) if current.accepted_git_scopes_for(*path) != draft.git_scopes_for(*path) => {
-                changed.insert(*path);
-            }
-            Some(_) => {}
-        }
-    }
-    for path in current.accepted.keys() {
-        if !draft.entities.contains_key(path) {
-            changed.insert(*path);
+/// A normalized, borrowed-state-independent view of the planning facts that
+/// give a path its lifecycle meaning.  Candidate deltas deliberately do not
+/// appear here: they are frozen review evidence, not semantic authority.
+#[derive(Debug, Eq, PartialEq)]
+pub(in crate::planning) struct SemanticSnapshot<'a> {
+    documents: BTreeMap<PlanningPath, &'a PlanningDocument>,
+    git_scopes: BTreeMap<PlanningPath, &'a [GitScope]>,
+    dependencies: BTreeSet<(PlanningPath, PlanningPath)>,
+    lineage: BTreeSet<Lineage>,
+    references: BTreeSet<(ReferenceName, PlanningPath, ClauseNumber)>,
+}
+
+fn semantic_lineage(
+    project: ProjectPath,
+    lineage: impl Iterator<Item = Lineage>,
+) -> BTreeSet<Lineage> {
+    let project = PlanningPath::Project(project);
+    lineage
+        .filter(|edge| {
+            // Resolution automatically records this exact edge whenever the
+            // project revision advances. An authored edge with these same
+            // persisted fields is observationally identical after reopen, so
+            // it has the same normalized (non-semantic) meaning.
+            !(edge.kind() == LineageKind::Supersedes
+                && edge.source().path() == project
+                && edge.target().path() == project)
+        })
+        .collect()
+}
+
+fn semantic_draft_lineage_targets(draft: &DraftPlan) -> impl Iterator<Item = PlanningPath> + '_ {
+    let project = PlanningPath::Project(draft.project);
+    draft.lineage.iter().filter_map(move |edge| {
+        (edge.kind() != LineageKind::Supersedes
+            || edge.source() != project
+            || edge.target() != project)
+            .then_some(edge.target())
+    })
+}
+
+impl<'a> SemanticSnapshot<'a> {
+    pub(in crate::planning) fn empty() -> Self {
+        Self {
+            documents: BTreeMap::new(),
+            git_scopes: BTreeMap::new(),
+            dependencies: BTreeSet::new(),
+            lineage: BTreeSet::new(),
+            references: BTreeSet::new(),
         }
     }
 
-    let old_dependencies = current
-        .accepted_dependencies
-        .iter()
-        .map(|edge| DraftDependency::new(edge.predecessor().path(), edge.dependent().path()))
-        .collect::<Result<BTreeSet<_>>>()?;
-    for edge in old_dependencies.symmetric_difference(&draft.dependencies) {
+    fn resolved(
+        selection: impl Iterator<Item = (PlanningPath, RevisionPath)>,
+        documents: &'a BTreeMap<RevisionPath, PlanningDocument>,
+        scopes: &'a BTreeMap<PlanningPath, Box<[GitScope]>>,
+        dependencies: impl Iterator<Item = crate::model::Dependency>,
+        references: &NamedReferenceSet,
+        lineage: impl Iterator<Item = Lineage>,
+    ) -> Result<Self> {
+        let selection = selection.collect::<BTreeMap<_, _>>();
+        let documents = selection
+            .iter()
+            .map(|(path, revision)| {
+                documents
+                    .get(revision)
+                    .map(|document| (*path, document))
+                    .ok_or_else(|| corrupt("semantic snapshot document is missing"))
+            })
+            .collect::<Result<BTreeMap<_, _>>>()?;
+        let git_scopes = selection
+            .keys()
+            .map(|path| {
+                scopes
+                    .get(path)
+                    .map(|values| (*path, values.as_ref()))
+                    .ok_or_else(|| corrupt("semantic snapshot Git scopes are missing"))
+            })
+            .collect::<Result<BTreeMap<_, _>>>()?;
+        Ok(Self {
+            documents,
+            git_scopes,
+            dependencies: dependencies
+                .map(|edge| (edge.predecessor().path(), edge.dependent().path()))
+                .collect(),
+            lineage: semantic_lineage(
+                selection
+                    .keys()
+                    .next()
+                    .map_or_else(|| unreachable!(), |path| path.project()),
+                lineage,
+            ),
+            references: references
+                .as_slice()
+                .iter()
+                .map(|reference| {
+                    (
+                        reference.name().clone(),
+                        reference.target().revision().path(),
+                        reference.target().clause().clone(),
+                    )
+                })
+                .collect(),
+        })
+    }
+
+    pub(in crate::planning) fn from_accepted(current: &'a ProjectPlanning) -> Result<Self> {
+        if current.accepted.is_empty() {
+            return Ok(Self::empty());
+        }
+        let scopes = current
+            .accepted_git_scopes_map()
+            .ok_or_else(|| corrupt("accepted planning Git scopes are missing"))?;
+        Self::resolved(
+            current
+                .accepted
+                .iter()
+                .map(|(path, revision)| (*path, *revision)),
+            &current.documents,
+            scopes,
+            current.accepted_dependencies.iter().copied(),
+            &current.accepted_references,
+            current.lineage.iter().copied(),
+        )
+    }
+
+    pub(in crate::planning) fn from_draft(
+        draft: &'a DraftPlan,
+        retained_lineage: impl Iterator<Item = Lineage>,
+    ) -> Self {
+        Self {
+            documents: draft
+                .entities
+                .iter()
+                .map(|(path, document)| (*path, document))
+                .collect(),
+            git_scopes: draft
+                .git_scopes
+                .iter()
+                .map(|(path, scopes)| (*path, scopes.as_ref()))
+                .collect(),
+            dependencies: draft
+                .dependencies
+                .iter()
+                .map(|edge| (edge.predecessor(), edge.dependent()))
+                .collect(),
+            lineage: semantic_lineage(draft.project, retained_lineage),
+            references: draft
+                .references
+                .iter()
+                .map(|reference| {
+                    (
+                        reference.name().clone(),
+                        reference.target(),
+                        reference.clause().clone(),
+                    )
+                })
+                .collect(),
+        }
+    }
+
+    pub(in crate::planning) fn from_candidate(
+        candidate: &'a PlanningCandidate,
+        documents: &'a BTreeMap<RevisionPath, PlanningDocument>,
+    ) -> Result<Self> {
+        Self::resolved(
+            candidate.selection(),
+            documents,
+            &candidate.git_scopes,
+            candidate.dependencies.iter().copied(),
+            &candidate.references,
+            candidate.lineage(),
+        )
+    }
+
+    pub(in crate::planning) fn from_purge_baseline(
+        baseline: &'a PlanningPurgeBaseline,
+        documents: &'a BTreeMap<RevisionPath, PlanningDocument>,
+    ) -> Result<Self> {
+        Self::resolved(
+            baseline.selection().iter().copied(),
+            documents,
+            baseline.git_scopes(),
+            baseline.dependencies().iter().copied(),
+            baseline.references(),
+            baseline.lineage().iter().copied(),
+        )
+    }
+}
+
+/// Derives the paths whose lifecycle meaning changed between two exact,
+/// normalized snapshots.  Both publication and historical replay call this
+/// pure function so a frozen broad `CandidateDelta::affected` cannot rewrite
+/// a predecessor's current barrier.
+pub(in crate::planning) fn semantic_changes(
+    project: ProjectPath,
+    before: &SemanticSnapshot<'_>,
+    current: &SemanticSnapshot<'_>,
+) -> BTreeSet<PlanningPath> {
+    semantic_changes_with_seeds(project, before, current, std::iter::empty())
+}
+
+fn semantic_changes_with_seeds(
+    project: ProjectPath,
+    before: &SemanticSnapshot<'_>,
+    current: &SemanticSnapshot<'_>,
+    seeds: impl Iterator<Item = PlanningPath>,
+) -> BTreeSet<PlanningPath> {
+    let mut changed = seeds.collect::<BTreeSet<_>>();
+    for path in before
+        .documents
+        .keys()
+        .chain(current.documents.keys())
+        .copied()
+    {
+        if before.documents.get(&path) != current.documents.get(&path)
+            || before.git_scopes.get(&path) != current.git_scopes.get(&path)
+        {
+            changed.insert(path);
+        }
+    }
+    for (_, dependent) in before
+        .dependencies
+        .symmetric_difference(&current.dependencies)
+    {
         // A dependency is part of the dependent's semantics. Adding or
         // removing it must not mutate that meaning under the same path V.
-        changed.insert(edge.dependent);
+        changed.insert(*dependent);
     }
-
-    let old_references = current
-        .accepted_references
-        .as_slice()
-        .iter()
-        .map(|reference| {
-            (
-                reference.name().clone(),
-                reference.target().revision().path(),
-                reference.target().clause().clone(),
-            )
-        })
-        .collect::<BTreeSet<_>>();
-    let new_references = draft
-        .references
-        .iter()
-        .map(|reference| {
-            (
-                reference.name.clone(),
-                reference.target,
-                reference.clause.clone(),
-            )
-        })
-        .collect::<BTreeSet<_>>();
-    if old_references != new_references {
-        changed.insert(current.project.into());
+    if before.references != current.references {
+        changed.insert(project.into());
     }
-    for edge in &draft.lineage {
+    for edge in before.lineage.symmetric_difference(&current.lineage) {
         // The target owns an authored lineage relation; the immutable source
         // retains its prior meaning.
-        changed.insert(edge.target);
+        changed.insert(edge.target().path());
     }
 
-    let all_dependencies = old_dependencies
-        .union(&draft.dependencies)
+    let all_dependencies = before
+        .dependencies
+        .union(&current.dependencies)
         .copied()
         .collect::<BTreeSet<_>>();
     loop {
         let before = changed.len();
-        for edge in &all_dependencies {
-            if changed.contains(&edge.predecessor) {
-                changed.insert(edge.dependent);
+        for (predecessor, dependent) in &all_dependencies {
+            if changed.contains(predecessor) {
+                changed.insert(*dependent);
             }
         }
         if changed.len() == before {
             break;
         }
     }
-    Ok(changed)
+    changed
+}
+
+pub(in crate::planning) fn derive_semantic_changes(
+    current: &ProjectPlanning,
+    draft: &DraftPlan,
+) -> Result<BTreeSet<PlanningPath>> {
+    Ok(semantic_changes_with_seeds(
+        current.project,
+        &SemanticSnapshot::from_accepted(current)?,
+        &SemanticSnapshot::from_draft(draft, current.lineage.iter().copied()),
+        semantic_draft_lineage_targets(draft),
+    ))
 }
 
 pub(in crate::planning) fn derive_affected(

@@ -3092,6 +3092,188 @@ fn provider_a_b_a_history_retains_opened_epoch_instance_order() {
 }
 
 #[test]
+fn newer_legacy_impact_attempts_supersede_an_older_accepted_attempt() {
+    use crate::workflow::{CompletionContractId, CompletionContractReference, TargetKind};
+
+    let (project, task, _) = paths();
+    let key = ProjectKey::new(
+        WorkspaceName::new("legacy-attempt-order").expect("workspace"),
+        project,
+    );
+    let legacy_generation = ProjectRevision::new(2).expect("legacy generation");
+    let selected = accepted_context(project)
+        .selected()
+        .iter()
+        .copied()
+        .map(|revision| {
+            if revision.path() == PlanningPath::Project(project) {
+                RevisionPath::new(revision.path(), PathVersion::new(2).expect("project V2"))
+            } else {
+                revision
+            }
+        })
+        .collect::<Vec<_>>();
+    let impacts = selected
+        .iter()
+        .map(|revision| {
+            (
+                revision.path(),
+                if revision.path() == PlanningPath::Project(project) {
+                    legacy_generation
+                } else {
+                    ProjectRevision::INITIAL
+                },
+            )
+        })
+        .collect::<Vec<_>>();
+    let project_v1 = RevisionPath::new(PlanningPath::Project(project), PathVersion::INITIAL);
+    let project_v2 = RevisionPath::new(
+        PlanningPath::Project(project),
+        PathVersion::new(2).expect("project V2"),
+    );
+    let context = LifecycleContext::new(
+        LifecyclePlanningContext::new(
+            project,
+            selected,
+            impacts,
+            Vec::new(),
+            Vec::new(),
+            vec![
+                (
+                    ProjectRevision::INITIAL,
+                    RoleAttemptPath::new(project_v1, RoleKind::Reviewer, AttemptNumber::INITIAL),
+                ),
+                (
+                    legacy_generation,
+                    RoleAttemptPath::new(project_v2, RoleKind::Reviewer, AttemptNumber::INITIAL),
+                ),
+            ],
+            None,
+        )
+        .with_impact_aliases(vec![(task.path(), legacy_generation)])
+        .with_source(
+            accepted_context(project).git_scopes().to_vec(),
+            SourceBasis::empty(),
+        ),
+        Vec::new(),
+        &CoreLimits::default(),
+    )
+    .expect("legacy-compatible context");
+    let basis = EvidenceBasis::new(
+        vec![task],
+        legacy_generation,
+        CheckPolicyBasis::new("checks-v1").expect("check policy"),
+        ToolchainBasis::new("toolchain-v1").expect("toolchain"),
+        ConfigurationBasis::new("configuration-v1").expect("configuration"),
+        SourceBasis::empty(),
+        None,
+    )
+    .expect("legacy G2 basis");
+    let contract = CompletionContractReference::current(CompletionContractId::TaskImplementation);
+    let assignment = |attempt| {
+        let provider = contract.resolve().expect("implementation contract");
+        RoleAssignment::from_completion_contract(
+            attempt,
+            ActionKind::TaskImplementation,
+            ActionTarget::Revision(task),
+            RoleProfile::new(
+                ProfileName::new(provider.profile().canonical_name()).expect("worker profile"),
+                RoleKind::Worker,
+            ),
+            AssignmentEvidence::Lifecycle(
+                EvidencePackage::new(basis.clone(), Vec::new()).expect("legacy assignment basis"),
+            ),
+            contract,
+            TargetKind::Task,
+        )
+        .expect("legacy assignment")
+    };
+    let first = RoleAttemptPath::new(task, RoleKind::Worker, AttemptNumber::INITIAL);
+    let second = RoleAttemptPath::new(
+        task,
+        RoleKind::Worker,
+        AttemptNumber::new(2).expect("second attempt"),
+    );
+    let accepted = RoleAttemptRecord::from_completion_contract(
+        assignment(first),
+        Some(RoleSubmission::Implementation(
+            ImplementationOutcome::new(
+                first,
+                ImplementationStatus::Completed,
+                Some(
+                    VerificationEvidence::new(
+                        VerificationProfile::Task,
+                        basis.clone(),
+                        EvidenceIdentity::new("legacy-w01").expect("evidence"),
+                    )
+                    .expect("verification"),
+                ),
+            )
+            .expect("accepted implementation"),
+        )),
+        Some(BasisObservation::Known(authority_for_evidence(
+            &basis, false,
+        ))),
+        contract.resolve().expect("implementation contract"),
+    )
+    .expect("accepted W01");
+    let assert_newer = |submission: Option<RoleSubmission>, expects_live: bool| {
+        let observation = submission.as_ref().map(|_| BasisObservation::Unknown);
+        let newer = RoleAttemptRecord::from_completion_contract(
+            assignment(second),
+            submission,
+            observation,
+            contract.resolve().expect("implementation contract"),
+        )
+        .expect("newer W02");
+        let mut state = LifecycleState::new(project);
+        state.role_attempts.insert(first, accepted.clone());
+        state.role_attempts.insert(second, newer);
+        let facts = state.machine_facts(&key, &context).expect("legacy facts");
+        assert_ne!(
+            facts
+                .current_instances
+                .get(&(ActionKind::TaskImplementation, ActionTarget::Revision(task))),
+            facts.role_instances.get(&first),
+            "accepted legacy W01 must not mask newer W02",
+        );
+        let authority = state
+            .authority(
+                &key,
+                &context,
+                ActionKind::TaskImplementation,
+                ActionTarget::Revision(task),
+            )
+            .expect("implementation authority");
+        assert_eq!(
+            authority
+                .blockers()
+                .contains(&LifecycleBlocker::LiveAttempt),
+            expects_live,
+            "newer W02 changes the derived ownership decision",
+        );
+        assert!(
+            !authority
+                .blockers()
+                .contains(&LifecycleBlocker::AcceptedTerminal),
+            "accepted W01 must not mask newer W02",
+        );
+    };
+    assert_newer(None, true);
+    assert_newer(
+        Some(RoleSubmission::Implementation(
+            ImplementationOutcome::new(second, ImplementationStatus::Blocked, None)
+                .expect("blocked implementation"),
+        )),
+        false,
+    );
+    assert_newer(
+        Some(RoleSubmission::returned(second, ReturnReason::Returned)),
+        false,
+    );
+}
+
+#[test]
 fn v3_storage_rebuild_retains_a_b_a_opened_epoch_order() {
     use crate::{
         lifecycle::{
@@ -5601,6 +5783,7 @@ fn aggregate_review_context_includes_descendant_revision_evidence() {
         &role_instances,
         ActionKind::CycleReview,
         ActionTarget::Revision(cycle),
+        None,
     )
     .expect("cycle review context");
     assert!(revisions.contains(&task));

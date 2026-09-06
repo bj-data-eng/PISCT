@@ -161,11 +161,15 @@ impl ProjectPlanning {
             ));
         }
         validate_live_owners(live_owners, self.project)?;
-        let blockers = affected_blockers(candidate.delta.affected(), live_owners);
+        let affected = self
+            .candidate_semantic_impact()?
+            .expect("candidate was checked above");
+        let affected = affected.into_iter().collect::<Vec<_>>();
+        let blockers = affected_blockers(&affected, live_owners);
         Ok(ConfirmationPreview {
             candidate: candidate.reference,
             basis: candidate.basis,
-            affected: candidate.delta.affected.clone(),
+            affected: affected.into_boxed_slice(),
             blockers: blockers.into_boxed_slice(),
         })
     }
@@ -179,8 +183,14 @@ impl ProjectPlanning {
     ) -> Result<ProjectRevision> {
         self.require_active()?;
         let candidate = self.require_candidate(preview.candidate)?;
+        let affected = self
+            .candidate_semantic_impact()?
+            .expect("candidate was checked above");
         if candidate.basis != preview.basis
-            || candidate.delta.affected() != preview.affected()
+            || affected
+                .iter()
+                .copied()
+                .ne(preview.affected().iter().copied())
             || self.accepted_revision != preview.basis
         {
             return Err(stale("confirmation preview is no longer current"));
@@ -195,7 +205,8 @@ impl ProjectPlanning {
             ));
         }
         validate_live_owners(live_owners, self.project)?;
-        let blockers = affected_blockers(candidate.delta.affected(), live_owners);
+        let affected = affected.into_iter().collect::<Vec<_>>();
+        let blockers = affected_blockers(&affected, live_owners);
         if !preview.blockers.is_empty() || !blockers.is_empty() {
             return Err(transition(
                 "affected live attempts or effects must return before confirmation",

@@ -99,6 +99,7 @@ impl CoreOwner {
                 let authorities = match lifecycle_context_for(
                     request.project(),
                     self.project(request.project())?,
+                    lifecycle,
                     &self.repositories,
                     self.domain.limits(),
                 )? {
@@ -312,6 +313,7 @@ impl CoreOwner {
                 let authorities = match lifecycle_context_for(
                     request.project(),
                     self.project(request.project())?,
+                    lifecycle,
                     &self.repositories,
                     self.domain.limits(),
                 )? {

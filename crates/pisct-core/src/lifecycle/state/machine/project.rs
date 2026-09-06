@@ -178,6 +178,7 @@ pub(in crate::lifecycle) fn current_prerequisites_and_revisions(
     role_instances: &BTreeMap<RoleAttemptPath, crate::program::coordination::InstanceKey>,
     action: ActionKind,
     target: ActionTarget,
+    compatibility_generation: Option<ProjectRevision>,
 ) -> Result<(
     Vec<crate::program::coordination::InstanceKey>,
     Vec<RevisionPath>,
@@ -212,8 +213,13 @@ pub(in crate::lifecycle) fn current_prerequisites_and_revisions(
     } else {
         for requirement in spec.prerequisites() {
             if requirement.scope() == PrerequisiteScope::SelectedPlanning {
-                let review = context
-                    .planning_review_for(target.revision().path())
+                let generation = compatibility_generation
+                    .filter(|generation| {
+                        context.impact_generation_matches(target.revision().path(), *generation)
+                    })
+                    .or_else(|| context.impact_generation(target.revision().path()));
+                let review = generation
+                    .and_then(|generation| context.planning_review_for_generation(generation))
                     .ok_or_else(|| {
                         invalid(Phase::Derive, "selected planning review is unavailable")
                     })?;
@@ -289,6 +295,7 @@ pub(in crate::lifecycle) fn current_prerequisites_and_revisions(
                     role_instances,
                     requirement.action(),
                     predecessor_target,
+                    compatibility_generation,
                 )?;
                 revisions.extend(predecessor_revisions);
             }
@@ -466,6 +473,7 @@ pub(in crate::lifecycle) fn project_historical_prerequisites(
                 role_instances,
                 record.assignment().action(),
                 record.assignment().target(),
+                role_record_basis(record).map(EvidenceBasis::target_impact_generation),
             );
             let exact = match expected {
                 Ok((expected_instances, expected_revisions)) => {
@@ -516,6 +524,13 @@ pub(in crate::lifecycle) fn project_historical_prerequisites(
                 role_instances,
                 record.assignment().action(),
                 target,
+                Some(
+                    record
+                        .assignment()
+                        .evidence()
+                        .basis()
+                        .target_impact_generation(),
+                ),
             );
             let exact = match expected {
                 Ok((expected_instances, expected_revisions)) => {
@@ -526,14 +541,14 @@ pub(in crate::lifecycle) fn project_historical_prerequisites(
                         )
                         && context.selected_revision(target.revision().path())
                             == Some(target.revision())
-                        && context.impact_generation(target.revision().path())
-                            == Some(
-                                record
-                                    .assignment()
-                                    .evidence()
-                                    .basis()
-                                    .target_impact_generation(),
-                            )
+                        && context.impact_generation_matches(
+                            target.revision().path(),
+                            record
+                                .assignment()
+                                .evidence()
+                                .basis()
+                                .target_impact_generation(),
+                        )
                 }
                 Err(error) if prerequisite_is_unavailable(&error) => false,
                 Err(error) => return Err(error),
@@ -572,6 +587,13 @@ pub(in crate::lifecycle) fn project_historical_prerequisites(
                 role_instances,
                 record.assignment().prompt().action(),
                 target,
+                Some(
+                    record
+                        .assignment()
+                        .evidence()
+                        .basis()
+                        .target_impact_generation(),
+                ),
             );
             let exact = match expected {
                 Ok((expected_instances, expected_revisions)) => {
@@ -582,14 +604,14 @@ pub(in crate::lifecycle) fn project_historical_prerequisites(
                         )
                         && context.selected_revision(target.revision().path())
                             == Some(target.revision())
-                        && context.impact_generation(target.revision().path())
-                            == Some(
-                                record
-                                    .assignment()
-                                    .evidence()
-                                    .basis()
-                                    .target_impact_generation(),
-                            )
+                        && context.impact_generation_matches(
+                            target.revision().path(),
+                            record
+                                .assignment()
+                                .evidence()
+                                .basis()
+                                .target_impact_generation(),
+                        )
                 }
                 Err(error) if prerequisite_is_unavailable(&error) => false,
                 Err(error) => return Err(error),

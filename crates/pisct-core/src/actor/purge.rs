@@ -125,14 +125,31 @@ impl CoreOwner {
                 .confirmed_planning_reviews()?
                 .into_keys()
                 .collect::<BTreeSet<_>>();
+            let selected_by_path = planning.accepted_selection().collect::<BTreeMap<_, _>>();
+            // Capture compatibility anchors before lifecycle pruning.  A
+            // surviving record can name a legacy broad generation whose
+            // planning review would otherwise be discarded in the first
+            // iteration, causing the record to disappear before its demand
+            // is observed below.
+            let execution_generations = lifecycle
+                .demanded_impact_targets()
+                .into_iter()
+                .filter(|(revision, _)| {
+                    selected_by_path.get(&revision.path()) == Some(revision)
+                        && !crate::api::in_subtree(revision.path(), target)
+                })
+                .map(|(_, generation)| generation)
+                .filter(|generation| confirmed_generations.contains(generation))
+                .collect::<BTreeSet<_>>();
             let resolution_generations = lifecycle.resolution_binding_generations()?;
-            let mut retained_resolution_generations = resolution_generations
+            let mut retained_review_generations = resolution_generations
                 .intersection(&confirmed_generations)
                 .copied()
                 .collect::<BTreeSet<_>>();
+            retained_review_generations.extend(execution_generations);
             let (planning_change, mut lifecycle_change) = loop {
                 let planning_change =
-                    planning.purge_subtree(target, &retained_resolution_generations)?;
+                    planning.purge_subtree(target, &retained_review_generations)?;
                 let retained_candidates = planning_change
                     .planning
                     .history()
@@ -164,15 +181,24 @@ impl CoreOwner {
                         "planning purge retained a resolution without confirmed planning provenance",
                     ));
                 }
-                if !surviving_generations.is_subset(&retained_resolution_generations) {
+                if !surviving_generations.is_subset(&retained_review_generations) {
                     return Err(corrupt(
                         "planning purge introduced an unaccounted resolution generation",
                     ));
                 }
-                if surviving_generations == retained_resolution_generations {
+                let execution_generations = lifecycle_change
+                    .lifecycle
+                    .demanded_impact_targets()
+                    .into_iter()
+                    .map(|(_, generation)| generation)
+                    .filter(|generation| confirmed_generations.contains(generation))
+                    .collect::<BTreeSet<_>>();
+                let mut next_required_generations = surviving_generations;
+                next_required_generations.extend(execution_generations);
+                if next_required_generations == retained_review_generations {
                     break (planning_change, lifecycle_change);
                 }
-                retained_resolution_generations = surviving_generations;
+                retained_review_generations = next_required_generations;
             };
             if let Some(accepted_source) = planning_change.planning.accepted_source_basis() {
                 let surviving_scopes = accepted_source

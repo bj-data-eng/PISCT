@@ -61,6 +61,7 @@ impl CoreOwner {
         lifecycle_context_for(
             key,
             self.project(key)?,
+            self.lifecycle(key)?,
             &self.repositories,
             self.domain.limits(),
         )?

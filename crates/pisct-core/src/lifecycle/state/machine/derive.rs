@@ -40,6 +40,12 @@ impl LifecycleState {
                 revision: u64::from(generation.get()),
             });
         }
+        for (path, generation) in context.impact_aliases() {
+            facts.selected_revision.insert(c::selected_revision::Row {
+                path: machine_impact_key(project, *path),
+                revision: u64::from(generation.get()),
+            });
+        }
         if let Some(project_revision) = context
             .selected()
             .iter()
@@ -566,6 +572,7 @@ impl LifecycleState {
                             &provisional_role_instances,
                             pair.0,
                             pair.1,
+                            role_record_basis(record).map(EvidenceBasis::target_impact_generation),
                         ) {
                             Ok((expected, required_revisions)) => {
                                 let frozen = frozen_predecessor_instances(
@@ -613,6 +620,13 @@ impl LifecycleState {
                             &provisional_role_instances,
                             pair.0,
                             pair.1,
+                            Some(
+                                record
+                                    .assignment()
+                                    .evidence()
+                                    .basis()
+                                    .target_impact_generation(),
+                            ),
                         ) {
                             Ok((expected, required_revisions)) => {
                                 let frozen = frozen_predecessor_instances(
@@ -643,14 +657,14 @@ impl LifecycleState {
                                     )
                                     && context.selected_revision(pair.1.revision().path())
                                         == Some(pair.1.revision())
-                                    && context.impact_generation(pair.1.revision().path())
-                                        == Some(
-                                            record
-                                                .assignment()
-                                                .evidence()
-                                                .basis()
-                                                .target_impact_generation(),
-                                        )
+                                    && context.impact_generation_matches(
+                                        pair.1.revision().path(),
+                                        record
+                                            .assignment()
+                                            .evidence()
+                                            .basis()
+                                            .target_impact_generation(),
+                                    )
                                     && source_is_current
                             }
                             Err(error) if prerequisite_is_unavailable(&error) => false,
@@ -668,6 +682,13 @@ impl LifecycleState {
                             &provisional_role_instances,
                             pair.0,
                             pair.1,
+                            Some(
+                                record
+                                    .assignment()
+                                    .evidence()
+                                    .basis()
+                                    .target_impact_generation(),
+                            ),
                         ) {
                             Ok((expected, required_revisions)) => {
                                 let frozen = frozen_predecessor_instances(
@@ -698,14 +719,14 @@ impl LifecycleState {
                                     )
                                     && context.selected_revision(pair.1.revision().path())
                                         == Some(pair.1.revision())
-                                    && context.impact_generation(pair.1.revision().path())
-                                        == Some(
-                                            record
-                                                .assignment()
-                                                .evidence()
-                                                .basis()
-                                                .target_impact_generation(),
-                                        )
+                                    && context.impact_generation_matches(
+                                        pair.1.revision().path(),
+                                        record
+                                            .assignment()
+                                            .evidence()
+                                            .basis()
+                                            .target_impact_generation(),
+                                    )
                                     && source_is_current
                             }
                             Err(error) if prerequisite_is_unavailable(&error) => false,
@@ -1049,6 +1070,7 @@ impl LifecycleState {
                 &facts.role_instances,
                 *action,
                 *target,
+                None,
             );
             match resolved {
                 Ok((predecessors, required_revisions)) => {

@@ -156,13 +156,11 @@ fn dependent_sibling_plan(first_task_body: &str, second_task_body: &str) -> Draf
     let PlanningPath::Cycle(cycle) = cycle else {
         unreachable!();
     };
-    let second_task: PlanningPath =
-        TaskPath::new(cycle, PathCode::new(2).expect("code")).into();
+    let second_task: PlanningPath = TaskPath::new(cycle, PathCode::new(2).expect("code")).into();
     let base = sibling_plan("Objectives", first_task_body, Some(second_task_body));
     DraftPlan::new(
         base.project(),
-        base
-            .entities()
+        base.entities()
             .map(|(path, document)| DraftEntity::new(path, document.clone()))
             .collect(),
         vec![DraftDependency::new(first_task, second_task).expect("task dependency")],
@@ -864,8 +862,7 @@ fn dependent_revision_preserves_predecessor_after_cold_reopen() {
     let PlanningPath::Cycle(cycle) = cycle else {
         unreachable!();
     };
-    let dependent: PlanningPath =
-        TaskPath::new(cycle, PathCode::new(2).expect("code")).into();
+    let dependent: PlanningPath = TaskPath::new(cycle, PathCode::new(2).expect("code")).into();
     let mut planning = ProjectPlanning::new(
         project,
         dependent_sibling_plan("Predecessor", "Dependent V01"),
@@ -912,6 +909,109 @@ fn dependent_revision_preserves_predecessor_after_cold_reopen() {
         .expect("replayed impact generations");
     assert_eq!(impacts[&predecessor], first_generation.revision());
     assert_eq!(impacts[&dependent], second_generation.revision());
+}
+
+#[test]
+fn repeated_reopen_lineage_keeps_each_immutable_impact_after_cold_reopen() {
+    let (project, _, _, _, task) = paths();
+    let mut planning =
+        ProjectPlanning::new(project, plan("One"), CoreLimits::default()).expect("planning");
+    publish_and_accept(&mut planning);
+
+    for expected_generation in [2, 3] {
+        let basis = planning.accepted_revision().expect("accepted basis");
+        let draft = planning.start_draft(Some(basis)).expect("reopen draft");
+        let draft = planning
+            .replace_draft(
+                draft,
+                plan_with_lineage(
+                    plan("One"),
+                    vec![
+                        DraftLineage::new(LineageKind::Reopens, task, task)
+                            .expect("reopen lineage"),
+                    ],
+                ),
+            )
+            .expect("replace draft");
+        let candidate = planning
+            .publish(draft, Some(basis), &[])
+            .expect("publish reopen");
+        assert_eq!(candidate.revision().get(), expected_generation);
+        planning
+            .record_planning_review(accepted_review(&planning, candidate, 1))
+            .expect("accepted review");
+        let preview = planning
+            .preview_confirmation(candidate, &[])
+            .expect("confirmation preview");
+        planning.confirm(&preview, &[]).expect("confirm candidate");
+    }
+
+    let reopened =
+        ProjectPlanning::from_projection(planning.to_projection(), CoreLimits::default())
+            .expect("cold reopen");
+    assert_eq!(
+        reopened
+            .accepted_impact_generations()
+            .expect("replayed impact")[&task]
+            .get(),
+        3
+    );
+}
+
+#[test]
+fn repeated_reopen_lineage_revisions_its_dependent_chain_after_cold_reopen() {
+    let (project, _, _, cycle, predecessor) = paths();
+    let PlanningPath::Cycle(cycle) = cycle else {
+        unreachable!();
+    };
+    let dependent: PlanningPath = TaskPath::new(cycle, PathCode::new(2).expect("code")).into();
+    let mut planning = ProjectPlanning::new(
+        project,
+        dependent_sibling_plan("Predecessor", "Dependent"),
+        CoreLimits::default(),
+    )
+    .expect("planning");
+    publish_and_accept(&mut planning);
+
+    for expected_generation in [2, 3] {
+        let basis = planning.accepted_revision().expect("accepted basis");
+        let draft = planning.start_draft(Some(basis)).expect("reopen draft");
+        let draft = planning
+            .replace_draft(
+                draft,
+                plan_with_lineage(
+                    dependent_sibling_plan("Predecessor", "Dependent"),
+                    vec![
+                        DraftLineage::new(LineageKind::Reopens, predecessor, predecessor)
+                            .expect("reopen lineage"),
+                    ],
+                ),
+            )
+            .expect("replace draft");
+        let candidate = planning
+            .publish(draft, Some(basis), &[])
+            .expect("publish reopen");
+        assert_eq!(candidate.revision().get(), expected_generation);
+        let selection = &planning.candidate().expect("candidate").selection;
+        assert_eq!(selection[&predecessor].version().get(), expected_generation);
+        assert_eq!(selection[&dependent].version().get(), expected_generation);
+        planning
+            .record_planning_review(accepted_review(&planning, candidate, 1))
+            .expect("accepted review");
+        let preview = planning
+            .preview_confirmation(candidate, &[])
+            .expect("confirmation preview");
+        planning.confirm(&preview, &[]).expect("confirm candidate");
+    }
+
+    let reopened =
+        ProjectPlanning::from_projection(planning.to_projection(), CoreLimits::default())
+            .expect("cold reopen");
+    let impacts = reopened
+        .accepted_impact_generations()
+        .expect("replayed impact");
+    assert_eq!(impacts[&predecessor].get(), 3);
+    assert_eq!(impacts[&dependent].get(), 3);
 }
 
 #[test]
