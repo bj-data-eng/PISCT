@@ -47,6 +47,13 @@ A role handoff needs only `{workspace, attempt}`; its project is derived from
 that qualified identity. Role reads return the current epoch, disposition,
 frozen evidence, outcome, and exact findings/resolutions.
 
+After first acceptance, status may return `preparation` for initial lifecycle
+establishment. Follow its source-inspection links, supply independently known
+check-policy, toolchain, and configuration inputs, and use the returned project,
+epoch, and source basis with `plan.establish_lifecycle_basis`. Preparation is not
+a ready action or a completed request. Unknown source authority remains a
+reconciliation blocker and never offers initial establishment.
+
 Workspace discovery merges independently guarded core and ledger name pages;
 it does not promise a cross-domain atomic snapshot. Scoped pages carry exact
 owner guards, and stale continuation fails instead of mixing states. Planning

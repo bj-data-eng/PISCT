@@ -52,6 +52,12 @@ most 128). Workspace directories carry explicit sorted revision guards,
 bounded to 4,096 projects or names; they add no persisted snapshot authority.
 Directory title fallback is explicitly presentation-only and may describe a
 draft before a project's first acceptance.
+Accepted status distinguishes a never-established lifecycle basis from unknown
+reconciliation state. Only the former returns initial preparation: exact
+project/epoch, required external inputs, and source-inspection selectors.
+`MissingLifecycleBasis` is declaration-derived blocking, not an executable offer
+or fabricated check-policy/toolchain/configuration evidence. The existing
+establishment command validates the supplied basis and re-observes its sources.
 Planning purge navigation joins semantic impact and workspace-wide live owners
 in one snapshot. Its guarded pages also freeze sibling project epochs, so an
 unrelated project's new owner cannot silently invalidate a quiescence preview.

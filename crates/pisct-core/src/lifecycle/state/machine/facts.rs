@@ -14,6 +14,7 @@ macro_rules! lifecycle_relation_inventory {
             action_prerequisite_mismatch,
             action_basis,
             action_basis_complete,
+            action_missing_lifecycle_basis,
             action_accepted,
             action_rework_required,
             action_sparse_descendants,

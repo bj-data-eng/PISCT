@@ -209,11 +209,16 @@ pub(in crate::assembly) async fn activity(
 ) -> Result<(), DashboardError> {
     let mut requests = VecDeque::from([(initial, true)]);
     let mut offset = 0;
+    let mut preparation_shown = false;
     while let Some((request, follow)) = requests.pop_front() {
         let page = status_page(session.ask(&request).await?)?;
         guard.check(&page)?;
         match page.entries() {
             Entries::Actions(entries) => {
+                if !preparation_shown && let Some(preparation) = page.preparation() {
+                    session.activity("Initial lifecycle setup", preparation.explanation())?;
+                    preparation_shown = true;
+                }
                 for entry in entries {
                     match entry {
                         NavigationEntry::Deferred { deferred } => {
@@ -313,6 +318,9 @@ fn continuation(
 fn blocker_text(value: &core::LifecycleBlocker) -> &'static str {
     match value {
         core::LifecycleBlocker::MissingPrerequisite => "required predecessor has not completed",
+        core::LifecycleBlocker::MissingLifecycleBasis => {
+            "initial lifecycle basis has not been established"
+        }
         core::LifecycleBlocker::StaleEvidence => "accepted evidence is stale",
         core::LifecycleBlocker::LiveAttempt => "an assignment is still live",
         core::LifecycleBlocker::AcceptedTerminal => "terminal completion already accepted",

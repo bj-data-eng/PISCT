@@ -16,8 +16,8 @@ pub use crate::tools::inspect::ledger_pages::{
     Directory as LedgerDirectory, LedgerRow, LedgerStatus, ProgressRead, Table as LedgerTable,
 };
 pub use crate::tools::inspect::planning::{
-    Action, Answers, AttestationCall, CheckoutCall, Child, Next, Owner, ProjectPage, ProjectRow,
-    ReviewSummary, Selectors, Snapshot, StatusEntryQuery,
+    Action, Answers, AttestationCall, CheckoutCall, Child, LifecyclePreparation, Next, Owner,
+    ProjectPage, ProjectRow, ReviewSummary, Selectors, Snapshot, StatusEntryQuery,
 };
 pub use crate::tools::inspect::purge_page::{Impact as PurgeImpact, Page as PurgePage};
 pub use crate::tools::inspect::{

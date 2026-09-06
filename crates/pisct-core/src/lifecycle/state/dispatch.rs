@@ -1267,6 +1267,7 @@ fn lifecycle_blocker_from_key(key: &str) -> Result<LifecycleBlocker> {
         "accepted_terminal" => Ok(LifecycleBlocker::AcceptedTerminal),
         "live_attempt" => Ok(LifecycleBlocker::LiveAttempt),
         "stale_evidence" => Ok(LifecycleBlocker::StaleEvidence),
+        "missing_lifecycle_basis" => Ok(LifecycleBlocker::MissingLifecycleBasis),
         "missing_prerequisite" => Ok(LifecycleBlocker::MissingPrerequisite),
         "unresolved_finding" => Ok(LifecycleBlocker::UnresolvedFinding),
         "unresolved_escalation" => Ok(LifecycleBlocker::UnresolvedArchitecturalEscalation),

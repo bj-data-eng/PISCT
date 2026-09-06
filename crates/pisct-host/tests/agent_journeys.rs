@@ -120,6 +120,98 @@ fn purge_confirmation(context: &Value) -> Value {
 }
 
 #[test]
+fn raw_initial_basis_preparation_requires_external_facts_and_exact_returned_guards() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut host = RawHost::start(&directory.path().join("setup.db"));
+    let fixture = project_fixture();
+    let project = fixture["project"].clone();
+    host.success(
+        "plan",
+        json!({"op":"create_project_draft","request":fixture}),
+    );
+    let published = publish_current(&mut host, &project);
+    let status = current_project(&mut host, &project);
+    assert!(status["preparation"].is_null());
+    let checked = host.success("action", next_checkout(&status));
+    let context = host.read_link(checked["read"].clone(), "role");
+    host.success(
+        "action",
+        accepted_review(&checked["role"], &context["epoch"]),
+    );
+    let preview = host.inspect(
+        "preview",
+        "confirmation",
+        json!({"project":project,"candidate":published["candidate"]}),
+    );
+    host.success(
+        "plan",
+        json!({"op":"confirm_candidate","request":{
+            "project":preview["project"], "epoch":preview["epoch"], "candidate":preview["candidate"]
+        }}),
+    );
+    let status = current_project(&mut host, &project);
+    let preparation = &status["preparation"];
+    assert_eq!(preparation["project"], project);
+    assert_eq!(preparation["epoch"], status["snapshot"]["epoch"]);
+    assert_eq!(
+        preparation["required_inputs"],
+        json!([
+            "check_policy",
+            "toolchain",
+            "configuration",
+            "implementation_source"
+        ])
+    );
+    assert!(
+        preparation.get("op").is_none(),
+        "incomplete preparation must not masquerade as a ready call"
+    );
+    assert!(
+        preparation.get("check_policy").is_none(),
+        "external policy is never invented by the host"
+    );
+    assert_eq!(
+        preparation["source_inspection"],
+        json!([]),
+        "fixture has no repository scopes"
+    );
+    // These three values are explicit external fixture authority, not guessed
+    // guards or identities reconstructed from implementation details.
+    let request = json!({"op":"establish_lifecycle_basis","request":{
+        "project":preparation["project"],"epoch":preparation["epoch"],"basis":{
+            "check_policy":"fixture-review-policy", "toolchain":"fixture-toolchain",
+            "configuration":"fixture-configuration", "implementation_source":preparation["implementation_source"],
+            "finalization_source":null
+        }
+    }});
+    assert_protocol_rejection(&host.call(
+        "plan",
+        json!({"op":"establish_lifecycle_basis","request":{
+            "project":preparation["project"],"epoch":preparation["epoch"]
+        }}),
+    ));
+    let established = host.success("plan", request.clone());
+    assert_eq!(
+        host.success("plan", request),
+        established,
+        "unchanged lost-ack retry"
+    );
+    let current = current_project(&mut host, &project);
+    assert!(current["preparation"].is_null());
+    assert!(
+        current["entries"]["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|action| !action["blockers"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("missing_lifecycle_basis")))
+    );
+    host.close();
+}
+
+#[test]
 fn raw_planning_review_and_cold_role_resume_are_response_driven() {
     let directory = tempfile::tempdir().expect("private state directory");
     let state = std::fs::canonicalize(directory.path())

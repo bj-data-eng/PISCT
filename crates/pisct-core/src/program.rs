@@ -26,6 +26,7 @@ pisct_state_machine::program! {
         input relation action_prerequisite_mismatch(instance: InstanceKey);
         input relation action_basis(instance: InstanceKey, path: PathKey, revision: u64);
         input relation action_basis_complete(instance: InstanceKey);
+        input relation action_missing_lifecycle_basis(instance: InstanceKey);
         input relation action_accepted(instance: InstanceKey);
         input relation action_rework_required(instance: InstanceKey);
         input relation action_sparse_descendants(instance: InstanceKey);
@@ -184,7 +185,12 @@ pisct_state_machine::program! {
             rule incomplete_basis_blocker {
                 action_blocker(instance, BlockerKey("stale_evidence"))
                     :- action_instance(instance, _, _), not action_basis_complete(instance),
+                       not action_missing_lifecycle_basis(instance),
                        not action_return_only(instance);
+            }
+            rule initial_basis_blocker {
+                action_blocker(instance, BlockerKey("missing_lifecycle_basis"))
+                    :- action_missing_lifecycle_basis(instance), not action_return_only(instance);
             }
             rule predecessor_blocker {
                 action_blocker(instance, BlockerKey("missing_prerequisite"))

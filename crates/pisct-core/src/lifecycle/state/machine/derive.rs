@@ -994,6 +994,15 @@ impl LifecycleState {
             let spec = action_spec(*action).ok_or_else(|| {
                 corrupt("current action instance is absent from the active declaration")
             })?;
+            if spec.assignment_basis() == AssignmentBasisMode::Lifecycle
+                && matches!(self.basis_state(), LifecycleBasisState::Unestablished)
+            {
+                facts.action_missing_lifecycle_basis.insert(
+                    c::action_missing_lifecycle_basis::Row {
+                        instance: instance.clone(),
+                    },
+                );
+            }
             if !spec.optional() {
                 facts
                     .target_required_action

@@ -154,6 +154,43 @@ pub struct PlanningStatus<E = Entries> {
     select: Selectors,
     entries: E,
     next: Option<StatusLink>,
+    preparation: Option<LifecyclePreparation>,
+}
+
+/// Incomplete preparation, not a ready mutation request or action offer.
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+pub struct LifecyclePreparation {
+    explanation: String,
+    project: core::ProjectKey,
+    epoch: core::ProjectEpoch,
+    required_inputs: [core::LifecycleBasisInput; 4],
+    implementation_source: core::SourceBasis,
+    source_inspection: Vec<ReadLink>,
+}
+
+impl From<&core::LifecycleBasisPreparation> for LifecyclePreparation {
+    fn from(value: &core::LifecycleBasisPreparation) -> Self {
+        Self {
+            explanation: "Initial lifecycle basis is unestablished. Inspect the source links and determine check-policy, toolchain, and configuration facts from repository authority; then use plan.establish_lifecycle_basis with this project and epoch. This preparation is not an executable action offer.".into(),
+            project: value.project().clone(),
+            epoch: value.epoch(),
+            required_inputs: *value.required_inputs(),
+            implementation_source: value.implementation_source().clone(),
+            source_inspection: value.source_inspection().iter().cloned()
+                .map(|query| ReadLink::new(Read::Repository(query))).collect(),
+        }
+    }
+}
+
+impl LifecyclePreparation {
+    #[must_use]
+    pub fn explanation(&self) -> &str {
+        &self.explanation
+    }
+    #[must_use]
+    pub fn source_inspection(&self) -> &[ReadLink] {
+        &self.source_inspection
+    }
 }
 
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
@@ -367,6 +404,7 @@ impl PageContext<'_> {
             select: self.select.clone(),
             entries,
             next: self.next(delivered)?,
+            preparation: self.value.preparation().map(Into::into),
         })
     }
     fn fit<T: Serialize>(
@@ -682,6 +720,10 @@ impl Selectors {
 }
 
 impl<E> PlanningStatus<E> {
+    #[must_use]
+    pub const fn preparation(&self) -> Option<&LifecyclePreparation> {
+        self.preparation.as_ref()
+    }
     #[must_use]
     pub fn snapshot(&self) -> &Snapshot {
         &self.snapshot

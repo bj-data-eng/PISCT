@@ -262,6 +262,26 @@ impl CoreOwner {
                 "planning status scope does not exist in the selected source",
             ));
         }
+        let lifecycle = self.lifecycle(request.project())?;
+        let needs_preparation = planning.accepted_revision().is_some()
+            && matches!(lifecycle.basis_state(), LifecycleBasisState::Unestablished);
+        let context = if request.collection() == StatusCollection::Actions || needs_preparation {
+            Some(
+                lifecycle_context_for(
+                    request.project(),
+                    planning,
+                    &self.repositories,
+                    self.domain.limits(),
+                )?
+                .unwrap_or(LifecycleContext::history_only(
+                    request.project().project(),
+                    Vec::new(),
+                    self.domain.limits(),
+                )?),
+            )
+        } else {
+            None
+        };
         let (entries, next) = match request.collection() {
             StatusCollection::Children => {
                 let children = selected
@@ -294,20 +314,11 @@ impl CoreOwner {
                 (StatusEntries::LiveOwners(page), next)
             }
             StatusCollection::Actions => {
-                let lifecycle = self.lifecycle(request.project())?;
-                let context = lifecycle_context_for(
-                    request.project(),
-                    planning,
-                    &self.repositories,
-                    self.domain.limits(),
-                )?
-                .unwrap_or(LifecycleContext::history_only(
-                    request.project().project(),
-                    Vec::new(),
-                    self.domain.limits(),
-                )?);
+                let context = context
+                    .as_ref()
+                    .expect("action navigation prepared its context");
                 let authorities = lifecycle
-                    .authorities(request.project(), &context)?
+                    .authorities(request.project(), context)?
                     .into_iter()
                     .filter(|authority| {
                         in_scope(authority.target().revision().path(), request.scope())
@@ -320,7 +331,7 @@ impl CoreOwner {
                         lifecycle.navigation_action_offer(
                             request.project(),
                             epoch,
-                            &context,
+                            context,
                             authority,
                         )
                     })
@@ -328,6 +339,17 @@ impl CoreOwner {
                 (StatusEntries::Actions(offers), next)
             }
         };
+        let preparation = needs_preparation.then(|| {
+            LifecycleBasisPreparation::new(
+                request.project().clone(),
+                epoch,
+                context
+                    .as_ref()
+                    .expect("initial setup prepared its context")
+                    .current_source_basis()
+                    .clone(),
+            )
+        });
         Ok(StatusView::new(
             self.project_snapshot(request.project())?,
             request.scope(),
@@ -335,7 +357,8 @@ impl CoreOwner {
             source,
             entries,
             next,
-        ))
+        )
+        .with_preparation(preparation))
     }
 
     fn navigation_document(&self, request: &DocumentReadQuery) -> Result<DocumentView> {

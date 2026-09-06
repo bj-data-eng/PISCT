@@ -220,6 +220,7 @@ pub struct StatusView {
     source: ResolvedPlanningSource,
     entries: StatusEntries,
     next: Option<NavigationCursor>,
+    preparation: Option<LifecycleBasisPreparation>,
 }
 impl StatusView {
     pub(crate) const fn new(
@@ -237,7 +238,19 @@ impl StatusView {
             source,
             entries,
             next,
+            preparation: None,
         }
+    }
+    pub(crate) fn with_preparation(
+        mut self,
+        preparation: Option<LifecycleBasisPreparation>,
+    ) -> Self {
+        self.preparation = preparation;
+        self
+    }
+    #[must_use]
+    pub const fn preparation(&self) -> Option<&LifecycleBasisPreparation> {
+        self.preparation.as_ref()
     }
     #[must_use]
     pub const fn snapshot(&self) -> &ProjectSnapshot {

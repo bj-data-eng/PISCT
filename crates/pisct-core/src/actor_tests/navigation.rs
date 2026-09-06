@@ -81,6 +81,104 @@ async fn accepted_status_explains_initial_basis_without_fabricating_an_action() 
 }
 
 #[tokio::test]
+async fn initial_basis_preparation_uses_accepted_sources_and_never_reinitializes_unknown() {
+    let (_database, mut owner) = owner().await;
+    let repository = repository();
+    let root = repository_path(&repository);
+    let key = repository_key();
+    let preview = owner.preview_repository(&key, &root).await.unwrap();
+    owner.confirm_repository(preview, &root).await.unwrap();
+    let project = ProjectKey::new(key.workspace().clone(), "P01".parse().unwrap());
+    let scope = crate::GitScope::new(
+        key.repository().clone(),
+        crate::GitSelector::Exact(RepoPath::parse("tracked.txt").unwrap()),
+    );
+    let CommandResult::DraftCurrent(created) = owner
+        .execute(Command::CreateProjectDraft(
+            CreateProjectDraft::new(
+                project.clone(),
+                scoped_draft_plan(&project, "Accepted source scope.", vec![scope.clone()]),
+            )
+            .unwrap(),
+        ))
+        .await
+        .unwrap()
+    else {
+        panic!("draft result");
+    };
+    review_and_confirm_current_draft(&mut owner, &project, created.epoch(), created.draft(), None)
+        .await;
+    let query = StatusQuery::new(project.clone(), None)
+        .unwrap()
+        .with_collection(StatusCollection::Children)
+        .unwrap();
+    let NavigationResult::Status(view) = owner
+        .execute_navigation(NavigationQuery::Status(query.clone()))
+        .unwrap()
+    else {
+        panic!("status");
+    };
+    let preparation = view.preparation().expect("initial setup");
+    assert_eq!(preparation.source_inspection().len(), 1);
+    assert_eq!(preparation.source_inspection()[0].repository(), &key);
+    assert_eq!(
+        preparation
+            .implementation_source()
+            .scopes()
+            .collect::<Vec<_>>(),
+        vec![&scope]
+    );
+    assert_eq!(owner.current_epoch(&project).unwrap(), preparation.epoch());
+    let basis = LifecycleBasisAuthority::new(
+        crate::CheckPolicyBasis::new("fixture-policy").unwrap(),
+        crate::ToolchainBasis::new("fixture-toolchain").unwrap(),
+        crate::ConfigurationBasis::new("fixture-configuration").unwrap(),
+        preparation.implementation_source().clone(),
+        None,
+    );
+    owner
+        .execute(Command::EstablishLifecycleBasis(
+            crate::EstablishLifecycleBasis::new(project.clone(), preparation.epoch(), basis)
+                .unwrap(),
+        ))
+        .await
+        .expect("establish using owner-returned source and guard");
+    let NavigationResult::Status(current) = owner
+        .execute_navigation(NavigationQuery::Status(query.clone()))
+        .unwrap()
+    else {
+        panic!("current status");
+    };
+    assert!(current.preparation().is_none());
+
+    // Isolate the read projection's Unknown branch without mutating storage or
+    // inventing an external failure. Lifecycle recovery itself is tested separately.
+    let lifecycle = owner.lifecycle(&project).unwrap();
+    let unknown = crate::LifecycleProjection::new(
+        project.project(),
+        LifecycleBasisState::Unknown,
+        lifecycle.role_attempts().cloned().collect::<Vec<_>>(),
+        Vec::new(),
+        Vec::new(),
+        owner.domain.limits(),
+    )
+    .unwrap();
+    owner.lifecycles.insert(
+        project.clone(),
+        LifecycleState::from_projection(&unknown, owner.domain.limits()).unwrap(),
+    );
+    let NavigationResult::Status(unknown) = owner
+        .execute_navigation(NavigationQuery::Status(query))
+        .unwrap()
+    else {
+        panic!("unknown status");
+    };
+    assert!(unknown.preparation().is_none());
+    assert_eq!(unknown.snapshot().epoch(), current.snapshot().epoch());
+    owner.git.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn navigation_first_read_guards_direct_children_and_never_substitutes_draft_for_accepted() {
     let (_directory, owner) = owner().await;
     let handle = owner.handle();

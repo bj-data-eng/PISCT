@@ -6,12 +6,14 @@ use crate::*;
 
 mod directory;
 mod input;
+mod preparation;
 mod purge;
 mod view;
 mod workspaces;
 
 pub use directory::*;
 pub use input::*;
+pub use preparation::*;
 pub use purge::*;
 pub use view::*;
 pub use workspaces::*;
