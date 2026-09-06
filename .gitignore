@@ -1,6 +1,10 @@
 /target/
 /bin/pisct
 /bin/.pisct.*
+/bin/pisct-host
+/bin/pisct-dashboard
+/release/
+__pycache__/
 /tmp/
 /pisct/
 .DS_Store

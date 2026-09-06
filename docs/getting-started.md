@@ -1,101 +1,50 @@
-# Getting started
-
-This guide proves that the checkout can build PISCT and expose its exact local
-CLI and MCP operation catalog. The result is a verified development binary; the
-repository does not define a standalone plugin-installation command.
+# Getting Started
 
 ## Prerequisites
 
-- Git checkout of this repository.
-- Rust 1.97 or newer, as declared by [`Cargo.toml`](../Cargo.toml).
-- The dependencies in [`Cargo.lock`](../Cargo.lock) already available to Cargo,
-  because every command below is locked and offline.
+Use Apple Silicon macOS with Codex and Python 3 already installed. Installing a
+local archive needs no Rust compiler. Installing an explicit GitHub version also
+requires an already-configured GitHub CLI (`gh`). The installer does not acquire
+tools or bypass macOS security. Releases are developer packages, not Developer ID
+signed or notarized.
 
-## Build the release binary
+## Install A Package
 
-Run:
-
-```sh
-cargo build --release --offline --locked --bin pisct-mcp
-```
-
-Cargo should create `target/release/pisct-mcp` for the current platform.
-
-## Inspect the contract
-
-Run the shortest bounded proof:
+From this checkout, with the archive and adjacent `.sha256` file present:
 
 ```sh
-cargo run --release --offline --locked --bin pisct-mcp -- --help
+checks/install-codex --archive release/pisct-0.10.0-aarch64-apple-darwin.tar.gz
 ```
 
-The command must exit successfully and report:
-
-- `serve` and `print-path` as development commands;
-- MCP `2026-07-28`, RMCP 3.1.2, and `server/discover`; and
-- 28 operations, from `coordinator_start` through `admin_purge`.
-
-The list comes from the compiled registry in
-[`src/coordination/tool_registry.rs`](../src/coordination/tool_registry.rs), not
-from a copied documentation catalog.
-
-## Connect through the plugin host
-
-The Codex bundle is described by
-[`.codex-plugin/plugin.json`](../.codex-plugin/plugin.json). Its
-[`.mcp.json`](../.mcp.json) registration starts the locked offline release
-binary with the required protocol marker. Load that bundle through the host's
-plugin-management interface; this repository intentionally supplies no
-alternative installation command.
-
-After the host exposes `pisct-coordination`, call the read-only
-`coordinator_status` workspace concern. A fresh local plane should respond with
-an unregistered workspace and zero projects. Registration happens only through
-authorized coordination work.
-
-Next, use the [how-to guides](how-to.md) for focused operations or read the
-[architecture explanation](explanation.md) before coordinating a project.
-
-## Install the native CLI
-
-The plugin also distributes one native `pisct` executable for command cleanup
-and commit validation. It is separate from the MCP host above. A source checkout
-must explicitly package it for the current macOS/Linux architecture before the
-plugin is distributed:
+Alternatively, once that version has actually been published:
 
 ```sh
-checks/build-cli
-bin/pisct --version
+checks/install-codex --version 0.10.0
 ```
 
-The version must be `pisct 0.1.0`. Packaging uses the optimized, stripped
-`native-cli` profile with locked offline dependencies, writes only `bin/pisct`
-into the bundle, and removes its temporary Cargo target. Include that generated,
-Git-ignored executable in the matching platform's plugin package.
+The script validates the package, registers the PISCT-owned local marketplace,
+and installs `pisct@pisct` through Codex. It prints the version and exact dashboard
+command. It does not initialize, delete, or migrate planning data. Restart Codex
+or start a new task to load the new skills and MCP registration.
 
-Load or update the plugin through Codex's plugin-management interface and grant
-explicit trust to its [hook declaration](../hooks/hooks.json). At a matching
-session start, resume, or clear, the hook runs the bundled executable's
-`self install --hook` command. It copies the executable directly to
-`~/.local/bin/pisct` and is quiet when that installation is already healthy.
-Plugin installation itself is not a hook event, so loading the plugin does not
-immediately install the CLI. See the platform's
-[hook trust and lifecycle documentation](https://learn.chatgpt.com/docs/hooks).
+## Prove First Success
 
-For explicit setup from a packaged checkout, run:
+In the new task, select PISCT and ask for workspace status using `inspect.status`.
+Fresh state returns an empty workspace directory. The available tools are
+`inspect`, `plan`, `action`, `ledger`, `repository`, and `purge`. Use their
+schemas and returned requests rather than reconstructing hidden guards.
 
-```sh
-bin/pisct self install
-pisct --version
-```
+Explicitly trust the bundled SessionStart hook if you want it to install the CLI
+at `~/.local/bin/pisct`. Installation alone grants no hook trust. On a subsequent
+trusted startup, `pisct --version` reports CLI component version `0.1.0`,
+independently of distribution version `0.10.0`. Correct a missing or shadowed
+PATH entry as instructed; no shell profile is edited automatically.
 
-Ensure `~/.local/bin` is on PATH and that `pisct` resolves to this installation.
-An installation diagnostic reports a missing PATH entry or a shadowing command;
-the installer never edits shell profiles or downloads dependencies. Follow that
-diagnostic and restart the relevant shell/session before trying again. The
-process and commit skills accept `pisct 0.1.x` and retain the resolved executable
-for the workflow. A missing or incompatible executable blocks their use.
+## Open The Dashboard
 
-To remove it, first disable or remove the plugin so its next session hook cannot
-reinstall the executable, then run `pisct self uninstall`. If PATH is unavailable,
-use `~/.local/bin/pisct self uninstall`. The plugin has no uninstall hook.
+Run the exact packaged `pisct-dashboard` command printed by the installer.
+Without arguments it uses the host's default state selection. For an isolated
+host, supply the same explicit `--state <absolute-path>` to both executables.
+The dashboard waits when no host exists. Closing it leaves the host alive.
+
+Next: [procedures](how-to.md) and [authority boundaries](explanation.md).

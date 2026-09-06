@@ -1,3 +1,0 @@
-#!/bin/sh
-set -eu
-cargo test --offline --locked --test mcp_conformance stress -- --ignored --exact --nocapture

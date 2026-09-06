@@ -1,18 +1,8 @@
 {
   "mcpServers": {
     "pisct-coordination": {
-      "command": "cargo",
+      "command": "./bin/pisct-host",
       "args": [
-        "run",
-        "--release",
-        "--offline",
-        "--locked",
-        "--quiet",
-        "--manifest-path",
-        "./Cargo.toml",
-        "--bin",
-        "pisct-mcp",
-        "--",
         "serve"
       ],
       "cwd": ".",
@@ -20,10 +10,10 @@
         "CODEX_MCP_PROTOCOL_VERSION": "2026-07-28"
       },
       "env_vars": [
-        "PISCT_COORDINATION_DB",
-        "PISCT_DASHBOARD_ADDR"
+        "PISCT_STATE",
+        "XDG_DATA_HOME"
       ],
-      "startup_timeout_sec": 600,
+      "startup_timeout_sec": 30,
       "tool_timeout_sec": 120
     }
   }

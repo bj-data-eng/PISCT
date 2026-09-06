@@ -57,4 +57,4 @@ cleanup failure, and unknown commit outcomes remain distinct typed failures.
 
 This crate does not own rule evaluation, derived facts, state-machine hooks,
 replication, leader election, workflow policy, migrations, UUIDs, content
-digests, retry receipts, or the current PISCT coordination-store cutover.
+digests, retry receipts, or application cutover policy.

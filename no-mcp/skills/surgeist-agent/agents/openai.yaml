@@ -1,4 +1,0 @@
-interface:
-  display_name: "Surgeist Agent"
-  short_description: "Coordinate disciplined Surgeist development"
-  default_prompt: "Use $surgeist-agent to coordinate this Surgeist change through implementation, review, verification, and publication."

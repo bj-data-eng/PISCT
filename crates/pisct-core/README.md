@@ -219,6 +219,5 @@ the existing wire identities for both phases.
 `pisct-core` does not execute agents, tests, commands, process cleanup, Git
 mutations, remote publication or readback, plan rendering, MCP transport,
 leader/follower election, dashboards, search indexing, or Markdown rendering.
-It does not migrate or dual-write the existing root coordination plane. Those
-capabilities require separately owned host adapters and a later integration
-decision.
+It provides no legacy migration or dual write. Host composition, deterministic
+generation, runtime ownership, and native presentation have separate crate owners.

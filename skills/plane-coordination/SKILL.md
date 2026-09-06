@@ -100,7 +100,12 @@ Read exact documents or clauses with `inspect.read` using their returned
 immutable addresses. Read a candidate package by its exact candidate identity.
 Read roles by their qualified attempt, including completed originating attempts
 needed to understand a later lifecycle review. No separate document search or
-dashboard tool is provided.
+dashboard tool is provided. For an explicitly requested native dashboard, resolve
+the installed plugin root from this skill's location and run its
+`bin/pisct-dashboard` with an owned process handle. It uses the host's state
+selection; supply the same explicit `--state` when using a nondefault host.
+It only attaches, never starts a host. Missing/incompatible binaries or failed
+attachment are blockers, not permission to install, build, or change registration.
 
 ## Planning Lifecycle
 

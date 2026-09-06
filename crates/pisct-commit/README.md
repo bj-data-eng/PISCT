@@ -8,9 +8,9 @@ is not published to a registry.
 
 The crate validates authored text without repository context. It does not read
 Git state, resolve object IDs or issue references, decide whether prose is
-imperative, create commits, invoke Git, or operate the coordination runtime. The
-root package's validator is frozen legacy code, not another maintained validator
-or compatibility target. This crate adds no adapter or root dependency.
+imperative, create commits, invoke Git, or operate the coordination runtime.
+This is the single maintained commit grammar; its executable adapter belongs
+to the unified CLI, not MCP.
 
 ## Library
 
@@ -105,8 +105,7 @@ diagnostics. Output errors are handled without panicking.
 | `1` | Invalid syntax, including an oversized message |
 | `2` | Invocation, input I/O, UTF-8 decoding, or output failure |
 
-The compact output is owned by the unified CLI; it is not the legacy
-coordination transport's wire format.
+The compact output is owned by the unified CLI, not a coordination wire format.
 
 ## Verification
 

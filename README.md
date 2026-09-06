@@ -1,40 +1,28 @@
 # PISCT
 
-PISCT is a local coordination plane and Codex plugin for agents delivering work
-through Project, Initiative, Sequence, Cycle, and Task paths. It gives
-coordinators, workers, and reviewers guarded planning, assignments, review and
-verification, Git evidence, issue tracking, deterministic plan generation, and
-a read-only loopback dashboard through 28 MCP operations.
+PISCT is a local coordination toolkit for repository agents: standalone engineering
+skills, an optional six-tool MCP plane, a read-only native dashboard, and a small
+process/commit CLI. Typed planning and immutable evidence separate authority from
+presentation and externally performed work.
 
-The bundled `pisct` CLI provides bounded command execution, commit message
-validation, and installation of its native executable. See the
-[CLI setup guide](docs/getting-started.md#install-the-native-cli).
+This Apple Silicon macOS developer distribution is not Developer ID signed or
+notarized. It has no legacy database migration, cloud service, or automatic updater.
 
-This repository contains version 0.9.0. The runtime is fresh-only, uses MCP
-`2026-07-28`, and accepts only its current v12 local database family. It does not
-provide cloud coordination, remote telemetry, target-repository implementation,
-or a repository-defined plugin-installation command.
-
-## First success
-
-From a checkout with the locked dependencies already available, run:
+From an extracted release package:
 
 ```sh
-cargo run --release --offline --locked --bin pisct-mcp -- --help
+./bin/pisct-host --help
 ```
 
-The command exits after identifying the protocol, the `serve` and `print-path`
-development commands, and all 28 MCP operations. Continue with the
-[getting-started guide](docs/getting-started.md).
+Expected result: host usage and state-selection guidance, without starting a server
+or opening a database. See [getting started](docs/getting-started.md) for installation
+and first plane interaction.
 
-## Documentation
+| Documentation | Purpose |
+| --- | --- |
+| [Getting started](docs/getting-started.md) | Install and prove a host interaction |
+| [How-to](docs/how-to.md) | Build, release, install, inspect, and remove |
+| [Reference](docs/reference.md) | Commands, configuration, and component owners |
+| [Explanation](docs/explanation.md) | Architecture, authority, and limitations |
 
-- [Getting started](docs/getting-started.md) — build and inspect the exact local contract.
-- [How-to guides](docs/how-to.md) — perform common development and host-facing tasks.
-- [Reference](docs/reference.md) — consult interfaces, configuration, paths, and checks.
-- [Explanation](docs/explanation.md) — understand the authority model and architecture.
-
-## Stewardship
-
-- [Repository](https://github.com/bj-data-eng/pisct)
-- [MIT license declaration](Cargo.toml)
+[Source and maintenance](https://github.com/bj-data-eng/PISCT) · [MIT license](LICENSE)

@@ -1,128 +1,68 @@
-# How-to guides
+# How-To
 
-These procedures assume the [first-success proof](getting-started.md) already
-passes. Run repository commands from the repository root.
+## Build And Package Committed Source
 
-## Inspect an MCP operation
-
-Ask the compiled binary for one operation's current help:
+With the declared Rust toolchain and locked dependencies present, commit the
+intended version and source first. From a clean checkout:
 
 ```sh
-cargo run --release --offline --locked --bin pisct-mcp -- coordinator_status --help
+checks/release
 ```
 
-Replace `coordinator_status` with any exact operation from `pisct-mcp --help`.
-The result should describe the operation, input shape, authority, and failure
-behavior without opening the database or starting an MCP session.
+This builds stripped Apple Silicon executables and creates a versioned archive
+and checksum under Git-ignored `release/`. It performs no GitHub writes and cleans
+its isolated Cargo storage. `checks/build-cli` remains the CLI-only packager.
 
-## Locate the default database
+## Publish The Exact Release
 
-Run:
+Complete applicable verification, commit the plugin version, and separately push
+that exact source to remote `main` with authorization. Then explicitly run:
 
 ```sh
-cargo run --release --offline --locked --bin pisct-mcp -- print-path
+checks/release --publish
 ```
 
-The command prints the platform-local `pisct/coordination.db` path. Set
-`PISCT_COORDINATION_DB` before host startup only when an exact override is
-required. The runtime rejects an existing database that is not its exact v12
-family; it does not migrate older families.
+The script verifies remote `main`, creates or checks `v<version>`, uploads into a
+draft, verifies assets, then publishes. It does not commit versions, push main,
+move tags, or clobber conflicting assets. Retry interrupted publication unchanged.
 
-## Configure the dashboard binding
+## Install Or Update Codex
 
-Set `PISCT_DASHBOARD_ADDR` before the host starts PISCT. The value must be a
-loopback socket address. When absent, PISCT uses `127.0.0.1:0`, allowing the
-operating system to choose an ephemeral port.
+Use `checks/install-codex --archive <package-path>` with its adjacent checksum or
+`checks/install-codex --version <exact-version>`. No implicit latest is selected.
+The owned local catalog is `pisct@pisct`.
 
-Use the MCP `dashboard_open` operation to obtain the actual URL. The dashboard
-serves bounded current state and document/search views; it is not an alternate
-write or review interface.
+For the one-time legacy replacement, explicitly add `--replace pisct@personal`.
+Ordinary updates remove no unrelated plugin and never delete database state.
+Do not edit Codex's cache manually. An uncertain installation requires unchanged
+retry/readback, not an assumed rollback.
 
-## Recover a closed plugin transport
+## Use An Isolated Host
 
-A newly launched PISCT server reopens a valid v12 database, but the server cannot
-write on or rebind an already-closed Codex stdio channel. Use the host's existing
-MCP reload facility to establish a new connection in the same application
-session. Do not add a PISCT process supervisor or expect the plugin process to
-restart its own host transport.
+Create a private directory for an explicitly chosen test database, then run
+packaged `pisct-host serve --state <absolute-path>` with an owned stdio session.
+Use `pisct-dashboard --state <same-path>` to attach. MCP uses modern
+`2026-07-28`; legacy `initialize` is unsupported. A shell without an MCP client
+is not a complete protocol test.
 
-## Choose coordinated work
+## Generate Accepted Planning
 
-These routes describe the current source bundle. Use them only when the matching
-skills and, for plane work, the standalone host are actually available; source
-changes do not update an installed plugin or activate the new host.
+Read project status and the selected logical repository's attachment revision.
+Call `plan.generate` with those guards and repository name. Inspect the
+written/unchanged acknowledgement and Git diff. The fixed
+`plans/<workspace>/Pnn.md` overwrites local edits; commits and lifecycle
+attestation remain separate authorized work.
 
-1. Use `$pisct:coordination` by default for standalone end-to-end delivery, or
-   use the smallest focused `$pisct:<skill>` for bounded source work.
-2. When the user explicitly selects the PISCT MCP plane, use
-   `$pisct:plane-coordination`. Let it inspect ready actions and check out an
-   exact guarded role offer through the MCP. Do not construct assignment state
-   from generated files.
-3. Launch the qualified plane attempt with only `$pisct:plane-protocols` and
-   `{workspace, attempt}` in the handoff. Its
-   [fixed role bindings](../skills/plane-protocols/references/role-bindings.md)
-   select spawn settings and the neutral discipline the adapter loads itself.
-   Outside the plane, focused skills receive ordinary caller-authorized briefs.
-4. Have each plane role submit or return its own checked-out attempt. The plane
-   coordinator inspects the result and current readiness before continuing.
+## Remove The Plugin And CLI
 
-The installed skills own the complete operating rules. The bundled copies under
-[`skills/`](../skills/) are plugin product source, not a substitute for a live
-MCP operation.
+Remove or disable `pisct@pisct` in Codex first so its hook cannot reinstall the CLI.
+Then run `pisct self uninstall` to remove only the managed executable and receipt;
+its tiny stable lock remains. There is no plugin uninstall hook. Neither operation
+deletes planning data or source repositories.
 
-## Validate a focused Rust change
+## Verify A Source Change
 
-Use the smallest source-supported check that covers the change. Examples:
-
-```sh
-cargo fmt --check
-cargo test --offline --locked --test coordination_runtime_contract
-cargo clippy --offline --locked --all-targets -- -F unsafe-code -D warnings
-```
-
-Lifecycle verification is registered in
-[`.pisct/checks.json`](../.pisct/checks.json): tasks use focused evidence,
-cycles cover affected unit and necessary integration boundaries, initiatives
-run the complete repository gate, and project finalization handles release and
-publication consistency.
-
-## Validate the plugin bundle
-
-Run:
-
-```sh
-checks/plugin-validation
-```
-
-This validates the plugin manifest and each bundled skill using the installed
-Codex validators, along with the declared session hook and distribution paths.
-A source checkout may omit the generated `bin/pisct`; this structural check does
-not prove that a native package was built or installed. It does not run the Rust
-or Node test suites.
-
-## Run a command or validate a commit message
-
-After [installing the native CLI](getting-started.md#install-the-native-cli),
-use the process and commit skills for their full ownership and validation rules.
-The direct command shapes are:
-
-```sh
-pisct run --timeout-seconds 900 -- cargo test --offline --locked -p package
-pisct commit validate --file /absolute/message-file
-```
-
-Pass the complete program and arguments after `--`; no shell is implicit.
-The process command closes child stdin and awaits process-group cleanup. Commit
-validation takes a bounded regular file and does not read Git or write a commit.
-For an authorized commit, validate the exact proposed message before creation
-and the exact Git readback afterward. Keep semantic review separate from syntax
-acceptance.
-
-## Run the complete repository gate
-
-Select checks proportionately from repository policy for standalone work. When
-using the PISCT plane, use its initiative-level gate rather than treating every
-edit as a full-gate event. Its registered required checks are defined in
-[`.pisct/checks.json`](../.pisct/checks.json) and include formatting, Rust tests,
-conformance, required Clippy, release build, Node tests, plugin validation, and
-Git integrity.
+In a source checkout, use its committed AGENTS.md and the applicable focused skill. Run
+noninteractive commands through an already-present `pisct run`. Retain exact
+owned handles and await cleanup; similarly named processes are not kill targets.
+Use locked/offline tooling and reclaim owned build storage after validation.

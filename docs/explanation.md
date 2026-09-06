@@ -1,112 +1,48 @@
-# Explanation
+# Architecture And Boundaries
 
-## Why PISCT exists
+## One Authority Per Concern
 
-PISCT separates delivery coordination from product implementation. A target
-repository continues to own its architecture, source, commands, and policies;
-PISCT owns the local record of what has been planned, assigned, reviewed,
-verified, and closed. This lets agents receive narrow, reproducible authority
-without turning chat history or generated Markdown into state.
+Core combines compiled rules, immutable storage, and passive Git evidence.
+Ledger owns typed tables over the same database. Runtime elects one local owner
+and routes authenticated followers; MCP owns typed protocol transport. The host
+composes these owners. The dashboard uses host reads, never direct SQL or copied
+readiness rules.
 
-The hierarchy is Project, Initiative, Sequence, Cycle, and Task. Projects bound
-the planning outcome. Initiatives group independently closable outcomes.
-Sequences declare cycle order and dependencies. Cycles create reviewable and
-publishable delivery boundaries. Tasks are the smallest implementation and task
-review units.
+Stored facts and immutable documents are authoritative. Readiness, blockers,
+closure, and presentation are derived, not separately persisted authorities.
 
-## Authority model
+## Planning Is Not Implementation
 
-The coordinator is the sole writer to the plane. Workers and reviewers consume
-frozen prompts, operate within exact repository and Git boundaries, and return
-evidence. They do not edit the coordination database. Stateful calls derive
-authority from the request's trusted Codex workspace and retain generation,
-context, repository, and evidence guards. Stale or mismatched context fails
-closed.
+Coordinators choose P/I/S/C/T identities and edit drafts. Publication freezes a
+candidate; reviewer acceptance supplies evidence, and separate confirmation
+selects it. Exact W/R identities constrain roles. Scoped guards and immutable
+packages stop late callers silently changing what was reviewed. Ledger rows
+organize observations, not implementation authority.
 
-Git remains authoritative for source objects, history, ancestry, and changed
-paths. The target repository's accepted policy owns concrete checks. PISCT
-records guarded evidence about both but does not replace either authority.
+Skills perform authorized repository work externally. The plane observes Git and
+records Boolean attestations; it does not claim to have executed tests, published,
+or cleaned processes. `plan.generate` writes one deterministic document, not
+arbitrary effects.
 
-## Planning and lifecycle
+## Local Ownership And Presentation
 
-Planning is a standing project capability rather than a special implementation
-role. A coordinator can draft replacement planning while delivery continues,
-but publication waits for project-wide assignment quiescence. Accepted
-replacement planning creates immutable generations, preserves completed work
-and unaffected evidence, and may reallocate remaining work without rewriting
-materialized history.
+One process owns each database/runtime authority. Followers do not promote
+themselves after leader loss; a later process can become a replacement. Discovery
+handles changing loopback endpoints. Dashboard disconnection retains a visibly
+stale view and reconnects through fresh reads.
 
-The declarative workflow definition maps stage identifiers, prerequisites,
-roles, engine primitives, and verification profiles. Reusable engine code
-executes those declarations, so lifecycle order is not duplicated across a
-parallel tree of stage-specific consumers.
+Standalone coordination needs no plane. Explicit plane coordination uses the
+plane-protocols adapter to add assignment mechanics to independent engineering
+skills. Custom Codex role profiles are unnecessary.
 
-Tasks receive immediate task review. A completed cycle receives a composed
-review, publication, remote readback, role-owned process cleanup, and Rust
-workspace cleanup when applicable. An initiative then receives the complete
-repository gate and a no-Git-span sprawl review. Unresolved sprawl escalations
-must link to accepted remediation planning. Project finalization owns the single
-SemVer decision and publication consistency before project review and final
-publication.
+## Distribution Is Separate From State
 
-## Persistence and replay
+A release bundles prebuilt executables and skills. An installer registers a local
+catalog through Codex; a separately trusted startup hook installs the CLI on PATH.
+Neither update rebuilds dependencies or silently resets planning. The database
+lives outside the plugin and cache.
 
-The local Turso database contains an append-only event ledger plus immutable
-specialized evidence. Rebuildable projections provide current workspace,
-lifecycle, assignment, planning, issue, review, and dashboard views. Receipts
-and digests make retries deterministic and allow current views to be rebuilt
-without treating those views as historical authority.
-
-PISCT is fresh-only at version 0.9.0. Runtime startup accepts an absent database
-or the exact v12 family. An older, malformed, or structurally different family
-is rejected with an explicit diagnostic rather than migrated in place.
-
-## Verification and process ownership
-
-Verification commands come only from the accepted Git tree's registered check
-policy. Task gates prove exact behavior, cycle gates cover affected unit and
-necessary integration boundaries, initiative gates provide the complete
-repository backstop, and project finalization checks release and publication
-consistency. Evidence can be reused only while its Git tree, planning, policy,
-and toolchain basis remain current.
-
-Conformance coverage is provider-qualified. A proof closes only when current-run
-receipts satisfy every declared axis and semantic oracle. MCP stdio, dashboard
-HTTP, dashboard JavaScript under Node, a real browser, an installed Codex host,
-and a real agent are distinct providers; source inspection, bundle validation,
-and synthetic DOM execution cannot substitute for a required live provider.
-
-The generated proof currently closes 56 MCP-stdio rows: compact help and one
-bounded behavior for each of 28 live-discovered public operations. Those rows
-use sealed transport receipts from one byte-verified executable basis. A
-separate UX/profile claim remains open at 14 gap-only rows: dashboard HTTP (1),
-dashboard JavaScript under Node (1), real browser (1), installed Codex (2), and
-exact real-agent profile dispatch (9). These gaps make the domain-wide claim
-fail closed until each provider has its own sealed recorder.
-
-Each role owns and reaps the processes it starts. Unknown processes are blockers,
-not kill targets. The runtime bounds subprocess execution and captures cleanup
-state, but it does not assume that every target repository has a process
-supervisor.
-
-Server recovery and host transport recovery are separate. A new PISCT process
-can reopen valid durable state; it cannot rebind a closed Codex stdio channel.
-Codex owns same-session MCP reload, and PISCT does not add a supervisor around
-that host boundary.
-
-## Local presentation
-
-The dashboard is deliberately loopback-only and read-only. It renders bounded
-current projections and diagnostic reads while leaving selection, planning,
-review decisions, administration, and publication in the MCP command boundary.
-This makes the UI useful for observation without creating a second authority
-surface.
-
-## Limitations and non-goals
-
-PISCT provides no cloud service, remote telemetry, authentication system, target
-repository architecture, CI policy, hosting integration, or automatic plugin
-installation. It does not infer shell commands, kill unowned processes, migrate
-older database families, or grant implementation authority from a review or
-issue. These boundaries keep a local coordination plane auditable and keep
-repository decisions with the repository that owns them.
+The legacy application and database family are retired without migration.
+Historical code remains in Git, not an alternate runtime. The initial release is
+an Apple Silicon developer package. Signing/notarization, other-platform native
+validation, automatic updates, and cloud synchronization are not supplied.

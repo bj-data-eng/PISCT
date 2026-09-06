@@ -18,7 +18,7 @@ evidence, cancellation, and leader/follower parity.
 The hand-authored [`fixtures`](../tests/fixtures/operations.json) and
 [`selector examples`](../tests/fixtures/selectors.json) are executable protocol
 documentation. `wire_fixtures.rs` checks 57 shapes against real MCP decoding:
-all 22 operations, four status scopes, twelve read selectors, four previews,
+the original 22 operations, four status scopes, twelve read selectors, four previews,
 and every role-outcome family. It compares this inventory with the advertised
 schemas, rejects unknown fields and old envelopes, and checks that malformed
 requests did not create planning or ledger state. Valid absent-scope requests
@@ -64,7 +64,7 @@ From the repository root, with already-present tooling:
 
 ```sh
 CARGO_INCREMENTAL=0 CARGO_BUILD_JOBS=2 \
-  skills/process/scripts/pisct-process run --timeout-seconds 900 -- \
+  pisct run --timeout-seconds 900 -- \
   cargo test --offline --locked -p pisct-host \
   --test agent_journeys --test wire_fixtures -- --nocapture
 ```
@@ -72,7 +72,8 @@ CARGO_INCREMENTAL=0 CARGO_BUILD_JOBS=2 \
 Tests require permission to create local loopback listeners and their own
 temporary repositories/processes; they require no external network. The full
 validation also runs separate default and `json-schema` domain suites,
-warning-denying Clippy with unsafe code forbidden, formatting, offline root
-compatibility, and dependency inspection. Domain schemas remain optional;
+warning-denying Clippy with unsafe code forbidden, formatting, and dependency
+inspection. The current cutover adds `plan.generate` as operation 23, covered by
+the generation journeys. Domain schemas remain optional;
 supporting database, state-machine, Git, and runtime kernels gain no schema
 dependency.
