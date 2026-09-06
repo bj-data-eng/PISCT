@@ -26,7 +26,7 @@ copies it directly to `~/.local/bin/pisct`. The process skill resolves the insta
 CLI from PATH and requires the supported `pisct 0.1.x` version. Source packaging
 does not modify an installed plugin or global Codex configuration. Skill execution
 never builds, downloads, or installs anything. See the
-[CLI setup guide](../../docs/getting-started.md#install-the-native-cli).
+[CLI setup guide](../../docs/getting-started.md#prove-first-success).
 
 `run` requires `--` before the exact program/arguments and never invokes a shell
 implicitly. It preserves argument bytes, the current directory, environment, and

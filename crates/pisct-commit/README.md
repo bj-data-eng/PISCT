@@ -75,7 +75,7 @@ pisct --version
 ```
 
 Package the unified executable with `checks/build-cli` and follow the
-[CLI setup guide](../../docs/getting-started.md#install-the-native-cli). The commit
+[CLI setup guide](../../docs/getting-started.md#prove-first-success). The commit
 skill resolves the supported `pisct 0.1.x` executable from PATH and validates both
 the exact proposed message and the exact Git readback for an authorized commit.
 Skill use never builds, downloads, or installs tooling.

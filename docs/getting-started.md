@@ -2,7 +2,7 @@
 
 ## Prerequisites
 
-Use Apple Silicon macOS with Codex and Python 3 already installed. Installing a
+Use Apple Silicon macOS with Codex and Python 3.11 or newer installed. Installing a
 local archive needs no Rust compiler. Installing an explicit GitHub version also
 requires an already-configured GitHub CLI (`gh`). The installer does not acquire
 tools or bypass macOS security. Releases are developer packages, not Developer ID
