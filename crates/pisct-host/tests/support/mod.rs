@@ -72,6 +72,16 @@ pub fn domain_value(response: &Value) -> Value {
 }
 
 pub fn inspect_value(response: &Value, kind: &str) -> Value {
+    // Some fixtures also extract kind/value-shaped mutation acknowledgements.
+    // Only actual inspect operations cross this read-only client seam.
+    if matches!(
+        structured(response)["op"].as_str(),
+        Some("status" | "read" | "preview")
+    ) {
+        let _: pisct_host::inspection::Response =
+            serde_json::from_value(structured(response).clone())
+                .expect("host inspection response decodes through its public received view");
+    }
     let value = domain_value(response);
     assert_eq!(value["kind"], kind, "{response}");
     value["value"].clone()

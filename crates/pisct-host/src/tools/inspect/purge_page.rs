@@ -2,8 +2,8 @@
 
 use super::*;
 
-#[derive(Debug, Serialize, JsonSchema)]
-pub(in crate::tools) struct Impact<I = Vec<core::PlanningPurgeImpactItem>> {
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+pub struct Impact<I = Vec<core::PlanningPurgeImpactItem>> {
     project: core::ProjectKey,
     target: core::PlanningPath,
     guard: core::PlanningPurgeGuard,
@@ -15,8 +15,8 @@ pub(in crate::tools) struct Impact<I = Vec<core::PlanningPurgeImpactItem>> {
     orphaned_documents: u64,
 }
 
-#[derive(Debug, Serialize, JsonSchema)]
-pub(in crate::tools) struct Page<I = Vec<core::PlanningPurgeImpactItem>> {
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+pub struct Page<I = Vec<core::PlanningPurgeImpactItem>> {
     guard: core::PlanningPurgeContextGuard,
     impact: Impact<I>,
     owners: core::WorkspaceQuiescence,
@@ -81,4 +81,62 @@ pub(in crate::tools) fn render(
         }
     }
     Err(super::super::budget::exhausted())
+}
+
+impl<I> Impact<I> {
+    #[must_use]
+    pub fn project(&self) -> &core::ProjectKey {
+        &self.project
+    }
+    #[must_use]
+    pub fn target(&self) -> core::PlanningPath {
+        self.target
+    }
+    #[must_use]
+    pub fn guard(&self) -> core::PlanningPurgeGuard {
+        self.guard
+    }
+    #[must_use]
+    pub fn totals(&self) -> core::PlanningPurgeImpactTotals {
+        self.totals
+    }
+    #[must_use]
+    pub fn items(&self) -> &I {
+        &self.items
+    }
+    #[must_use]
+    pub fn invalidated_draft(&self) -> Option<core::DraftRevision> {
+        self.invalidated_draft
+    }
+    #[must_use]
+    pub fn invalidated_candidate(&self) -> Option<core::CandidateReference> {
+        self.invalidated_candidate
+    }
+    #[must_use]
+    pub fn retracted_facts(&self) -> u64 {
+        self.retracted_facts
+    }
+    #[must_use]
+    pub fn orphaned_documents(&self) -> u64 {
+        self.orphaned_documents
+    }
+}
+
+impl<I> Page<I> {
+    #[must_use]
+    pub fn guard(&self) -> &core::PlanningPurgeContextGuard {
+        &self.guard
+    }
+    #[must_use]
+    pub fn impact(&self) -> &Impact<I> {
+        &self.impact
+    }
+    #[must_use]
+    pub fn owners(&self) -> &core::WorkspaceQuiescence {
+        &self.owners
+    }
+    #[must_use]
+    pub fn next(&self) -> Option<&PreviewLink> {
+        self.next.as_ref()
+    }
 }

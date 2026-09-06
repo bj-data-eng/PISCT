@@ -7,18 +7,18 @@ use schemars::{JsonSchema, Schema, SchemaGenerator};
 use serde::Deserialize;
 use std::borrow::Cow;
 
-mod action;
-mod budget;
-mod error;
-mod inspect;
+pub(crate) mod action;
+pub(crate) mod budget;
+pub(crate) mod error;
+pub(crate) mod inspect;
 mod ledger;
 mod plan;
 mod purge;
-mod recovery;
+pub(crate) mod recovery;
 mod recovery_routes;
 mod registry;
 mod repository;
-mod workspaces;
+pub(crate) mod workspaces;
 
 #[cfg(test)]
 mod tests;

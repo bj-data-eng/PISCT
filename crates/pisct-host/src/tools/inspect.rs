@@ -8,19 +8,19 @@ use serde::{Deserialize, Serialize};
 use super::budget::{Budget, NavigationRequest, ResponseBudget};
 use super::{ToolFailure, ToolHost, action::PromptView, registry::operation_tool};
 
-mod ledger_pages;
-mod planning;
-mod purge_page;
+pub(crate) mod ledger_pages;
+pub(crate) mod planning;
+pub(crate) mod purge_page;
 mod recovery_input;
 #[cfg(test)]
 mod tests;
 
 operation_tool! {
-    Inspect, Input, Output,
+    Inspect, Input, Output<RECEIVED>("StatusResult<RECEIVED>: serde::Deserialize<'de>, ReadResult<RECEIVED>: serde::Deserialize<'de>, PreviewResult<RECEIVED>: serde::Deserialize<'de>"),
     "inspect", "Start with status. Read an exact document, assignment, or ledger page using read; preview never confirms a mutation. Accepted planning is the default, drafts are explicit. Start fresh status after replacing the server binary; navigation cursors are not cross-binary bookmarks.", pisct_mcp::ToolPolicy::READ_ONLY;
-    Status => "status" (NavigationRequest<Status>) -> StatusResult = status [context],
-    Read => "read" (NavigationRequest<Read>) -> ReadResult = read [context],
-    Preview => "preview" (NavigationRequest<Preview>) -> PreviewResult = preview [context],
+    Status => "status" (NavigationRequest<Status>) -> StatusResult<RECEIVED> = status [context],
+    Read => "read" (NavigationRequest<Read>) -> ReadResult<RECEIVED> = read [context],
+    Preview => "preview" (NavigationRequest<Preview>) -> PreviewResult<RECEIVED> = preview [context],
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
@@ -30,7 +30,7 @@ operation_tool! {
     rename_all = "snake_case",
     deny_unknown_fields
 )]
-pub(super) enum Status {
+pub enum Status {
     Workspaces(super::workspaces::Request),
     Workspace(Workspace),
     Planning(core::StatusQuery),
@@ -39,7 +39,7 @@ pub(super) enum Status {
 
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Workspace {
+pub struct Workspace {
     workspace: core::WorkspaceName,
     #[serde(default)]
     collection: WorkspaceCollection,
@@ -69,13 +69,15 @@ enum WorkspaceCursor {
     Ledgers(ledger::LedgerDirectoryCursor),
 }
 
-#[derive(Debug, Serialize, JsonSchema)]
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(tag = "kind", content = "value", rename_all = "snake_case")]
-pub(super) enum StatusResult {
+#[serde(bound(deserialize = "planning::Entries<RECEIVED>: Deserialize<'de>"))]
+#[schemars(rename = "StatusResult")]
+pub enum StatusResult<const RECEIVED: bool = false> {
     Workspaces(super::workspaces::Page),
     Projects(planning::ProjectPage),
     Ledgers(ledger_pages::Directory),
-    Planning(Box<planning::PlanningStatus>),
+    Planning(Box<planning::PlanningStatus<planning::Entries<RECEIVED>>>),
     Ledger(ledger_pages::LedgerStatus),
 }
 
@@ -86,7 +88,7 @@ pub(super) enum StatusResult {
     rename_all = "snake_case",
     deny_unknown_fields
 )]
-pub(super) enum Read {
+pub enum Read {
     Document(core::DocumentReadQuery),
     Candidate(core::CandidatePackageQuery),
     Role(core::RoleContextQuery),
@@ -102,22 +104,26 @@ pub(super) enum Read {
 }
 
 /// Copy this selector to the read-only inspect tool.
-#[derive(Clone, Debug, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(tag = "op", content = "request")]
-pub(super) enum ReadLink {
+pub enum ReadLink {
     #[serde(rename = "read")]
     Read(NavigationRequest<Read>),
 }
 
-#[derive(Debug, Serialize, JsonSchema)]
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(tag = "kind", content = "value", rename_all = "snake_case")]
-pub(super) enum ReadResult {
-    Document(Box<core::DocumentView>),
-    Candidate(Box<core::CandidatePackageView>),
-    Role(Box<core::RoleContextView>),
-    Execution(Box<core::ExecutionContextView>),
-    StatusEntry(Box<planning::PlanningStatus>),
-    LedgerProgress(ledger::LedgerStatus),
+#[serde(bound(
+    deserialize = "core::DocumentView<RECEIVED>: Deserialize<'de>, core::CandidatePackageView<RECEIVED>: Deserialize<'de>, core::RoleContextView<RECEIVED>: Deserialize<'de>, core::ExecutionContextView<RECEIVED>: Deserialize<'de>, planning::Entries<RECEIVED>: Deserialize<'de>, ledger::LedgerStatus<RECEIVED>: Deserialize<'de>"
+))]
+#[schemars(rename = "ReadResult")]
+pub enum ReadResult<const RECEIVED: bool = false> {
+    Document(Box<core::DocumentView<RECEIVED>>),
+    Candidate(Box<core::CandidatePackageView<RECEIVED>>),
+    Role(Box<core::RoleContextView<RECEIVED>>),
+    Execution(Box<core::ExecutionContextView<RECEIVED>>),
+    StatusEntry(Box<planning::PlanningStatus<planning::Entries<RECEIVED>>>),
+    LedgerProgress(ledger::LedgerStatus<RECEIVED>),
     LedgerDefinition(ledger::LedgerView),
     LedgerRows(Box<ledger_pages::Table>),
     Defect(ledger::DefectView),
@@ -133,17 +139,19 @@ pub(super) enum ReadResult {
     rename_all = "snake_case",
     deny_unknown_fields
 )]
-pub(super) enum Preview {
+pub enum Preview {
     Confirmation(core::ConfirmationContextQuery),
     Repository(core::RepositoryPreviewQuery),
     PlanningPurge(Box<core::PlanningPurgeContextQuery>),
     LedgerPurge(ledger::PurgeTarget),
 }
 
-#[derive(Debug, Serialize, JsonSchema)]
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(tag = "kind", content = "value", rename_all = "snake_case")]
-pub(super) enum PreviewResult {
-    Confirmation(Box<core::ConfirmationContextView>),
+#[serde(bound(deserialize = "core::ConfirmationContextView<RECEIVED>: Deserialize<'de>"))]
+#[schemars(rename = "PreviewResult")]
+pub enum PreviewResult<const RECEIVED: bool = false> {
+    Confirmation(Box<core::ConfirmationContextView<RECEIVED>>),
     Repository(core::RepositoryChangePreview),
     PlanningPurge(Box<purge_page::Page>),
     LedgerPurge {
@@ -153,6 +161,15 @@ pub(super) enum PreviewResult {
 }
 
 impl ReadLink {
+    #[must_use]
+    pub fn request(&self) -> Input {
+        self.clone().into_request()
+    }
+    #[must_use]
+    pub fn into_request(self) -> Input {
+        let Self::Read(request) = self;
+        Input::Read(request)
+    }
     pub(super) fn new(selector: Read) -> Self {
         Self::Read(NavigationRequest::new(selector))
     }
@@ -161,29 +178,74 @@ impl ReadLink {
     }
 }
 
-#[derive(Clone, Debug, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(tag = "op", content = "request")]
-pub(super) enum StatusLink {
+pub enum StatusLink {
     #[serde(rename = "status")]
     Status(NavigationRequest<Status>),
 }
 impl StatusLink {
+    #[must_use]
+    pub fn request(&self) -> Input {
+        self.clone().into_request()
+    }
+    #[must_use]
+    pub fn into_request(self) -> Input {
+        let Self::Status(request) = self;
+        Input::Status(request)
+    }
     pub(super) fn new(selector: Status, bytes: Budget) -> Self {
         Self::Status(NavigationRequest::new(selector).with_budget(bytes))
     }
 }
-#[derive(Clone, Debug, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(tag = "op", content = "request")]
-pub(super) enum PreviewLink {
+pub enum PreviewLink {
     #[serde(rename = "preview")]
     Preview(NavigationRequest<Preview>),
 }
 impl PreviewLink {
+    #[must_use]
+    pub fn request(&self) -> Input {
+        self.clone().into_request()
+    }
+    #[must_use]
+    pub fn into_request(self) -> Input {
+        let Self::Preview(request) = self;
+        Input::Preview(request)
+    }
     fn new(selector: Preview, bytes: Budget) -> Self {
         Self::Preview(NavigationRequest::new(selector).with_budget(bytes))
     }
 }
 impl Workspace {
+    #[must_use]
+    pub fn for_projects(workspace: core::WorkspaceName) -> Self {
+        Self {
+            workspace,
+            collection: WorkspaceCollection::Projects,
+            limit: core::NavigationPageSize::default(),
+            after: None,
+        }
+    }
+    #[must_use]
+    pub fn for_ledgers(workspace: core::WorkspaceName) -> Self {
+        Self {
+            workspace,
+            collection: WorkspaceCollection::Ledgers,
+            limit: core::NavigationPageSize::default(),
+            after: None,
+        }
+    }
+    #[must_use]
+    pub fn with_limit(mut self, limit: core::NavigationPageSize) -> Self {
+        self.limit = limit;
+        self
+    }
+    #[must_use]
+    pub fn workspace(&self) -> &core::WorkspaceName {
+        &self.workspace
+    }
     pub(super) fn projects(name: &str) -> Result<Self, ToolFailure> {
         Ok(Self {
             workspace: core::WorkspaceName::new(name).map_err(ToolFailure::core)?,

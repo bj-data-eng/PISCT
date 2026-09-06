@@ -101,6 +101,43 @@ and continuations retain that revision. Mutation acknowledgements are not
 navigation pages: even a successful 1,024-row batch retains every allocated
 identity and guard rather than becoming a post-commit budget error.
 
+## Typed inspection client
+
+`pisct_host::inspection::Client` consumes an already-connected
+`pisct_mcp::Client` and exposes only `inspect` and joined `shutdown`. Runtime
+discovery, transport establishment, deadlines, and received-frame limits remain
+caller-owned. Choose the frame limit for the requested encoded evidence; a
+semantic document limit is not its JSON-wire size.
+
+```no_run
+use pisct_host::inspection::{Client, Outcome, Request, Response, StatusResult};
+
+async fn inspect_workspaces(protocol: pisct_mcp::Client) -> Result<(), pisct_mcp::ClientError> {
+    let client = Client::new(protocol);
+    let response = client.inspect(&Request::workspaces(), &pisct_mcp::Shutdown::new()).await?;
+    if let Outcome::Success(Response::Status(value)) = response {
+        if let StatusResult::Workspaces(page) = *value {
+            for workspace in page.workspaces() {
+                println!("{}", workspace.name());
+            }
+        }
+    }
+    client.shutdown().await?;
+    Ok(())
+}
+```
+
+`Request` reuses the server's closed status/read/preview selectors. Returned
+links provide `request()` and `into_request()` without reconstructing JSON or
+guards. `Response` uses owner-defined received views, with typed document,
+review, assignment, relationship, repository, and ledger getters. Received
+views share field declarations with produced views but cannot become authority
+snapshots or command inputs. Application failures retain typed `Failure` and
+`Recovery`; protocol/transport failures remain `pisct_mcp::ClientError`.
+
+The client neither retries nor mutates automatically. It adds no directory,
+history inventory, tool operation, storage family, or dashboard authority.
+
 ## Recovery and authority
 
 Failures retain `{domain, kind, message, retryable}` and may include typed

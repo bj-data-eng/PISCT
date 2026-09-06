@@ -2,22 +2,15 @@
 
 macro_rules! operation_tool {
     (
-        $tool:ident, $input:ident, $output:ident,
+        $tool:ident, $input:ident, $output:ident $(<$phase:ident> ($decode:literal))?,
         $name:literal, $description:literal, $policy:expr;
         $( $variant:ident => $wire:literal ($request:ty) -> $result:ty = $handler:path $( [ $context:ident ] )? $(=> $capability:expr)? ),+ $(,)?
     ) => {
         pub(super) struct $tool;
 
-        #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
-        #[serde(tag = "op", content = "request", deny_unknown_fields)]
-        pub(super) enum $input {
-            $( #[serde(rename = $wire)] $variant($request) ),+
-        }
-
-        #[derive(Debug, serde::Serialize, schemars::JsonSchema)]
-        #[serde(tag = "op", content = "value", deny_unknown_fields)]
-        pub(super) enum $output {
-            $( #[serde(rename = $wire)] $variant(Box<$result>) ),+
+        super::registry::operation_models! {
+            [$($phase $decode)?] $input, $output;
+            $( $variant => $wire ($request) -> $result ),+
         }
 
         impl $input {
@@ -51,6 +44,30 @@ macro_rules! operation_tool {
 }
 
 pub(super) use operation_tool;
+
+// The inspect registry opts into received decoding. Mutation inputs/results stay
+// private to serving; there is no parallel client operation declaration.
+macro_rules! operation_models {
+    ([] $input:ident, $output:ident; $( $variant:ident => $wire:literal ($request:ty) -> $result:ty ),+) => {
+        #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+        #[serde(tag = "op", content = "request", deny_unknown_fields)]
+        pub(super) enum $input { $( #[serde(rename = $wire)] $variant($request) ),+ }
+        #[derive(Debug, serde::Serialize, schemars::JsonSchema)]
+        #[serde(tag = "op", content = "value", deny_unknown_fields)]
+        pub(super) enum $output { $( #[serde(rename = $wire)] $variant(Box<$result>) ),+ }
+    };
+    ([$phase:ident $decode:literal] $input:ident, $output:ident; $( $variant:ident => $wire:literal ($request:ty) -> $result:ty ),+) => {
+        #[derive(Clone, Debug, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
+        #[serde(tag = "op", content = "request", deny_unknown_fields)]
+        pub enum $input { $( #[serde(rename = $wire)] $variant($request) ),+ }
+        #[derive(Debug, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
+        #[serde(tag = "op", content = "value", deny_unknown_fields)]
+        #[serde(bound(deserialize = $decode))]
+        #[schemars(rename = "Output")]
+        pub enum $output<const $phase: bool = false> { $( #[serde(rename = $wire)] $variant(Box<$result>) ),+ }
+    };
+}
+pub(super) use operation_models;
 
 macro_rules! invoke_handler {
     ($handler:path, $host:expr, $request:expr, $context:expr, context) => {

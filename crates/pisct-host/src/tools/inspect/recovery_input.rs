@@ -31,9 +31,9 @@ impl RecoveryInput for NavigationRequest<Status> {
     fn recovery_context(&self) -> RecoveryContext {
         status_fresh(self.selector())
             .map(|selector| {
-                RecoveryContext::inspect(InspectRequest::Status(
+                RecoveryContext::inspect(InspectRequest::from(super::Input::Status(
                     NavigationRequest::new(selector).with_budget(self.budget_bytes()),
-                ))
+                )))
             })
             .unwrap_or_else(RecoveryContext::none)
     }
@@ -66,16 +66,16 @@ impl RecoveryInput for NavigationRequest<Read> {
                     Read::Execution(core::ExecutionContextQuery::new(query.reference().clone()))
                 }
                 Read::StatusEntry(query) => {
-                    return Some(InspectRequest::Status(
+                    return Some(InspectRequest::from(super::Input::Status(
                         NavigationRequest::new(Status::Planning(planning_fresh(query.query())?))
                             .with_budget(self.budget_bytes()),
-                    ));
+                    )));
                 }
                 Read::LedgerProgress(query) => {
-                    return Some(InspectRequest::Status(
+                    return Some(InspectRequest::from(super::Input::Status(
                         NavigationRequest::new(Status::Ledger(query.ledger().clone()))
                             .with_budget(self.budget_bytes()),
-                    ));
+                    )));
                 }
                 Read::LedgerDefinition(query) => Read::LedgerDefinition(query.clone()),
                 Read::LedgerRows(query) => Read::LedgerRows(
@@ -91,9 +91,9 @@ impl RecoveryInput for NavigationRequest<Read> {
                     Read::Repository(core::RepositoryQuery::new(query.repository().clone()))
                 }
             };
-            Some(InspectRequest::Read(
+            Some(InspectRequest::from(super::Input::Read(
                 NavigationRequest::new(selector).with_budget(self.budget_bytes()),
-            ))
+            )))
         };
         refresh()
             .map(RecoveryContext::inspect)
@@ -120,9 +120,9 @@ impl RecoveryInput for NavigationRequest<Preview> {
         };
         refresh()
             .map(|selector| {
-                RecoveryContext::inspect(InspectRequest::Preview(
+                RecoveryContext::inspect(InspectRequest::from(super::Input::Preview(
                     NavigationRequest::new(selector).with_budget(self.budget_bytes()),
-                ))
+                )))
             })
             .unwrap_or_else(RecoveryContext::none)
     }

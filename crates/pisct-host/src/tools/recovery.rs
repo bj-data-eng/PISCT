@@ -4,7 +4,7 @@
 //! Error messages are diagnostic prose and never participate in selection.
 
 use schemars::JsonSchema;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use super::{
     budget::NavigationRequest,
@@ -13,40 +13,66 @@ use super::{
 };
 
 /// A copyable request for the read-only `inspect` tool, not a mutation capability.
-#[derive(Debug, JsonSchema, Serialize)]
-#[serde(
-    tag = "op",
-    content = "request",
-    rename_all = "snake_case",
-    deny_unknown_fields
-)]
-pub(super) enum InspectRequest {
-    Status(NavigationRequest<Status>),
-    Read(NavigationRequest<Read>),
-    Preview(NavigationRequest<Preview>),
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(transparent)]
+pub struct InspectRequest(super::inspect::Input);
+
+// Preserve schema identity while the operation declaration owns the only union.
+impl JsonSchema for InspectRequest {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "InspectRequest".into()
+    }
+    fn schema_id() -> std::borrow::Cow<'static, str> {
+        concat!(module_path!(), "::InspectRequest").into()
+    }
+    fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        let mut schema = super::inspect::Input::json_schema(generator);
+        schema.insert(
+            "description".to_owned(),
+            "A copyable request for the read-only `inspect` tool, not a mutation capability."
+                .into(),
+        );
+        schema
+    }
 }
 
 impl InspectRequest {
+    #[must_use]
+    pub fn request(&self) -> super::inspect::Input {
+        self.0.clone()
+    }
+    #[must_use]
+    pub fn into_request(self) -> super::inspect::Input {
+        self.0
+    }
     pub(super) fn status(value: Status) -> Self {
-        Self::Status(NavigationRequest::new(value))
+        Self(super::inspect::Input::Status(NavigationRequest::new(value)))
     }
     pub(super) fn read(value: Read) -> Self {
-        Self::Read(NavigationRequest::new(value))
+        Self(super::inspect::Input::Read(NavigationRequest::new(value)))
     }
     pub(super) fn preview(value: Preview) -> Self {
-        Self::Preview(NavigationRequest::new(value))
+        Self(super::inspect::Input::Preview(NavigationRequest::new(
+            value,
+        )))
+    }
+}
+
+impl From<super::inspect::Input> for InspectRequest {
+    fn from(value: super::inspect::Input) -> Self {
+        Self(value)
     }
 }
 
 /// Optional next step attached without changing the underlying domain failure.
-#[derive(Debug, JsonSchema, Serialize)]
+#[derive(Debug, JsonSchema, Deserialize, Serialize)]
 #[serde(
     tag = "kind",
     content = "request",
     rename_all = "snake_case",
     deny_unknown_fields
 )]
-pub(super) enum Recovery {
+pub enum Recovery {
     /// Repeat the original request exactly; no epoch, payload, or target edits.
     RetryOriginalUnchanged,
     /// Copy the contained request into `inspect` to obtain current context.

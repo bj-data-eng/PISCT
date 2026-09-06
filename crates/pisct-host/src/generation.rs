@@ -28,8 +28,8 @@ pub(crate) struct GenerationRequest {
 /// Preparation for plan.generate, not a reservation or a complete request.
 /// Choose an attached logical repository and obtain its current_revision through
 /// inspect.read repository; supply these as repository and repository_revision.
-#[derive(Clone, Debug, Serialize, JsonSchema)]
-pub(crate) struct GenerationPreparation {
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+pub struct GenerationPreparation {
     project: ProjectKey,
     epoch: ProjectEpoch,
     accepted: ProjectRevision,
@@ -133,4 +133,19 @@ pub(crate) async fn generate(
     })
     .await
     .map_err(GenerationFailure::Task)?
+}
+
+impl GenerationPreparation {
+    #[must_use]
+    pub fn project(&self) -> &ProjectKey {
+        &self.project
+    }
+    #[must_use]
+    pub fn epoch(&self) -> ProjectEpoch {
+        self.epoch
+    }
+    #[must_use]
+    pub fn accepted(&self) -> ProjectRevision {
+        self.accepted
+    }
 }

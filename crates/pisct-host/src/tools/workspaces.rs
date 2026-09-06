@@ -9,13 +9,13 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Cursor {
+pub struct Cursor {
     core: core::WorkspaceNamesNavigationQuery,
     ledger: ledger::WorkspaceNamesNavigationQuery,
 }
 #[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Request {
+pub struct Request {
     #[serde(default)]
     cursor: Option<Cursor>,
     #[serde(default)]
@@ -29,18 +29,18 @@ impl Request {
         }
     }
 }
-#[derive(Clone, Debug, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Entry {
+pub struct Entry {
     name: String,
     planning: bool,
     ledger: bool,
     projects: Option<StatusLink>,
     ledgers: Option<StatusLink>,
 }
-#[derive(Debug, Serialize, JsonSchema)]
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Page<E = Vec<Entry>> {
+pub struct Page<E = Vec<Entry>> {
     workspaces: E,
     next: Option<StatusLink>,
 }
@@ -193,4 +193,38 @@ pub(super) async fn read(
         }
     }
     Err(super::budget::exhausted())
+}
+
+impl Entry {
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+    #[must_use]
+    pub fn planning(&self) -> bool {
+        self.planning
+    }
+    #[must_use]
+    pub fn ledger(&self) -> bool {
+        self.ledger
+    }
+    #[must_use]
+    pub fn projects(&self) -> Option<&StatusLink> {
+        self.projects.as_ref()
+    }
+    #[must_use]
+    pub fn ledgers(&self) -> Option<&StatusLink> {
+        self.ledgers.as_ref()
+    }
+}
+
+impl<E> Page<E> {
+    #[must_use]
+    pub fn workspaces(&self) -> &E {
+        &self.workspaces
+    }
+    #[must_use]
+    pub fn next(&self) -> Option<&StatusLink> {
+        self.next.as_ref()
+    }
 }

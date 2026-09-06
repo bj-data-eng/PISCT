@@ -10,12 +10,12 @@ use super::ToolFailure;
 /// Caller-selected successful navigation-response budget, including framing.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, JsonSchema)]
 #[serde(transparent)]
-pub(super) struct Budget(#[schemars(range(min = 1, max = 1_048_576))] u32);
+pub struct Budget(#[schemars(range(min = 1, max = 1_048_576))] u32);
 
 impl Budget {
-    pub(super) const MAX: u32 = 1_048_576;
+    pub const MAX: u32 = 1_048_576;
 
-    pub(super) const fn new(bytes: u32) -> Option<Self> {
+    pub const fn new(bytes: u32) -> Option<Self> {
         if bytes == 0 || bytes > Self::MAX {
             None
         } else {
@@ -23,7 +23,7 @@ impl Budget {
         }
     }
 
-    pub(super) const fn get(self) -> usize {
+    pub const fn get(self) -> usize {
         self.0 as usize
     }
 }
@@ -46,34 +46,34 @@ impl<'de> Deserialize<'de> for Budget {
 /// Exact reads retain this shape but do not apply the navigation-response cap.
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub(super) struct NavigationRequest<T> {
+pub struct NavigationRequest<T> {
     selector: T,
     #[serde(default)]
     budget_bytes: Budget,
 }
 
 impl<T> NavigationRequest<T> {
-    pub(super) fn new(selector: T) -> Self {
+    pub fn new(selector: T) -> Self {
         Self {
             selector,
             budget_bytes: Budget::default(),
         }
     }
 
-    pub(super) const fn with_budget(mut self, budget_bytes: Budget) -> Self {
+    pub const fn with_budget(mut self, budget_bytes: Budget) -> Self {
         self.budget_bytes = budget_bytes;
         self
     }
 
-    pub(super) const fn selector(&self) -> &T {
+    pub const fn selector(&self) -> &T {
         &self.selector
     }
 
-    pub(super) const fn budget_bytes(&self) -> Budget {
+    pub const fn budget_bytes(&self) -> Budget {
         self.budget_bytes
     }
 
-    pub(super) fn into_parts(self) -> (T, Budget) {
+    pub fn into_parts(self) -> (T, Budget) {
         (self.selector, self.budget_bytes)
     }
 }
@@ -89,10 +89,7 @@ pub(super) struct ResponseBudget {
 }
 
 impl ResponseBudget {
-    pub(super) fn new(
-        budget: Budget,
-        context: &pisct_mcp::ToolContext,
-    ) -> Result<Self, ToolFailure> {
+    pub fn new(budget: Budget, context: &pisct_mcp::ToolContext) -> Result<Self, ToolFailure> {
         Self::for_request_id(budget, &context.request_id().to_string())
     }
 
@@ -129,9 +126,9 @@ pub(super) fn exhausted() -> ToolFailure {
 }
 
 /// Inline domain item or an explicit exact-read selector; never clipped content.
-#[derive(Debug, Serialize, JsonSchema)]
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(untagged)]
-pub(super) enum NavigationEntry<T, R> {
+pub enum NavigationEntry<T, R> {
     Item(T),
     Deferred { deferred: R },
 }

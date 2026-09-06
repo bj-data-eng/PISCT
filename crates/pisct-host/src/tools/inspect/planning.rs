@@ -3,8 +3,8 @@
 use super::*;
 use crate::tools::budget::{Budget, NavigationEntry, ResponseBudget, fit_entries};
 
-#[derive(Clone, Debug, Serialize, JsonSchema)]
-pub(in crate::tools) struct Snapshot {
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+pub struct Snapshot {
     project: core::ProjectKey,
     epoch: core::ProjectEpoch,
     accepted: Option<core::ProjectRevision>,
@@ -14,8 +14,8 @@ pub(in crate::tools) struct Snapshot {
     archived: bool,
 }
 
-#[derive(Clone, Debug, Serialize, JsonSchema)]
-struct ReviewSummary {
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+pub struct ReviewSummary {
     candidate: core::CandidateReference,
     attempt: core::RoleAttemptPath,
     verdict: core::ReviewVerdict,
@@ -44,8 +44,8 @@ impl From<&core::ProjectSnapshot> for Snapshot {
     }
 }
 
-#[derive(Clone, Debug, Serialize, JsonSchema)]
-struct Selectors {
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+pub struct Selectors {
     /// Available accepted-project export through plan.generate; not a lifecycle action.
     generation: Option<crate::generation::GenerationPreparation>,
     document: Option<ReadLink>,
@@ -145,8 +145,8 @@ impl Selectors {
     }
 }
 
-#[derive(Debug, Serialize, JsonSchema)]
-pub(in crate::tools) struct PlanningStatus<E = Entries> {
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+pub struct PlanningStatus<E = Entries> {
     snapshot: Snapshot,
     scope: core::PlanningPath,
     title: Option<core::Heading>,
@@ -156,17 +156,19 @@ pub(in crate::tools) struct PlanningStatus<E = Entries> {
     next: Option<StatusLink>,
 }
 
-#[derive(Debug, Serialize, JsonSchema)]
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(tag = "kind", content = "entries", rename_all = "snake_case")]
-pub(in crate::tools) enum Entries {
+#[serde(bound(deserialize = "core::PlanningRelationship<RECEIVED>: Deserialize<'de>"))]
+#[schemars(rename = "Entries")]
+pub enum Entries<const RECEIVED: bool = false> {
     Actions(Vec<NavigationEntry<Action, ReadLink>>),
     Children(Vec<NavigationEntry<Child, ReadLink>>),
     LiveOwners(Vec<NavigationEntry<Owner, ReadLink>>),
-    Relationships(Vec<NavigationEntry<core::PlanningRelationship, ReadLink>>),
+    Relationships(Vec<NavigationEntry<core::PlanningRelationship<RECEIVED>, ReadLink>>),
 }
 
-#[derive(Debug, Serialize, JsonSchema)]
-pub(in crate::tools) struct Action {
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+pub struct Action {
     action: core::ActionKind,
     target: core::ActionTarget,
     blockers: Vec<core::LifecycleBlocker>,
@@ -174,9 +176,9 @@ pub(in crate::tools) struct Action {
     next: Option<Next>,
 }
 
-#[derive(Debug, Serialize, JsonSchema)]
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(untagged)]
-enum Next {
+pub enum Next {
     CheckoutRole(CheckoutCall),
     AnswerAttestation {
         prompt: PromptView,
@@ -184,20 +186,20 @@ enum Next {
     },
 }
 
-#[derive(Debug, Serialize, JsonSchema)]
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(tag = "op", content = "request", rename_all = "snake_case")]
-enum CheckoutCall {
+pub enum CheckoutCall {
     CheckoutRole(core::CheckoutRole),
 }
 
-#[derive(Debug, Serialize, JsonSchema)]
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(tag = "op", content = "request", rename_all = "snake_case")]
-enum AttestationCall {
+pub enum AttestationCall {
     AnswerAttestation(core::SubmitAttestation),
 }
 
-#[derive(Debug, Serialize, JsonSchema)]
-struct Answers {
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+pub struct Answers {
     yes: AttestationCall,
     no: AttestationCall,
 }
@@ -239,8 +241,8 @@ impl TryFrom<&core::ActionOffer> for Action {
     }
 }
 
-#[derive(Debug, Serialize, JsonSchema)]
-pub(in crate::tools) struct Child {
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+pub struct Child {
     path: core::PlanningPath,
     revision: Option<core::RevisionPath>,
     title: core::Heading,
@@ -248,8 +250,8 @@ pub(in crate::tools) struct Child {
     read: Option<ReadLink>,
 }
 
-#[derive(Debug, Serialize, JsonSchema)]
-pub(in crate::tools) struct Owner {
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+pub struct Owner {
     execution: core::ExecutionReference,
     revision: core::RevisionPath,
     read: ReadLink,
@@ -258,7 +260,7 @@ pub(in crate::tools) struct Owner {
 /// A limit-one, exact-epoch status entry cannot bypass pagination for a list.
 #[derive(Clone, Debug, Serialize)]
 #[serde(transparent)]
-pub(in crate::tools) struct StatusEntryQuery(core::StatusQuery);
+pub struct StatusEntryQuery(core::StatusQuery);
 
 impl JsonSchema for StatusEntryQuery {
     fn schema_name() -> std::borrow::Cow<'static, str> {
@@ -482,16 +484,16 @@ pub(in crate::tools) fn render(
     context.view(entries, delivered)
 }
 
-#[derive(Debug, Serialize, JsonSchema)]
-pub(in crate::tools) struct ProjectRow {
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+pub struct ProjectRow {
     snapshot: Snapshot,
     title: Option<core::Heading>,
     status: StatusLink,
     read: Option<ReadLink>,
 }
 
-#[derive(Debug, Serialize, JsonSchema)]
-pub(in crate::tools) struct ProjectPage<E = Vec<NavigationEntry<ProjectRow, ReadLink>>> {
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+pub struct ProjectPage<E = Vec<NavigationEntry<ProjectRow, ReadLink>>> {
     guard: core::WorkspaceDirectoryGuard,
     projects: E,
     next: Option<StatusLink>,
@@ -588,4 +590,230 @@ pub(in crate::tools) fn projects(
         next: next(rows.len())?,
         projects: rows,
     })
+}
+
+impl Snapshot {
+    #[must_use]
+    pub fn project(&self) -> &core::ProjectKey {
+        &self.project
+    }
+    #[must_use]
+    pub fn epoch(&self) -> core::ProjectEpoch {
+        self.epoch
+    }
+    #[must_use]
+    pub fn accepted(&self) -> Option<core::ProjectRevision> {
+        self.accepted
+    }
+    #[must_use]
+    pub fn draft(&self) -> Option<core::DraftRevision> {
+        self.draft
+    }
+    #[must_use]
+    pub fn candidate(&self) -> Option<core::CandidateReference> {
+        self.candidate
+    }
+    #[must_use]
+    pub fn review(&self) -> Option<&ReviewSummary> {
+        self.review.as_ref()
+    }
+    #[must_use]
+    pub fn archived(&self) -> bool {
+        self.archived
+    }
+}
+
+impl ReviewSummary {
+    #[must_use]
+    pub fn candidate(&self) -> core::CandidateReference {
+        self.candidate
+    }
+    #[must_use]
+    pub fn attempt(&self) -> core::RoleAttemptPath {
+        self.attempt
+    }
+    #[must_use]
+    pub fn verdict(&self) -> core::ReviewVerdict {
+        self.verdict
+    }
+    #[must_use]
+    pub fn read(&self) -> &ReadLink {
+        &self.read
+    }
+}
+
+impl Selectors {
+    #[must_use]
+    pub fn generation(&self) -> Option<&crate::generation::GenerationPreparation> {
+        self.generation.as_ref()
+    }
+    #[must_use]
+    pub fn document(&self) -> Option<&ReadLink> {
+        self.document.as_ref()
+    }
+    #[must_use]
+    pub fn candidate(&self) -> Option<&ReadLink> {
+        self.candidate.as_ref()
+    }
+    #[must_use]
+    pub fn draft(&self) -> Option<&ReadLink> {
+        self.draft.as_ref()
+    }
+    #[must_use]
+    pub fn draft_status(&self) -> Option<&StatusLink> {
+        self.draft_status.as_ref()
+    }
+    #[must_use]
+    pub fn actions(&self) -> &StatusLink {
+        &self.actions
+    }
+    #[must_use]
+    pub fn children(&self) -> &StatusLink {
+        &self.children
+    }
+    #[must_use]
+    pub fn live_owners(&self) -> &StatusLink {
+        &self.live_owners
+    }
+    #[must_use]
+    pub fn relationships(&self) -> &StatusLink {
+        &self.relationships
+    }
+}
+
+impl<E> PlanningStatus<E> {
+    #[must_use]
+    pub fn snapshot(&self) -> &Snapshot {
+        &self.snapshot
+    }
+    #[must_use]
+    pub fn scope(&self) -> core::PlanningPath {
+        self.scope
+    }
+    #[must_use]
+    pub fn title(&self) -> Option<&core::Heading> {
+        self.title.as_ref()
+    }
+    #[must_use]
+    pub fn source(&self) -> core::ResolvedPlanningSource {
+        self.source
+    }
+    #[must_use]
+    pub fn select(&self) -> &Selectors {
+        &self.select
+    }
+    #[must_use]
+    pub fn entries(&self) -> &E {
+        &self.entries
+    }
+    #[must_use]
+    pub fn next(&self) -> Option<&StatusLink> {
+        self.next.as_ref()
+    }
+}
+
+impl Action {
+    #[must_use]
+    pub fn action(&self) -> core::ActionKind {
+        self.action
+    }
+    #[must_use]
+    pub fn target(&self) -> core::ActionTarget {
+        self.target
+    }
+    #[must_use]
+    pub fn blockers(&self) -> &[core::LifecycleBlocker] {
+        &self.blockers
+    }
+    #[must_use]
+    pub fn capability(&self) -> Option<core::HostCapabilityId> {
+        self.capability
+    }
+    #[must_use]
+    pub fn next(&self) -> Option<&Next> {
+        self.next.as_ref()
+    }
+}
+
+impl Answers {
+    #[must_use]
+    pub fn yes(&self) -> &AttestationCall {
+        &self.yes
+    }
+    #[must_use]
+    pub fn no(&self) -> &AttestationCall {
+        &self.no
+    }
+}
+
+impl Child {
+    #[must_use]
+    pub fn path(&self) -> core::PlanningPath {
+        self.path
+    }
+    #[must_use]
+    pub fn revision(&self) -> Option<core::RevisionPath> {
+        self.revision
+    }
+    #[must_use]
+    pub fn title(&self) -> &core::Heading {
+        &self.title
+    }
+    #[must_use]
+    pub fn status(&self) -> &StatusLink {
+        &self.status
+    }
+    #[must_use]
+    pub fn read(&self) -> Option<&ReadLink> {
+        self.read.as_ref()
+    }
+}
+
+impl Owner {
+    #[must_use]
+    pub fn execution(&self) -> &core::ExecutionReference {
+        &self.execution
+    }
+    #[must_use]
+    pub fn revision(&self) -> core::RevisionPath {
+        self.revision
+    }
+    #[must_use]
+    pub fn read(&self) -> &ReadLink {
+        &self.read
+    }
+}
+
+impl ProjectRow {
+    #[must_use]
+    pub fn snapshot(&self) -> &Snapshot {
+        &self.snapshot
+    }
+    #[must_use]
+    pub fn title(&self) -> Option<&core::Heading> {
+        self.title.as_ref()
+    }
+    #[must_use]
+    pub fn status(&self) -> &StatusLink {
+        &self.status
+    }
+    #[must_use]
+    pub fn read(&self) -> Option<&ReadLink> {
+        self.read.as_ref()
+    }
+}
+
+impl<E> ProjectPage<E> {
+    #[must_use]
+    pub fn guard(&self) -> &core::WorkspaceDirectoryGuard {
+        &self.guard
+    }
+    #[must_use]
+    pub fn projects(&self) -> &E {
+        &self.projects
+    }
+    #[must_use]
+    pub fn next(&self) -> Option<&StatusLink> {
+        self.next.as_ref()
+    }
 }

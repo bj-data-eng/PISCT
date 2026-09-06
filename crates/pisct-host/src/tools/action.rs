@@ -185,19 +185,22 @@ impl From<&RoleSubmission> for CompletionDisposition {
     }
 }
 
-#[derive(Debug, Serialize, JsonSchema)]
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub(super) struct PromptView {
+pub struct PromptView {
     #[serde(flatten)]
     prompt: AttestationPrompt,
-    skill: &'static str,
+    skill: String,
 }
 
 impl PromptView {
     pub(super) fn new(prompt: AttestationPrompt) -> Result<Self, ToolFailure> {
         let skill = crate::guidance::skill_name(prompt.guidance())
             .ok_or_else(|| ToolFailure::internal("attestation guidance is not registered"))?;
-        Ok(Self { prompt, skill })
+        Ok(Self {
+            prompt,
+            skill: skill.to_owned(),
+        })
     }
 }
 
@@ -298,5 +301,16 @@ async fn attest(host: &ToolHost, input: SubmitAttestation) -> Result<Attested, T
         _ => Err(ToolFailure::internal(
             "core returned a mismatched attestation result",
         )),
+    }
+}
+
+impl PromptView {
+    #[must_use]
+    pub fn prompt(&self) -> &AttestationPrompt {
+        &self.prompt
+    }
+    #[must_use]
+    pub fn skill(&self) -> &str {
+        &self.skill
     }
 }

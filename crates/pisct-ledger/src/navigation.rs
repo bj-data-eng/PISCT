@@ -354,10 +354,12 @@ impl LedgerDirectory {
 }
 
 /// Exact current definition reference and derived progress from one snapshot.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
-pub struct LedgerStatus {
+#[serde(bound(deserialize = "crate::received::Phase<RECEIVED>: crate::received::Receivable"))]
+#[cfg_attr(feature = "json-schema", schemars(rename = "LedgerStatus"))]
+pub struct LedgerStatus<const RECEIVED: bool = false> {
     guard: WorkspaceGuard,
     ledger: LedgerRevisionPath,
     rows: usize,
@@ -378,6 +380,9 @@ impl LedgerStatus {
             progress,
         }
     }
+}
+
+impl<const RECEIVED: bool> LedgerStatus<RECEIVED> {
     pub const fn guard(&self) -> &WorkspaceGuard {
         &self.guard
     }

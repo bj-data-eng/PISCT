@@ -7,7 +7,7 @@ type Entry<T> = NavigationEntry<T, ReadLink>;
 
 #[derive(Clone, Debug, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub(in crate::tools) struct ProgressRead {
+pub struct ProgressRead {
     ledger: ledger::LedgerPath,
     guard: ledger::WorkspaceGuard,
 }
@@ -20,7 +20,7 @@ struct ProgressReadWire {
 }
 
 impl ProgressRead {
-    pub(in crate::tools) fn new(
+    pub fn new(
         ledger: ledger::LedgerPath,
         guard: ledger::WorkspaceGuard,
     ) -> Result<Self, ToolFailure> {
@@ -31,10 +31,10 @@ impl ProgressRead {
         }
         Ok(Self { ledger, guard })
     }
-    pub(in crate::tools) fn ledger(&self) -> &ledger::LedgerPath {
+    pub fn ledger(&self) -> &ledger::LedgerPath {
         &self.ledger
     }
-    pub(in crate::tools) fn guard(&self) -> &ledger::WorkspaceGuard {
+    pub fn guard(&self) -> &ledger::WorkspaceGuard {
         &self.guard
     }
 }
@@ -65,8 +65,8 @@ fn progress_read(
     )?)))
 }
 
-#[derive(Debug, Serialize, JsonSchema)]
-pub(in crate::tools) struct LedgerStatus<P = Entry<Vec<ledger::ProgressCount>>> {
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+pub struct LedgerStatus<P = Entry<Vec<ledger::ProgressCount>>> {
     guard: ledger::WorkspaceGuard,
     ledger: ledger::LedgerRevisionPath,
     rows: usize,
@@ -116,8 +116,8 @@ pub(in crate::tools) fn status(
     Ok(result)
 }
 
-#[derive(Debug, Serialize, JsonSchema)]
-pub(in crate::tools) struct LedgerRow {
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+pub struct LedgerRow {
     ledger: ledger::LedgerRevisionPath,
     title: ledger::LedgerTitle,
     rows: usize,
@@ -125,8 +125,8 @@ pub(in crate::tools) struct LedgerRow {
     read: ReadLink,
 }
 
-#[derive(Debug, Serialize, JsonSchema)]
-pub(in crate::tools) struct Directory<E = Vec<Entry<LedgerRow>>> {
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+pub struct Directory<E = Vec<Entry<LedgerRow>>> {
     guard: ledger::WorkspaceGuard,
     ledgers: E,
     next: Option<StatusLink>,
@@ -204,8 +204,8 @@ pub(in crate::tools) fn directory(
     })
 }
 
-#[derive(Debug, Serialize, JsonSchema)]
-pub(in crate::tools) struct Table<
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+pub struct Table<
     D = Entry<ledger::LedgerDefinition>,
     P = Entry<Vec<ledger::ProgressCount>>,
     R = Vec<Entry<ledger::DefectView>>,
@@ -368,4 +368,92 @@ pub(in crate::tools) fn table(
         return context.view(definition, progress, rows, delivered);
     }
     Err(crate::tools::budget::exhausted())
+}
+
+impl<P> LedgerStatus<P> {
+    #[must_use]
+    pub fn guard(&self) -> &ledger::WorkspaceGuard {
+        &self.guard
+    }
+    #[must_use]
+    pub fn ledger(&self) -> &ledger::LedgerRevisionPath {
+        &self.ledger
+    }
+    #[must_use]
+    pub fn rows(&self) -> usize {
+        self.rows
+    }
+    #[must_use]
+    pub fn definition(&self) -> &ReadLink {
+        &self.definition
+    }
+    #[must_use]
+    pub fn progress(&self) -> &P {
+        &self.progress
+    }
+}
+
+impl LedgerRow {
+    #[must_use]
+    pub fn ledger(&self) -> &ledger::LedgerRevisionPath {
+        &self.ledger
+    }
+    #[must_use]
+    pub fn title(&self) -> &ledger::LedgerTitle {
+        &self.title
+    }
+    #[must_use]
+    pub fn rows(&self) -> usize {
+        self.rows
+    }
+    #[must_use]
+    pub fn definition(&self) -> &ReadLink {
+        &self.definition
+    }
+    #[must_use]
+    pub fn read(&self) -> &ReadLink {
+        &self.read
+    }
+}
+
+impl<E> Directory<E> {
+    #[must_use]
+    pub fn guard(&self) -> &ledger::WorkspaceGuard {
+        &self.guard
+    }
+    #[must_use]
+    pub fn ledgers(&self) -> &E {
+        &self.ledgers
+    }
+    #[must_use]
+    pub fn next(&self) -> Option<&StatusLink> {
+        self.next.as_ref()
+    }
+}
+
+impl<D, P, R> Table<D, P, R> {
+    #[must_use]
+    pub fn guard(&self) -> &ledger::WorkspaceGuard {
+        &self.guard
+    }
+    #[must_use]
+    pub fn ledger(&self) -> &ledger::LedgerRevisionPath {
+        &self.ledger
+    }
+    #[must_use]
+    pub fn definition(&self) -> &D {
+        &self.definition
+    }
+    #[must_use]
+    pub fn rows(&self) -> &R {
+        &self.rows
+    }
+    #[must_use]
+    pub fn progress(&self) -> &P {
+        &self.progress
+    }
+    #[must_use]
+    pub fn next(&self) -> Option<&ReadLink> {
+        self.next.as_ref()
+    }
 }

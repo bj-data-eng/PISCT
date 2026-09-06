@@ -1,21 +1,21 @@
 use pisct_core::ErrorKind as CoreErrorKind;
 use pisct_ledger::ErrorKind as LedgerErrorKind;
 use schemars::JsonSchema;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::mutation::MutationFailure;
 
-#[derive(Clone, Copy, Debug, JsonSchema, Serialize)]
+#[derive(Clone, Copy, Debug, JsonSchema, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub(super) enum FailureDomain {
+pub enum FailureDomain {
     Host,
     Core,
     Ledger,
 }
 
-#[derive(Clone, Copy, Debug, JsonSchema, Serialize)]
+#[derive(Clone, Copy, Debug, JsonSchema, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub(super) enum FailureKind {
+pub enum FailureKind {
     InvalidInput,
     NotFound,
     Conflict,
@@ -34,9 +34,9 @@ pub(super) enum FailureKind {
     Internal,
 }
 
-#[derive(Debug, JsonSchema, Serialize)]
+#[derive(Debug, JsonSchema, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct ToolFailure {
+pub struct ToolFailure {
     domain: FailureDomain,
     kind: FailureKind,
     message: String,
@@ -278,5 +278,28 @@ mod tests {
                 "recovery": {"kind": "retry_original_unchanged"}
             })
         );
+    }
+}
+
+impl ToolFailure {
+    #[must_use]
+    pub fn domain(&self) -> FailureDomain {
+        self.domain
+    }
+    #[must_use]
+    pub fn kind(&self) -> FailureKind {
+        self.kind
+    }
+    #[must_use]
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+    #[must_use]
+    pub fn retryable(&self) -> bool {
+        self.retryable
+    }
+    #[must_use]
+    pub fn recovery(&self) -> Option<&super::recovery::Recovery> {
+        self.recovery.as_ref()
     }
 }

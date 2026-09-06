@@ -205,6 +205,15 @@ Physical administration paths, status identities, and complete commit-DAG span
 proofs remain private persisted evidence. The core derives source transitions
 through `pisct-git`; callers cannot author post-operation source authority.
 
+## Received inspection projections
+
+Inspection consumers decode output-only projections through `pisct_core::received`.
+Each received view shares the owner's field declaration and getters, but is a
+distinct phase: ordinary owner-produced views remain non-deserializable, and
+no received-to-produced conversion exists. These views are never accepted by
+commands, stored, or interpreted as fresh authority. Optional schemas retain
+the existing wire identities for both phases.
+
 ## Non-goals
 
 `pisct-core` does not execute agents, tests, commands, process cleanup, Git

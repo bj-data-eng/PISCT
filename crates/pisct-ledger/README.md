@@ -48,5 +48,8 @@ this crate does not silently omit or truncate cell values.
 The optional `json-schema` feature exposes owner-local schemas for public wire
 types, using the same private wire structures as custom deserialization. It
 does not alter serialization, accepted domain values, storage, or default
-dependencies. Navigation inputs remain constructor-validated; views are
-serialize-only and cannot be submitted as authored authority.
+dependencies. Navigation inputs remain constructor-validated; produced views
+remain serialize-only and cannot be submitted as authored authority.
+`pisct_ledger::received::LedgerStatus` decodes the same field declaration into a
+distinct read-only phase. It provides the same getters but no conversion into
+an owner-produced snapshot, mutation input, or persisted authority.
