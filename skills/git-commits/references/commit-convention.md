@@ -103,11 +103,11 @@ state, or Git attribution. Do not invent identities or attestations.
 
 ## Validation
 
-Resolve `pisct` from PATH to an absolute executable file and retain that exact
-path for this workflow. Check its `--version` once; the supported output is
-`pisct 0.1.x`, where `x` is a nonnegative patch number. Reuse the same path and
-version evidence when `$pisct:process` has already resolved it. Do not invoke a
-shell alias or function in place of the executable. A missing, non-executable,
+Preflight `pisct` through PATH, rejecting alias/function shadowing or an earlier
+unrelated executable. Check `pisct --version` once; supported output is
+`pisct 0.1.x`, where `x` is a nonnegative patch number. Reuse `$pisct:process`'s
+discovery/version evidence while PATH and shell resolution remain unchanged;
+otherwise repeat preflight. Use the checked command by name. A missing, non-executable,
 or incompatible binary is a CLI availability blocker; report the observed
 PATH/version problem. Never substitute manual or plane validation or acquire a
 replacement merely to unblock a commit. Explicitly pre-approved CLI setup needs
@@ -117,10 +117,10 @@ Before creation, write the exact full proposal to an invocation-owned temporary
 message file. Run the following through `$pisct:process` and correct every error:
 
 ```text
-/absolute/path/to/pisct run --timeout-seconds 900 -- /absolute/path/to/pisct commit validate --file /absolute/message-file
+pisct run --timeout-seconds 900 -- pisct commit validate --file /absolute/message-file
 ```
 
-Use the same resolved executable for both commands. File input is explicit
+Both commands must resolve to the preflighted executable. File input is explicit
 because the process wrapper closes child stdin. The validator
 reads only that bounded regular file, never Git or coordination state. Exit 0
 means valid, 1 means syntax-invalid, and 2 means invocation, I/O, encoding, or

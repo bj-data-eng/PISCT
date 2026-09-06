@@ -20,6 +20,13 @@ request and current repository evidence. Read applicable AGENTS.md and source
 authorities; preserve unrelated work. Use `$pisct:invariants` for engineering work.
 An investigation or diagnosis request is not permission to implement.
 
+State this user-derived delivery envelope once and keep it current. Necessary
+implementation, planning refinement, and blocker resolution inside it have
+standing authority; do not repeatedly ask permission for those steps. Reviews
+provide evidence, not authority. Actions outside the envelope—including a new
+product outcome, repository, acquisition, installation, or publication not
+already authorized—require direction. The coordinator cannot grant itself scope.
+
 Use the user's plan or planning conversation as the working plan. Invoke
 `$pisct:design-and-writing` for material design decisions or authoritative text.
 Keep tasks independently implementable and reviewable; group coupled changes
@@ -91,6 +98,7 @@ contracts, and repository policy. Do not mandate a review for every edit or an
 entire lifecycle for a small task. Required evidence still must be sufficient:
 focused behavior-revealing RED/GREEN for changed behavior, appropriate affected
 regressions/composition checks, and broader gates at their actual owning boundary.
+Use `$pisct:testing` for applicable Git checkpoints and target/feature coverage.
 Reuse successful evidence only while its relevant source, requirements, command
 definition, and toolchain/configuration remain current; explain reuse.
 

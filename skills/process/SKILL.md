@@ -5,11 +5,12 @@ description: Run an already-authorized noninteractive local command with bounded
 
 # Owned Command Execution
 
-Resolve `pisct` from PATH to an absolute executable file and retain that exact
-path for this workflow. Check its `--version` once; the supported output is
-`pisct 0.1.x`, where `x` is a nonnegative patch number. Reuse the same path and
-version evidence if another PISCT skill already resolved it in this workflow.
-Do not invoke a shell alias or function in place of the executable. If it is
+Preflight `pisct` through PATH: confirm the selected executable is not shadowed
+by an alias, function, or earlier unrelated command. Check `pisct --version`
+once; the supported output is `pisct 0.1.x`, where `x` is a nonnegative patch
+number. Reuse that discovery/version evidence while PATH and shell resolution
+remain unchanged; otherwise repeat preflight. Invoke the checked command as
+`pisct`, without requiring an absolute-path spelling. If it is
 missing, incompatible, or not executable, report a CLI availability blocker
 with the observed PATH/version problem. Do not acquire a replacement or fall back
 to an unwrapped command merely to unblock execution. If CLI setup is already
@@ -24,10 +25,10 @@ asking again, then repeat discovery before using this skill.
 2. Run one foreground wrapper and retain its exact terminal/session handle:
 
    ```sh
-   /absolute/path/to/pisct run --timeout-seconds 900 -- cargo test --offline --locked -p package
+   pisct run --timeout-seconds 900 -- cargo test --offline --locked -p package
    ```
 
-   Replace the example command, path, and limit with the authorized values. Pass
+   Replace the example command and limit with the authorized values. Pass
    arguments after `--`; no shell is implicit. Use a shell only when its complete
    command is authorized. Environment, working directory, stdout, and stderr are
    inherited; stdin is closed. This is not an interactive/PTY wrapper.

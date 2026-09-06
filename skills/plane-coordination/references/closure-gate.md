@@ -9,8 +9,8 @@ Enter at the currently ready action; do not repeat already accepted earlier step
 1. Check out the offered architectural review and dispatch one fresh
    reviewer through `$pisct:plane-protocols` with only `{workspace, attempt}`. It reads
    its exact assignment and uses `$pisct:architectural-review` for the complete
-   owning-repository boundary. This review has no implementation Git span and
-   does not delegate.
+   owning-repository boundary. This review has no implementation Git span; its
+   focused skill governs read-only evidence helpers and sole verdict authority.
 2. Consume its typed `clean`, `report`, `report_with_escalations`, or
    `blocked` result. Each finding names one consolidation or decomposition
    direction, with independent kind and blocking/advisory severity.

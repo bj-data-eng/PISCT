@@ -21,6 +21,17 @@ non-goals, checks, publication target, and stop condition from the user and
 committed repository policy. Read current ownership and source before repository
 work; workspace placement never transfers authority. Preserve unrelated changes.
 
+State that user-derived delivery envelope once. Necessary implementation,
+planning refinement, and blocker resolution inside it have standing authority;
+do not seek repeated approval for routine in-envelope steps. Reviews grant no
+authority, and genuinely outside-envelope actions still require direction.
+Standing authority does not waive guarded planning review, confirmation, or
+other required plane transitions.
+
+Plane gates govern plane transitions, not independently authorized use of
+standalone engineering skills. Such work does not fabricate a plane assignment,
+advance lifecycle state, or silently switch a selected workflow.
+
 Use `$pisct:invariants` for engineering work and `$pisct:design-and-writing` for
 material planning decisions or authoritative writing. Load only the current
 phase: `references/planning-gate.md`, `references/implementation-gate.md`,
@@ -56,6 +67,8 @@ the available event wait. A wait does not release an assignment or end its gate.
   `{workspace, attempt}`, including its immutable revision and W/R attempt.
   Its project is derived from that qualified address. A repository path, Codex
   task name, display label, or revision alone is not a role identity.
+  Workspace/repository logical names are canonical lowercase identifiers, not
+  display titles or physical directory names: `pisct`, not the display `PISCT`.
 - Logical repositories and repository-relative Git scopes describe ownership;
   physical worktrees are replaceable attachments. Separate concurrent physical
   writes externally. Checkout does not create a branch or worktree.
@@ -171,12 +184,14 @@ qualified identity. Model and effort are spawn parameters, not prompt text:
 
 ```text
 Use $pisct:plane-protocols.
-Workspace: PISCT
+Workspace: pisct
 Attempt: P01/I01/S01/C01/T01/V01/R01
 ```
 
 The adapter retrieves the frozen assignment, applies only its matching
-discipline, and submits or returns its own attempt. No role delegates. A role
+discipline, and submits or returns its own attempt. Only architectural review
+permits the focused skill's bounded read-only evidence helpers; the assigned
+reviewer retains its attempt and sole verdict. A role
 report does not replace its recorded outcome; inspect that outcome and current
 readiness before advancing. Never submit or return on another role's behalf.
 If dispatch fails after checkout, preserve the exact live owner and report the

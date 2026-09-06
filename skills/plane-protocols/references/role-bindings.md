@@ -16,7 +16,9 @@ are semantic contracts, not installed Codex custom profiles.
 Launch every assignment with `agent_type: "default"`, a unique `task_name`,
 `fork_turns: "none"`, the bound `model`, and `reasoning_effort: "high"`. Independent
 reviews use a fresh agent uninvolved in authorship, coordination, implementation,
-or prior review of that assignment. No assigned role delegates. Missing required
+or prior review of that assignment. Only `$pisct:architectural-review` permits
+bounded evidence helpers; the assignment and verdict remain with its reviewer.
+Missing required
 models, effort, tools, or skills are blockers; do not substitute or install.
 
 The handoff is only `$pisct:plane-protocols` and `{workspace, attempt}`. Load only

@@ -65,7 +65,8 @@ behavior:
    test is not this checkpoint; wait for its confirmed creation before code work.
 4. Implement the smallest complete behavior or correction.
 5. Prove focused GREEN with the same test and command, run the affected regression
-   evidence within the caller's command scope, and commit the complete correction.
+   evidence within the caller's command scope, and, in commit-based delivery,
+   commit the complete correction.
    Preserve the RED checkpoint in its ancestry; do not squash it into GREEN or
    rewrite existing history to manufacture test-first evidence. Refactor while
    the focused behavior remains green.
@@ -75,8 +76,9 @@ behavior:
 
 The caller retains commit authority. If the delivery requires a RED checkpoint
 but commit authority or validated tooling is missing, stop before production
-changes and report that blocker. An explicitly authorized no-commit workflow may
-retain the test-first sequence without claiming a committed checkpoint.
+changes and report that blocker. Outside commit-based delivery, retain the
+test-first sequence without claiming a committed checkpoint or inferring commit
+authority from an ordinary implementation request.
 
 For mechanical, documentation, generated-artifact, or other changes where a
 behavioral RED is inapplicable, state the reason and use the real deterministic
@@ -142,7 +144,10 @@ cleanup failure blocks handoff, not a test assertion.
 ## Report Test Evidence
 
 Confirm the intended test actually executed under the repository's real target,
-features, dependencies, toolchain, and parallel configuration. A behavior-preserving
+features, dependencies, toolchain, and parallel configuration. Changes to tests
+also require verification of those targets: library-only Clippy
+does not cover test targets; select the affected targets and feature combinations,
+not an automatic repository-wide suite. A behavior-preserving
 rename, reformat, or internal reorganization must not invalidate the test unless
 that structure is the declared contract.
 

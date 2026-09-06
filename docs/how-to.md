@@ -66,3 +66,16 @@ In a source checkout, use its committed AGENTS.md and the applicable focused ski
 noninteractive commands through an already-present `pisct run`. Retain exact
 owned handles and await cleanup; similarly named processes are not kill targets.
 Use locked/offline tooling and reclaim owned build storage after validation.
+
+After PATH/version preflight, invoke `pisct` by name; an absolute-path command is
+not required. The [testing skill](../skills/testing/SKILL.md) owns applicable
+test-only RED commits, GREEN descendants, review reproduction, and mechanical
+exceptions. Include changed test targets and relevant feature configurations in
+verification rather than treating a library-only lint run as their coverage.
+
+Standalone coordination works inside the user's stated delivery envelope. Its
+necessary implementation and blocker resolution need no repeated approval;
+outside-envelope actions still do. Plane gates constrain plane transitions, not
+separately authorized standalone review. Architectural review may use bounded
+read-only evidence helpers, but its assigned reviewer owns complete coverage,
+critical-source verification, and the sole verdict.
