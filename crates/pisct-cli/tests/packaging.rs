@@ -11,21 +11,12 @@ use std::{
 struct Package {
     entrypoint: &'static str,
     name: &'static str,
-    skill: &'static str,
 }
 
-const PACKAGES: [Package; 2] = [
-    Package {
-        entrypoint: "build-process-skill",
-        name: "pisct-process",
-        skill: "process",
-    },
-    Package {
-        entrypoint: "build-commit-skill",
-        name: "pisct-commit",
-        skill: "git-commits",
-    },
-];
+const PACKAGES: [Package; 1] = [Package {
+    entrypoint: "build-cli",
+    name: "pisct-cli",
+}];
 
 // Cargo and rustc are test doubles; every assertion observes the packaging
 // entrypoints' behavior, including the build contract and cleanup scope.
@@ -40,6 +31,7 @@ target_dir=
 native=
 profile=
 package=
+binary=
 while [ "$#" -ne 0 ]; do
     case "$1" in
         --offline) offline=1; shift ;;
@@ -49,6 +41,7 @@ while [ "$#" -ne 0 ]; do
         --target) native=$2; shift 2 ;;
         --profile) profile=$2; shift 2 ;;
         -p) package=$2; shift 2 ;;
+        --bin) binary=$2; shift 2 ;;
         *) exit 90 ;;
     esac
 done
@@ -63,11 +56,12 @@ case "$operation" in
     build)
         [ ! -e "$target_dir" ]
         [ "$native" = pisct-test-native ]
-        [ "$profile" = process-skill ]
+        [ "$profile" = native-cli ]
         [ "$package" = "$PISCT_TEST_PACKAGE" ]
+        [ "$binary" = pisct ]
         [ "$CARGO_INCREMENTAL" = 0 ]
         mkdir -p "$target_dir/$native/$profile"
-        cp "$PISCT_TEST_ROOT/mock-artifact" "$target_dir/$native/$profile/$package"
+        cp "$PISCT_TEST_ROOT/mock-artifact" "$target_dir/$native/$profile/pisct"
         case "$PISCT_TEST_MODE" in
             build-failure) exit 17 ;;
             interrupt) kill -INT "$PPID" ;;
@@ -77,8 +71,8 @@ case "$operation" in
         ;;
     clean)
         [ -z "$native$profile$package" ]
-        artifact_dir="$target_dir/pisct-test-native/process-skill"
-        rm -- "$artifact_dir/$PISCT_TEST_PACKAGE"
+        artifact_dir="$target_dir/pisct-test-native/native-cli"
+        rm -- "$artifact_dir/pisct"
         rmdir -- "$artifact_dir" "$target_dir/pisct-test-native" "$target_dir"
         ;;
     *) exit 92 ;;
@@ -97,8 +91,10 @@ const ARTIFACT: &str = r#"#!/bin/sh
 set -eu
 [ "$#" -eq 1 ] && [ "$1" = --version ]
 if [ "$PISCT_TEST_MODE" = probe-failure ]; then exit 23; fi
+if [ "$PISCT_TEST_MODE" = wrong-version ]; then printf 'foreign 0.1.0\n'; exit 0; fi
+if [ "$PISCT_TEST_MODE" = surplus-output ]; then printf 'pisct 0.1.0\n\n'; exit 0; fi
 printf '%s\n' "$0" >> "$PISCT_TEST_ROOT/probe-log"
-printf '%s 0.1.0\n' "$PISCT_TEST_PACKAGE"
+printf 'pisct 0.1.0\n'
 "#;
 
 struct Fixture {
@@ -122,15 +118,13 @@ impl Fixture {
         ] {
             fs::create_dir_all(directory).unwrap();
         }
-        for filename in [package.entrypoint, "package-native-skill"] {
-            fs::copy(
-                Path::new(env!("CARGO_MANIFEST_DIR"))
-                    .join("../../checks")
-                    .join(filename),
-                root.join("checks").join(filename),
-            )
-            .unwrap();
-        }
+        fs::copy(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../checks")
+                .join(package.entrypoint),
+            root.join("checks").join(package.entrypoint),
+        )
+        .unwrap();
         fs::write(root.join("Cargo.toml"), "[workspace]\n").unwrap();
         fs::write(root.join("mock-artifact"), ARTIFACT).unwrap();
         for (name, source) in [("cargo", CARGO), ("rustc", RUSTC)] {
@@ -145,15 +139,11 @@ impl Fixture {
     }
 
     fn scripts(&self) -> PathBuf {
-        self.root
-            .path()
-            .join("skills")
-            .join(self.package.skill)
-            .join("scripts")
+        self.root.path().join("bin")
     }
 
     fn artifact(&self) -> PathBuf {
-        self.scripts().join(self.package.name)
+        self.scripts().join("pisct")
     }
 
     fn command(&self, mode: &str) -> Command {
@@ -186,7 +176,7 @@ impl Fixture {
             assert_eq!(fs::read(root.join(path)).unwrap(), b"preserve this");
         }
         for entry in fs::read_dir(self.scripts()).unwrap() {
-            assert_eq!(entry.unwrap().file_name(), self.package.name);
+            assert_eq!(entry.unwrap().file_name(), "pisct");
         }
     }
 
@@ -213,7 +203,7 @@ fn assert_status(result: &Output, code: i32) {
 }
 
 #[test]
-fn packaging_builds_both_native_mappings_and_atomically_replaces_regular_files() {
+fn packaging_builds_the_native_cli_and_atomically_replaces_regular_files() {
     for package in PACKAGES {
         for replace_existing in [false, true] {
             let fixture = Fixture::new(package);
@@ -249,7 +239,6 @@ fn packaging_rejects_nonregular_destinations_before_starting_a_build() {
             "dangling-symlink",
             "scripts-file",
             "scripts-symlink",
-            "skill-symlink",
         ] {
             let fixture = Fixture::new(package);
             let sentinel = fixture.root.path().join("shared-target/sentinel");
@@ -267,12 +256,6 @@ fn packaging_rejects_nonregular_destinations_before_starting_a_build() {
                     fs::remove_dir(fixture.scripts()).unwrap();
                     symlink(fixture.root.path().join("shared-target"), fixture.scripts()).unwrap();
                 }
-                "skill-symlink" => {
-                    fs::remove_dir(fixture.scripts()).unwrap();
-                    let skill = fixture.scripts().parent().unwrap().to_path_buf();
-                    fs::remove_dir(&skill).unwrap();
-                    symlink(fixture.root.path().join("shared-target"), skill).unwrap();
-                }
                 _ => unreachable!(),
             }
             let result = fixture.command("success").output().unwrap();
@@ -288,7 +271,6 @@ fn packaging_rejects_nonregular_destinations_before_starting_a_build() {
                     b"preserve this directory-path file"
                 ),
                 "scripts-symlink" => assert!(fixture.scripts().is_symlink()),
-                "skill-symlink" => assert!(fixture.scripts().parent().unwrap().is_symlink()),
                 _ => unreachable!(),
             }
         }
@@ -300,7 +282,9 @@ fn packaging_cleans_build_and_staging_on_failure_or_signal() {
     for package in PACKAGES {
         for (mode, code) in [
             ("build-failure", 17),
-            ("probe-failure", 23),
+            ("probe-failure", 1),
+            ("wrong-version", 1),
+            ("surplus-output", 1),
             ("interrupt", 130),
             ("terminate", 143),
             ("hangup", 129),

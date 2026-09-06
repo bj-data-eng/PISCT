@@ -27,16 +27,6 @@ pub fn run_cli(args: impl IntoIterator<Item = OsString>) -> ExitCode {
                 ExitCode::from(2)
             }
         },
-        Ok(cli::Invocation::Version) => {
-            match writeln!(
-                std::io::stdout().lock(),
-                "pisct-process {}",
-                env!("CARGO_PKG_VERSION")
-            ) {
-                Ok(()) => ExitCode::SUCCESS,
-                Err(_) => ExitCode::from(2),
-            }
-        }
         Ok(cli::Invocation::Run(command)) => execute(*command),
         Err(error) => {
             diagnostic(format_args!("{error}\nUse --help for usage."));

@@ -6,10 +6,14 @@ coordinators, workers, and reviewers guarded planning, assignments, review and
 verification, Git evidence, issue tracking, deterministic plan generation, and
 a read-only loopback dashboard through 28 MCP operations.
 
+The bundled `pisct` CLI provides bounded command execution, commit message
+validation, and installation of its native executable. See the
+[CLI setup guide](docs/getting-started.md#install-the-native-cli).
+
 This repository contains version 0.9.0. The runtime is fresh-only, uses MCP
 `2026-07-28`, and accepts only its current v12 local database family. It does not
 provide cloud coordination, remote telemetry, target-repository implementation,
-or a repository-defined standalone installation command.
+or a repository-defined plugin-installation command.
 
 ## First success
 

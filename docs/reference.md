@@ -21,6 +21,33 @@ default database-path resolver, and issue types. The development CLI is
 
 ## CLI
 
+The [`pisct-cli`](../crates/pisct-cli/) package owns the native `pisct` executable
+(version `0.1.0`):
+
+```text
+pisct --help
+pisct --version
+pisct run [--timeout-seconds N] [--grace-seconds N] -- PROGRAM [ARG ...]
+pisct commit validate --file PATH
+pisct self install [--hook]
+pisct self uninstall
+```
+
+[`pisct-process`](../crates/pisct-process/README.md) owns command supervision;
+[`pisct-commit`](../crates/pisct-commit/README.md) owns syntax validation. Neither
+ships a separate executable. `checks/build-cli` packages the optimized native
+executable at `bin/pisct`. Installation copies it directly to `~/.local/bin/pisct`,
+without symlinks, version directories, shell-profile edits, or network access.
+Ownership is recorded in `${XDG_STATE_HOME:-$HOME/.local/state}/pisct/ownership.json`.
+The installer preserves unrecognized or replaced executables and malformed
+receipts instead of adopting or overwriting them. Uninstall removes only the
+receipt-owned executable and receipt; the stable `pisct/install.lock` remains.
+The default-discovered [`hooks/hooks.json`](../hooks/hooks.json) declares only a
+trusted `SessionStart` command with a ten-second timeout. See
+[CLI setup and removal](getting-started.md#install-the-native-cli).
+
+The existing root MCP development CLI remains:
+
 ```text
 pisct-mcp --help
 pisct-mcp serve
@@ -123,6 +150,9 @@ review mutations.
 | `src/coordination/` | Domain, lifecycle, MCP, persistence, Git, verification, process, and dashboard implementation |
 | `tests/` | Runtime, transport, dashboard, and conformance tests |
 | `checks/` | Repository-owned validation entry points |
+| `crates/pisct-cli/` | Unified native command routing and receipt-based installation |
+| `bin/pisct` | Generated native CLI included in matching-platform plugin packages |
+| `hooks/hooks.json` | Default-discovered session hook for CLI installation |
 | `skills/` | Namespaced Codex skill source distributed by the plugin |
 | `assets/` | Dashboard and plugin presentation assets |
 | `plans/` | Planning source and generated coordination snapshots |

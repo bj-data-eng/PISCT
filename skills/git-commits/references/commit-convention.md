@@ -2,8 +2,8 @@
 
 This is a closed extension of
 [Conventional Commits 1.0.0](https://www.conventionalcommits.org/en/v1.0.0/).
-Git owns message creation, trailers, and readback; the local `pisct-commit` owns PISCT
-syntax acceptance.
+Git owns message creation, trailers, and readback; the local `pisct commit validate`
+command owns PISCT syntax acceptance.
 
 ## Grammar
 
@@ -103,19 +103,24 @@ state, or Git attribution. Do not invent identities or attestations.
 
 ## Validation
 
-Resolve `scripts/pisct-commit` relative to the actual git-commits skill directory,
-not the target repository. Check `--version` once. A missing, non-executable, or
-incompatible binary (expected `pisct-commit 0.1.0`) is a packaging blocker. Never
-download, compile, install, or substitute manual or plane validation during use.
+Resolve `pisct` from PATH to an absolute executable file and retain that exact
+path for this workflow. Check its `--version` once; the supported output is
+`pisct 0.1.x`, where `x` is a nonnegative patch number. Reuse the same path and
+version evidence when `$pisct:process` has already resolved it. Do not invoke a
+shell alias or function in place of the executable. A missing, non-executable,
+or incompatible binary is a CLI availability blocker; report the observed
+PATH/version problem. Never download, build, install, or substitute manual or
+plane validation during skill use.
 
 Before creation, write the exact full proposal to an invocation-owned temporary
 message file. Run the following through `$pisct:process` and correct every error:
 
 ```text
-/absolute/skill/directory/scripts/pisct-commit validate --file /absolute/message-file
+/absolute/path/to/pisct run --timeout-seconds 900 -- /absolute/path/to/pisct commit validate --file /absolute/message-file
 ```
 
-File input is explicit because the process wrapper closes child stdin. The helper
+Use the same resolved executable for both commands. File input is explicit
+because the process wrapper closes child stdin. The validator
 reads only that bounded regular file, never Git or coordination state. Exit 0
 means valid, 1 means syntax-invalid, and 2 means invocation, I/O, encoding, or
 output failure. It neither normalizes the file nor creates a commit.

@@ -17,6 +17,25 @@ done
 python3 <<'PY'
 import json
 import pathlib
+import stat
+
+
+def require_directory(path, *, optional=False):
+    if path.is_symlink() or (path.exists() and not path.is_dir()):
+        raise SystemExit(f"distribution directory must be a real directory: {path}")
+    if not optional and not path.is_dir():
+        raise SystemExit(f"missing distribution directory: {path}")
+
+
+def require_file(path, *, optional=False, executable=False):
+    if path.is_symlink() or (path.exists() and not path.is_file()):
+        raise SystemExit(f"distribution file must be a regular file: {path}")
+    if not path.exists():
+        if optional:
+            return
+        raise SystemExit(f"missing distribution file: {path}")
+    if executable and not path.stat().st_mode & stat.S_IXUSR:
+        raise SystemExit(f"distribution file must be executable: {path}")
 
 manifest = json.loads(pathlib.Path(".codex-plugin/plugin.json").read_text())
 if manifest.get("name") != "pisct":
@@ -24,10 +43,35 @@ if manifest.get("name") != "pisct":
 if manifest.get("skills") != "./skills/" or manifest.get("mcpServers") != "./.mcp.json":
     raise SystemExit("distribution paths do not resolve to the owned bundle")
 if any(key in manifest for key in ("agents", "agentProfiles", "hooks")):
-    raise SystemExit("plugin must not register custom agents or installer hooks")
-for key in ("skills", "mcpServers"):
-    if not pathlib.Path(manifest[key]).exists():
-        raise SystemExit(f"missing distribution target: {key}")
+    raise SystemExit("plugin must use default hook discovery and no custom profiles")
+for path in ("agents", ".codex/agents", ".codex/config.toml"):
+    if pathlib.Path(path).exists() or pathlib.Path(path).is_symlink():
+        raise SystemExit(f"plugin must not distribute custom profile configuration: {path}")
+require_directory(pathlib.Path(manifest["skills"]))
+require_file(pathlib.Path(manifest["mcpServers"]))
+require_directory(pathlib.Path("hooks"))
+require_file(pathlib.Path("hooks/hooks.json"))
+hooks = json.loads(pathlib.Path("hooks/hooks.json").read_text())
+expected_hooks = {
+    "hooks": {
+        "SessionStart": [{
+            "matcher": "^(startup|resume|clear)$",
+            "hooks": [{
+                "type": "command",
+                "command": '\"$PLUGIN_ROOT/bin/pisct\" self install --hook',
+                "timeout": 10,
+            }],
+        }],
+    },
+}
+if hooks != expected_hooks:
+    raise SystemExit("unexpected plugin hook events, command, matcher, or timeout")
 
-print("PASS plugin distribution structure; role behavior needs forward testing")
+# A source checkout need not contain the generated native artifact. Packaging
+# verification separately proves the executable and its command behavior.
+require_directory(pathlib.Path("bin"), optional=True)
+require_file(pathlib.Path("bin/pisct"), optional=True, executable=True)
+require_file(pathlib.Path("checks/build-cli"), executable=True)
+
+print("PASS plugin distribution structure; native packaging and skill behavior need separate verification")
 PY

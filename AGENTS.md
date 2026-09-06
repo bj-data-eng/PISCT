@@ -25,7 +25,7 @@ host's tool surface or infer plane selection from the plugin's presence.
 
 `pisct` owns the Rust library and `pisct-mcp` binary that implement the current
 local PISCT coordination runtime. The workspace also owns the standalone
-`pisct-commit`, `pisct-core`, `pisct-db`, `pisct-generation`, `pisct-git`, `pisct-host`, `pisct-ledger`, `pisct-mcp`,
+`pisct-cli`, `pisct-commit`, `pisct-core`, `pisct-db`, `pisct-generation`, `pisct-git`, `pisct-host`, `pisct-ledger`, `pisct-mcp`,
 `pisct-process`, `pisct-runtime`, and `pisct-state-machine` crates plus the state
 machine's private procedural-macro crate. Together the repository owns the MCP contracts,
 persistence kernels, Git evidence, verification boundary, local runtime,
@@ -47,8 +47,9 @@ generators, deployment, or hosting.
 | Compile-time state-machine DSL | `crates/pisct-state-machine-macros/` (private implementation) |
 | Standalone crate responsibilities and exclusions | `crates/pisct-core/README.md`, `crates/pisct-db/README.md`, `crates/pisct-git/README.md`, `crates/pisct-host/README.md`, `crates/pisct-ledger/README.md`, `crates/pisct-mcp/README.md`, `crates/pisct-runtime/README.md`, and `crates/pisct-state-machine/README.md` |
 | Development CLI and MCP process entry points | `src/main.rs` and `crates/pisct-host/src/main.rs` |
-| Standalone agent-operated command wrapper and native skill packaging | `crates/pisct-process/README.md`, `crates/pisct-process/src/main.rs`, `skills/process/`, and `checks/build-process-skill` |
-| Standalone commit syntax helper and shared native packaging | `crates/pisct-commit/README.md`, `skills/git-commits/`, `checks/build-commit-skill`, and `checks/package-native-skill` |
+| Unified native CLI, installation, and packaging | `crates/pisct-cli/`, `checks/build-cli`, and `hooks/hooks.json` |
+| Agent-operated process ownership and cleanup | `crates/pisct-process/README.md`, `crates/pisct-process/src/lib.rs`, and `skills/process/` |
+| Standalone commit syntax validation | `crates/pisct-commit/README.md`, `crates/pisct-commit/src/lib.rs`, and `skills/git-commits/` |
 | Standalone accepted-plan presentation and constrained file generation | `crates/pisct-generation/src/lib.rs`, `crates/pisct-generation/README.md`, and `crates/pisct-host/README.md` |
 | Coordination behavior and transport contract | `src/coordination/` |
 | Declarative lifecycle and verification profiles | `src/coordination/workflow.rs` |
@@ -95,6 +96,14 @@ The standalone host's `plan.generate` separately owns
 and the host its constrained file write. Regeneration overwrites local edits;
 never hand-edit these files. It does not refresh the legacy snapshots above,
 commit Git changes, or complete a lifecycle attestation.
+
+`checks/build-cli` owns the generated, Git-ignored native `bin/pisct` executable.
+It builds with the `native-cli` profile into an isolated temporary Cargo target
+and atomically replaces only that packaged binary. The plugin's trusted
+`SessionStart` hook invokes its `self install --hook` command to copy it directly
+to `~/.local/bin/pisct`. Source editing and packaging do not install a plugin or
+change MCP startup. Skills require a supported `pisct` already resolvable from
+PATH; they do not build, download, or install it during use.
 
 ## Command Inventory
 

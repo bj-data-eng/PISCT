@@ -1,9 +1,0 @@
-#!/bin/sh
-set -eu
-
-if [ "$#" -ne 0 ]; then
-    echo "usage: checks/build-commit-skill" >&2
-    exit 2
-fi
-checks=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
-exec /bin/sh "$checks/package-native-skill" pisct-commit

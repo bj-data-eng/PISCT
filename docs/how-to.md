@@ -95,7 +95,28 @@ checks/plugin-validation
 ```
 
 This validates the plugin manifest and each bundled skill using the installed
-Codex validators. It does not run the Rust or Node test suites.
+Codex validators, along with the declared session hook and distribution paths.
+A source checkout may omit the generated `bin/pisct`; this structural check does
+not prove that a native package was built or installed. It does not run the Rust
+or Node test suites.
+
+## Run a command or validate a commit message
+
+After [installing the native CLI](getting-started.md#install-the-native-cli),
+use the process and commit skills for their full ownership and validation rules.
+The direct command shapes are:
+
+```sh
+pisct run --timeout-seconds 900 -- cargo test --offline --locked -p package
+pisct commit validate --file /absolute/message-file
+```
+
+Pass the complete program and arguments after `--`; no shell is implicit.
+The process command closes child stdin and awaits process-group cleanup. Commit
+validation takes a bounded regular file and does not read Git or write a commit.
+For an authorized commit, validate the exact proposed message before creation
+and the exact Git readback afterward. Keep semantic review separate from syntax
+acceptance.
 
 ## Run the complete repository gate
 

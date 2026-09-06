@@ -13,8 +13,8 @@ rewrite, or publish.
 
 - Load `references/commit-convention.md`; it owns types, scopes, grammar, bodies,
   trailers, special cases, and validation.
-- The packaged `scripts/pisct-commit` owns syntax acceptance; missing tooling or
-  invalid syntax blocks acceptance.
+- The installed `pisct commit validate` command owns syntax acceptance; missing
+  or incompatible tooling and invalid syntax block acceptance.
 - The agent verifies semantic truth against the staged/committed diff. Git owns
   tree, ancestry, author, object ID, and message readback.
 - This skill grants no hook, CI, release, branch, merge, or publication policy.

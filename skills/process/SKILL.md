@@ -5,11 +5,14 @@ description: Run an already-authorized noninteractive local command with bounded
 
 # Owned Command Execution
 
-Use the native `scripts/pisct-process` executable relative to this skill's actual
-installed directory. Resolve that directory before invoking it; never assume the
-target repository contains this skill. Check `--version` once before use. If the
-binary is missing, incompatible, or not executable, report a packaging blocker;
-do not download, compile, or silently fall back to an unwrapped command.
+Resolve `pisct` from PATH to an absolute executable file and retain that exact
+path for this workflow. Check its `--version` once; the supported output is
+`pisct 0.1.x`, where `x` is a nonnegative patch number. Reuse the same path and
+version evidence if another PISCT skill already resolved it in this workflow.
+Do not invoke a shell alias or function in place of the executable. If it is
+missing, incompatible, or not executable, report a CLI availability blocker
+with the observed PATH/version problem. Do not download, build, install, or
+fall back to an unwrapped command during skill use.
 
 ## Run
 
@@ -19,7 +22,7 @@ do not download, compile, or silently fall back to an unwrapped command.
 2. Run one foreground wrapper and retain its exact terminal/session handle:
 
    ```sh
-   /absolute/skill/path/scripts/pisct-process run --timeout-seconds 900 -- cargo test --offline --locked -p package
+   /absolute/path/to/pisct run --timeout-seconds 900 -- cargo test --offline --locked -p package
    ```
 
    Replace the example command, path, and limit with the authorized values. Pass

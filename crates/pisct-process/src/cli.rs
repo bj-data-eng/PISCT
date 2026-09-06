@@ -18,7 +18,6 @@ Exit: child status; 124 timeout; 125 wrapper/cleanup failure; 2 invalid usage;
 #[derive(Debug)]
 pub(crate) enum Invocation {
     Help,
-    Version,
     Run(Box<Run>),
 }
 
@@ -49,9 +48,8 @@ pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Invocati
     let mut args = args.into_iter();
     match args.next().as_deref().and_then(|value| value.to_str()) {
         Some("--help") if args.next().is_none() => return Ok(Invocation::Help),
-        Some("--version") if args.next().is_none() => return Ok(Invocation::Version),
         Some("run") => {}
-        _ => return Err(UsageError("expected run, --help, or --version")),
+        _ => return Err(UsageError("expected run or --help")),
     }
     let mut args = args.peekable();
     if args.peek().is_some_and(|arg| arg == "--help") {
@@ -203,12 +201,9 @@ mod tests {
     }
 
     #[test]
-    fn help_and_version_do_not_construct_commands() {
+    fn help_does_not_construct_commands() {
         assert!(matches!(parse_strings(&["--help"]), Ok(Invocation::Help)));
-        assert!(matches!(
-            parse_strings(&["--version"]),
-            Ok(Invocation::Version)
-        ));
+        assert!(parse_strings(&["--version"]).is_err());
     }
 
     #[cfg(unix)]

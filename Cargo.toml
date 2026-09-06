@@ -78,8 +78,8 @@ default-members = [
 ]
 resolver = "3"
 
-# Release-derived packaging profile; never copy Cargo intermediates into a skill.
-[profile.process-skill]
+# Release-derived packaging profile; never copy Cargo intermediates into the plugin.
+[profile.native-cli]
 inherits = "release"
 opt-level = "s"
 lto = "thin"

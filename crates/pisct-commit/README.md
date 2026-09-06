@@ -1,7 +1,8 @@
 # pisct-commit
 
 `pisct-commit` owns standalone PISCT commit message syntax validation. Its library
-and command-line executable use only the Rust standard library. The package is
+uses only the Rust standard library and is exposed through `pisct commit validate`
+by the separate `pisct-cli` package; it ships no separate executable. The package is
 version `0.1.0`, uses Rust edition 2024, requires Rust 1.97, is MIT licensed, and
 is not published to a registry.
 
@@ -68,12 +69,18 @@ on other types. At most 64 diagnostics are retained in validation order.
 ## Command line
 
 ```text
-pisct-commit validate --file PATH
-pisct-commit --help
-pisct-commit --version
+pisct commit validate --file PATH
+pisct commit --help
+pisct --version
 ```
 
-The executable checks that the input is a regular file, opens it read-only,
+Package the unified executable with `checks/build-cli` and follow the
+[CLI setup guide](../../docs/getting-started.md#install-the-native-cli). The commit
+skill resolves the supported `pisct 0.1.x` executable from PATH and validates both
+the exact proposed message and the exact Git readback for an authorized commit.
+Skill use never builds, downloads, or installs tooling.
+
+The command checks that the input is a regular file, opens it read-only,
 rechecks the opened handle, and reads at most 65,537 bytes. Native filesystem
 paths are accepted without requiring UTF-8 argument decoding. No stdin input is
 required, so the executable works under the process wrapper's closed stdin.
@@ -98,7 +105,7 @@ diagnostics. Output errors are handled without panicking.
 | `1` | Invalid syntax, including an oversized message |
 | `2` | Invocation, input I/O, UTF-8 decoding, or output failure |
 
-The compact output is owned by this executable; it is not the legacy
+The compact output is owned by the unified CLI; it is not the legacy
 coordination transport's wire format.
 
 ## Verification
@@ -111,7 +118,7 @@ encoding and output failures, and preservation of unrelated filesystem state.
 Use the already-installed process wrapper for these scoped commands:
 
 ```text
-cargo test --offline --locked -p pisct-commit
-cargo clippy --offline --locked -p pisct-commit --all-targets -- -F unsafe-code -D warnings
+cargo test --offline --locked -p pisct-commit -p pisct-cli
+cargo clippy --offline --locked -p pisct-commit -p pisct-cli --all-targets -- -F unsafe-code -D warnings
 cargo fmt --package pisct-commit -- --check
 ```
