@@ -300,6 +300,13 @@ impl Dashboard {
             next = Some(crate::assembly::fresh_location(&self.location));
         }
         if let Some(next) = next {
+            // Links can select their own label on pointer release. A deliberate
+            // navigation ends the old view's selection; only background refresh
+            // may wait for the reader to finish selecting text.
+            context
+                .plugin::<egui::text_selection::LabelSelectionState>()
+                .lock()
+                .clear_selection();
             self.navigate(next);
         }
     }

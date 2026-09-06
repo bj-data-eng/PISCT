@@ -41,10 +41,12 @@ old continuation cursors. Authentication, protocol, and malformed-response
 failures remain visible rather than masquerading as an empty project.
 
 Only a complete, consistently guarded assembly replaces the displayed content.
-Late replies cannot replace a newer selection. Visible reads refresh every two
-seconds without overlap, pause while unfocused, and refresh on focus or request.
+Late replies cannot replace a newer selection. Periodic reads refresh every two
+seconds without overlap, pause while unfocused, and refresh on focus. Explicit
+navigation loads immediately regardless of focus; focus changes do not cancel it.
 Navigation expansion, scroll, table widths, and graph viewport are session-local.
-Content replacement waits while text remains selected.
+Background content replacement waits while text remains selected. Explicit
+navigation ends the previous view's selection instead of holding its result.
 
 Default client limits are 64 MiB per encoded response and 64 MiB of retained
 source content; library configuration can change these positive limits. These

@@ -201,3 +201,320 @@ fn exact_inspection_details_are_visible_without_a_hidden_activity_toggle() {
             .is_some()
     );
 }
+
+#[test]
+fn explicit_navigation_releases_the_previous_document_selection() {
+    let (mut app, _, _) = fixture();
+    app.view.current = Some(Snapshot {
+        documents: vec![std::sync::Arc::new(crate::model::Document {
+            address: "alpha/P01/V01".into(),
+            title: "Reading".into(),
+            sections: vec![crate::model::Section {
+                clause: "1".into(),
+                heading: "Purpose".into(),
+                body: "Select these words before following a different address.".into(),
+                depth: 1,
+            }],
+            links: vec![],
+            notes: vec![],
+            source_lease: None,
+        })],
+        ..Snapshot::default()
+    });
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(1280.0, 820.0))
+        .build_ui_state(|ui, app| app.show(ui), app);
+    let rect = harness
+        .get_by_label("Select these words before following a different address.")
+        .rect();
+    let start = egui::pos2(rect.left() + 2.0, rect.center().y);
+    let end = egui::pos2(rect.right() - 2.0, rect.center().y);
+    harness.hover_at(start);
+    harness.drag_at(start);
+    harness.step();
+    harness.hover_at(end);
+    harness.step();
+    harness.drop_at(end);
+    harness.run_steps(2);
+    assert!(
+        harness
+            .ctx
+            .plugin::<egui::text_selection::LabelSelectionState>()
+            .lock()
+            .has_selection()
+    );
+    harness.get_by_label("Workspaces").click();
+    harness.run_steps(2);
+    assert!(
+        !harness
+            .ctx
+            .plugin::<egui::text_selection::LabelSelectionState>()
+            .lock()
+            .has_selection(),
+        "explicit navigation must not wait for selection in the old view"
+    );
+}
+
+#[test]
+fn pointer_selection_detail_navigation_displays_reply_without_another_click() {
+    let (mut app, events, mut updates) = fixture();
+    app.view.connection = 1;
+    let ledger = crate::assembly::address("alpha/L01", "").unwrap();
+    let target = crate::assembly::address("alpha/L01/D01/V01", "").unwrap();
+    app.location = ledger.clone();
+    app.displayed_location = ledger;
+    app.view.current = Some(Snapshot {
+        title: "Parity inventory".into(),
+        table: Some(crate::model::Table {
+            title: "Rows".into(),
+            address: "alpha/L01/V01".into(),
+            columns: vec!["State".into()],
+            rows: vec![crate::model::Row {
+                address: "alpha/L01/D01/V01".into(),
+                cells: vec!["Open".into()],
+                read: crate::model::Link {
+                    label: "Detail".into(),
+                    location: target.clone(),
+                },
+            }],
+            ..crate::model::Table::default()
+        }),
+        ..Snapshot::default()
+    });
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(1280.0, 820.0))
+        .build_ui_state(|ui, app| app.show(ui), app);
+    harness.run_steps(2);
+    let point = harness
+        .query_all_by_label("Detail")
+        .map(|node| node.rect().center())
+        .max_by(|a, b| a.y.total_cmp(&b.y))
+        .expect("row Detail is below its column heading");
+    // Press and release occur on different frames, as with a native pointer.
+    // Kittest's convenience click batches both events into the same frame.
+    harness.hover_at(point);
+    harness.step();
+    harness.event(egui::Event::PointerButton {
+        pos: point,
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: egui::Modifiers::NONE,
+    });
+    harness.step();
+    harness.event(egui::Event::PointerButton {
+        pos: point,
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    harness.step();
+    assert_eq!(updates.borrow_and_update().location.key(), target.key());
+    let navigation = harness.state().view.navigation;
+    events
+        .try_send(Event::Loaded {
+            id: crate::refresh::LoadId {
+                navigation,
+                connection: 1,
+            },
+            snapshot: Box::new(Snapshot {
+                title: "Exact defect D01".into(),
+                activity: vec![("State".into(), "Open · immutable revision V01".into())],
+                ..Snapshot::default()
+            }),
+        })
+        .unwrap();
+    // Only render the delivered reply: do not click, move, or clear selection.
+    harness.run_steps(3);
+    assert_eq!(
+        harness.state().view.current.as_ref().unwrap().title,
+        "Exact defect D01",
+        "explicit Detail reply must not wait behind selection created by its own pointer click; notice={}",
+        harness.state().notice
+    );
+    assert!(harness.state().view.pending.is_none());
+    assert!(
+        harness
+            .query_by_label("Open · immutable revision V01")
+            .is_some()
+    );
+}
+
+#[test]
+fn pointer_selection_periodic_reply_remains_deferred_during_genuine_text_selection() {
+    let (mut app, events, _) = fixture();
+    app.view.connection = 1;
+    app.view.current = Some(Snapshot {
+        title: "Reading original".into(),
+        documents: vec![std::sync::Arc::new(crate::model::Document {
+            address: "alpha/P01/V01".into(),
+            title: "Original document".into(),
+            sections: vec![crate::model::Section {
+                clause: "1".into(),
+                heading: "Purpose".into(),
+                body: "Keep these selected words stable during a periodic refresh.".into(),
+                depth: 1,
+            }],
+            links: vec![],
+            notes: vec![],
+            source_lease: None,
+        })],
+        ..Snapshot::default()
+    });
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(1280.0, 820.0))
+        .build_ui_state(|ui, app| app.show(ui), app);
+    let rect = harness
+        .get_by_label("Keep these selected words stable during a periodic refresh.")
+        .rect();
+    let start = egui::pos2(rect.left() + 2.0, rect.center().y);
+    let end = egui::pos2(rect.right() - 2.0, rect.center().y);
+    harness.hover_at(start);
+    harness.drag_at(start);
+    harness.step();
+    harness.hover_at(end);
+    harness.step();
+    harness.drop_at(end);
+    harness.run_steps(2);
+    assert!(
+        harness
+            .ctx
+            .plugin::<egui::text_selection::LabelSelectionState>()
+            .lock()
+            .has_selection()
+    );
+    events
+        .try_send(Event::Loaded {
+            id: crate::refresh::LoadId {
+                navigation: harness.state().view.navigation,
+                connection: 1,
+            },
+            snapshot: Box::new(Snapshot {
+                title: "Periodic replacement".into(),
+                ..Snapshot::default()
+            }),
+        })
+        .unwrap();
+    harness.run_steps(3);
+    assert_eq!(
+        harness.state().view.current.as_ref().unwrap().title,
+        "Reading original"
+    );
+    assert_eq!(
+        harness.state().view.pending.as_ref().unwrap().title,
+        "Periodic replacement"
+    );
+    harness.key_press(egui::Key::Escape);
+    harness.run_steps(3);
+    assert_eq!(
+        harness.state().view.current.as_ref().unwrap().title,
+        "Periodic replacement"
+    );
+    assert!(harness.state().view.pending.is_none());
+}
+
+#[test]
+fn exact_row_transition_keeps_workspace_roots_painted_inside_sidebar() {
+    sidebar_transition();
+}
+
+fn sidebar_transition() {
+    fn painted_text(output: &egui::FullOutput, label: &str) -> Vec<(egui::Rect, egui::Rect)> {
+        fn visit(
+            shape: &egui::epaint::Shape,
+            clip: egui::Rect,
+            label: &str,
+            found: &mut Vec<(egui::Rect, egui::Rect)>,
+        ) {
+            match shape {
+                egui::epaint::Shape::Text(text) if text.galley.text() == label => {
+                    found.push((shape.visual_bounding_rect(), clip))
+                }
+                egui::epaint::Shape::Vec(shapes) => {
+                    for shape in shapes {
+                        visit(shape, clip, label, found);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut found = Vec::new();
+        for shape in &output.shapes {
+            visit(&shape.shape, shape.clip_rect, label, &mut found);
+        }
+        found
+    }
+    let (mut app, events, _) = fixture();
+    app.view.connection = 1;
+    let names = ["sample-other", "sample-smoke"];
+    events
+        .try_send(Event::Loaded {
+            id: crate::refresh::LoadId {
+                navigation: 1,
+                connection: 1,
+            },
+            snapshot: Box::new(Snapshot {
+                title: "Workspaces".into(),
+                navigation: names
+                    .iter()
+                    .map(|name| NavigationNode {
+                        id: (*name).into(),
+                        title: (*name).into(),
+                        location: Location::Workspace((*name).into()),
+                        children: vec![],
+                        children_loaded: false,
+                        _source_lease: None,
+                    })
+                    .collect(),
+                ..Snapshot::default()
+            }),
+        })
+        .unwrap();
+    let builder = Harness::builder().with_size(egui::vec2(1280.0, 820.0));
+    let mut harness = builder.build_ui_state(|ui, app| app.show(ui), app);
+    for name in names {
+        eprintln!(
+            "initial {name}: AX {:?}, paint {:?}",
+            harness.get_by_label(name).rect(),
+            painted_text(harness.output(), name)
+        );
+    }
+    harness.run_steps(3);
+    for name in names {
+        eprintln!(
+            "warm {name}: AX {:?}, paint {:?}",
+            harness.get_by_label(name).rect(),
+            painted_text(harness.output(), name)
+        );
+    }
+    harness
+        .state_mut()
+        .navigate(crate::assembly::address("sample-smoke/L01/D01/V01", "sample-smoke").unwrap());
+    let navigation = harness.state().view.navigation;
+    events
+        .try_send(Event::Loaded {
+            id: crate::refresh::LoadId {
+                navigation,
+                connection: 1,
+            },
+            snapshot: Box::new(Snapshot {
+                title: "Exact row".into(),
+                activity: vec![("State".into(), "Open, preserved exact value".into())],
+                ..Snapshot::default()
+            }),
+        })
+        .unwrap();
+    harness.run_steps(3);
+    harness.get_by_label("Open, preserved exact value");
+    for name in names {
+        let bounds = harness.get_by_label(name).rect();
+        let painted = painted_text(harness.output(), name);
+        assert!(
+            !painted.is_empty(),
+            "{name} is in AX at {bounds:?} but has no painted text"
+        );
+        assert!(
+            painted.iter().all(|(text, clip)| clip.contains_rect(*text)),
+            "{name} text/clip: {painted:?}"
+        );
+    }
+}

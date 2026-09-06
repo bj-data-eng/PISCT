@@ -255,13 +255,31 @@ async fn inspect_session(
     generation: u64,
     cache: &mut crate::assembly::Cache,
 ) -> Result<(), DashboardError> {
+    inspect_session_with(
+        interests,
+        events,
+        context,
+        shutdown,
+        generation,
+        async |location, cancel| crate::assembly::load(client, location, cancel, cache).await,
+    )
+    .await
+}
+
+async fn inspect_session_with<L>(
+    interests: &mut watch::Receiver<Interest>,
+    events: &mpsc::Sender<Event>,
+    context: &egui::Context,
+    shutdown: &Shutdown,
+    generation: u64,
+    mut read: L,
+) -> Result<(), DashboardError>
+where
+    L: AsyncFnMut(&Location, &Shutdown) -> Result<Snapshot, DashboardError>,
+{
     let mut first = true;
-    loop {
+    'inspection: loop {
         let interest = interests.borrow_and_update().clone();
-        if !interest.focused {
-            tokio::select! { () = shutdown.cancelled() => return Ok(()), result = interests.changed() => if result.is_err() { return Ok(()); } }
-            continue;
-        }
         let id = LoadId {
             navigation: interest.navigation,
             connection: generation,
@@ -273,14 +291,28 @@ async fn inspect_session(
         } else {
             interest.location.clone()
         };
-        let load = crate::assembly::load(client, &location, &call_cancel, cache);
+        let load = read(&location, &call_cancel);
         tokio::pin!(load);
-        let result = tokio::select! {
-            biased;
-            () = shutdown.cancelled() => { call_cancel.cancel(); return Ok(()); }
-            changed = interests.changed() => { call_cancel.cancel(); if changed.is_err() { return Ok(()); } continue; }
-            result = &mut load => result,
-            () = tokio::time::sleep(Duration::from_secs(30)) => { call_cancel.cancel(); Err(DashboardError::message(ErrorKind::Connection, "Inspection timed out; reconnecting")) }
+        let deadline = tokio::time::sleep(Duration::from_secs(30));
+        tokio::pin!(deadline);
+        let result = loop {
+            tokio::select! {
+                biased;
+                () = shutdown.cancelled() => { call_cancel.cancel(); return Ok(()); }
+                changed = interests.changed() => {
+                    if changed.is_err() { call_cancel.cancel(); return Ok(()); }
+                    if interests.borrow_and_update().navigation != interest.navigation {
+                        call_cancel.cancel();
+                        continue 'inspection;
+                    }
+                    // Focus only controls future periodic reads, not this load.
+                }
+                result = &mut load => break result,
+                () = &mut deadline => {
+                    call_cancel.cancel();
+                    break Err(DashboardError::message(ErrorKind::Connection, "Inspection timed out; reconnecting"));
+                }
+            }
         };
         match result {
             Ok(snapshot) => {
@@ -317,10 +349,21 @@ async fn inspect_session(
                 }
             }
         }
-        tokio::select! {
-            () = shutdown.cancelled() => return Ok(()),
-            changed = interests.changed() => if changed.is_err() { return Ok(()); },
-            () = tokio::time::sleep(Duration::from_secs(2)) => {},
+        loop {
+            let current = interests.borrow_and_update().clone();
+            if current.navigation != interest.navigation {
+                break;
+            }
+            tokio::select! {
+                () = shutdown.cancelled() => return Ok(()),
+                changed = interests.changed() => {
+                    if changed.is_err() { return Ok(()); }
+                    if !current.focused && interests.borrow().focused {
+                        break;
+                    }
+                }
+                () = tokio::time::sleep(Duration::from_secs(2)), if current.focused => break,
+            }
         }
     }
 }
