@@ -1,0 +1,4 @@
+interface:
+  display_name: "PISCT Design and Writing"
+  short_description: "Resolve design and write authoritative guidance"
+  default_prompt: "Use $pisct:design-and-writing to resolve the material decisions and write the authoritative artifact for this request."

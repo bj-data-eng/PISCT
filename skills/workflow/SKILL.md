@@ -25,13 +25,14 @@ repository work remains external.
 3. Inspect scoped repository state and isolate unrelated work or stop with exact
    evidence. Resolve logical repository attachments separately from physical
    worktree preparation; the plane only observes Git passively.
-4. Load `references/invariants.md`, then only the current phase:
+4. Use `$pisct:invariants`, then load only the current phase:
    `references/planning-gate.md`, `references/implementation-gate.md`,
    `references/publication-gate.md`, `references/closure-gate.md` (including
    ready plan generation), or
-   `references/integration-gate.md`. Add `references/design-and-writing.md`,
-   `references/handoff-contracts.md`, or `references/skill-maintenance.md` when
-   that work begins. Do not preload a later phase or a child role's material.
+   `references/integration-gate.md`. Use `$pisct:design-and-writing` for material
+   design resolution or authoritative writing. Add `references/handoff-contracts.md`
+   or `references/skill-maintenance.md` when that work begins. Do not preload a
+   later phase or a child role's material.
    Reuse unchanged static guidance still available in this agent's context;
    reload changed or absent resources. This never replaces current readiness,
    exact role dispositions, frozen-package retrieval, guards, or recovery reads.
@@ -68,11 +69,14 @@ decisions have evidence.
 | Project-finalization SemVer work | `$pisct:versioning`. |
 | Clippy policy or repository guide | `$pisct:clippy` or `$pisct:agents-template`. |
 | Root README portal and companion documentation | `$pisct:readme-template`. |
+| Shared engineering safety and ownership constraints | `$pisct:invariants`. |
+| Material design resolution or authoritative writing | `$pisct:design-and-writing`. |
 | Every authored commit | `$pisct:git-commits` and its local helper. |
 | Authorized noninteractive external commands | `$pisct:process`. |
 
-Instruction changes use `references/skill-maintenance.md` and ordinary task and
-holistic review. Integration changes use ordinary task and holistic review with
+Instruction changes use `references/skill-maintenance.md`,
+`$pisct:design-and-writing`, and ordinary task and holistic review. Integration
+changes use ordinary task and holistic review with
 the integration criteria. Neither requires an additional role type. Behavioral
 work uses `$pisct:testing` directly.
 
@@ -133,7 +137,7 @@ publication gate before attesting cycle cleanup.
   acceptance and never grant implementation authority. The coordinator binds
   required corrections through current typed finding-resolution transitions,
   then obtains the affected fresh reviews.
-- Apply `references/invariants.md`, including ownership, task RED/GREEN, PISCT-owned
+- Apply `$pisct:invariants`, including ownership, task RED/GREEN, PISCT-owned
   no-unsafe policy, no unauthorized acquisition, generated-artifact discipline,
   Clippy policy, and change hygiene.
 - Use `$pisct:git-commits` to validate authored messages before commit creation

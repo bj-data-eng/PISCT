@@ -20,7 +20,7 @@ description: Implement one frozen PISCT W attempt, focused correction, or author
 3. For `submit_or_return`, resolve the named repository attachments and Git
    scopes, then read applicable AGENTS.md, manifests and relevant source/tests.
    Confirm source and ownership match the assignment before editing.
-4. Load `../workflow/references/invariants.md`; for defects use
+4. Use `$pisct:invariants`; for defects use
    `$pisct:debugging`; for behavior or tests use
    `$pisct:testing`; for Rust model/API work use
    `$pisct:rust-modeling` directly.
@@ -44,7 +44,8 @@ An integration pointer is writable only when explicitly in the assigned scope.
 ## Execute
 
 Follow the debugging cause gate before a correction, and test-first evidence for
-changed behavior. Use authoritative artifact checks for documentation,
+changed behavior. Use `$pisct:design-and-writing` for authoritative documentation
+and guidance. Apply its deterministic artifact checks to documentation,
 generation and mechanical configuration rather than artificial source-text tests.
 
 Run the task's focused RED/GREEN and deterministic checks externally through

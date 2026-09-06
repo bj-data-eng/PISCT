@@ -41,8 +41,11 @@ detail proportional; authors cannot self-accept behavioral or structural review.
   deterministic evidence, without requiring a PISCT assignment.
 - `$pisct:debugging` owns causal diagnosis and failed-correction escalation;
   it never turns a diagnosis request into mutation authority.
-- `invariants.md` owns shared engineering policy; each phase-gate reference
+- `$pisct:invariants` owns shared engineering policy; each phase-gate reference
   owns its coordinator transition.
+- `$pisct:design-and-writing` owns material design resolution and authoritative
+  normative, operational, and reference writing without changing caller-owned
+  artifact authority or review cadence.
 - `review-protocol.md` owns shared review evidence, findings, and result
   mechanics. Role rubrics remain in their role skills.
 - `handoff-contracts.md` owns cross-repository transfer evidence;

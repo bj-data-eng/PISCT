@@ -1,0 +1,143 @@
+---
+name: invariants
+description: Apply shared PISCT engineering invariants for ownership, safe Rust, dependencies, compatibility, generated artifacts, change hygiene, software acquisition, and process cleanup. Use during implementation, review, or coordinated delivery; the caller retains task and lifecycle authority.
+---
+
+# PISCT Engineering Invariants
+
+Apply these constraints to engineering work without requiring a PISCT assignment
+or coordination-plane context. The caller owns authorization, repository and file
+scope, deliverables, lifecycle state, review cadence, commits, and publication.
+Committed repository policy may be stricter and owns mutable product facts; it
+never weakens these boundaries.
+
+## Product And Ownership
+
+Derive product, architecture, component, dependency, feature, command,
+compatibility, and deployment facts from the current repository's committed
+policy, manifests, source, dependency metadata, and configured checks. Do not
+cache that inventory in this skill.
+
+- Write only within the repositories and scopes authorized by the caller.
+  Workspace placement, Codex identity, branch, or worktree does not transfer
+  ownership. Treat work in another repository as separately authorized work or
+  a handoff.
+- Add a component only for a durable boundary. Give each component one
+  intentional front door; avoid grab bags, private reach-through, duplicated
+  conversions, convenience dependencies, and cycles.
+- Keep dependencies directional and acyclic. Put adapters and conversions at
+  the boundary selected by current architecture and policy.
+- Prefer boundaries whose invariants are explainable, testable by their owner,
+  source-backed, and cheaper to coordinate over time.
+
+Public APIs, internals, tests, documentation, commands, defaults, and errors are
+all product quality.
+
+## Models And Public APIs
+
+For Rust model or API work, use `$pisct:rust-modeling`. That technical discipline
+does not expand the caller's authority or require Rust in other targets.
+
+Make ownership, phases, invariants, transitions, errors, and capabilities
+explicit. Keep invalid states unconstructable, conversions narrow and owned,
+symbolic values unresolved until their owner has context, and fake and production
+semantics aligned. Prefer semantic types and errors; use traits, enums, typestates,
+and newtypes only when their constraints justify them.
+
+Expose intentional public front doors and keep internals private. Classify a
+change as additive, breaking, or internal, then inspect affected exports,
+protocol shapes, implementations, errors, features, defaults, documentation,
+and examples. Refresh API artifacts through their owner and run applicable
+configured API, SemVer, feature, and compatibility checks. Do not expose fields
+that bypass invariants or feature states admitting unsupported combinations.
+
+## Absolute Unsafe Prohibition
+
+PISCT-owned Rust contains no executable `unsafe`, with no approval escape. Owned
+code includes repository-authored and generated libraries, binaries, build
+scripts, macros, tests, examples, benches, and compiled fixtures. Dependency
+internals are outside PISCT ownership but must be consumed through safe APIs.
+
+- Never write, retain, propose, plan, approve, or allow unsafe blocks,
+  functions, traits, impls, externs, attributes, mutable statics, or lint policy
+  that permits them in PISCT-owned Rust.
+- Preserve or add `#![forbid(unsafe_code)]` when repository policy and the
+  caller's authorized scope allow the edit.
+- Redesign an interface that appears to require unsafe or return a blocker;
+  never request an exception.
+- Scan the complete owning PISCT Rust source at final verification. Any
+  executable match blocks completion even when pre-existing.
+
+For repositories not owned by PISCT, follow their authoritative safety policy;
+this skill does not invent permission to alter it.
+
+## Dependencies And Compatibility
+
+- Prefer already-owned workspace or repository dependencies. Justify a new
+  dependency by API need, ownership layer, license and advisory posture,
+  compatibility, optionality, artifact cost when relevant, and cycle risk.
+- Preserve configured host, backend, executor, and feature boundaries. Run the
+  real feature matrix; do not assume every combination or `--all-features` is
+  valid.
+- Preserve the declared MSRV and configured platform or language compatibility.
+- Run applicable repository dependency-policy checks. Never bypass CI,
+  credentials, advisories, network controls, or policy to clear a gate.
+
+## Tests And Generated Artifacts
+
+Use `$pisct:testing` whenever behavior or tests change. It owns independent
+oracles, focused RED/GREEN evidence, faithful doubles, and deterministic waits;
+the caller still owns mutation and command scope. The owning repository tests
+its behavior. A separate integration repository tests composition only when
+current source establishes that topology.
+
+- Run configured feature, platform, snapshot, parity, fuzz, generator, and
+  dependency checks when applicable. If a broad command is invalid, report the
+  exact reason and use the documented valid matrix.
+- Change generated files only through their authoritative owner and keep
+  expected inputs and outputs together. Explain every snapshot, fixture, API,
+  binding, or generated delta; never weaken an oracle to make it green.
+
+## Change And Clippy Hygiene
+
+- Preserve unrelated work. Inspect status, changed-file inventory, detailed
+  diff, and the relevant commit range before handoff, review, or publication.
+  Keep secrets, credentials, build output, editor files, and runtime residue out
+  of Git.
+- Do not edit another repository, nested checkout, dependency pin, or integration
+  pointer unless the caller explicitly authorizes it.
+- Report an out-of-scope defect as an observation or owning-repository handoff;
+  it does not expand the task. Executable unsafe in PISCT-owned Rust is the sole
+  exception and blocks completion.
+- For Rust governed by adopted Clippy policy, Required warning-denied checks
+  must pass and applicable Advisory diagnostics and review markers must be
+  inspected. Use `$pisct:clippy` for configuration precedence, probes,
+  classification, and markers. Never alter policy, suppress output broadly, or
+  use a candidate configuration to clear an implementation or review gate.
+
+## External Software Acquisition
+
+No agent may acquire or enable external software without explicit permission for
+that exact software and scope. Implementation, debugging, testing, review,
+validation, build, or publication authority is not installation authority.
+
+Acquisition includes package or dependency installs and updates, toolchains,
+binaries, scripts, plugins, MCP servers, extensions, services, containers,
+models, bootstrap commands, vendoring, source builds, and downloaded executables,
+even in temporary environments or caches. Authorized fetch or publication of the
+in-scope Git repository is not installation.
+
+Before a command that could acquire dependencies, prove it uses already-present
+artifacts and select offline, locked, frozen, or no-fetch mode. If required
+software is absent, use an installed equivalent or request permission naming the
+software, source, constraint when known, scope, and need. Without permission,
+return a missing-tooling blocker.
+
+Execute authorized noninteractive tests, builds, and subprocess-producing probes
+through `$pisct:process`. Repository policy still owns commands and long-running
+service shutdown. Close exact owned sessions; unknown ownership is a blocker,
+never a kill target. Cleanup failure is distinct from correctness failure.
+
+After unauthorized acquisition, stop. Safely remove only the exact
+agent-created installation, report it, and invalidate dependent evidence until
+an authorized rerun.

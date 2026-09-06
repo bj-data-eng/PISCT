@@ -1,0 +1,4 @@
+interface:
+  display_name: "PISCT Invariants"
+  short_description: "Preserve engineering invariants and change safety"
+  default_prompt: "Use $pisct:invariants to apply the shared engineering safety, ownership, dependency, and acquisition constraints to this work."
