@@ -1,0 +1,288 @@
+"""Isolated native build, exact staging, metadata, and deterministic archive writing."""
+
+from __future__ import annotations
+
+import gzip
+import json
+import os
+from pathlib import Path
+import shutil
+import stat
+import tarfile
+import tempfile
+from pathlib import PurePosixPath
+
+from lib.release_contract import BINARY_NAMES, METADATA, TARGET, validate_archive, validate_tree
+
+from .common import ReleaseError, command, sha256
+from .licenses import collect, metadata as cargo_metadata
+from .smoke import run as smoke
+from .source import Source, require_target
+
+
+DATA_FILES = (
+    ".codex-plugin/plugin.json", ".mcp.json", "hooks/hooks.json", "README.md", "LICENSE",
+    "docs/getting-started.md", "docs/how-to.md", "docs/reference.md", "docs/explanation.md",
+)
+NOTICE_FILES = {
+    "crates/pisct-state-machine/LICENSE-LEMMALOG": "notices/LICENSE-LEMMALOG",
+    "crates/pisct-state-machine/NOTICE.md": "notices/LEMMALOG-NOTICE.md",
+}
+
+
+def _copy(source: Path, destination: Path, mode: int) -> None:
+    if source.is_symlink() or not source.is_file():
+        raise ReleaseError(f"release source must be a regular file: {source}")
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(source, destination)
+    destination.chmod(mode)
+
+
+def _skills(source: Path, destination: Path) -> None:
+    for path in sorted(source.rglob("*")):
+        relative = path.relative_to(source)
+        if any(part.startswith(".") for part in relative.parts):
+            continue
+        if path.is_symlink():
+            raise ReleaseError(f"release skill link is forbidden: {relative}")
+        if path.is_dir():
+            continue
+        if not path.is_file() or path.suffix not in (".md", ".yaml", ".yml", ".json"):
+            raise ReleaseError(f"unsupported release skill artifact: {relative}")
+        _copy(path, destination / relative, 0o644)
+
+
+def _snapshot(source: Source, work: Path) -> Path:
+    archive_path = work / "source.tar"
+    command(
+        ["git", "archive", "--format=tar", "--output", archive_path, source.commit],
+        cwd=source.root,
+        failure="cannot snapshot exact release commit",
+    )
+    root = work / "source"
+    root.mkdir(mode=0o755)
+    with tarfile.open(archive_path, "r:") as archive:
+        seen = set()
+        for member in archive:
+            relative = PurePosixPath(member.name.rstrip("/"))
+            if (relative.is_absolute() or not relative.parts or
+                    any(part in ("", ".", "..") for part in relative.parts)):
+                raise ReleaseError(f"unsafe committed source path: {member.name}")
+            folded = member.name.rstrip("/").casefold()
+            if folded in seen:
+                raise ReleaseError(f"duplicate committed source path: {member.name}")
+            seen.add(folded)
+            destination = root.joinpath(*relative.parts)
+            if member.isdir():
+                destination.mkdir(parents=True, exist_ok=True, mode=0o755)
+            elif member.isfile():
+                destination.parent.mkdir(parents=True, exist_ok=True, mode=0o755)
+                source_file = archive.extractfile(member)
+                if source_file is None:
+                    raise ReleaseError(f"cannot read committed source file: {member.name}")
+                with destination.open("xb") as output:
+                    shutil.copyfileobj(source_file, output, 1024 * 1024)
+                destination.chmod(member.mode & 0o777)
+            else:
+                raise ReleaseError(f"committed source links/special files are forbidden: {member.name}")
+    archive_path.unlink()
+    return root
+
+
+def _build(source: Source, repository: Path, target_dir: Path, environment: dict[str, str]) -> None:
+    common = [
+        "--offline", "--locked", "--manifest-path", repository / "Cargo.toml",
+        "--target-dir", target_dir, "--target", TARGET,
+    ]
+    command(
+        ["cargo", "build", *common, "--profile", "native-cli", "-p", "pisct-cli", "--bin", "pisct"],
+        cwd=repository,
+        environment=environment,
+        failure="native CLI build failed",
+    )
+    command(
+        [
+            "cargo", "build", *common, "--profile", "native-release",
+            "-p", "pisct-host", "--bin", "pisct-host",
+            "-p", "pisct-dashboard", "--bin", "pisct-dashboard",
+        ],
+        cwd=repository,
+        environment=environment,
+        failure="native host/dashboard build failed",
+    )
+
+
+def _stage(source: Source, repository: Path, root: Path, target_dir: Path,
+           target_licenses: Path) -> None:
+    for relative in DATA_FILES:
+        _copy(repository / relative, root / relative, 0o644)
+    for original, packaged in NOTICE_FILES.items():
+        _copy(repository / original, root / packaged, 0o644)
+    _skills(repository / "skills", root / "skills")
+    profiles = {"pisct": "native-cli", "pisct-host": "native-release", "pisct-dashboard": "native-release"}
+    for name in BINARY_NAMES:
+        _copy(target_dir / TARGET / profiles[name] / name, root / "bin" / name, 0o755)
+    if target_licenses.is_symlink() or not target_licenses.is_dir():
+        raise ReleaseError("collected licenses must be a regular directory")
+    for path in sorted(target_licenses.rglob("*")):
+        relative = path.relative_to(target_licenses)
+        if path.is_symlink():
+            raise ReleaseError(f"collected license link is forbidden: {relative}")
+        if path.is_dir():
+            continue
+        if not path.is_file():
+            raise ReleaseError(f"collected license special file is forbidden: {relative}")
+        _copy(path, root / "licenses" / relative, 0o644)
+    rows = []
+    for path in sorted(root.rglob("*")):
+        if path.is_dir():
+            continue
+        if path.is_symlink() or not path.is_file():
+            raise ReleaseError(f"staged special file is forbidden: {path}")
+        relative = path.relative_to(root).as_posix()
+        mode = stat.S_IMODE(path.stat().st_mode)
+        rows.append({"path": relative, "size": path.stat().st_size, "sha256": sha256(path), "mode": mode})
+    metadata = {
+        "schemaVersion": 1,
+        "sourceCommit": source.commit,
+        "target": TARGET,
+        "bundle": {"name": "pisct", "version": source.version},
+        "components": source.components,
+        "files": rows,
+    }
+    metadata_path = root / METADATA
+    metadata_path.write_text(json.dumps(metadata, indent=2, sort_keys=True) + "\n")
+    metadata_path.chmod(0o644)
+    validate_tree(root, source.version)
+
+
+def _tar_info(name: str, *, directory: bool, size: int, mode: int, mtime: int) -> tarfile.TarInfo:
+    info = tarfile.TarInfo(name + ("/" if directory else ""))
+    info.type = tarfile.DIRTYPE if directory else tarfile.REGTYPE
+    info.size = 0 if directory else size
+    info.mode = mode
+    info.mtime = mtime
+    info.uid = info.gid = 0
+    info.uname = info.gname = "root"
+    return info
+
+
+def _owned_temporary(parent: Path, prefix: str) -> Path:
+    descriptor, name = tempfile.mkstemp(prefix=prefix, dir=parent)
+    os.close(descriptor)
+    return Path(name)
+
+
+def _archive(root: Path, output: Path, mtime: int) -> None:
+    raw = None
+    compressed = None
+    try:
+        raw = _owned_temporary(output.parent, ".pisct-release-tar-")
+        compressed = _owned_temporary(output.parent, ".pisct-release-gzip-")
+        with tarfile.open(raw, "w", format=tarfile.PAX_FORMAT) as archive:
+            archive.addfile(_tar_info(root.name, directory=True, size=0, mode=0o755, mtime=mtime))
+            for path in sorted(root.rglob("*")):
+                relative = path.relative_to(root).as_posix()
+                name = f"{root.name}/{relative}"
+                if path.is_dir():
+                    archive.addfile(_tar_info(name, directory=True, size=0, mode=0o755, mtime=mtime))
+                else:
+                    info = _tar_info(name, directory=False, size=path.stat().st_size,
+                                     mode=stat.S_IMODE(path.stat().st_mode), mtime=mtime)
+                    with path.open("rb") as stream:
+                        archive.addfile(info, stream)
+        with raw.open("rb") as source, compressed.open("wb") as destination:
+            with gzip.GzipFile(fileobj=destination, mode="wb", filename="", mtime=mtime) as encoded:
+                shutil.copyfileobj(source, encoded, 1024 * 1024)
+        os.replace(compressed, output)
+    finally:
+        if raw is not None:
+            raw.unlink(missing_ok=True)
+        if compressed is not None:
+            compressed.unlink(missing_ok=True)
+
+
+def create(source: Source) -> tuple[Path, Path]:
+    require_target(source.root)
+    work = Path(tempfile.mkdtemp(prefix="pisct-release-build-"))
+    target_dir = work / "target"
+    stage = work / f"pisct-{source.version}-{TARGET}"
+    environment = os.environ.copy()
+    environment.pop("CARGO_TARGET_DIR", None)
+    environment["CARGO_INCREMENTAL"] = "0"
+    repository = None
+    try:
+        repository = _snapshot(source, work)
+        cargo = cargo_metadata(repository)
+        target_licenses = work / "licenses"
+        collect(repository, target_licenses, cargo)
+        _build(source, repository, target_dir, environment)
+        stage.mkdir(mode=0o755)
+        _stage(source, repository, stage, target_dir, target_licenses)
+        smoke(stage, {
+            "pisct": source.components["pisct-cli"],
+            "pisct-host": source.components["pisct-host"],
+            "pisct-dashboard": source.components["pisct-dashboard"],
+        })
+        command(
+            [repository / "checks/plugin-validation", "--package", stage],
+            cwd=repository,
+            failure="structured plugin package validation failed",
+        )
+        candidate_dir = work / "artifacts"
+        candidate_dir.mkdir(mode=0o755)
+        candidate = candidate_dir / f"{stage.name}.tar.gz"
+        _archive(stage, candidate, source.commit_time)
+        candidate_checksum = candidate.with_name(candidate.name + ".sha256")
+        with candidate_checksum.open("x", encoding="ascii") as stream:
+            stream.write(f"{sha256(candidate)}  {candidate.name}\n")
+        candidate_checksum.chmod(0o644)
+        validate_archive(candidate, source.version)
+
+        output_dir = source.root / "release"
+        if output_dir.is_symlink() or (output_dir.exists() and not output_dir.is_dir()):
+            raise ReleaseError("release output directory must be a regular directory")
+        output_dir.mkdir(mode=0o755, exist_ok=True)
+        archive = output_dir / f"{stage.name}.tar.gz"
+        checksum = archive.with_name(archive.name + ".sha256")
+        for existing in (archive, checksum):
+            if existing.is_symlink() or (existing.exists() and not existing.is_file()):
+                raise ReleaseError(f"release output must be a regular file: {existing}")
+        temporary_archive = None
+        temporary_checksum = None
+        try:
+            temporary_archive = _owned_temporary(output_dir, ".pisct-release-archive-")
+            temporary_checksum = _owned_temporary(output_dir, ".pisct-release-checksum-")
+            shutil.copyfile(candidate, temporary_archive)
+            shutil.copyfile(candidate_checksum, temporary_checksum)
+            temporary_archive.chmod(0o644)
+            temporary_checksum.chmod(0o644)
+            os.replace(temporary_archive, archive)
+            os.replace(temporary_checksum, checksum)
+        finally:
+            if temporary_archive is not None:
+                temporary_archive.unlink(missing_ok=True)
+            if temporary_checksum is not None:
+                temporary_checksum.unlink(missing_ok=True)
+        return archive, checksum
+    finally:
+        cleanup_error = None
+        if target_dir.exists() and repository is not None:
+            try:
+                command(
+                    [
+                        "cargo", "clean", "--offline", "--locked", "--manifest-path",
+                        repository / "Cargo.toml", "--target-dir", target_dir,
+                    ],
+                    cwd=repository,
+                    environment=environment,
+                    failure="owned Cargo target cleanup failed",
+                )
+            except ReleaseError as error:
+                cleanup_error = error
+        try:
+            shutil.rmtree(work)
+        except OSError as error:
+            cleanup_error = ReleaseError(f"owned release workspace cleanup failed: {error}")
+        if cleanup_error is not None:
+            raise cleanup_error

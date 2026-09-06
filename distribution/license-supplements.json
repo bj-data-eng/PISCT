@@ -1,0 +1,248 @@
+{
+  "schemaVersion": 1,
+  "packages": [
+    {
+      "name": "turso",
+      "version": "0.8.0-pre.1",
+      "licenseExpression": "MIT",
+      "files": [
+        {
+          "sourcePath": "distribution/licenses/turso/LICENSE.md",
+          "sha256": "b646f9ee8bcaf87e8de75153b9df7a2861c7ac445c87e741768b3c2bccf47bc5",
+          "upstreamUrl": "https://github.com/tursodatabase/turso/blob/4b8518232c57de6b1966e2b0958380ef6ff108e3/LICENSE.md"
+        },
+        {
+          "sourcePath": "distribution/licenses/turso/NOTICE.md",
+          "sha256": "5aa4d5f316afa1fcc8f7a9fae2285e2f9eb35f836826daf368e6cab22a14e72a",
+          "upstreamUrl": "https://github.com/tursodatabase/turso/blob/4b8518232c57de6b1966e2b0958380ef6ff108e3/NOTICE.md"
+        },
+        {
+          "sourcePath": "distribution/licenses/turso/licenses/core/crossbeam-skiplist-apache-license.md",
+          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+          "upstreamUrl": "https://github.com/tursodatabase/turso/blob/4b8518232c57de6b1966e2b0958380ef6ff108e3/licenses/core/crossbeam-skiplist-apache-license.md"
+        },
+        {
+          "sourcePath": "distribution/licenses/turso/licenses/core/crossbeam-skiplist-mit-license.md",
+          "sha256": "5734ed989dfca1f625b40281ee9f4530f91b2411ec01cb748223e7eb87e201ab",
+          "upstreamUrl": "https://github.com/tursodatabase/turso/blob/4b8518232c57de6b1966e2b0958380ef6ff108e3/licenses/core/crossbeam-skiplist-mit-license.md"
+        }
+      ]
+    },
+    {
+      "name": "turso_core",
+      "version": "0.8.0-pre.1",
+      "licenseExpression": "MIT",
+      "files": [
+        {
+          "sourcePath": "distribution/licenses/turso/LICENSE.md",
+          "sha256": "b646f9ee8bcaf87e8de75153b9df7a2861c7ac445c87e741768b3c2bccf47bc5",
+          "upstreamUrl": "https://github.com/tursodatabase/turso/blob/4b8518232c57de6b1966e2b0958380ef6ff108e3/LICENSE.md"
+        },
+        {
+          "sourcePath": "distribution/licenses/turso/NOTICE.md",
+          "sha256": "5aa4d5f316afa1fcc8f7a9fae2285e2f9eb35f836826daf368e6cab22a14e72a",
+          "upstreamUrl": "https://github.com/tursodatabase/turso/blob/4b8518232c57de6b1966e2b0958380ef6ff108e3/NOTICE.md"
+        },
+        {
+          "sourcePath": "distribution/licenses/turso/licenses/core/crossbeam-skiplist-apache-license.md",
+          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+          "upstreamUrl": "https://github.com/tursodatabase/turso/blob/4b8518232c57de6b1966e2b0958380ef6ff108e3/licenses/core/crossbeam-skiplist-apache-license.md"
+        },
+        {
+          "sourcePath": "distribution/licenses/turso/licenses/core/crossbeam-skiplist-mit-license.md",
+          "sha256": "5734ed989dfca1f625b40281ee9f4530f91b2411ec01cb748223e7eb87e201ab",
+          "upstreamUrl": "https://github.com/tursodatabase/turso/blob/4b8518232c57de6b1966e2b0958380ef6ff108e3/licenses/core/crossbeam-skiplist-mit-license.md"
+        }
+      ]
+    },
+    {
+      "name": "turso_ext",
+      "version": "0.8.0-pre.1",
+      "licenseExpression": "MIT",
+      "files": [
+        {
+          "sourcePath": "distribution/licenses/turso/LICENSE.md",
+          "sha256": "b646f9ee8bcaf87e8de75153b9df7a2861c7ac445c87e741768b3c2bccf47bc5",
+          "upstreamUrl": "https://github.com/tursodatabase/turso/blob/4b8518232c57de6b1966e2b0958380ef6ff108e3/LICENSE.md"
+        },
+        {
+          "sourcePath": "distribution/licenses/turso/NOTICE.md",
+          "sha256": "5aa4d5f316afa1fcc8f7a9fae2285e2f9eb35f836826daf368e6cab22a14e72a",
+          "upstreamUrl": "https://github.com/tursodatabase/turso/blob/4b8518232c57de6b1966e2b0958380ef6ff108e3/NOTICE.md"
+        },
+        {
+          "sourcePath": "distribution/licenses/turso/licenses/core/crossbeam-skiplist-apache-license.md",
+          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+          "upstreamUrl": "https://github.com/tursodatabase/turso/blob/4b8518232c57de6b1966e2b0958380ef6ff108e3/licenses/core/crossbeam-skiplist-apache-license.md"
+        },
+        {
+          "sourcePath": "distribution/licenses/turso/licenses/core/crossbeam-skiplist-mit-license.md",
+          "sha256": "5734ed989dfca1f625b40281ee9f4530f91b2411ec01cb748223e7eb87e201ab",
+          "upstreamUrl": "https://github.com/tursodatabase/turso/blob/4b8518232c57de6b1966e2b0958380ef6ff108e3/licenses/core/crossbeam-skiplist-mit-license.md"
+        }
+      ]
+    },
+    {
+      "name": "turso_macros",
+      "version": "0.8.0-pre.1",
+      "licenseExpression": "MIT",
+      "files": [
+        {
+          "sourcePath": "distribution/licenses/turso/LICENSE.md",
+          "sha256": "b646f9ee8bcaf87e8de75153b9df7a2861c7ac445c87e741768b3c2bccf47bc5",
+          "upstreamUrl": "https://github.com/tursodatabase/turso/blob/4b8518232c57de6b1966e2b0958380ef6ff108e3/LICENSE.md"
+        },
+        {
+          "sourcePath": "distribution/licenses/turso/NOTICE.md",
+          "sha256": "5aa4d5f316afa1fcc8f7a9fae2285e2f9eb35f836826daf368e6cab22a14e72a",
+          "upstreamUrl": "https://github.com/tursodatabase/turso/blob/4b8518232c57de6b1966e2b0958380ef6ff108e3/NOTICE.md"
+        },
+        {
+          "sourcePath": "distribution/licenses/turso/licenses/core/crossbeam-skiplist-apache-license.md",
+          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+          "upstreamUrl": "https://github.com/tursodatabase/turso/blob/4b8518232c57de6b1966e2b0958380ef6ff108e3/licenses/core/crossbeam-skiplist-apache-license.md"
+        },
+        {
+          "sourcePath": "distribution/licenses/turso/licenses/core/crossbeam-skiplist-mit-license.md",
+          "sha256": "5734ed989dfca1f625b40281ee9f4530f91b2411ec01cb748223e7eb87e201ab",
+          "upstreamUrl": "https://github.com/tursodatabase/turso/blob/4b8518232c57de6b1966e2b0958380ef6ff108e3/licenses/core/crossbeam-skiplist-mit-license.md"
+        }
+      ]
+    },
+    {
+      "name": "turso_parser",
+      "version": "0.8.0-pre.1",
+      "licenseExpression": "MIT",
+      "files": [
+        {
+          "sourcePath": "distribution/licenses/turso/LICENSE.md",
+          "sha256": "b646f9ee8bcaf87e8de75153b9df7a2861c7ac445c87e741768b3c2bccf47bc5",
+          "upstreamUrl": "https://github.com/tursodatabase/turso/blob/4b8518232c57de6b1966e2b0958380ef6ff108e3/LICENSE.md"
+        },
+        {
+          "sourcePath": "distribution/licenses/turso/NOTICE.md",
+          "sha256": "5aa4d5f316afa1fcc8f7a9fae2285e2f9eb35f836826daf368e6cab22a14e72a",
+          "upstreamUrl": "https://github.com/tursodatabase/turso/blob/4b8518232c57de6b1966e2b0958380ef6ff108e3/NOTICE.md"
+        },
+        {
+          "sourcePath": "distribution/licenses/turso/licenses/core/crossbeam-skiplist-apache-license.md",
+          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+          "upstreamUrl": "https://github.com/tursodatabase/turso/blob/4b8518232c57de6b1966e2b0958380ef6ff108e3/licenses/core/crossbeam-skiplist-apache-license.md"
+        },
+        {
+          "sourcePath": "distribution/licenses/turso/licenses/core/crossbeam-skiplist-mit-license.md",
+          "sha256": "5734ed989dfca1f625b40281ee9f4530f91b2411ec01cb748223e7eb87e201ab",
+          "upstreamUrl": "https://github.com/tursodatabase/turso/blob/4b8518232c57de6b1966e2b0958380ef6ff108e3/licenses/core/crossbeam-skiplist-mit-license.md"
+        }
+      ]
+    },
+    {
+      "name": "turso_sdk_kit",
+      "version": "0.8.0-pre.1",
+      "licenseExpression": "MIT",
+      "files": [
+        {
+          "sourcePath": "distribution/licenses/turso/LICENSE.md",
+          "sha256": "b646f9ee8bcaf87e8de75153b9df7a2861c7ac445c87e741768b3c2bccf47bc5",
+          "upstreamUrl": "https://github.com/tursodatabase/turso/blob/4b8518232c57de6b1966e2b0958380ef6ff108e3/LICENSE.md"
+        },
+        {
+          "sourcePath": "distribution/licenses/turso/NOTICE.md",
+          "sha256": "5aa4d5f316afa1fcc8f7a9fae2285e2f9eb35f836826daf368e6cab22a14e72a",
+          "upstreamUrl": "https://github.com/tursodatabase/turso/blob/4b8518232c57de6b1966e2b0958380ef6ff108e3/NOTICE.md"
+        },
+        {
+          "sourcePath": "distribution/licenses/turso/licenses/core/crossbeam-skiplist-apache-license.md",
+          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+          "upstreamUrl": "https://github.com/tursodatabase/turso/blob/4b8518232c57de6b1966e2b0958380ef6ff108e3/licenses/core/crossbeam-skiplist-apache-license.md"
+        },
+        {
+          "sourcePath": "distribution/licenses/turso/licenses/core/crossbeam-skiplist-mit-license.md",
+          "sha256": "5734ed989dfca1f625b40281ee9f4530f91b2411ec01cb748223e7eb87e201ab",
+          "upstreamUrl": "https://github.com/tursodatabase/turso/blob/4b8518232c57de6b1966e2b0958380ef6ff108e3/licenses/core/crossbeam-skiplist-mit-license.md"
+        }
+      ]
+    },
+    {
+      "name": "turso_sdk_kit_macros",
+      "version": "0.8.0-pre.1",
+      "licenseExpression": "MIT",
+      "files": [
+        {
+          "sourcePath": "distribution/licenses/turso/LICENSE.md",
+          "sha256": "b646f9ee8bcaf87e8de75153b9df7a2861c7ac445c87e741768b3c2bccf47bc5",
+          "upstreamUrl": "https://github.com/tursodatabase/turso/blob/4b8518232c57de6b1966e2b0958380ef6ff108e3/LICENSE.md"
+        },
+        {
+          "sourcePath": "distribution/licenses/turso/NOTICE.md",
+          "sha256": "5aa4d5f316afa1fcc8f7a9fae2285e2f9eb35f836826daf368e6cab22a14e72a",
+          "upstreamUrl": "https://github.com/tursodatabase/turso/blob/4b8518232c57de6b1966e2b0958380ef6ff108e3/NOTICE.md"
+        },
+        {
+          "sourcePath": "distribution/licenses/turso/licenses/core/crossbeam-skiplist-apache-license.md",
+          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+          "upstreamUrl": "https://github.com/tursodatabase/turso/blob/4b8518232c57de6b1966e2b0958380ef6ff108e3/licenses/core/crossbeam-skiplist-apache-license.md"
+        },
+        {
+          "sourcePath": "distribution/licenses/turso/licenses/core/crossbeam-skiplist-mit-license.md",
+          "sha256": "5734ed989dfca1f625b40281ee9f4530f91b2411ec01cb748223e7eb87e201ab",
+          "upstreamUrl": "https://github.com/tursodatabase/turso/blob/4b8518232c57de6b1966e2b0958380ef6ff108e3/licenses/core/crossbeam-skiplist-mit-license.md"
+        }
+      ]
+    },
+    {
+      "name": "turso_sync_engine",
+      "version": "0.8.0-pre.1",
+      "licenseExpression": "MIT",
+      "files": [
+        {
+          "sourcePath": "distribution/licenses/turso/LICENSE.md",
+          "sha256": "b646f9ee8bcaf87e8de75153b9df7a2861c7ac445c87e741768b3c2bccf47bc5",
+          "upstreamUrl": "https://github.com/tursodatabase/turso/blob/4b8518232c57de6b1966e2b0958380ef6ff108e3/LICENSE.md"
+        },
+        {
+          "sourcePath": "distribution/licenses/turso/NOTICE.md",
+          "sha256": "5aa4d5f316afa1fcc8f7a9fae2285e2f9eb35f836826daf368e6cab22a14e72a",
+          "upstreamUrl": "https://github.com/tursodatabase/turso/blob/4b8518232c57de6b1966e2b0958380ef6ff108e3/NOTICE.md"
+        },
+        {
+          "sourcePath": "distribution/licenses/turso/licenses/core/crossbeam-skiplist-apache-license.md",
+          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+          "upstreamUrl": "https://github.com/tursodatabase/turso/blob/4b8518232c57de6b1966e2b0958380ef6ff108e3/licenses/core/crossbeam-skiplist-apache-license.md"
+        },
+        {
+          "sourcePath": "distribution/licenses/turso/licenses/core/crossbeam-skiplist-mit-license.md",
+          "sha256": "5734ed989dfca1f625b40281ee9f4530f91b2411ec01cb748223e7eb87e201ab",
+          "upstreamUrl": "https://github.com/tursodatabase/turso/blob/4b8518232c57de6b1966e2b0958380ef6ff108e3/licenses/core/crossbeam-skiplist-mit-license.md"
+        }
+      ]
+    },
+    {
+      "name": "turso_sync_sdk_kit",
+      "version": "0.8.0-pre.1",
+      "licenseExpression": "MIT",
+      "files": [
+        {
+          "sourcePath": "distribution/licenses/turso/LICENSE.md",
+          "sha256": "b646f9ee8bcaf87e8de75153b9df7a2861c7ac445c87e741768b3c2bccf47bc5",
+          "upstreamUrl": "https://github.com/tursodatabase/turso/blob/4b8518232c57de6b1966e2b0958380ef6ff108e3/LICENSE.md"
+        },
+        {
+          "sourcePath": "distribution/licenses/turso/NOTICE.md",
+          "sha256": "5aa4d5f316afa1fcc8f7a9fae2285e2f9eb35f836826daf368e6cab22a14e72a",
+          "upstreamUrl": "https://github.com/tursodatabase/turso/blob/4b8518232c57de6b1966e2b0958380ef6ff108e3/NOTICE.md"
+        },
+        {
+          "sourcePath": "distribution/licenses/turso/licenses/core/crossbeam-skiplist-apache-license.md",
+          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+          "upstreamUrl": "https://github.com/tursodatabase/turso/blob/4b8518232c57de6b1966e2b0958380ef6ff108e3/licenses/core/crossbeam-skiplist-apache-license.md"
+        },
+        {
+          "sourcePath": "distribution/licenses/turso/licenses/core/crossbeam-skiplist-mit-license.md",
+          "sha256": "5734ed989dfca1f625b40281ee9f4530f91b2411ec01cb748223e7eb87e201ab",
+          "upstreamUrl": "https://github.com/tursodatabase/turso/blob/4b8518232c57de6b1966e2b0958380ef6ff108e3/licenses/core/crossbeam-skiplist-mit-license.md"
+        }
+      ]
+    }
+  ]
+}
