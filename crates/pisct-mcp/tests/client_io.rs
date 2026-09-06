@@ -205,6 +205,93 @@ async fn malformed_tool_representations_do_not_decode_as_success() {
 }
 
 #[tokio::test]
+async fn malformed_json_and_response_envelopes_fail_without_waiting_for_peer_eof() {
+    for malformed in [
+        b"{not-json}\n".as_slice(),
+        b"{\"jsonrpc\":\"2.0\",\"id\":1}\n",
+        b"{\"jsonrpc\":\"2.0\",\"id\":{},\"result\":{}}\n",
+        b"\xff\n",
+    ] {
+        let (stream, mut peer) = streams();
+        let server = tokio::spawn(async move {
+            discover(&mut peer).await;
+            let _request = frame(&mut peer).await;
+            peer.1.write_all(malformed).await.unwrap();
+            peer.1.flush().await.unwrap();
+            let mut remainder = String::new();
+            let closed =
+                tokio::time::timeout(Duration::from_secs(3), peer.0.read_line(&mut remainder))
+                    .await;
+            assert_eq!(
+                closed.unwrap().unwrap(),
+                0,
+                "bad responses close client transport without replying or awaiting server EOF"
+            );
+        });
+        let client = connect(stream, ClientLimits::default()).await.unwrap();
+        let call = tokio::time::timeout(
+            Duration::from_secs(2),
+            client.call_typed::<_, Success, Failure>("inspect", &json!({}), &Shutdown::new()),
+        )
+        .await;
+        let shutdown = client.shutdown().await;
+        server.await.unwrap();
+        assert_eq!(
+            call.expect("malformed response must fail promptly")
+                .unwrap_err()
+                .kind(),
+            ClientErrorKind::Protocol
+        );
+        assert_eq!(
+            shutdown.unwrap_err().kind(),
+            ClientErrorKind::Protocol,
+            "original error survives owned drain"
+        );
+        assert_eq!(
+            client
+                .call_typed::<_, Success, Failure>("inspect", &json!({}), &Shutdown::new())
+                .await
+                .unwrap_err()
+                .kind(),
+            ClientErrorKind::Protocol,
+            "later inspection retains the original failure, not generic closed state"
+        );
+    }
+}
+
+#[tokio::test]
+async fn malformed_discovery_is_a_protocol_error_not_a_discovery_timeout() {
+    let (stream, mut peer) = streams();
+    let server = tokio::spawn(async move {
+        let _request = frame(&mut peer).await;
+        peer.1.write_all(b"{malformed}\n").await.unwrap();
+        peer.1.flush().await.unwrap();
+        let mut remaining = String::new();
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(3), peer.0.read_line(&mut remaining))
+                .await
+                .unwrap()
+                .unwrap(),
+            0
+        );
+    });
+    let result = tokio::time::timeout(
+        Duration::from_secs(2),
+        connect(stream, ClientLimits::default()),
+    )
+    .await;
+    server.await.unwrap();
+    assert_eq!(
+        result
+            .expect("malformed discovery promptly rejected")
+            .err()
+            .unwrap()
+            .kind(),
+        ClientErrorKind::Protocol
+    );
+}
+
+#[tokio::test]
 async fn cancellation_sends_exact_request_notification_and_connection_recovers() {
     let (stream, mut peer) = streams();
     let cancel = Shutdown::new();

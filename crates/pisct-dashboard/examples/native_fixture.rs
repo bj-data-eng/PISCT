@@ -13,6 +13,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args_os().skip(1);
     let mut state = None;
     let mut hold = None;
+    let mut reopen = false;
     while let Some(argument) = args.next() {
         match argument.to_str() {
             Some("--state") if state.is_none() => {
@@ -26,14 +27,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     .ok_or("--hold-seconds requires a value")?
                     .to_string_lossy()
                     .parse::<u64>()?;
-                if !(1..=600).contains(&value) {
-                    return Err("hold must be between 1 and 600 seconds".into());
+                if !(1..=3600).contains(&value) {
+                    return Err("hold must be between 1 and 3600 seconds".into());
                 }
                 hold = Some(value);
             }
+            Some("--reopen-fixture") if !reopen => reopen = true,
             _ => {
                 return Err(
-                    "usage: native_fixture --state <fresh-absolute-path> [--hold-seconds 1..600]"
+                    "usage: native_fixture --state <absolute-path> [--hold-seconds 1..3600] [--reopen-fixture]"
                         .into(),
                 );
             }
@@ -43,11 +45,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if !state.is_absolute() {
         return Err("fixture state must be absolute".into());
     }
-    for path in [
-        state.clone(),
-        PathBuf::from(format!("{}.runtime.lock", state.display())),
-        PathBuf::from(format!("{}.runtime.json", state.display())),
-    ] {
+    for path in if reopen {
+        Vec::new()
+    } else {
+        vec![
+            state.clone(),
+            PathBuf::from(format!("{}.runtime.lock", state.display())),
+            PathBuf::from(format!("{}.runtime.json", state.display())),
+        ]
+    } {
         match std::fs::symlink_metadata(&path) {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             _ => {
@@ -59,13 +65,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     let fixture = support::Fixture::start(&state).await;
-    let seed = fixture.seed().await;
-    println!(
-        "READY {} workspace={} review={}",
-        state.display(),
-        support::WORKSPACE,
-        seed.frozen_attempt
-    );
+    if !reopen {
+        fixture.seed().await;
+    }
+    println!("READY {} workspace={}", state.display(), support::WORKSPACE,);
     let wait = if let Err(error) = std::io::stdout().flush() {
         Err(Box::<dyn std::error::Error>::from(error))
     } else if let Some(seconds) = hold {
