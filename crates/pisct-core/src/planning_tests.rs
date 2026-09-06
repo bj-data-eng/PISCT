@@ -151,6 +151,28 @@ fn sibling_plan(
     .expect("sibling plan")
 }
 
+fn dependent_sibling_plan(first_task_body: &str, second_task_body: &str) -> DraftPlan {
+    let (_, _, _, cycle, first_task) = paths();
+    let PlanningPath::Cycle(cycle) = cycle else {
+        unreachable!();
+    };
+    let second_task: PlanningPath =
+        TaskPath::new(cycle, PathCode::new(2).expect("code")).into();
+    let base = sibling_plan("Objectives", first_task_body, Some(second_task_body));
+    DraftPlan::new(
+        base.project(),
+        base
+            .entities()
+            .map(|(path, document)| DraftEntity::new(path, document.clone()))
+            .collect(),
+        vec![DraftDependency::new(first_task, second_task).expect("task dependency")],
+        base.references().to_vec(),
+        base.lineage().collect(),
+        &CoreLimits::default(),
+    )
+    .expect("dependent sibling plan")
+}
+
 fn plan_with_lineage(plan: DraftPlan, lineage: Vec<DraftLineage>) -> DraftPlan {
     let entities = plan
         .entities()
@@ -834,6 +856,62 @@ fn impact_generations_preserve_siblings_and_stale_overlapping_aggregates() {
             .values()
             .all(|generation| generation.get() == 3)
     );
+}
+
+#[test]
+fn dependent_revision_preserves_predecessor_after_cold_reopen() {
+    let (project, _, _, cycle, predecessor) = paths();
+    let PlanningPath::Cycle(cycle) = cycle else {
+        unreachable!();
+    };
+    let dependent: PlanningPath =
+        TaskPath::new(cycle, PathCode::new(2).expect("code")).into();
+    let mut planning = ProjectPlanning::new(
+        project,
+        dependent_sibling_plan("Predecessor", "Dependent V01"),
+        CoreLimits::default(),
+    )
+    .expect("initial planning");
+    let first_generation = publish_and_accept(&mut planning);
+
+    let basis = planning.accepted_revision().expect("accepted basis");
+    let draft = planning.start_draft(Some(basis)).expect("second draft");
+    let draft = planning
+        .replace_draft(
+            draft,
+            dependent_sibling_plan("Predecessor", "Dependent V02"),
+        )
+        .expect("dependent-only replacement");
+    let second_generation = planning
+        .publish(draft, Some(basis), &[])
+        .expect("second candidate");
+    planning
+        .record_planning_review(accepted_review(&planning, second_generation, 1))
+        .expect("accepted review");
+    let preview = planning
+        .preview_confirmation(second_generation, &[])
+        .expect("confirmation preview");
+    planning.confirm(&preview, &[]).expect("confirm candidate");
+
+    // This is the exact shape written by the historical broad-impact rule.
+    // Candidate and package bytes must remain self-consistent: replay, rather
+    // than a migration, must recover the predecessor's actual last impact.
+    let mut projection = planning.to_projection();
+    let legacy = projection
+        .candidate_history
+        .iter_mut()
+        .find(|entry| entry.reference() == second_generation)
+        .expect("second confirmed history");
+    legacy.candidate.delta.affected = Box::new([predecessor, dependent]);
+    legacy.candidate.package.delta.affected = Box::new([predecessor, dependent]);
+
+    let reopened = ProjectPlanning::from_projection(projection, CoreLimits::default())
+        .expect("legacy planning must cold-reopen");
+    let impacts = reopened
+        .accepted_impact_generations()
+        .expect("replayed impact generations");
+    assert_eq!(impacts[&predecessor], first_generation.revision());
+    assert_eq!(impacts[&dependent], second_generation.revision());
 }
 
 #[test]
