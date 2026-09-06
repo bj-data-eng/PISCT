@@ -1,0 +1,4 @@
+interface:
+  display_name: "Attribution"
+  short_description: "Maintain notices and accompanying license files"
+  default_prompt: "Use $pisct:attribution to create or check NOTICE.md and its accompanying licenses/ files."

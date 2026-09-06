@@ -74,6 +74,7 @@ automatic scope expansion or another implementation pass.
 | Consolidation/decomposition or a disputed finding | `$pisct:architectural-review` or `$pisct:adjudication` |
 | Version work or lint policy | `$pisct:versioning` or `$pisct:clippy` |
 | Repository guide or root README portal | `$pisct:agents-template` or `$pisct:readme-template` |
+| Dependency attribution and accompanying licenses | `$pisct:attribution` |
 | Authorized command execution or commit creation | `$pisct:process` or `$pisct:git-commits` |
 
 Load only the discipline being performed; a coordinator need not preload a
