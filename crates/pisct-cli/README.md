@@ -59,3 +59,6 @@ its own lifetime and supervision obligations through replacement or removal.
 Installation/removal return 0 on success and 1 on failure. Malformed commands and
 help-output failures return 2. All output is line-safe; the helpers' existing
 process/commit status conventions remain independent.
+
+See [validation evidence](VALIDATION.md) for the tested native platform,
+isolated hook/update/removal journeys, source-skill checks, and remaining limits.
