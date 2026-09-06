@@ -11,6 +11,10 @@ publish = false
 name = "pisct_mcp"
 path = "src/lib.rs"
 
+[features]
+default = []
+client = ["rmcp/client", "tokio-util/rt"]
+
 [dependencies]
 rmcp = { version = "=3.1.2", default-features = false, features = ["server", "transport-io", "schemars"] }
 schemars = "1.2"

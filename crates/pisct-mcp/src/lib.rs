@@ -2,6 +2,8 @@
 #![doc = include_str!("../README.md")]
 
 mod catalog;
+#[cfg(feature = "client")]
+mod client;
 mod config;
 mod model;
 mod server;
@@ -10,6 +12,11 @@ mod tool;
 mod transport;
 
 pub use catalog::Catalog;
+#[cfg(feature = "client")]
+pub use client::{
+    Client, ClientBuildError, ClientConfig, ClientError, ClientErrorKind, ClientLimits, ClientPhase,
+    ClientResult,
+};
 pub use config::{BuildError, ServerConfig, ServerIdentity, ServerLimits};
 pub use model::{ClientIdentity, RequestId, ToolContext};
 pub use server::{ServeError, Server};
