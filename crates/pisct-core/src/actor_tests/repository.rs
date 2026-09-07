@@ -1,5 +1,52 @@
 use super::*;
 
+#[tokio::test]
+async fn repository_preview_can_be_confirmed_after_owner_restart() {
+    let (database_directory, mut first) = owner().await;
+    let repository_directory = repository();
+    let worktree = repository_path(&repository_directory);
+    let key = repository_key();
+    let preview = first
+        .preview_repository(&key, &worktree)
+        .await
+        .expect("first invocation captures exact preview");
+    let encoded = serde_json::to_vec(&preview).expect("preview survives an explicit file boundary");
+    first
+        .git
+        .shutdown()
+        .await
+        .expect("close first invocation's Git jobs");
+    drop(first);
+
+    let database = Database::open_existing(database_directory.path().join("core.db"))
+        .await
+        .expect("second invocation opens existing database");
+    let mut second = CoreOwner::open(
+        database,
+        GitRuntime::new(GitLimits::default()).expect("second Git runtime"),
+        CoreConfig::default(),
+    )
+    .await
+    .expect("second invocation rebuilds authority");
+    let preview = serde_json::from_slice(&encoded).expect("decode exact first-invocation preview");
+    let outcome = second.confirm_repository(preview, &worktree).await;
+    second
+        .git
+        .shutdown()
+        .await
+        .expect("close second invocation's Git jobs");
+    let CommandResult::RepositoryConfirmed(confirmed) =
+        outcome.expect("an unchanged exact preview does not depend on process-local cache")
+    else {
+        panic!("unexpected confirmation result");
+    };
+    assert_eq!(confirmed.attachment().repository(), &key);
+    assert_eq!(
+        confirmed.attachment().current_revision(),
+        RepositoryRevision::INITIAL
+    );
+}
+
 fn attestation_assignment(
     action: crate::ActionKind,
     target: crate::RevisionPath,
