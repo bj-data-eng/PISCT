@@ -5,6 +5,9 @@ use pisct_state_machine::Value;
 
 use crate::*;
 
+#[path = "snapshot_tests.rs"]
+mod snapshots;
+
 struct TestDatabase {
     directory: tempfile::TempDir,
     path: PathBuf,

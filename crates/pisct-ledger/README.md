@@ -12,11 +12,28 @@ caller-owned `pisct-db::Database`; table pages and progress counts are derived.
 `pisct-state-machine` independently validates the selected ledger/row
 projection after loading and before every commit.
 
+`LedgerReader::from_snapshot` provides synchronous query and navigation over one
+captured `pisct_db::Snapshot`. It retains no database or mutation capability and
+rejects an uninitialized ledger family without creating it. Exact documents,
+current pointers, facts, and guards all come from that one snapshot; create a
+fresh reader to observe later commits.
+
+`LedgerOwner::open` explicitly initializes absent ledger storage.
+`LedgerOwner::open_prepared` instead reconstructs existing authority from the
+caller's shared preparation without I/O or initialization. Documents and write
+batches remain bound to that preparation's database revision. A concurrent
+commit rejects stale preparation before any ledger changes are applied. The
+owner installs refreshed authority and preparation together after completion or
+reconciliation, never attaches an old proposal to a newer snapshot.
+
 After an apply acknowledgement is unknown, persistence reloads authoritative
 state. An exact post-state reconciles success; an exact pre-state permits at
 most one identical retry. If either authoritative readback fails, the result
 remains `CommitOutcomeUnknown` so callers can retry the original request
 unchanged without treating the write as known to have failed.
+The exact retry retains its original database revision guard even when another
+domain changes without changing the ledger projection. Native write contention
+is reported distinctly as `Contention`; it does not authorize a rewritten retry.
 
 The crate does not own scripts, import formats, test runs, workflow state, MCP,
 Git, process control, or raw SQL. A caller may translate external data into one

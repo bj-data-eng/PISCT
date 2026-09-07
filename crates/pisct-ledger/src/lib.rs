@@ -9,6 +9,7 @@ mod error;
 mod model;
 mod navigation;
 mod program;
+mod reader;
 mod store;
 
 pub use actor::{LedgerHandle, LedgerOwner, LedgerShutdown, ServeExit};
@@ -29,6 +30,7 @@ pub use navigation::{
     NavigationQuery, NavigationResult, WorkspaceNamesCursor, WorkspaceNamesGuard,
     WorkspaceNamesNavigationPage, WorkspaceNamesNavigationQuery,
 };
+pub use reader::LedgerReader;
 
 #[cfg(test)]
 mod navigation_tests;

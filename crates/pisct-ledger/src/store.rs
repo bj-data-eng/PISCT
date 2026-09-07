@@ -8,7 +8,7 @@ use std::{
 use pisct_db::{
     BatchError, Database, DocumentBody, DocumentCreate, DocumentId, DocumentRevision,
     Error as DatabaseError, ErrorKind as DatabaseErrorKind, FactKey, FactTuple, InputFact,
-    RelationName, Revision, WriteBatch,
+    Preparation, RelationName, Revision, Snapshot, WriteBatch,
 };
 use pisct_state_machine::{SourceBasis, Value};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -221,7 +221,13 @@ pub(crate) enum PreparedCommand {
 
 pub(crate) struct Persistence {
     database: Database,
+    preparation: Preparation,
     limits: LedgerLimits,
+}
+
+struct SnapshotDecoder<'a> {
+    snapshot: &'a Snapshot,
+    limits: &'a LedgerLimits,
 }
 
 pub(crate) enum CommitResult {
@@ -230,6 +236,13 @@ pub(crate) enum CommitResult {
 }
 
 impl Authority {
+    pub(crate) fn from_snapshot(snapshot: &Snapshot, limits: &LedgerLimits) -> Result<Self> {
+        validate_limits(limits)?;
+        SnapshotDecoder { snapshot, limits }
+            .load_optional()?
+            .ok_or_else(|| not_found("ledger storage contract is not initialized"))
+    }
+
     pub(crate) fn prepare(
         &self,
         persistence: &Persistence,
@@ -1026,20 +1039,39 @@ impl Persistence {
         database: Database,
         limits: LedgerLimits,
     ) -> Result<(Self, Authority)> {
-        limits.validate().map_err(|error| {
-            LedgerError::with_source(
-                ErrorKind::InvalidConfiguration,
-                Phase::Construction,
-                "ledger limits are invalid",
-                error,
-            )
-        })?;
-        let persistence = Self { database, limits };
-        let authority = match persistence.load_optional().await? {
+        validate_limits(&limits)?;
+        let preparation = database.prepare().await.map_err(map_database_error)?;
+        let mut persistence = Self {
+            database,
+            preparation,
+            limits,
+        };
+        let authority = match (SnapshotDecoder {
+            snapshot: persistence.preparation.snapshot(),
+            limits: &persistence.limits,
+        })
+        .load_optional()?
+        {
             Some(authority) => authority,
             None => persistence.initialize().await?,
         };
         Ok((persistence, authority))
+    }
+
+    pub(crate) fn open_prepared(
+        database: Database,
+        preparation: Preparation,
+        limits: LedgerLimits,
+    ) -> Result<(Self, Authority)> {
+        let authority = Authority::from_snapshot(preparation.snapshot(), &limits)?;
+        Ok((
+            Self {
+                database,
+                preparation,
+                limits,
+            },
+            authority,
+        ))
     }
 
     pub(crate) const fn limits(&self) -> &LedgerLimits {
@@ -1058,7 +1090,7 @@ impl Persistence {
             ));
         }
         let create = self
-            .database
+            .preparation
             .prepare_document(body)
             .map_err(map_database_error)?;
         Ok(PreparedDocument {
@@ -1068,12 +1100,22 @@ impl Persistence {
     }
 
     pub(crate) async fn commit(
-        &self,
+        &mut self,
         current: &Authority,
         prepared: PreparedCommand,
     ) -> Result<(CommandResult, CommitResult)> {
         match prepared {
-            PreparedCommand::Replay(result) => Ok((result, CommitResult::Applied(current.clone()))),
+            PreparedCommand::Replay(result) => {
+                let batch = self.preparation.write_batch();
+                let outcome = match self.database.apply(&batch).await {
+                    Ok(_) => CommitResult::Applied(current.clone()),
+                    Err(error) => {
+                        let (_, stored) = self.reload().await?;
+                        CommitResult::Diverged(stored, map_database_error(error))
+                    }
+                };
+                Ok((result, self.refresh_outcome(outcome).await?))
+            }
             PreparedCommand::Transition {
                 mut proposed,
                 documents,
@@ -1090,7 +1132,7 @@ impl Persistence {
                     revision: proposed_workspace.revision,
                     last_purge: proposed_workspace.last_purge.clone(),
                 };
-                let mut batch = WriteBatch::new();
+                let mut batch = self.preparation.write_batch();
                 match current_workspace.and_then(|state| state.anchor) {
                     Some(anchor) => {
                         let revision = anchor.revision.checked_next().ok_or_else(exhausted)?;
@@ -1139,18 +1181,18 @@ impl Persistence {
                     Ok(_) => CommitResult::Applied(proposed),
                     Err(error) => self.reconcile(current, proposed, &batch, error).await?,
                 };
-                Ok((result, outcome))
+                Ok((result, self.refresh_outcome(outcome).await?))
             }
         }
     }
 
-    async fn initialize(&self) -> Result<Authority> {
+    async fn initialize(&mut self) -> Result<Authority> {
         let prepared = self.prepare_payload("pisct.ledger.storage-contract.v1", &self.limits)?;
         let authority = Authority {
             contract: prepared.reference,
             workspaces: BTreeMap::new(),
         };
-        let mut batch = WriteBatch::new();
+        let mut batch = self.preparation.write_batch();
         batch
             .create_document(prepared.create)
             .map_err(map_batch_error)?;
@@ -1164,13 +1206,18 @@ impl Persistence {
                     .input(),
             )
             .map_err(map_batch_error)?;
-        match self.database.apply(&batch).await {
-            Ok(_) => Ok(authority),
-            Err(error) => match self.load_optional().await {
-                Ok(Some(stored)) if stored == authority => Ok(stored),
-                _ => Err(map_database_error(error)),
+        let result = self.database.apply(&batch).await;
+        let (preparation, stored) = match result {
+            Ok(_) => self.reload().await.map_err(|error| {
+                reconciliation_readback_error(ErrorKind::CommitOutcomeUnknown, error)
+            })?,
+            Err(error) => match self.reload().await {
+                Ok((preparation, stored)) if stored == authority => (preparation, stored),
+                _ => return Err(map_database_error(error)),
             },
-        }
+        };
+        self.preparation = preparation;
+        Ok(stored)
     }
 
     async fn reconcile(
@@ -1180,11 +1227,15 @@ impl Persistence {
         batch: &WriteBatch,
         error: DatabaseError,
     ) -> Result<CommitResult> {
+        if matches!(error, DatabaseError::StaleSnapshot { .. }) {
+            let (_, stored) = self.reload().await?;
+            return Ok(CommitResult::Diverged(stored, map_database_error(error)));
+        }
         reconcile_after_commit_error(
             current,
             proposed,
             map_database_error(error),
-            || self.load(),
+            || async { self.reload().await.map(|(_, authority)| authority) },
             || async {
                 self.database
                     .apply(batch)
@@ -1196,20 +1247,36 @@ impl Persistence {
         .await
     }
 
-    async fn load(&self) -> Result<Authority> {
-        self.load_optional()
-            .await?
-            .ok_or_else(|| corrupt("ledger storage contract disappeared"))
-    }
-
-    async fn load_optional(&self) -> Result<Option<Authority>> {
-        let all = self
+    async fn reload(&self) -> Result<(Preparation, Authority)> {
+        let preparation = self
             .database
-            .input_facts()
+            .prepare()
             .await
             .map_err(|error| map_database_error_at(error, Phase::Load))?;
+        let authority = Authority::from_snapshot(preparation.snapshot(), &self.limits)?;
+        Ok((preparation, authority))
+    }
+
+    async fn refresh_outcome(&mut self, outcome: CommitResult) -> Result<CommitResult> {
+        let (preparation, authority) = self.reload().await.map_err(|error| match &outcome {
+            CommitResult::Applied(_) => {
+                reconciliation_readback_error(ErrorKind::CommitOutcomeUnknown, error)
+            }
+            CommitResult::Diverged(_, _) => error,
+        })?;
+        self.preparation = preparation;
+        Ok(match outcome {
+            CommitResult::Applied(_) => CommitResult::Applied(authority),
+            CommitResult::Diverged(_, error) => CommitResult::Diverged(authority, error),
+        })
+    }
+}
+
+impl SnapshotDecoder<'_> {
+    fn load_optional(&self) -> Result<Option<Authority>> {
+        let all = self.snapshot.input_facts();
         let mut facts = BTreeSet::new();
-        for input in &all {
+        for input in all {
             let Some(relation) = Relation::parse(input.key().relation().as_str())? else {
                 continue;
             };
@@ -1229,15 +1296,15 @@ impl Persistence {
         if facts.is_empty() {
             return Ok(None);
         }
-        let authority = self.decode_authority(&facts).await?;
+        let authority = self.decode_authority(&facts)?;
         if authority.facts() != facts {
             return Err(corrupt("ledger fact set is incomplete or contradictory"));
         }
-        authority.validate(&self.limits)?;
+        authority.validate(self.limits)?;
         Ok(Some(authority))
     }
 
-    async fn decode_authority(&self, facts: &BTreeSet<StoredFact>) -> Result<Authority> {
+    fn decode_authority(&self, facts: &BTreeSet<StoredFact>) -> Result<Authority> {
         let contract_facts = facts
             .iter()
             .filter(|fact| fact.relation == Relation::StorageContract)
@@ -1251,10 +1318,9 @@ impl Persistence {
             unreachable!()
         };
         let contract = DocumentReference::decode(contract_value, "storage contract")?;
-        let stored_limits: LedgerLimits = self
-            .load_document(contract, "pisct.ledger.storage-contract.v1")
-            .await?;
-        if stored_limits != self.limits {
+        let stored_limits: LedgerLimits =
+            self.load_document(contract, "pisct.ledger.storage-contract.v1")?;
+        if &stored_limits != self.limits {
             return Err(LedgerError::message(
                 ErrorKind::InvalidConfiguration,
                 Phase::Load,
@@ -1274,17 +1340,13 @@ impl Persistence {
                 return Err(corrupt("stored workspace revision cannot be zero"));
             }
             let anchor = DocumentReference::decode(&fields[2], "workspace")?;
-            let payload: AnchorPayload = self
-                .load_document(anchor, "pisct.ledger.workspace.v1")
-                .await?;
+            let payload: AnchorPayload = self.load_document(anchor, "pisct.ledger.workspace.v1")?;
             if payload.workspace != workspace || payload.revision != revision {
                 return Err(corrupt("workspace fact and anchor document disagree"));
             }
             let current = self
-                .database
+                .snapshot
                 .document(anchor.document_id)
-                .await
-                .map_err(|error| map_database_error_at(error, Phase::Load))?
                 .ok_or_else(|| corrupt("workspace anchor document is missing"))?;
             if current.revision() != anchor.revision {
                 return Err(corrupt("workspace anchor fact is not current"));
@@ -1314,9 +1376,8 @@ impl Persistence {
             let ledger = decode_ledger_code(&fields[1])?;
             let revision = decode_logical_revision(&fields[2])?;
             let reference = DocumentReference::decode(&fields[3], "ledger revision")?;
-            let definition: LedgerDefinition = self
-                .load_document(reference, "pisct.ledger.definition.v1")
-                .await?;
+            let definition: LedgerDefinition =
+                self.load_document(reference, "pisct.ledger.definition.v1")?;
             let workspace = workspaces
                 .get_mut(&workspace)
                 .ok_or_else(|| corrupt("ledger revision has no workspace"))?;
@@ -1369,9 +1430,7 @@ impl Persistence {
             let defect_code = decode_defect_code(&fields[2])?;
             let revision = decode_logical_revision(&fields[3])?;
             let reference = DocumentReference::decode(&fields[4], "defect revision")?;
-            let row: DefectRow = self
-                .load_document(reference, "pisct.ledger.defect.v1")
-                .await?;
+            let row: DefectRow = self.load_document(reference, "pisct.ledger.defect.v1")?;
             let ledger = workspaces
                 .get_mut(&workspace_name)
                 .and_then(|value| value.ledgers.get_mut(&ledger_code))
@@ -1422,19 +1481,28 @@ impl Persistence {
         })
     }
 
-    async fn load_document<T: DeserializeOwned + Serialize>(
+    fn load_document<T: DeserializeOwned + Serialize>(
         &self,
         reference: DocumentReference,
         type_name: &'static str,
     ) -> Result<T> {
         let record = self
-            .database
+            .snapshot
             .document_revision(reference.document_id, reference.revision)
-            .await
-            .map_err(|error| map_database_error_at(error, Phase::Load))?
             .ok_or_else(|| corrupt(format!("referenced {type_name} document is missing")))?;
         decode_body(record.body(), type_name)
     }
+}
+
+fn validate_limits(limits: &LedgerLimits) -> Result<()> {
+    limits.validate().map_err(|error| {
+        LedgerError::with_source(
+            ErrorKind::InvalidConfiguration,
+            Phase::Construction,
+            "ledger limits are invalid",
+            error,
+        )
+    })
 }
 
 async fn reconcile_after_commit_error<Reload, ReloadFuture, Retry, RetryFuture>(
@@ -1665,6 +1733,7 @@ fn map_database_error_at(error: DatabaseError, phase: Phase) -> LedgerError {
         DatabaseErrorKind::Conflict => ErrorKind::Conflict,
         DatabaseErrorKind::Exhausted => ErrorKind::ResourceLimit,
         DatabaseErrorKind::CommitOutcomeUnknown => ErrorKind::CommitOutcomeUnknown,
+        DatabaseErrorKind::Contention => ErrorKind::Contention,
         DatabaseErrorKind::Backend | DatabaseErrorKind::Cleanup => ErrorKind::Persistence,
         _ => ErrorKind::Persistence,
     };

@@ -2,7 +2,6 @@ use std::time::Duration;
 
 use pisct_db::{
     Database, DocumentBody, DocumentId, FactKey, FactTuple, InputFact, RelationName, Revision,
-    WriteBatch,
 };
 use pisct_ledger::{ErrorKind, LedgerConfig, LedgerLimits, LedgerOwner, Phase, ServeExit};
 use pisct_state_machine::Value;
@@ -41,7 +40,10 @@ async fn seed_v1_contract(database: &Database, json: &str) -> DocumentId {
         }
         .encode(),
     );
-    let document = database.prepare_document(body).expect("contract prepared");
+    let preparation = database.prepare().await.expect("preparation");
+    let document = preparation
+        .prepare_document(body)
+        .expect("contract prepared");
     let id = document.document_id();
     let fact = InputFact::new(
         FactKey::new(
@@ -56,7 +58,7 @@ async fn seed_v1_contract(database: &Database, json: &str) -> DocumentId {
         ),
         None,
     );
-    let mut batch = WriteBatch::new();
+    let mut batch = preparation.write_batch();
     batch.create_document(document).expect("contract document");
     batch.assert_fact(fact).expect("contract fact");
     database

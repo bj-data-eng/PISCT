@@ -1,6 +1,6 @@
 use std::sync::{Arc, Mutex};
 
-use pisct_db::Database;
+use pisct_db::{Database, Preparation};
 use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
@@ -124,18 +124,35 @@ impl LedgerOwner {
     pub async fn open(database: Database, config: LedgerConfig) -> Result<Self> {
         let capacity = config.limits().mailbox_capacity();
         let (persistence, authority) = Persistence::open(database, config.limits().clone()).await?;
+        Ok(Self::from_parts(persistence, authority, capacity))
+    }
+
+    /// Reconstructs existing ledger authority from the caller's shared database
+    /// preparation. This performs no I/O and never initializes missing storage.
+    pub fn open_prepared(
+        database: Database,
+        preparation: Preparation,
+        config: LedgerConfig,
+    ) -> Result<Self> {
+        let capacity = config.limits().mailbox_capacity();
+        let (persistence, authority) =
+            Persistence::open_prepared(database, preparation, config.limits().clone())?;
+        Ok(Self::from_parts(persistence, authority, capacity))
+    }
+
+    fn from_parts(persistence: Persistence, authority: Authority, capacity: usize) -> Self {
         let (sender, receiver) = mpsc::channel(capacity);
         let shutdown = LedgerShutdown {
             token: CancellationToken::new(),
             admission: Arc::new(Mutex::new(Admission { closed: false })),
         };
-        Ok(Self {
+        Self {
             receiver,
             seed_sender: Some(sender),
             shutdown,
             persistence,
             authority,
-        })
+        }
     }
 
     #[must_use]
