@@ -52,21 +52,19 @@ fn setup(fixture: &Fixture) {
         ]);
     }
     // Scope ownership is a project-wide partition: only the task owns this file.
-    for path in ["P01/I03/S02/C04/T07"] {
-        draft = fixture.success(&[
-            "--workspace",
-            "lifecycle",
-            "plan",
-            "set-scopes",
-            path,
-            "--epoch",
-            &draft["value"]["epoch"].to_string(),
-            "--draft",
-            &draft["value"]["draft"].to_string(),
-            "--scopes",
-            &scopes,
-        ]);
-    }
+    draft = fixture.success(&[
+        "--workspace",
+        "lifecycle",
+        "plan",
+        "set-scopes",
+        "P01/I03/S02/C04/T07",
+        "--epoch",
+        &draft["value"]["epoch"].to_string(),
+        "--draft",
+        &draft["value"]["draft"].to_string(),
+        "--scopes",
+        &scopes,
+    ]);
     let published = fixture.publish("lifecycle", "P01", &draft);
     let confirmed = fixture.accept("lifecycle", "P01", &published);
     let before = fixture.success(&["--workspace", "lifecycle", "status", "P01"]);
@@ -300,4 +298,20 @@ fn ready_adjudication_has_a_copy_ready_finding_address() {
     let command = offered(&status, "adjudication", None);
     let checkout = fixture.command(&command);
     assert_eq!(checkout["value"]["action"], "adjudication");
+    let context = fixture.command(&checkout["commands"][0]);
+    let evidence = &context["value"]["assignment"]["evidence"];
+    assert_eq!(evidence["kind"], "source_review");
+    assert_eq!(evidence["value"]["finding"]["number"], 1);
+    assert_eq!(
+        evidence["value"]["source_outcome"]["review"],
+        "changes_requested"
+    );
+    submit(
+        &fixture,
+        &checkout,
+        &context,
+        json!({"kind":"adjudication","value":{"finding":evidence["value"]["finding_reference"],"verdict":"uphold"}}),
+    );
+    let completed = fixture.command(&checkout["commands"][0]);
+    assert_eq!(completed["value"]["disposition"], "terminal");
 }
