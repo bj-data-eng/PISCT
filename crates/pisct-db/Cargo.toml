@@ -9,7 +9,7 @@ publish = false
 
 [dependencies]
 tokio = { version = "1.48", features = ["sync"] }
-turso = { version = "0.8.0-pre.1", default-features = false }
+turso = { version = "=0.8.0-pre.8", default-features = false }
 
 [dev-dependencies]
 tokio = { version = "1.48", features = ["macros", "rt-multi-thread", "sync", "time"] }
