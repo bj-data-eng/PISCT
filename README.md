@@ -1,9 +1,10 @@
 # PISCT
 
 PISCT is a local coordination toolkit for repository agents: standalone engineering
-skills, an optional six-tool MCP plane, a read-only native dashboard, and a small
-process/commit CLI. Typed planning and immutable evidence separate authority from
-presentation and externally performed work.
+skills, a CLI-operated planning plane, and a read-only native dashboard. One
+`pisct` command provides progressive help, guarded planning, typed ledgers,
+process supervision, and commit-message validation. Typed planning and immutable
+evidence separate authority from presentation and externally performed work.
 
 This Apple Silicon macOS developer distribution is not Developer ID signed or
 notarized. It has no legacy database migration, cloud service, or automatic updater.
@@ -11,16 +12,16 @@ notarized. It has no legacy database migration, cloud service, or automatic upda
 From an extracted release package:
 
 ```sh
-./bin/pisct-host --help
+./bin/pisct --help
 ```
 
-Expected result: host usage and state-selection guidance, without starting a server
-or opening a database. See [getting started](docs/getting-started.md) for installation
-and first plane interaction.
+Expected result: command families and focused-help guidance, without opening a
+database. See [getting started](docs/getting-started.md) for installation and a
+first workspace read. No service or MCP connection is required.
 
 | Documentation | Purpose |
 | --- | --- |
-| [Getting started](docs/getting-started.md) | Install and prove a host interaction |
+| [Getting started](docs/getting-started.md) | Install and discover registered workspaces |
 | [How-to](docs/how-to.md) | Build, release, install, inspect, and remove |
 | [Reference](docs/reference.md) | Commands, configuration, and component owners |
 | [Explanation](docs/explanation.md) | Architecture, authority, and limitations |

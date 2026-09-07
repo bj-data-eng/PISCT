@@ -1,12 +1,22 @@
-# Public-contract acceptance
+# Historical 0.1 MCP acceptance
 
-The acceptance client in [`tests/raw_support`](../tests/raw_support/mod.rs)
+This is the retained 2026-09-05 record for the retired MCP host, not the current
+application contract or a current reproduction procedure. Its source paths and
+commands refer to the pre-cutover tree at Git revision
+`1e53ab91a1633191dad69ea310ff7d5f5b02d5f9`. Inspect that historical tree to recover
+the old fixtures; do not run its commands against the CLI-first workspace.
+Current invocation and validation guidance is in the
+[CLI README](../../pisct-cli/README.md) and [host README](../README.md).
+
+## Recorded public-contract acceptance
+
+The acceptance client in `tests/raw_support/mod.rs`
 speaks handcrafted JSON-RPC to the executable. It imports no core/ledger DTOs,
 domain constructors, host library, or MCP client. Authored project content is
 input; subsequent guards, allocated identities, offers, and continuation
 requests come from public responses. Every started host is closed and joined.
 
-[`agent_journeys.rs`](../tests/agent_journeys.rs) exercises planning and explicit
+`tests/agent_journeys.rs` exercises planning and explicit
 confirmation, frozen review evidence, cold role resumption, workspace-qualified
 R01/R02 identities, stale-context recovery, purge blockers and guarded retry,
 restart/V01 reuse, all ledger column kinds, paging, and oversized content.
@@ -15,8 +25,8 @@ same-version W02/R02 rework, exact finding resolutions, and all seven
 attestations. Other retained integration tests cover passive repository
 evidence, cancellation, and leader/follower parity.
 
-The hand-authored [`fixtures`](../tests/fixtures/operations.json) and
-[`selector examples`](../tests/fixtures/selectors.json) are executable protocol
+The hand-authored `tests/fixtures/operations.json` and
+`tests/fixtures/selectors.json` are executable protocol
 documentation. `wire_fixtures.rs` checks 57 shapes against real MCP decoding:
 the original 22 operations, four status scopes, twelve read selectors, four previews,
 and every role-outcome family. It compares this inventory with the advertised
@@ -58,7 +68,7 @@ navigation cap. An 8,192-byte-budget page defers a large escaped-text row in a
 the request specifies a one-byte navigation budget. The continuation presents
 the next allocated row without skipping or repeating the deferred row.
 
-## Reproduce
+## Historical reproduction (pre-cutover tree only)
 
 From the repository root, with already-present tooling:
 

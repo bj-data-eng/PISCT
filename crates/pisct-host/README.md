@@ -29,6 +29,12 @@ invalidated by any intervening write, including a role checkout. There is no
 whole-command lock, host mutation gate, authority-changing retry, or durable
 command receipt.
 
+Every database open, including a query-only open, first takes the database
+kernel's nonblocking startup admission lock. It releases that lock after Turso
+connection/schema startup, before snapshots or domain preparation. Admission
+contention is a retryable error; it neither elects a leader nor serializes normal
+application reads and writes.
+
 The application owns and awaits domain shutdown and passive Git work. Core and
 ledger preserve their command guards, natural retry identities, immutable
 history, and atomic transition funnels. Typed application errors distinguish

@@ -51,7 +51,7 @@ reporting or retaining it does not acquire repository write authority.
 The `plan_generation` attestation becomes ready after project review; an accepted
 project may be exported earlier without advancing that action. Read current
 project status and the selected workspace-local repository attachment, then use
-`plan.generate` with those exact guards. It writes one accepted-only Markdown
+`pisct plan generate` with those exact guards. It writes one accepted-only Markdown
 snapshot at `plans/<workspace>/Pnn.md` under the registered root, overwriting local
 edits at that generator-owned path. Do not hand-edit it or substitute a draft.
 

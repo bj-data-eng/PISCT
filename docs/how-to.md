@@ -11,7 +11,8 @@ checks/release
 
 This builds stripped Apple Silicon executables and creates a versioned archive
 and checksum under Git-ignored `release/`. It performs no GitHub writes and cleans
-its isolated Cargo storage. `checks/build-cli` remains the CLI-only packager.
+its isolated Cargo storage. `checks/build-cli` packages the native CLI/dashboard
+pair for local source validation without installing it.
 
 ## Publish The Exact Release
 
@@ -37,28 +38,69 @@ Ordinary updates remove no unrelated plugin and never delete database state.
 Do not edit Codex's cache manually. An uncertain installation requires unchanged
 retry/readback, not an assumed rollback.
 
-## Use An Isolated Host
+## Use An Isolated Workspace
 
-Create a private directory for an explicitly chosen test database, then run
-packaged `pisct-host serve --state <absolute-path>` with an owned stdio session.
-Use `pisct-dashboard --state <same-path>` to attach. MCP uses modern
-`2026-07-28`; legacy `initialize` is unsupported. A shell without an MCP client
-is not a complete protocol test.
+Choose an absolute registry under an invocation-owned test directory and keep
+`--registry PATH` on every command. `pisct --registry PATH workspace list` reads
+without creating storage. With explicit creation authority, use
+`pisct --registry PATH --workspace demo workspace create`; omit `--revision` only
+when the registry read returned no revision, otherwise supply that exact guard.
+The initialized database defaults to `workspaces/demo/state.db` beside the registry.
+
+`pisct --registry PATH --workspace demo status` reads its project directory.
+Use `plan create --help` to create an initially incomplete draft, then granular
+editing commands or one atomic `plan patch` file. Missing parents/targets,
+reference resolution, dependency cycles, and aggregate scopes are checked at
+publication; intrinsic validity and issued-prefix restrictions apply during
+editing. Publication freezes a review candidate, not accepted planning.
+
+Launch `pisct-dashboard --registry PATH` only when a native view is wanted.
+It reads snapshots directly; no host, port, election, or server lifetime exists.
+Close the window and await its owned process before cleaning the isolated fixture.
+
+## Reconcile A Repository
+
+Read `pisct repository preview --help`, then preview the explicitly named
+workspace-local repository with its absolute root and an owned output file.
+Inspect the compact impact and blockers. Confirm separately with
+`pisct --workspace demo repository confirm --preview preview.json`, preserving
+any nondefault registry selection. Confirmation reobserves the source and checks
+the file's original guards. The file grants no authority or reservation; never
+edit it to conceal changed evidence.
 
 ## Generate Accepted Planning
 
 Read project status and the selected logical repository's attachment revision.
-Call `plan.generate` with those guards and repository name. Inspect the
+Use `pisct plan generate --help` and supply those guards, the explicit workspace,
+project, and repository name. Inspect the
 written/unchanged acknowledgement and Git diff. The fixed
 `plans/<workspace>/Pnn.md` overwrites local edits; commits and lifecycle
-attestation remain separate authorized work.
+attestation remain separate authorized work. The response identifies the captured
+planning revision even if another command later revises planning; rerun explicitly
+when a newer export is wanted.
+
+## Recover Without Changing A Request
+
+Preserve original arguments, registry/workspace selection, and input files until
+the outcome is known. Exit 4 means contention: rerun the original command
+unchanged. The fresh invocation checks its original domain guards, so a later
+exit 3 may require the exact status, assignment, or preview read. Do not silently
+substitute an epoch. Exit 5 means uncertainty: reconcile through the reported
+natural identity and unchanged retry, and report uncertainty if success cannot
+be established. It is not permission to repeat an external push or other effect.
+
+Role handoffs use an explicit workspace and W/R address. Read that exact role's
+disposition before work; `return_only` permits only return, and `terminal` permits
+neither submission nor replay. Candidate acceptance still needs separate
+coordinator confirmation, and a Boolean attestation still describes externally
+completed work rather than executing it.
 
 ## Remove The Plugin And CLI
 
 Remove or disable `pisct@pisct` in Codex first so its hook cannot reinstall the CLI.
-Then run `pisct self uninstall` to remove only the managed executable and receipt;
-its tiny stable lock remains. There is no plugin uninstall hook. Neither operation
-deletes planning data or source repositories.
+Then run `pisct self uninstall` to remove only the two managed executables and
+ownership record; its tiny stable lock remains. There is no plugin uninstall
+hook. Neither operation deletes planning data or source repositories.
 
 ## Verify A Source Change
 

@@ -1,53 +1,74 @@
 # Reference
 
-## Executable Interfaces
+## Commands And Output
 
-| Executable | Interface |
+`pisct --help` lists families; `pisct FAMILY --help` and leaf help describe the
+selected operation, required guards, and focused input formats. Coordination
+families are `workspace`, `status`, `read`, `plan`, `action`, `ledger`, `repository`,
+and `purge`. `dashboard` launches the companion; `run`, `commit validate`, and
+`self install`/`self uninstall` retain their utility boundaries.
+
+Workspace-scoped commands require `--workspace NAME`. Ordinary identities and
+choices use arguments and flags; Markdown and genuinely structured content use
+focused files, not complete internal command envelopes. Explicit `-` uses stdin;
+at most one file input may consume it. `pisct run` closes child stdin, so wrapped
+invocations use files. Default output is concise text; `--json` retains exact
+typed values and continuation data. Responses supply addresses and guards;
+copy-ready commands do not reserve work or grant authority.
+
+| Coordination exit | Meaning |
 | --- | --- |
-| `pisct` | `--help`, `--version`, `run`, `commit validate`, `self install`, `self uninstall` |
-| `pisct-host` | `serve [--state <absolute-path>]`, `--help`, `--version` |
-| `pisct-dashboard` | `[--state <absolute-path>]`, `--help`, `--version` |
+| 0 | Success |
+| 1 | Operational failure |
+| 2 | Invalid invocation or input |
+| 3 | Domain rejection or stale authority |
+| 4 | Retryable contention |
+| 5 | Uncertain outcome |
 
-In a source checkout, CLI contracts are in `crates/pisct-cli/README.md` and the
-complete typed host contract is in `crates/pisct-host/README.md`.
+Utilities retain their own documented statuses; use `pisct run --help` and
+`pisct commit validate --help`. Help, version, supervision, and commit validation
+do not open coordination databases.
 
-## Six Tools
+The [CLI README](../crates/pisct-cli/README.md) owns executable detail;
+[host composition](../crates/pisct-host/README.md) owns direct application access.
+`pisct-host` is library-only. No MCP command catalog or transport is maintained.
 
-Requests use `{op, request}`; successful structured content uses `{op, value}`.
+## Registry And Package Locations
 
-| Tool | Operations |
-| --- | --- |
-| `inspect` | `status`, `read`, `preview` |
-| `plan` | `create_project_draft`, `start_draft`, `patch_draft`, `rebase_draft`, `abandon_draft`, `publish_draft`, `establish_lifecycle_basis`, `resolve_finding`, `confirm_candidate`, `abandon_candidate`, `set_project_archived`, `generate` |
-| `action` | `checkout_role`, `submit_role`, `return_role`, `answer_attestation` |
-| `ledger` | `create`, `apply_batch` |
-| `repository` | `confirm` |
-| `purge` | `confirm` |
+CLI and dashboard select one absolute registry using:
 
-Reads return exact selectors, guards, continuations, and recovery. Offers are not
-reservations. Role addresses include workspace and exact W/R attempt.
-No legacy command aliases exist.
+1. `--registry PATH`;
+2. absolute `PISCT_REGISTRY`;
+3. absolute `XDG_DATA_HOME/pisct/registry.db`, when configured;
+4. macOS `~/Library/Application Support/pisct/registry.db`, otherwise.
 
-## State And Package Locations
+Other supported CLI platforms use `~/.local/share/pisct/registry.db` for the final
+fallback. Invalid relative environment locations fail rather than falling back.
+`--state` and `PISCT_STATE` are retired.
 
-Host and dashboard share state selection: explicit absolute `--state`, absolute
-`PISCT_STATE`, absolute `XDG_DATA_HOME/pisct/state.db`, then macOS
-`~/Library/Application Support/pisct/state.db`. Only the host creates its private
-default directory; explicit state parents must exist. The dashboard never creates
-a database or enters leader election.
+Default workspace databases live at `workspaces/<workspace-name>/state.db` beside
+the selected registry. A registered explicit absolute database location overrides
+that placement. One database is bound to one workspace; the registry contains
+only names, locations, and its registration guard. Relocation changes the location
+record, not files; unregistration preserves storage. Missing databases are not
+recreated by reads. An absent registry lists as empty without initialization.
 
-Runtime derives lock/discovery sidecars from that path. The port may change;
-clients use current authenticated discovery. `PISCT_COORDINATION_DB` and
-`PISCT_DASHBOARD_ADDR` are retired.
+Turso may maintain WAL sidecars. A persistent empty `<database>.open.lock` admits
+one nonblocking database startup at a time, including readers, then releases
+before snapshots and normal work. It is not a service lease or a command lock;
+do not delete it as routine cleanup.
 
 The installer owns `${XDG_DATA_HOME:-~/.local/share}/pisct/marketplace`.
-Codex owns its installed cache. The trusted hook installs `~/.local/bin/pisct`;
-CLI receipts/lock use `${XDG_STATE_HOME:-~/.local/state}/pisct`.
+Codex owns its installed cache. The trusted hook copies two fixed executables,
+`~/.local/bin/pisct` and `~/.local/bin/pisct-dashboard`. Ownership records and the
+stable installer lock use `${XDG_STATE_HOME:-~/.local/state}/pisct`. No shell-profile
+editing, automatic downloads, hook-trust grant, or plugin-uninstall event is added.
 
 Distribution version is plain SemVer in the plugin manifest; tags use
-`v<version>`. Components use their member-manifest versions. Release archives
-contain native executables, skills, registration, hooks, usage docs, and licenses,
-not Cargo caches, source trees, databases, or debug symbols.
+`v<version>`. Components use their member-manifest versions. The CLI-first source
+targets distribution `0.11.0` and CLI/dashboard `0.2.0`. Archives contain the two
+native executables, skills, registration, hooks, usage docs, and licenses—not
+Cargo caches, source trees, databases, or debug symbols.
 
 The root `NOTICE.md` and `licenses/` are maintained together with
 `$pisct:attribution` and copied into each release unchanged. The notice covers
@@ -65,8 +86,8 @@ the separately retained Lemmalog adaptation notice/license remain included.
 | Coordination and lifecycle | `pisct-core` |
 | Typed tabular ledgers | `pisct-ledger` |
 | Compiled rules | `pisct-state-machine` and its private macro crate |
-| Immutable documents/facts | `pisct-db` |
+| Immutable documents, snapshots, short guarded commits | `pisct-db` |
 | Passive repository evidence | `pisct-git` |
-| Protocol/local authority | `pisct-mcp`, `pisct-runtime` |
-| Composition/presentation | `pisct-host`, `pisct-generation`, `pisct-dashboard` |
-| Supervision/commit grammar | `pisct-cli`, `pisct-process`, `pisct-commit` |
+| Registry and direct application composition | `pisct-host` |
+| Deterministic Markdown and native presentation | `pisct-generation`, `pisct-dashboard` |
+| CLI, supervision, commit grammar | `pisct-cli`, `pisct-process`, `pisct-commit` |

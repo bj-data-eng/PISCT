@@ -10,41 +10,57 @@ signed or notarized.
 
 ## Install A Package
 
-From this checkout, with the archive and adjacent `.sha256` file present:
+For a locally built 0.11.0 archive with its adjacent `.sha256` file:
 
 ```sh
-checks/install-codex --archive release/pisct-0.10.0-aarch64-apple-darwin.tar.gz
+checks/install-codex --archive release/pisct-0.11.0-aarch64-apple-darwin.tar.gz
 ```
 
-Alternatively, once that version has actually been published:
+Alternatively, after that exact version is published:
 
 ```sh
-checks/install-codex --version 0.10.0
+checks/install-codex --version 0.11.0
 ```
 
 The script validates the package, registers the PISCT-owned local marketplace,
-and installs `pisct@pisct` through Codex. It prints the version and exact dashboard
-command. It does not initialize, delete, or migrate planning data. Restart Codex
-or start a new task to load the new skills and MCP registration.
+and installs `pisct@pisct` through Codex. It does not initialize, delete, or migrate
+planning data. Restart Codex or start a new task to load the source-bundled skills
+and startup hook. The package has no MCP registration.
+
+Explicitly trust the bundled SessionStart hook to let it install both
+`~/.local/bin/pisct` and `~/.local/bin/pisct-dashboard`. Installation grants no hook
+trust. On a subsequent trusted startup, `pisct --version` reports component
+version `0.2.0`, independently of distribution version `0.11.0`. Follow its
+notices for missing or shadowed PATH entries; no shell profile is edited.
 
 ## Prove First Success
 
-In the new task, select PISCT and ask for workspace status using `inspect.status`.
-Fresh state returns an empty workspace directory. The available tools are
-`inspect`, `plan`, `action`, `ledger`, `repository`, and `purge`. Use their
-schemas and returned requests rather than reconstructing hidden guards.
+```sh
+pisct workspace list
+```
 
-Explicitly trust the bundled SessionStart hook if you want it to install the CLI
-at `~/.local/bin/pisct`. Installation alone grants no hook trust. On a subsequent
-trusted startup, `pisct --version` reports CLI component version `0.1.0`,
-independently of distribution version `0.10.0`. Correct a missing or shadowed
-PATH entry as instructed; no shell profile is edited automatically.
+Expected result: registered workspace names, database locations, and the current
+registration guard. A fresh installation returns an empty directory without
+creating a registry or database. No host process is needed. Use `--json` for exact
+machine-readable values, and `pisct workspace create --help` for authorized
+creation using the returned guard.
+
+Once a workspace is registered, `pisct --workspace demo status` lists its projects;
+replace `demo` with its actual logical name. Never infer workspace from cwd.
+Follow `pisct --help`, family help, then leaf help instead of memorizing a catalog.
+Mutations remain explicit and noninteractive; current guards come from reads.
 
 ## Open The Dashboard
 
-Run the exact packaged `pisct-dashboard` command printed by the installer.
-Without arguments it uses the host's default state selection. For an isolated
-host, supply the same explicit `--state <absolute-path>` to both executables.
-The dashboard waits when no host exists. Closing it leaves the host alive.
+```sh
+pisct dashboard
+```
+
+This launches the validated sibling dashboard in the foreground. Direct
+`pisct-dashboard` execution through PATH also works. Both read registered
+workspace databases without starting a service or owning mutations. For an
+isolated registry, pass the same absolute `--registry` to each command, or set
+the same absolute `PISCT_REGISTRY` for those invocations. There is no `--state`
+interface. Closing the window ends only its own read work.
 
 Next: [procedures](how-to.md) and [authority boundaries](explanation.md).

@@ -18,7 +18,7 @@ workspace topology, or integration model.
 - Preserve a workflow explicitly selected by the user, higher instructions, or
   committed repository policy. When none is selected, route complete delivery
   to `$pisct:coordination`. Never infer `$pisct:plane-coordination` from the
-  presence of PISCT, an MCP registration, planning artifacts, or prior history.
+  presence of PISCT, a registered workspace, planning artifacts, or prior history.
 - When the caller authorizes a commit, use `$pisct:git-commits` and follow its
   complete proposal and readback gate.
   This skill does not itself grant commit authority.

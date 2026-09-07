@@ -53,7 +53,7 @@ prove test success or check-policy/toolchain freshness themselves.
 ## Findings And Rework
 
 Blocking findings keep the affected gate open; advice grants no implementation
-authority. Bind exact findings through `plan.resolve_finding` to the permitted
+authority. Bind exact findings through `pisct plan resolve-finding` to the permitted
 retry, confirmed replacement, or remediation paths. Preserve immutable findings
 and unaffected accepted work.
 

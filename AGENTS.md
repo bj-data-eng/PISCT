@@ -16,11 +16,11 @@ plane. Repository placement does not transfer another repository's ownership.
 | Public APIs and component boundaries | Each `crates/*/src/lib.rs` and crate README |
 | Coordination authority and compiled rules | `crates/pisct-core/`, `crates/pisct-state-machine/` |
 | Ledger and storage authority | `crates/pisct-ledger/`, `crates/pisct-db/` |
-| Six-tool host, wire contracts, startup | `crates/pisct-host/`, `crates/pisct-mcp/` |
-| Native presentation and local runtime | `crates/pisct-dashboard/`, `crates/pisct-runtime/` |
+| Workspace registration and direct application composition | `crates/pisct-host/` |
+| Native read-only presentation | `crates/pisct-dashboard/` |
 | Passive Git and generated Markdown | `crates/pisct-git/`, `crates/pisct-generation/` |
 | Unified CLI, process lifetime, commit grammar | `crates/pisct-cli/`, `crates/pisct-process/`, `crates/pisct-commit/` |
-| Distribution and registration | `.codex-plugin/plugin.json`, `.mcp.json`, `hooks/hooks.json` |
+| Distribution and startup-hook registration | `.codex-plugin/plugin.json`, `hooks/hooks.json` |
 | Engineering and plane guidance | `skills/coordination/`, `skills/plane-coordination/`, `skills/plane-protocols/` |
 | Packaging, publication, installation | `checks/build-cli`, `checks/release`, `checks/install-codex` |
 | Verification and shared lint policy | Crate-local tests, `checks/tests/`, `checks/plugin-validation`, `clippy.toml` |
@@ -37,12 +37,21 @@ Boolean completion is attested, not independently verified by the plane.
 
 Core and ledger own facts and immutable documents. Derived state is rebuilt,
 not separately persisted. Do not directly edit database bytes or treat generated
-Markdown as planning authority. Runtime owns election and authenticated local
-follower transport, not project rules or remote consensus.
+Markdown as planning authority. The registration database owns workspace names
+and locations; each bound workspace has its own database. CLI commands are
+short-lived, and dashboard reads use query-only owner projections. There is no
+MCP transport, leader election, or service to start.
+
+One snapshot supplies facts, immutable documents, guards, and allocation basis.
+Domain preparation happens outside transactions; a short revision-checked write
+commits atomically. The nonblocking `<database>.open.lock` covers only Turso
+startup, including readers; it is released before snapshots or domain work.
+Preserve that stable file. Contention is an explicit unchanged-retry outcome,
+not permission to serialize whole commands or silently refresh domain guards.
 
 ## Generated Artifacts
 
-`plan.generate` owns `plans/<workspace>/Pnn.md` beneath an explicitly attached
+`pisct plan generate` owns `plans/<workspace>/Pnn.md` beneath an explicitly attached
 repository. It overwrites local edits; identical bytes are a no-op. Never
 hand-edit the output. Generation does not commit, publish, or attest completion.
 
@@ -65,15 +74,23 @@ checks/plugin-validation
 python3 -m unittest discover -s checks/tests
 ```
 
-Default and `json-schema` domain configurations have separate crate-level tests.
 Keep dependencies locked/offline; a cached archive is not proof that its unpacked
 build inputs are present. Apple Silicon is the validated dashboard/release target.
+
+Use `pisct --help`, family help, and leaf help for current command syntax.
+Workspace-scoped operations require `--workspace`; registry selection is an
+absolute `--registry`, then absolute `PISCT_REGISTRY`, then the XDG-first/platform
+default. Never infer a workspace from cwd or open existing user databases merely
+to validate source changes. Help, version, process supervision, and commit
+validation do not open coordination storage.
 
 Publication and installation commands require explicit task authority. Validate
 proposed and exact committed messages with `pisct commit validate`; independently
 inspect semantic truth and logical grouping.
 
-The host is long-running; the dashboard is attach-only. Retain exact owned
-session handles, use their cancellation/EOF paths, and await closure. Never sweep
-processes by name or kill an unknown owner. Reclaim owned Cargo storage after
-authorized validation when requested.
+`pisct dashboard` launches its validated companion in the foreground;
+`pisct-dashboard` also runs directly through PATH. Both use the registry, not a
+host port or `--state`. Retain exact owned session handles, close the window or
+use the documented cancellation path, and await closure. Never sweep processes
+by name or kill an unknown owner. Reclaim owned Cargo storage after authorized
+validation when requested.

@@ -1,14 +1,13 @@
 ---
 name: plane-coordination
-description: Coordinate explicitly selected PISCT-plane work through scoped inspection, guarded planning, role checkout, attestations, ledgers, repository reconciliation, and authorized purge. Not the default for standalone delivery or execution of an assigned role.
+description: Coordinate explicitly selected PISCT-plane work through local CLI inspection, guarded planning, role checkout, attestations, ledgers, repository reconciliation, and authorized purge. Not the default for standalone delivery or execution of an assigned role.
 ---
 
 # PISCT Coordination Plane
 
-Use the already-callable standalone `pisct-host` contract. It exposes exactly six
-tools and 23 operations, with requests shaped as `{op, request}` and successful
-structured results as `{op, value}`. Live tool schemas and returned addresses
-own request details; there is no tool-help operation or alternate command API.
+Use the installed `pisct` CLI through PATH. Commands are short-lived and
+noninteractive; there is no MCP connection or service to start. Progressive help
+and owner-produced addresses, guards, and commands own invocation details.
 
 This skill explains plane use. It does not grant product-code, review-verdict,
 publication, installation, purge, or direct-storage authority. Resolve authority
@@ -59,7 +58,7 @@ the available event wait. A wait does not release an assignment or end its gate.
   runs tests, mutates Git, publishes remotely, cleans processes, or invokes skills.
 - Coordinators own planning, role checkout, finding resolution, repository
   reconciliation, purge, attestation, and administration. An assigned role owns
-  only `action.submit_role` or `action.return_role` for its own frozen attempt;
+  only `pisct action submit` or `pisct action return` for its own frozen attempt;
   the coordinator cannot submit or return for it. No role accesses storage
   directly or reconstructs a missing operation from implementation code.
 - The hierarchy is workspace, project, initiative, sequence, cycle, task.
@@ -73,93 +72,113 @@ the available event wait. A wait does not release an assignment or end its gate.
   physical worktrees are replaceable attachments. Separate concurrent physical
   writes externally. Checkout does not create a branch or worktree.
 
-## Choose The Operation
+## Discover And Select
 
-| Tool | Operations |
-| --- | --- |
-| `inspect` | `status`, `read`, `preview` |
-| `plan` | `create_project_draft`, `start_draft`, `patch_draft`, `rebase_draft`, `abandon_draft`, `publish_draft`, `establish_lifecycle_basis`, `resolve_finding`, `confirm_candidate`, `abandon_candidate`, `set_project_archived`, `generate` |
-| `action` | `checkout_role`, `submit_role`, `return_role`, `answer_attestation` |
-| `ledger` | `create`, `apply_batch` |
-| `repository` | `confirm` |
-| `purge` | `confirm` |
+Preflight PATH and the supported CLI version under `$pisct:process`, then use
+`pisct --help`, the selected family's `--help`, and its leaf `--help`. Do not
+preload an operation catalog or reconstruct internal command envelopes. Ordinary
+identities and choices use arguments/flags; Markdown and genuinely structured
+evidence use the focused files described by leaf help. Use `--json` when exact
+values or continuations are needed. File input `-` means stdin; at most one input
+may consume it, and `pisct run` closes child stdin, so use real files under the
+wrapper. Missing or incompatible commands are blockers, not permission to build,
+install, inspect storage, or invent a replacement interface.
 
-All passive reads and previews use `inspect`. Mutating-tool annotations apply
-to the whole tool, so do not infer a hidden read or preview variant. Removed
-operation names and envelopes have no compatibility route. Missing required
-tools are blockers; do not configure another server, transport, database, or
-host registration to work around them.
+Use an explicit `--workspace NAME` for every workspace-scoped command. Choose the
+registry from an explicit absolute `--registry`, then absolute `PISCT_REGISTRY`,
+then the user-data default. Keep that selection on every subsequent invocation,
+including returned commands; never infer workspace or registry from cwd.
+`pisct workspace list` discovers registered names and the registration guard
+without creating an absent registry. Each workspace has its own database; the
+registry contains names and locations, not project state.
+
+Creation, registration, relocation, and unregistration require coordinator
+authority and their returned registration guards. Relocation changes the
+registered location without moving files; unregistration preserves the database.
+A missing registered database is unavailable, not permission to create another.
+Do not open database files directly or treat registering another workspace as
+recovery from a failed command.
 
 ## Scoped Navigation
 
-1. Start with `inspect.status` for the smallest known scope. If no workspace is
-   known, use the `workspaces` selector; use `workspace` to find projects or
-   ledgers, then `planning` for the relevant project or path.
+1. Start with `pisct workspace list` if no workspace is known. Within the
+   explicit workspace, `pisct status` lists projects; `pisct status P01` reads
+   current project actions. Use `pisct ledger status` for its ledger directory.
 2. Planning status defaults to accepted planning and an action page. Select a
    draft explicitly for authoring. Children, actions, live owners, and
    relationships have separate navigation.
-3. Copy returned `read`, `select`, and `next` requests into `inspect`. Preserve
-   each continuation's owner, source, collection, and guard; do not turn a
-   scoped recovery into a global scan or reconstruct cursor fields.
+3. Follow returned commands and exact addresses. Save a returned continuation
+   unchanged for `--continuation`; preserve its owner, source, collection, and
+   guard. Do not turn scoped recovery into a global scan or reconstruct cursors.
 4. Follow deferred exact reads. A bounded page is not proof of full coverage;
    consume the relevant continuations. Large exact documents and frozen
-   packages are complete or fail, never silently clipped. Increase a supported
-   navigation budget after a resource-limit response when appropriate.
-5. Core and ledger workspace cursors are independent, not one atomic snapshot.
-   After server-binary or compiled-declaration replacement, start fresh status;
-   navigation cursors are not durable cross-binary bookmarks.
+   packages are complete or fail, never silently clipped. Use the supported
+   page-size option or an exact read where appropriate; do not invent a hidden
+   budget override after a resource-limit response.
+5. Separate workspaces are independent snapshots, not one atomic directory of
+   domain state. After CLI-binary or compiled-declaration replacement, read fresh
+   status; navigation cursors are not durable cross-binary bookmarks.
 
-Read exact documents or clauses with `inspect.read` using their returned
-immutable addresses. Read a candidate package by its exact candidate identity.
+Read exact documents or clauses with `pisct read document` using their returned
+immutable addresses. Read a candidate package with `pisct read candidate`.
 Read roles by their qualified attempt, including completed originating attempts
-needed to understand a later lifecycle review. No separate document search or
-dashboard tool is provided. For an explicitly requested native dashboard, resolve
-the installed plugin root from this skill's location and run its
-`bin/pisct-dashboard` with an owned process handle. It uses the host's state
-selection; supply the same explicit `--state` when using a nondefault host.
-It only attaches, never starts a host. Missing/incompatible binaries or failed
-attachment are blockers, not permission to install, build, or change registration.
+needed to understand a later lifecycle review. An unversioned document address
+means accepted planning; select draft explicitly. If the current candidate is
+gone, read fresh project status and follow the accepted review-attempt link for
+its historical frozen package instead of repeating the impossible candidate read.
+
+For an explicitly requested dashboard, run `pisct dashboard` or
+`pisct-dashboard` through PATH with the same registry selection and retain the
+owned foreground session. It reads workspace snapshots directly and starts no
+service. Close its window and await the process. Missing/incompatible companion
+binaries are blockers, not permission to install, build, or search plugin caches.
 
 ## Planning Lifecycle
 
 1. Inspect existing names, paths, selected planning, and owners. Coordinators
    choose every P/I/S/C/T code; sparse numbering is valid. Never infer an
    allocation cursor or require contiguous codes.
-2. Use `plan.create_project_draft` for a new project or `plan.start_draft` for
+2. Use `pisct plan create` for a new project or `pisct plan start-draft` for
    an existing project. One project may have one mutable draft and one
    published, unconfirmed candidate.
-3. Apply coherent atomic `plan.patch_draft` changes using the current epoch and
-   draft guards. Documents, subtrees, dependencies, named references, lineage,
-   and Git scopes are modeled edits. Rebase or abandon only the exact intended
-   draft through its typed operation.
-4. `plan.publish_draft` freezes immutable documents, dependency and lineage
+3. Use granular document, section, subtree, dependency, reference, lineage, and
+   scope commands, or one atomic `pisct plan patch` edit-list file, with exact
+   epoch/draft guards. Intrinsic validity and issued-prefix restrictions apply
+   while editing; incomplete drafts may survive restart and rebase. Publication,
+   not each edit, requires complete parents/targets, resolved references,
+   acyclic dependencies, and consistent aggregate scopes. Rebase or abandon only
+   the intended draft through its guarded command.
+4. `pisct plan publish-draft` freezes immutable documents, dependency and lineage
    facts, reference expansions, affected scopes, and a complete bounded review
    package. Its compact acknowledgement supplies an exact candidate read.
    This publishes planning evidence, not Git or the remote repository.
 5. Check out the offered planning review and dispatch the exact role as below.
    An accepted review is evidence only; it does not select the candidate.
-6. Inspect the exact confirmation preview, affected source and live owners, then
-   use `plan.confirm_candidate` for the reviewed candidate. Confirmation
+6. Use `pisct plan preview-candidate` to inspect exact confirmation impact,
+   affected source and live owners, then
+   use `pisct plan confirm-candidate` for the reviewed candidate. Confirmation
    rechecks its accepted basis and affected owners before atomic promotion.
    Unaffected work may continue; do not impose project-wide quiescence where
    the returned confirmation contract requires only affected-owner exclusion.
 7. Establish the initial lifecycle basis with
-   `plan.establish_lifecycle_basis` when accepted planning and current source
-   evidence call for it. Supply only the typed basis supported by the contract.
-   This does not execute verification or acquire repository authority.
+   `pisct plan establish-lifecycle-basis` when status explicitly identifies
+   missing initial setup. Follow its source reads and provide the focused basis
+   file; never guess toolchain, check-policy, or source values. Unknown/stale
+   existing evidence requires reconciliation, not initial establishment. This
+   command does not execute verification or acquire repository authority.
 
 Issued path prefixes retain semantic lineage. Moves of unissued subtrees must
 use compatible unused paths and the modeled lineage operation. Numeric order
-does not create a dependency. Use `plan.resolve_finding` to bind an exact
+does not create a dependency. Use `pisct plan resolve-finding` to bind an exact
 blocking finding to its permitted retry, confirmed replacement, or remediation
 path; prose promises never resolve it. Candidate abandonment and project archive
 changes use their own guarded operations and do not imply completion.
 
 ## Generated Planning
 
-Use `plan.generate` for an accepted project at any lifecycle stage. Supply its
-observed epoch and an explicitly named repository in that workspace; obtain the
-attachment revision with `inspect.read`'s `repository` selector. The host writes
+Use `pisct plan generate` for an accepted project at any lifecycle stage. Supply
+its observed epoch and an explicitly named repository in that workspace; obtain the
+attachment revision with `pisct read repository`. The application writes
 only `plans/<workspace>/Pnn.md` beneath that registered root. It always refreshes
 this generator-owned file, including local edits; identical bytes are a no-op.
 Drafts and candidates are excluded. Conflicting live assignments block the write;
@@ -171,7 +190,7 @@ commit inside declared Git scopes, and the separate generation attestation.
 
 ## Exact Role Handoff
 
-Ready offers reserve nothing. Before copying an offered `action.checkout_role`
+Ready offers reserve nothing. Before copying an offered `pisct action checkout`
 request, read `../plane-protocols/references/role-bindings.md` directly and check
 the required adapter, matching discipline skill, tools, model, and effort are
 available. The reference alone owns bindings and launch settings; do not load
@@ -206,50 +225,57 @@ yes/no prompt and its logical guidance; the host maps that guidance to
 `$pisct:plane-coordination` or `$pisct:versioning`.
 
 The coordinator loads the relevant phase gate and performs authorized work under
-the matching shared skill, using
-`plan.generate` for the planning file and `$pisct:process` for external commands. Only
-after evidence supports the entire proposition may it call
-`action.answer_attestation` with `yes`. `no` persists nothing and returns the
-pending prompt. Answering is not a request to execute the work.
+the matching shared skill, using `pisct plan generate` for the planning file and
+`$pisct:process` for external commands. Only after evidence supports the entire
+proposition may it call `pisct action attest` with `--answer yes`. `--answer no`
+persists nothing and returns the pending prompt. Answering is not a request to
+execute the work.
 
 The plane records attested completion and applies the prompt's passive Git
 observation: unchanged source where required, or descendant reconciliation
 inside declared scopes for finalization and generation. It does not establish
 remote readback, process cleanup, test success, or generated-byte equality.
 External evidence freshness remains the agent's responsibility; do not claim
-plane-enforced check-policy or toolchain digests. No managed-effect, check
-runner, publication executor, commit validator, or dashboard is
-exposed. Use `$pisct:git-commits` for local commit validation. If required
+plane-enforced check-policy or toolchain digests. Coordination commands provide
+no managed-effect, check runner, or publication executor. The separate local
+utilities retain their own authority boundaries; use `$pisct:git-commits` for
+commit validation. If required
 repository-owned tooling is missing, leave the action pending and report the
 exact blocker.
 
 ## Typed Ledgers And Passive Repositories
 
-Inspect the workspace's ledger directory before `ledger.create`; a new ledger
-has no existing definition to read. Before `ledger.apply_batch`, read its exact
-definition and current revision. Preserve schema types, returned row identities,
-and revision guards. Large imports use successive guarded batches within the
-transport bounds. Ledger notes and defects are not planning, assignments,
+Inspect the workspace's ledger directory before `pisct ledger create`; a new
+ledger has no existing definition to read. Before `pisct ledger apply-batch`,
+read its exact definition and current revision. Preserve schema types, row identities,
+and revision guards. Large imports use atomic typed batch files within the
+reported semantic bounds. Ledger notes and defects are not planning, assignments,
 findings, or authorization; accepted implementation intent must enter canonical
 planning separately. Do not invent issue CRUD or a script-specific import API.
 
-Preview attach, adopt, or reattach through `inspect.preview`, inspect the
-affected owners and source identity, then confirm through `repository.confirm`.
+Use `pisct repository preview` to write the exact bounded preview file for an
+attachment, adoption, or reattachment. Inspect its compact impact, affected owners,
+and source identity, then use `pisct repository confirm --preview FILE` in a
+separate invocation. The file is evidence, not authority or a reservation;
+confirmation reobserves the repository and checks its original guards/blockers.
 Confirmation changes passive attachment authority, never files, branches,
 commits, or remote state. Source divergence requires the returned reconciliation
 path; do not relabel it as equivalent attachment or synthesize Git evidence.
 
 ## Recovery And Purge
 
-Failures retain `domain`, `kind`, `message`, and `retryable`, and may include a
-typed recovery. Preserve the complete original mutation until its outcome is
-known. `retry_original_unchanged` requires exactly that request, including its
-original epoch and payload. An `inspect` recovery supplies the read-only next
-request for current scope, assignment disposition, or a blocking preview.
-`inspect_all` supplies every required read when independent project/repository
-guards or multiple blocking owners must be inspected; it is not a mutation batch.
-For generation `write_outcome_unknown`, retry the original request unchanged.
-`cleanup_failed` blocks handoff: resolve the exact reported owned temporary,
+Coordination commands use exit 3 for domain rejection/stale authority, 4 for
+retryable contention, and 5 for uncertain outcomes; 1 is operational failure and
+2 is invalid input. Process and commit utilities retain their separate statuses.
+Read the diagnostic and any returned recovery. Preserve original arguments and
+input files until the outcome is known. Proven no-commit contention or snapshot
+conflict allows a fresh invocation unchanged; it reevaluates the original domain
+guards rather than replacing them. Stale authority requires the exact scope or
+assignment read before deciding a new request. Unknown outcomes use existing
+durable identities to reconcile where possible; universal exactly-once recovery
+is not promised. Never create a retry daemon or silently replay mutations.
+For generation write uncertainty, retry the original command unchanged.
+Reported cleanup failure blocks handoff: resolve the exact owned temporary,
 never sweep similarly named files or repeatedly generate around the failure.
 
 A current epoch alone never restores an obsolete assignment. After a stale
@@ -259,8 +285,8 @@ repeat external side effects to compensate for an unknown acknowledgement.
 If no safe recovery is supplied, preserve state and report the exact failure.
 
 Purge requires explicit authority for the exact planning path or ledger target,
-followed by its separate `inspect.preview` and `purge.confirm` contract. Read the
-complete impact and workspace-wide live owners; confirmation rechecks
+followed by separate `pisct purge preview` and `pisct purge confirm` commands.
+Read the complete impact and workspace-wide live owners; confirmation rechecks
 quiescence. A planning purge removes that path and descendants, not implicitly
 the whole workspace. Never use purge as routine stale-attempt recovery, direct
 storage cleanup, or a substitute for returning an assignment. Report what was

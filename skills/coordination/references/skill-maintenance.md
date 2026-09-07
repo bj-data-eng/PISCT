@@ -2,7 +2,7 @@
 
 Use for authorized changes to the PISCT source bundle. Read available platform
 skill-creator guidance, including its metadata instructions when needed. Source
-edits do not install skills, models, native helpers, or a server.
+edits do not install skills, models, native executables, or workspace registrations.
 
 ## Bound The Change
 
@@ -70,8 +70,8 @@ aliases or copies of a removed owner's guidance.
    dynamic evidence. Do not count a parent coordinator's context in a clean child
    or report words/bytes as exact tokens.
 
-Testing selected plane routes requires their isolated host contract or explicit
-fixtures, not a live production assignment. Never substitute removed tool names,
+Testing selected plane routes requires the source CLI against isolated registries
+and workspaces or explicit fixtures, not a live production assignment. Never substitute retired commands,
 claim plane-enforced command/toolchain freshness, or repair a frozen legacy
 prose parser to match new wording. Missing required validation tools remain
 reported limitations, not installation authority.
