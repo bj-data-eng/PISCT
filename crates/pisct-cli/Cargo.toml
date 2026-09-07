@@ -12,6 +12,7 @@ name = "pisct"
 path = "src/main.rs"
 
 [dependencies]
+clap = { version = "=4.6.6", features = ["derive"] }
 pisct-commit = { path = "../pisct-commit" }
 pisct-process = { path = "../pisct-process" }
 serde = { version = "1.0", features = ["derive"] }
