@@ -232,6 +232,53 @@ fn assert_rejected(output: &Output) {
 }
 
 #[test]
+fn bundled_dashboard_is_installed_and_removed_with_the_cli() {
+    let fixture = Fixture::new();
+    let bundle = fixture.directory.path().join("pair bundle with spaces");
+    fs::create_dir(&bundle).unwrap();
+    // A real native executable is sufficient for the installer's passive file
+    // checks. Package validation separately establishes component identity.
+    for name in ["pisct", "pisct-dashboard"] {
+        fs::copy(env!("CARGO_BIN_EXE_pisct"), bundle.join(name)).unwrap();
+    }
+    assert_success(
+        &fixture.execute(
+            fixture
+                .command(bundle.join("pisct"))
+                .args(["self", "install"]),
+        ),
+    );
+    fixture.assert_installed();
+    let dashboard = fixture.bin().join("pisct-dashboard");
+    assert_eq!(
+        fs::read(&dashboard).expect("the companion must be installed, not ignored"),
+        fs::read(bundle.join("pisct-dashboard")).unwrap(),
+    );
+    let metadata = fs::symlink_metadata(&dashboard).unwrap();
+    assert!(metadata.is_file());
+    assert_eq!(metadata.nlink(), 1);
+    assert_eq!(metadata.mode() & 0o777, 0o755);
+    let before = FileState::read(&dashboard);
+    assert_success(
+        &fixture.execute(
+            fixture
+                .command(bundle.join("pisct"))
+                .args(["self", "install"]),
+        ),
+    );
+    assert_eq!(FileState::read(&dashboard), before);
+    assert_success(
+        &fixture.execute(
+            fixture
+                .command(fixture.target())
+                .args(["self", "uninstall"]),
+        ),
+    );
+    fixture.assert_removed();
+    assert!(!dashboard.exists());
+}
+
+#[test]
 fn installation_and_identical_repeat_preserve_unrelated_files_and_installed_inode() {
     let fixture = Fixture::new();
     let other_paths = [
