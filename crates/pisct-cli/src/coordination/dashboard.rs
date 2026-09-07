@@ -1,5 +1,6 @@
 use super::output::{Failure, Response, Result};
 use clap::Args;
+use pisct_host::dashboard_launch::{FRAME_LIMIT, PROTOCOL_FRAME, PROTOCOL_REVISION, READY_FRAME};
 use std::{
     path::{Path, PathBuf},
     process::Stdio,
@@ -9,7 +10,7 @@ use tokio::io::AsyncReadExt;
 
 #[derive(Debug, Args)]
 #[command(
-    after_help = "Example: pisct --registry /absolute/registry.db dashboard\nLaunches only the validated sibling pisct-dashboard beside this pisct executable, with the same registry selection. It remains in the foreground. Missing or incompatible companions require repair through the complete packaged installer; no cache search or download occurs. Related: workspace list."
+    after_help = "Example: pisct --registry /absolute/registry.db dashboard\nLaunches only the validated sibling pisct-dashboard beside this pisct executable, with the same registry selection. The command returns after the dashboard creates its independent session; this does not prove the window has rendered. Missing or incompatible companions require repair through the complete packaged installer; no cache search or download occurs. Related: workspace list."
 )]
 pub(super) struct Command {}
 
@@ -43,24 +44,30 @@ fn sibling() -> Result<PathBuf> {
     Ok(target)
 }
 
-async fn validate_version(target: &Path) -> Result<()> {
+async fn validate_protocol(target: &Path) -> Result<()> {
     let mut child = tokio::process::Command::new(target)
-        .arg("--version")
+        .arg("--launcher-protocol")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .kill_on_drop(true)
         .spawn()
         .map_err(|error| {
-            Failure::operational(format!("cannot inspect dashboard version: {error}"))
+            Failure::operational(format!(
+                "cannot inspect dashboard launcher protocol: {error}; repair the complete packaged installation"
+            ))
         })?;
-    let mut stdout = child.stdout.take().expect("piped stdout").take(257);
+    let mut stdout = child
+        .stdout
+        .take()
+        .expect("piped stdout")
+        .take(FRAME_LIMIT + 1);
     let mut bytes = Vec::new();
     let result = tokio::time::timeout(Duration::from_secs(3), async {
         stdout.read_to_end(&mut bytes).await?;
-        if bytes.len() > 256 {
+        if bytes.len() as u64 > FRAME_LIMIT {
             return Err(std::io::Error::other(
-                "dashboard version response exceeds 256 bytes",
+                "dashboard launcher protocol response exceeds its bound",
             ));
         }
         child.wait().await
@@ -69,50 +76,90 @@ async fn validate_version(target: &Path) -> Result<()> {
     match result {
         Ok(Ok(status)) if status.success() => {}
         _ => {
-            let _ = child.kill().await;
-            let _ = child.wait().await;
+            terminate_before_ready(&mut child).await?;
             return Err(Failure::operational(
-                "dashboard version check failed; repair the complete packaged installation",
+                "dashboard launcher protocol check failed; repair the complete packaged installation",
             ));
         }
     }
-    let version = std::str::from_utf8(&bytes)
-        .ok()
-        .and_then(|value| value.strip_prefix("pisct-dashboard "))
-        .map(str::trim);
-    if version != Some("0.2.0") {
+    if bytes != PROTOCOL_FRAME {
         return Err(Failure::operational(
-            "incompatible dashboard companion; this CLI requires pisct-dashboard 0.2.0 from the complete package",
+            "incompatible dashboard launcher protocol; repair the complete packaged installation",
         ));
     }
     Ok(())
 }
 
-pub(super) async fn execute(_: &Command, registry: Option<&Path>) -> Result<Response> {
-    let target = sibling()?;
-    validate_version(&target).await?;
-    let application = pisct_host::Application::from_environment(registry)?;
-    let mut child = tokio::process::Command::new(&target)
-        .arg("--registry")
-        .arg(application.registry().path())
-        .stdin(Stdio::null())
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|error| Failure::operational(format!("cannot launch dashboard: {error}")))?;
-    let status = tokio::select! {
-        result = child.wait() => result.map_err(|error| Failure::operational(error.to_string()))?,
-        signal = tokio::signal::ctrl_c() => {
-            signal.map_err(|error| Failure::operational(error.to_string()))?;
-            let _ = child.kill().await;
-            child.wait().await.map_err(|error| Failure::operational(error.to_string()))?
-        }
-    };
-    if !status.success() {
-        return Err(Failure::operational(format!(
-            "dashboard exited with {status}"
-        )));
+async fn terminate_before_ready(child: &mut tokio::process::Child) -> Result<()> {
+    match child.kill().await {
+        Ok(()) => Ok(()),
+        Err(kill_error) => match child.wait().await {
+            Ok(_) => Ok(()),
+            Err(wait_error) => Err(Failure::operational(format!(
+                "dashboard child cleanup failed before session readiness: kill: {kill_error}; wait: {wait_error}"
+            ))),
+        },
     }
-    Ok(Response::Message {
-        message: "Dashboard closed.".to_owned(),
+}
+
+async fn await_session_ready(child: &mut tokio::process::Child) -> Result<()> {
+    let stdout = child
+        .stdout
+        .take()
+        .expect("detached launch acknowledgement pipe");
+    let mut bytes = Vec::new();
+    let result = tokio::time::timeout(Duration::from_secs(3), async {
+        stdout.take(FRAME_LIMIT + 1).read_to_end(&mut bytes).await?;
+        Ok::<(), std::io::Error>(())
     })
+    .await;
+    let ready =
+        matches!(result, Ok(Ok(()))) && bytes.len() as u64 <= FRAME_LIMIT && bytes == READY_FRAME;
+    if ready {
+        return Ok(());
+    }
+    terminate_before_ready(child).await?;
+    Err(Failure::operational(
+        "dashboard launch failed before session readiness; repair the complete packaged installation and retry",
+    ))
+}
+
+pub(super) async fn execute(_: &Command, registry: Option<&Path>) -> Result<Response> {
+    #[cfg(not(unix))]
+    return Err(Failure::operational(
+        "independent dashboard launch is unsupported on this platform",
+    ));
+
+    #[cfg(unix)]
+    {
+        let target = sibling()?;
+        validate_protocol(&target).await?;
+        let application = pisct_host::Application::from_environment(registry)?;
+        let mut child = tokio::process::Command::new(&target)
+            .arg("--private-launch")
+            .arg(PROTOCOL_REVISION.to_string())
+            .arg("--registry")
+            .arg(application.registry().path())
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|error| {
+                Failure::operational(format!(
+                    "cannot launch dashboard before session readiness: {error}"
+                ))
+            })?;
+        tokio::select! {
+            result = await_session_ready(&mut child) => result?,
+            signal = tokio::signal::ctrl_c() => {
+                signal.map_err(|error| Failure::operational(error.to_string()))?;
+                terminate_before_ready(&mut child).await?;
+                return Err(Failure::operational("dashboard launch interrupted before session readiness"));
+            }
+        }
+        drop(child);
+        Ok(Response::Message {
+            message: "Dashboard launched.".to_owned(),
+        })
+    }
 }

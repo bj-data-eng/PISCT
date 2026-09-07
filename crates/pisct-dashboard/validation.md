@@ -40,7 +40,9 @@ paths unambiguous. The seed command rejects any pre-existing output and exits
 after creating test data. It is never linked into the dashboard binary. The
 latency helper opens fresh snapshots and reads typed ledger pages; it cannot
 initialize or mutate a workspace. Remove the temporary root only after the
-dashboard has closed.
+dashboard has closed. The launcher command returns at session readiness, before
+window rendering; track and close the isolated dashboard itself rather than
+treating command completion as application completion.
 
 ## Native evidence boundary
 

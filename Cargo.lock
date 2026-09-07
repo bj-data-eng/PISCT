@@ -4416,6 +4416,7 @@ dependencies = [
  "pisct-host",
  "pisct-ledger",
  "pulldown-cmark",
+ "rustix 1.1.4",
  "serde_json",
  "tempfile",
  "tokio",

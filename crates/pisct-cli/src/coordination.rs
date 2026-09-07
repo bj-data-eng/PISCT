@@ -62,7 +62,7 @@ enum Family {
     /// Preview and explicitly confirm a destructive planning or ledger purge.
     #[command(subcommand)]
     Purge(repository::Purge),
-    /// Launch the installed native read-only dashboard in the foreground.
+    /// Launch the installed native read-only dashboard independently.
     Dashboard(dashboard::Command),
     /// Run an authorized command with owned process cleanup; use run --help.
     #[command(disable_help_flag = true)]

@@ -17,6 +17,13 @@ resolver: explicit `--registry`, absolute `PISCT_REGISTRY`, absolute
 absent registry displays an empty directory without creating files or
 directories. Workspace registration is an explicit CLI operation.
 
+The CLI checks the bounded launcher protocol independently of both binaries'
+display versions. It returns after the dashboard validates the registry, creates
+its own session, detaches terminal streams and closes its session-ready frame.
+This confirms process readiness, not a rendered window. The native application
+then owns its lifetime, and closing its one window drains owned reads. Direct
+`pisct-dashboard` invocation remains attached to its terminal.
+
 ## Reading
 
 Select a workspace, project, and initiative in the resizable sidebar. Projects

@@ -45,7 +45,7 @@ preserves database files. Concurrent commands can return explicit contention.
 | `ledger` | Typed table creation, status and atomic batches |
 | `repository` | Passive preview to a file, then separate confirmation |
 | `purge` | Preview and explicitly erase a planning or ledger subtree |
-| `dashboard` | Launch the validated native sibling in the foreground |
+| `dashboard` | Launch the validated native sibling in an independent session |
 
 Use family and leaf `--help` for flags, choices, examples, focused file formats
 and related reads. Ordinary identifiers/edges use arguments; Markdown bodies
@@ -136,8 +136,12 @@ redirection and hard-linked destinations are rejected.
 
 `pisct dashboard` and direct `pisct-dashboard` use the same registry selection.
 The launcher requires the validated compatible sibling next to its executable;
-it never searches caches or downloads a companion. The dashboard reads workspace
-snapshots directly and remains read-only.
+it never searches caches or downloads a companion. Compatibility uses one bounded
+launcher-protocol revision rather than either component's display version. The
+command returns after the child validates its registry and creates an independent
+session; window rendering happens afterward. Direct `pisct-dashboard` invocation
+remains foreground. The dashboard reads workspace snapshots directly and remains
+read-only.
 
 ## Engineering utilities and installation
 

@@ -1,12 +1,21 @@
 //! Native query-only viewer over registered workspace databases.
 
-use std::{error::Error, ffi::OsString, path::PathBuf, process::ExitCode};
+use pisct_host::dashboard_launch::{PROTOCOL_FRAME, PROTOCOL_REVISION, READY_FRAME};
+use std::{
+    error::Error,
+    ffi::OsString,
+    io::{self, Write},
+    path::PathBuf,
+    process::ExitCode,
+};
 
 const USAGE: &str = "usage: pisct-dashboard [--registry <absolute-path>] | --help | --version";
 
 enum Invocation {
     Help,
     Version,
+    LauncherProtocol,
+    PrivateLaunch { registry: PathBuf },
     Serve(Option<PathBuf>),
 }
 
@@ -27,6 +36,17 @@ fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Invocation, In
         [] => Ok(Invocation::Serve(None)),
         [flag] if flag == "--help" || flag == "-h" => Ok(Invocation::Help),
         [flag] if flag == "--version" || flag == "-V" => Ok(Invocation::Version),
+        [flag] if flag == "--launcher-protocol" => Ok(Invocation::LauncherProtocol),
+        [private, revision, registry_flag, path]
+            if private == "--private-launch"
+                && revision.to_str().and_then(|value| value.parse().ok())
+                    == Some(PROTOCOL_REVISION)
+                && registry_flag == "--registry" =>
+        {
+            Ok(Invocation::PrivateLaunch {
+                registry: PathBuf::from(path),
+            })
+        }
         [flag, path] if flag == "--registry" => Ok(Invocation::Serve(Some(PathBuf::from(path)))),
         _ => Err(InvocationError),
     }
@@ -44,6 +64,22 @@ fn main() -> ExitCode {
             println!("pisct-dashboard {}", env!("CARGO_PKG_VERSION"));
             ExitCode::SUCCESS
         }
+        Ok(Invocation::LauncherProtocol) => {
+            match write_frame(io::stdout().lock(), PROTOCOL_FRAME) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(error) => {
+                    report(&error);
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        Ok(Invocation::PrivateLaunch { registry }) => match run_private(registry) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                report(error.as_ref());
+                ExitCode::FAILURE
+            }
+        },
         Ok(Invocation::Serve(explicit)) => match run(explicit) {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
@@ -56,6 +92,35 @@ fn main() -> ExitCode {
             ExitCode::from(2)
         }
     }
+}
+
+fn write_frame(mut target: impl Write, frame: &[u8]) -> io::Result<()> {
+    target.write_all(frame)?;
+    target.flush()
+}
+
+#[cfg(unix)]
+fn run_private(registry: PathBuf) -> Result<(), Box<dyn Error + Send + Sync>> {
+    use std::{fs::File, fs::OpenOptions};
+
+    rustix::process::setsid()?;
+    let config = pisct_dashboard::DashboardConfig::from_environment(Some(&registry))?;
+    let acknowledgement = File::from(rustix::io::dup(rustix::stdio::stdout())?);
+    let null = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open("/dev/null")?;
+    rustix::stdio::dup2_stdin(&null)?;
+    rustix::stdio::dup2_stdout(&null)?;
+    rustix::stdio::dup2_stderr(&null)?;
+    write_frame(acknowledgement, READY_FRAME)?;
+    pisct_dashboard::run(config)?;
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn run_private(_: PathBuf) -> Result<(), Box<dyn Error + Send + Sync>> {
+    Err("independent dashboard launch is unsupported on this platform".into())
 }
 
 fn run(explicit: Option<PathBuf>) -> Result<(), Box<dyn Error + Send + Sync>> {
@@ -76,6 +141,7 @@ fn report(error: &(dyn Error + 'static)) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Read;
 
     #[test]
     fn parse_accepts_no_argument_and_explicit_attach() {
@@ -117,5 +183,15 @@ mod tests {
         ] {
             assert!(parse(input.into_iter().map(OsString::from)).is_err());
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ready_frame_is_exact_and_its_writer_closes() {
+        let (mut reader, writer) = std::os::unix::net::UnixStream::pair().unwrap();
+        write_frame(writer, READY_FRAME).unwrap();
+        let mut bytes = Vec::new();
+        reader.read_to_end(&mut bytes).unwrap();
+        assert_eq!(bytes, b"PISCT-DASHBOARD-READY 1\n");
     }
 }

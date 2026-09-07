@@ -4,6 +4,7 @@
 #![doc = include_str!("../README.md")]
 
 mod application;
+pub mod dashboard_launch;
 mod error;
 mod generation;
 mod generation_writer;
