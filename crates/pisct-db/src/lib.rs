@@ -8,6 +8,7 @@ mod entity;
 mod error;
 mod fact;
 mod model;
+mod opening;
 mod schema;
 mod snapshot;
 mod transaction;

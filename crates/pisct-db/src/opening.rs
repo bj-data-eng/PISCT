@@ -1,0 +1,128 @@
+//! A stable, OS-owned admission gate for Turso's shared-WAL startup window.
+use std::{
+    fs::{self, File, Metadata, OpenOptions, TryLockError},
+    io,
+    path::{Path, PathBuf},
+};
+
+use crate::{BackendError, Error, Result};
+
+/// Dropping the descriptor releases admission, including on error/cancellation.
+/// The empty pathname stays in place: unlinking it could create two lock owners.
+pub(crate) struct OpeningGuard {
+    _file: File,
+}
+
+impl OpeningGuard {
+    pub(crate) fn acquire(database: &Path) -> Result<Self> {
+        let parent = database
+            .parent()
+            .filter(|path| !path.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        let parent = fs::canonicalize(parent).map_err(|source| file_error(parent, source))?;
+        let name = database
+            .file_name()
+            .ok_or_else(|| Error::InvalidPath(database.to_owned()))?;
+        let database = parent.join(name);
+        match fs::symlink_metadata(&database) {
+            Ok(metadata) => validate_regular(&database, &metadata)?,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(file_error(&database, error)),
+        }
+        let mut name = name.to_os_string();
+        name.push(".open.lock");
+        let path = parent.join(name);
+        let mut options = OpenOptions::new();
+        options.read(true).write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let file = match options.open(&path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                // Reject known redirection/nonregular targets before opening.
+                // These checks cover cooperating callers, not hostile same-user
+                // replacement races between filesystem operations.
+                let metadata =
+                    fs::symlink_metadata(&path).map_err(|source| file_error(&path, source))?;
+                validate_lock(&path, &metadata)?;
+                OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .open(&path)
+                    .map_err(|source| file_error(&path, source))?
+            }
+            Err(error) => return Err(file_error(&path, error)),
+        };
+        validate_descriptor(&path, &file)?;
+        match file.try_lock() {
+            Ok(()) => {}
+            Err(TryLockError::WouldBlock) => {
+                return Err(Error::Contention(BackendError::new(
+                    "acquire database opening lock",
+                    io::Error::new(
+                        io::ErrorKind::WouldBlock,
+                        "another opener holds admission; retry the original request unchanged",
+                    ),
+                )));
+            }
+            Err(TryLockError::Error(error)) => return Err(file_error(&path, error)),
+        }
+        validate_descriptor(&path, &file)?;
+        Ok(Self { _file: file })
+    }
+}
+
+fn validate_regular(path: &Path, metadata: &Metadata) -> Result<()> {
+    if !metadata.is_file() {
+        return Err(Error::InvalidPath(path.to_owned()));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        // A second hard-linked database pathname would have a different gate.
+        if metadata.nlink() != 1 {
+            return Err(Error::InvalidPath(path.to_owned()));
+        }
+    }
+    Ok(())
+}
+
+fn validate_lock(path: &Path, metadata: &Metadata) -> Result<()> {
+    validate_regular(path, metadata)?;
+    if metadata.len() != 0 {
+        return Err(Error::InvalidPath(path.to_owned()));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if metadata.mode() & 0o077 != 0 {
+            return Err(Error::InvalidPath(path.to_owned()));
+        }
+    }
+    Ok(())
+}
+
+fn validate_descriptor(path: &Path, file: &File) -> Result<()> {
+    let descriptor = file.metadata().map_err(|source| file_error(path, source))?;
+    let current = fs::symlink_metadata(path).map_err(|source| file_error(path, source))?;
+    validate_lock(path, &descriptor)?;
+    validate_lock(path, &current)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if (descriptor.dev(), descriptor.ino()) != (current.dev(), current.ino()) {
+            return Err(Error::InvalidPath(path.to_owned()));
+        }
+    }
+    Ok(())
+}
+
+fn file_error(path: &Path, source: io::Error) -> Error {
+    Error::OpenFile {
+        path: PathBuf::from(path),
+        source,
+    }
+}

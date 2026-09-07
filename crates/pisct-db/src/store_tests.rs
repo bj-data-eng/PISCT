@@ -29,7 +29,7 @@ impl TestDatabaseFile {
 impl Drop for TestDatabaseFile {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.0);
-        for suffix in ["-shm", "-wal", "-tshm"] {
+        for suffix in ["-shm", "-wal", "-tshm", ".open.lock"] {
             let _ = std::fs::remove_file(format!("{}{suffix}", self.0.display()));
         }
     }

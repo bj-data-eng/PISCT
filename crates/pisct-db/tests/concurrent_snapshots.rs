@@ -63,6 +63,18 @@ impl OwnedChild {
         self.0.as_mut().unwrap().try_wait().unwrap().is_some()
     }
 
+    fn await_ready(&mut self, path: &Path) {
+        let deadline = Instant::now() + WAIT_LIMIT;
+        while !path.is_file() {
+            if self.exited() {
+                let output = self.0.take().unwrap().wait_with_output().unwrap();
+                panic!("child exited before {path:?}: {output:?}");
+            }
+            assert!(Instant::now() < deadline, "barrier timed out: {path:?}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     fn finish(mut self) {
         let deadline = Instant::now() + WAIT_LIMIT;
         while !self.exited() {
@@ -141,9 +153,11 @@ fn independent_preparations_compete_atomically_without_retaining_read_locks() {
         .block_on(ReadDatabase::open(fixture.0.join("state.db")))
         .unwrap();
     let mut first = OwnedChild::spawn(&fixture.0, "first");
+    // This case races prepared commits, not bootstrap admission. Establish
+    // each connection first; both preparations remain alive at commit.go.
+    first.await_ready(&fixture.0.join("first.ready"));
     let mut second = OwnedChild::spawn(&fixture.0, "second");
-    await_file(&fixture.0.join("first.ready"));
-    await_file(&fixture.0.join("second.ready"));
+    second.await_ready(&fixture.0.join("second.ready"));
     let first_basis = fs::read_to_string(fixture.0.join("first.ready")).unwrap();
     let second_basis = fs::read_to_string(fixture.0.join("second.ready")).unwrap();
     assert_eq!(

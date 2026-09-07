@@ -21,8 +21,24 @@ Independent processes open the same file with Turso's multiprocess WAL enabled.
 `Database::open` explicitly creates/initializes storage; `open_existing` never
 initializes it. `ReadDatabase::open` opens existing regular files only and offers
 only immutable snapshot capture. It does not expose allocation or mutation.
-The engine may maintain WAL sidecars; query-only access does not promise an
-unchanged filesystem or hostile same-user path-race isolation.
+Every file-backed open, including query-only opens, briefly acquires the OS lock
+on an empty `<database>.open.lock` sidecar. This works around Turso pre.8's shared
+WAL bootstrap race. Contention fails immediately with `ErrorKind::Contention`;
+the caller may retry the original request unchanged. There is no waiting queue.
+Admission ends after connection/schema startup, before snapshot capture or
+domain work. Already-open readers/writers and different databases remain
+independent. Kernel descriptor closure releases admission on error, cancellation,
+or process exit; it does not repair an incomplete or corrupt database.
+
+The sidecar is retained, never deleted or replaced during normal use. Its
+existence does not indicate ownership. Symlink, nonregular, and nonempty lock
+targets are rejected. Unix checks also enforce single-link database/lock files,
+owner-only lock permissions, and matching descriptor/path identity. Canonical
+parent paths share one opening gate. Locking is advisory: all PISCT opening
+paths participate, but an external Turso user may not. The engine may maintain
+WAL sidecars too; query-only access does not promise an unchanged filesystem or
+hostile same-user path-race isolation. Native behavior is validated on macOS;
+these checks do not claim platform-independent hostile-path containment.
 
 `Database::prepare` captures facts, every immutable document revision, current
 pointers, entities, and the database commit revision in one read transaction.

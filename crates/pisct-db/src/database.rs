@@ -6,6 +6,7 @@ use turso::{Builder, Connection, Database as TursoDatabase};
 use crate::{
     DocumentId, DocumentRecord, EntityAddress, EntityId, EntityRecord, Error, InputFact,
     Preparation, Result, Revision, Snapshot, WriteBatch, WriteResult, document, entity, fact,
+    opening::OpeningGuard,
     schema::{advance_commit_revision, enable_foreign_keys, initialize, probe},
     transaction::{Deferred, Immediate},
 };
@@ -154,6 +155,15 @@ impl Database {
     }
 
     async fn open_backend(path: &str, create: bool) -> Result<Self> {
+        // Turso pre.8 can publish its shared coordination mapping before its
+        // header is initialized. Serialize only startup, never owner work or
+        // database transactions after this function returns. Bind before the
+        // backend future so cancellation drops backend state before admission.
+        let opening_guard = if path == ":memory:" {
+            None
+        } else {
+            Some(OpeningGuard::acquire(Path::new(path))?)
+        };
         let backend = Builder::new_local(path)
             .experimental_multiprocess_wal(path != ":memory:")
             .build()
@@ -178,6 +188,7 @@ impl Database {
         database
             .read(async |transaction| probe(transaction).await)
             .await?;
+        drop(opening_guard);
         database
             .read(async |transaction| document::next_identity(transaction).await)
             .await?;
@@ -318,7 +329,7 @@ mod tests {
     impl Drop for TestDatabaseFile {
         fn drop(&mut self) {
             let _ = std::fs::remove_file(&self.0);
-            for suffix in ["-shm", "-wal", "-tshm"] {
+            for suffix in ["-shm", "-wal", "-tshm", ".open.lock"] {
                 let _ = std::fs::remove_file(format!("{}{suffix}", self.0.display()));
             }
         }

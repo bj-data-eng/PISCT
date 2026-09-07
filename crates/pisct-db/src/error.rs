@@ -29,7 +29,7 @@ pub enum ErrorKind {
     Exhausted,
     /// Turso rejected or could not complete an operation.
     Backend,
-    /// Native write contention; no successful commit is reported.
+    /// Opening admission or native write contention; no successful commit is reported.
     Contention,
     /// Both an operation and its explicit rollback failed.
     Cleanup,
