@@ -1,25 +1,21 @@
 # PISCT Dashboard
 
-A read-only native viewer for the current PISCT host. The packaged dashboard
-initially targets Apple Silicon/macOS with Wgpu/Metal, default fonts, and
+A read-only native viewer for registered PISCT workspace databases. The packaged
+dashboard targets Apple Silicon/macOS with Wgpu/Metal, default fonts, and
 accessibility enabled.
 
 ```sh
-cargo build --offline --locked --release -p pisct-dashboard
-target/release/pisct-dashboard
+pisct dashboard
+pisct-dashboard --registry /absolute/path/to/registry.db
 ```
 
-With no arguments the dashboard uses the host application's shared state
-resolver: absolute `PISCT_STATE`, absolute `XDG_DATA_HOME` plus
-`pisct/state.db`, then the platform user-data default. An explicit
-`--state /absolute/path` remains the highest-precedence selection. Start the
-standalone host separately with that same state path. The dashboard never
-creates a missing default or explicit directory; it opens in its waiting state
-and observes a subsequently started host instead.
-
-The dashboard uses the runtime's validated discovery sidecar and authenticated
-attach-only connection. It does not require a stable TCP port. It never starts
-a server, enters election, opens the database, or writes target repositories.
+The installed `pisct dashboard` command launches its validated
+`pisct-dashboard` companion from the same directory; direct invocation also
+requires `pisct-dashboard` on `PATH`. Both launchers use the shared application
+resolver: explicit `--registry`, absolute `PISCT_REGISTRY`, absolute
+`XDG_DATA_HOME` plus `pisct/registry.db`, then the platform user-data default. An
+absent registry displays an empty directory without creating files or
+directories. Workspace registration is an explicit CLI operation.
 
 ## Reading
 
@@ -27,7 +23,7 @@ Select a workspace, project, and initiative in the resizable sidebar. Projects
 show their document and initiative summaries. Initiatives show a continuous
 document: initiative, sequences, each cycle, then its tasks. Headers never fold.
 Accepted content is the default; draft and current candidate are explicit choices.
-Current activity is always labelled as current authority, not draft readiness.
+Current activity is labelled as current authority, not draft readiness.
 
 The address box accepts workspace-qualified paths, exact versions and clauses,
 and W/R attempts. Clause addresses use `workspace/P01/I01/V02@1.2`. Document search
@@ -38,27 +34,32 @@ Sequence graphs show owner-declared dependency edges. Positions use longest
 predecessor ranks with canonical path tie-breaking, not readiness calculations.
 Graphs support pan/zoom and have ordinary navigable cycle links. Ledger tables
 show exact owner-provided schemas, values, revisions, pages, and progress counts.
-The dashboard exposes no edit, confirmation, checkout, or attestation controls.
+Frozen assignments, findings, candidate packages, and completion evidence remain
+linked to their exact original identities. The dashboard exposes no mutation controls.
 
-## Connection and refresh
+## Snapshot refresh
 
-Absent hosts show “Waiting for PISCT host.” Disconnection retains the last view,
-clearly marked stale. Reconnection repeats discovery/authentication and discards
-old continuation cursors. Authentication, protocol, and malformed-response
-failures remain visible rather than masquerading as an empty project.
+Each complete workspace view is assembled from one captured database snapshot.
+The database read transaction closes before domain reconstruction and rendering.
+The registry is a separate directory; an unavailable member does not prevent
+listing it or reading another workspace.
 
-Only a complete, consistently guarded assembly replaces the displayed content.
+Only a complete assembly replaces the displayed content. Read failures retain
+the last view and mark it stale. Exact continuation guards remain visible in
+navigation; a stale continuation requires a fresh read. Cache entries never cross
+snapshot refreshes, including database relocation or replacement.
+
 Late replies cannot replace a newer selection. Periodic reads refresh every two
 seconds without overlap, pause while unfocused, and refresh on focus. Explicit
 navigation loads immediately regardless of focus; focus changes do not cancel it.
 Navigation expansion, scroll, table widths, and graph viewport are session-local.
-Background content replacement waits while text remains selected. Explicit
-navigation ends the previous view's selection instead of holding its result.
+Background replacement waits while text remains selected. Explicit navigation ends
+the previous view's selection. Superseded reads are cancelled and drained.
 
-Default client limits are 64 MiB per encoded response and 64 MiB of retained
-source content; library configuration can change these positive limits. These
-are client resource policies, not domain limits or a total RAM guarantee. Large
-or malformed content fails explicitly; it is not silently truncated.
+The default retained-source limit is 64 MiB. Library configuration can change this
+positive bound. Domain page limits bound collections. These are source-content
+policies, not a total RAM guarantee. Excess content fails explicitly rather than
+being truncated.
 
 Markdown is read-only. Images and automatic asset loading are disabled; HTML
 does not execute. Only explicitly clicked HTTP(S) links may open externally.
@@ -67,11 +68,11 @@ cross-launch preference storage.
 
 ## Boundaries
 
-Presentation and ephemeral UI state belong here. The host owns typed inspection
-wire views; core and ledger retain all domain authority. MCP owns modern protocol
-handling, and runtime owns discovery/authentication. The client API is read-only;
-the shared local authentication mechanism does **not** provide a new server-side
-read-only role. Closing the window drains this client's work and leaves the host
-running. Repository packaging installs this native dashboard with the current host.
+Presentation and ephemeral UI state belong here. The shared application opens
+query-only workspace snapshots; core and ledger own their projections and all
+domain invariants. The dashboard uses no MCP connection, service, election,
+mutation owner, database initialization, or attached-database operation. Database
+engine WAL coordination sidecars are the only permitted read-path writes.
 
-See [validation](validation.md) for measured coverage and native observations.
+Closing the window drains its owned snapshot reads and passive Git resources.
+See [validation](validation.md) for the evidence boundary.

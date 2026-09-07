@@ -1,9 +1,9 @@
 use pisct_core as core;
-use pisct_host::inspection::{Read, Request};
+
 use pisct_ledger as ledger;
 use std::sync::Arc;
 
-use super::{input_error, protocol};
+use super::{Request, input_error, protocol};
 use crate::{
     DashboardError,
     model::{Location, Source},
@@ -47,7 +47,10 @@ pub(crate) fn address(input: &str, current_workspace: &str) -> Result<Location, 
         return Ok(read_location(
             workspace,
             target,
-            Request::role(core::RoleContextQuery::new(workspace_name, attempt)),
+            Request::Core(core::NavigationQuery::Role(core::RoleContextQuery::new(
+                workspace_name,
+                attempt,
+            ))),
         ));
     }
     let (revision, clause) = match target.split_once('@') {
@@ -62,14 +65,14 @@ pub(crate) fn address(input: &str, current_workspace: &str) -> Result<Location, 
         return Ok(read_location(
             workspace,
             target,
-            Request::document(
+            Request::Core(core::NavigationQuery::Document(
                 core::DocumentReadQuery::new(
                     project,
                     core::DocumentSelection::Published(revision),
                     clause,
                 )
                 .map_err(input_error)?,
-            ),
+            )),
         ));
     }
     if clause.is_some() {
@@ -99,102 +102,64 @@ pub(super) fn read_location(workspace: &str, address: &str, request: Request) ->
     }
 }
 
-/// Discard continuations at connection replacement or explicit fresh refresh.
-/// Exact documents and role identities remain addresses, not stale cursors.
+/// Refresh discards collection cursors and mutable epochs, retaining exact identities.
 pub(crate) fn fresh_location(location: &Location) -> Location {
     let Location::Read {
-        workspace, request, ..
+        workspace,
+        address,
+        request,
     } = location
     else {
         return location.clone();
     };
-    match request.as_ref() {
-        Request::Read(request) => match request.selector() {
-            Read::Document(query) => {
-                let base = match query.selection() {
-                    core::DocumentSelection::Published(revision) => revision.to_string(),
-                    _ => query.selection().path().to_string(),
+    let request = match request.as_ref() {
+        Request::Core(core::NavigationQuery::Document(query)) => core::DocumentReadQuery::new(
+            query.project().clone(),
+            query.selection(),
+            query.clause().cloned(),
+        )
+        .map(|q| Request::Core(core::NavigationQuery::Document(q)))
+        .ok(),
+        Request::Core(core::NavigationQuery::Role(query)) => {
+            Some(Request::Core(core::NavigationQuery::Role(
+                core::RoleContextQuery::new(query.workspace().clone(), query.attempt()),
+            )))
+        }
+        Request::Core(core::NavigationQuery::RoleEvidence(query)) => {
+            Some(Request::Core(core::NavigationQuery::RoleEvidence(
+                core::RoleContextQuery::new(query.workspace().clone(), query.attempt()),
+            )))
+        }
+        Request::Core(core::NavigationQuery::Candidate(query)) => {
+            let mut fresh = core::CandidatePackageQuery::new(query.project().clone());
+            if let Some(candidate) = query.candidate() {
+                fresh = match fresh.with_candidate(candidate) {
+                    Ok(value) => value,
+                    Err(_) => return Location::Workspace(workspace.clone()),
                 };
-                let address = format!(
-                    "{base}{}",
-                    query
-                        .clause()
-                        .map(|clause| format!("@{clause}"))
-                        .unwrap_or_default()
-                );
-                core::DocumentReadQuery::new(
-                    query.project().clone(),
-                    query.selection(),
-                    query.clause().cloned(),
-                )
-                .map(|fresh| read_location(workspace, &address, Request::document(fresh)))
-                .unwrap_or_else(|_| Location::Workspace(workspace.clone()))
             }
-            Read::Role(query) => read_location(
-                workspace,
-                &query.attempt().to_string(),
-                Request::role(core::RoleContextQuery::new(
-                    query.workspace().clone(),
-                    query.attempt(),
-                )),
-            ),
-            Read::RoleEvidence(query) => read_location(
-                workspace,
-                &format!("{} evidence", query.attempt()),
-                Request::role_evidence(core::RoleContextQuery::new(
-                    query.workspace().clone(),
-                    query.attempt(),
-                )),
-            ),
-            Read::LedgerDefinition(_)
-            | Read::Defect(_)
-            | Read::Repository(_)
-            | Read::FileReference(_)
-            | Read::Blob(_) => location.clone(),
-            Read::LedgerRows(query) => read_location(
-                workspace,
-                &query.ledger().to_string(),
-                Request::ledger(query.ledger().clone()),
-            ),
-            Read::LedgerProgress(query) => read_location(
-                workspace,
-                &query.ledger().to_string(),
-                Request::ledger(query.ledger().clone()),
-            ),
-            Read::Candidate(query) => {
-                let fresh = core::CandidatePackageQuery::new(query.project().clone());
-                let fresh = match query.candidate() {
-                    Some(candidate) => match fresh.with_candidate(candidate) {
-                        Ok(value) => value,
-                        Err(_) => return Location::Workspace(workspace.clone()),
-                    },
-                    None => fresh,
-                };
-                let Location::Read { address, .. } = location else {
-                    return location.clone();
-                };
-                read_location(workspace, address, Request::candidate(fresh))
-            }
-            Read::Execution(_) | Read::StatusEntry(_) => Location::Workspace(workspace.clone()),
-        },
-        Request::Status(request) => match request.selector() {
-            pisct_host::inspection::Status::Workspaces(_) => Location::Workspaces,
-            pisct_host::inspection::Status::Workspace(value) => {
-                Location::Workspace(value.workspace().to_string())
-            }
-            pisct_host::inspection::Status::Planning(value) => Location::Planning {
-                workspace: value.project().workspace().to_string(),
-                path: value.scope().to_string(),
+            Some(Request::Core(core::NavigationQuery::Candidate(fresh)))
+        }
+        Request::Core(core::NavigationQuery::Execution(query)) => {
+            Some(Request::Core(core::NavigationQuery::Execution(
+                core::ExecutionContextQuery::new(query.reference().clone()),
+            )))
+        }
+        Request::Core(core::NavigationQuery::Status(query)) => {
+            return Location::Planning {
+                workspace: workspace.clone(),
+                path: query.scope().to_string(),
                 source: Source::Accepted,
-            },
-            pisct_host::inspection::Status::Ledger(value) => read_location(
-                workspace,
-                &value.to_string(),
-                Request::ledger(value.clone()),
-            ),
-        },
-        Request::Preview(_) => Location::Workspace(workspace.clone()),
-    }
+            };
+        }
+        Request::Ledger(ledger::NavigationQuery::Table(query)) => Some(Request::Ledger(
+            ledger::NavigationQuery::Status(query.ledger().clone()),
+        )),
+        _ => Some(request.as_ref().clone()),
+    };
+    request
+        .map(|request| read_location(workspace, address, request))
+        .unwrap_or_else(|| Location::Workspace(workspace.clone()))
 }
 
 fn number(text: &str, prefix: char) -> Result<u16, DashboardError> {
@@ -217,10 +182,12 @@ fn ledger_address(workspace: &str, target: &str) -> Result<Location, DashboardEr
             .ok_or_else(|| protocol("invalid ledger code"))?,
     );
     let request = match parts.as_slice() {
-        [_] => Request::ledger(ledger),
-        [_, revision] if revision.starts_with('V') => Request::read(Read::LedgerDefinition(
-            ledger::LedgerQuery::new(ledger, Some(logical_revision(revision)?)),
-        )),
+        [_] => Request::Ledger(ledger::NavigationQuery::Status(ledger)),
+        [_, revision] if revision.starts_with('V') => {
+            Request::Ledger(ledger::NavigationQuery::Definition(
+                ledger::LedgerQuery::new(ledger, Some(logical_revision(revision)?)),
+            ))
+        }
         [_, defect] | [_, defect, _] => {
             let defect = ledger::DefectPath::new(
                 ledger,
@@ -231,7 +198,9 @@ fn ledger_address(workspace: &str, target: &str) -> Result<Location, DashboardEr
                 .get(2)
                 .map(|revision| logical_revision(revision))
                 .transpose()?;
-            Request::read(Read::Defect(ledger::DefectQuery::new(defect, revision)))
+            Request::Ledger(ledger::NavigationQuery::Defect(ledger::DefectQuery::new(
+                defect, revision,
+            )))
         }
         _ => return Err(protocol("expected Lnn, Lnn/Vnn, Lnn/Dnn, or Lnn/Dnn/Vnn")),
     };
@@ -282,12 +251,16 @@ mod tests {
             ledger::NavigationPageSize::default(),
         )
         .unwrap();
-        let page = read_location("alpha", "L01 rows", Request::read(Read::LedgerRows(query)));
+        let page = read_location(
+            "alpha",
+            "L01 rows",
+            Request::Ledger(ledger::NavigationQuery::Table(query)),
+        );
         let Location::Read { request, .. } = fresh_location(&page) else {
             panic!("ledger status location")
         };
         assert!(
-            matches!(request.as_ref(),Request::Status(value) if matches!(value.selector(),pisct_host::inspection::Status::Ledger(value) if value==&path))
+            matches!(request.as_ref(), Request::Ledger(ledger::NavigationQuery::Status(value)) if value == &path)
         );
     }
 }

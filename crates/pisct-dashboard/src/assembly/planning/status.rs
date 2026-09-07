@@ -1,6 +1,5 @@
 use super::*;
-use pisct_host::inspection::{Next, PlanningStatus};
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::BTreeMap;
 
 #[derive(Clone)]
 pub(in crate::assembly) struct Guard {
@@ -9,14 +8,14 @@ pub(in crate::assembly) struct Guard {
     pub(in crate::assembly) selected: core::ResolvedPlanningSource,
 }
 impl Guard {
-    pub(in crate::assembly) fn new(page: &PlanningStatus) -> Self {
+    pub(in crate::assembly) fn new(page: &core::StatusView) -> Self {
         Self {
             project: page.snapshot().project().clone(),
             epoch: page.snapshot().epoch(),
             selected: page.source(),
         }
     }
-    pub(in crate::assembly) fn check(&self, page: &PlanningStatus) -> Result<(), DashboardError> {
+    pub(in crate::assembly) fn check(&self, page: &core::StatusView) -> Result<(), DashboardError> {
         if page.snapshot().project() != &self.project
             || page.snapshot().epoch() != self.epoch
             || page.source() != self.selected
@@ -36,14 +35,54 @@ impl Guard {
             }
         }
     }
+    pub(super) fn request(
+        &self,
+        path: core::PlanningPath,
+        collection: core::StatusCollection,
+    ) -> Result<Request, DashboardError> {
+        query(
+            self.project.clone(),
+            path,
+            self.source(),
+            Some(self.epoch),
+            collection,
+        )
+    }
+    pub(super) fn document(
+        &self,
+        path: core::PlanningPath,
+        revision: Option<core::RevisionPath>,
+    ) -> Result<Option<Request>, DashboardError> {
+        let selection = match self.selected {
+            core::ResolvedPlanningSource::Empty => return Ok(None),
+            core::ResolvedPlanningSource::Accepted(_) => revision.map_or(
+                core::DocumentSelection::Accepted(path),
+                core::DocumentSelection::Published,
+            ),
+            core::ResolvedPlanningSource::Draft(_) => core::DocumentSelection::Draft(path),
+            core::ResolvedPlanningSource::Candidate(candidate) => {
+                let revision = revision
+                    .or_else(|| {
+                        (path.kind() == core::EntityKind::Project)
+                            .then(|| core::ActionTarget::Candidate(candidate).revision())
+                    })
+                    .ok_or_else(|| protocol("candidate child is missing its exact revision"))?;
+                core::DocumentSelection::Published(revision)
+            }
+        };
+        Ok(Some(Request::Core(core::NavigationQuery::Document(
+            core::DocumentReadQuery::new(self.project.clone(), selection, None)
+                .map_err(input_error)?
+                .with_epoch(self.epoch),
+        ))))
+    }
 }
 pub(in crate::assembly) fn stale() -> DashboardError {
     DashboardError::message(
         ErrorKind::Inspection,
-        "planning changed while assembling this view; refresh from its current scope",
+        "Planning selection is stale; refresh from its current scope",
     )
 }
-
 pub(in crate::assembly) fn query(
     project: core::ProjectKey,
     path: core::PlanningPath,
@@ -52,31 +91,22 @@ pub(in crate::assembly) fn query(
     collection: core::StatusCollection,
 ) -> Result<Request, DashboardError> {
     let mut query = core::StatusQuery::new(project, Some(path))
-        .and_then(|query| query.with_source(source))
-        .and_then(|query| query.with_collection(collection))
+        .and_then(|q| q.with_source(source))
+        .and_then(|q| q.with_collection(collection))
         .map_err(input_error)?;
     if let Some(epoch) = epoch {
         query = query.with_epoch(epoch).map_err(input_error)?;
     }
-    Ok(Request::planning(query))
+    Ok(Request::Core(core::NavigationQuery::Status(query)))
 }
-
 pub(in crate::assembly) fn status_page(
     response: Response,
-) -> Result<Box<PlanningStatus>, DashboardError> {
+) -> Result<Box<core::StatusView>, DashboardError> {
     match response {
-        Response::Status(result) => match *result {
-            StatusResult::Planning(page) => Ok(page),
-            _ => Err(protocol("planning selector returned another result")),
-        },
-        Response::Read(result) => match *result {
-            ReadResult::StatusEntry(page) => Ok(page),
-            _ => Err(protocol("planning selector returned another result")),
-        },
-        _ => Err(protocol("planning selector returned another result")),
+        Response::Core(core::NavigationResult::Status(page)) => Ok(page),
+        _ => Err(protocol("planning query returned another result")),
     }
 }
-
 pub(in crate::assembly) struct Child {
     pub(in crate::assembly) path: core::PlanningPath,
     pub(in crate::assembly) title: String,
@@ -85,93 +115,77 @@ pub(in crate::assembly) struct Child {
 }
 pub(in crate::assembly) type Children = Vec<Child>;
 
+fn continuation(
+    request: &Request,
+    page: &core::StatusView,
+) -> Result<Option<Request>, DashboardError> {
+    let Some(cursor) = page.next() else {
+        return Ok(None);
+    };
+    let Request::Core(core::NavigationQuery::Status(query)) = request else {
+        return Err(protocol("planning continuation lacks its query"));
+    };
+    if query
+        .after()
+        .is_some_and(|previous| previous.offset() >= cursor.offset())
+    {
+        return Err(protocol("planning continuation did not advance"));
+    }
+    Ok(Some(Request::Core(core::NavigationQuery::Status(
+        query
+            .clone()
+            .continuing(cursor.clone())
+            .map_err(input_error)?,
+    ))))
+}
 pub(in crate::assembly) async fn collect_children(
     session: &mut Session<'_>,
     guard: &Guard,
     initial: Request,
 ) -> Result<Children, DashboardError> {
-    let mut requests = VecDeque::from([(initial, true)]);
+    let mut next = Some(initial);
     let mut children = BTreeMap::new();
-    let mut offset = 0;
-    while let Some((request, follow)) = requests.pop_front() {
+    while let Some(request) = next {
         let page = status_page(session.ask(&request).await?)?;
         guard.check(&page)?;
-        let Entries::Children(entries) = page.entries() else {
-            return Err(protocol(
-                "children selector returned a different collection",
-            ));
+        let core::StatusEntries::Children(entries) = page.entries() else {
+            return Err(protocol("children query returned another collection"));
         };
-        for entry in entries {
-            match entry {
-                NavigationEntry::Item(child) => {
-                    session.fresh(child.title().as_str().len() + child.path().to_string().len())?;
-                    if children
-                        .insert(
-                            child.path(),
-                            Child {
-                                path: child.path(),
-                                title: child.title().to_string(),
-                                status: child.status().request(),
-                                read: child.read().map(|read| read.request()),
-                            },
-                        )
-                        .is_some()
-                    {
-                        return Err(protocol("duplicate child in guarded navigation"));
-                    }
-                }
-                NavigationEntry::Deferred { deferred } => {
-                    if !follow {
-                        return Err(protocol("exact deferred child remained deferred"));
-                    }
-                    requests.push_back((deferred.request(), false));
-                }
+        for child in entries {
+            session.fresh(child.title().as_str().len() + child.path().to_string().len())?;
+            let value = Child {
+                path: child.path(),
+                title: child.title().to_string(),
+                status: guard.request(child.path(), core::StatusCollection::Children)?,
+                read: guard.document(child.path(), child.revision())?,
+            };
+            if children.insert(child.path(), value).is_some() {
+                return Err(protocol("duplicate child in navigation"));
             }
         }
-        if follow && let Some(next) = page.next() {
-            requests.push_back((continuation(next, &mut offset)?, true));
-        }
+        next = continuation(&request, &page)?;
     }
     Ok(children.into_values().collect())
 }
-
 pub(in crate::assembly) async fn collect_relationships(
     session: &mut Session<'_>,
     guard: &Guard,
     initial: Request,
-) -> Result<Vec<core::PlanningRelationship<true>>, DashboardError> {
-    let mut requests = VecDeque::from([(initial, true)]);
+) -> Result<Vec<core::PlanningRelationship>, DashboardError> {
+    let mut next = Some(initial);
     let mut result = Vec::new();
-    let mut offset = 0;
-    while let Some((request, follow)) = requests.pop_front() {
+    while let Some(request) = next {
         let page = status_page(session.ask(&request).await?)?;
         guard.check(&page)?;
-        let Entries::Relationships(entries) = page.entries() else {
-            return Err(protocol(
-                "relationships selector returned another collection",
-            ));
+        let core::StatusEntries::Relationships(entries) = page.entries() else {
+            return Err(protocol("relationship query returned another collection"));
         };
-        for entry in entries {
-            match entry {
-                NavigationEntry::Item(value) => {
-                    session.fresh(64)?;
-                    result.push(value.clone());
-                }
-                NavigationEntry::Deferred { deferred } => {
-                    if !follow {
-                        return Err(protocol("exact deferred relationship remained deferred"));
-                    }
-                    requests.push_back((deferred.request(), false));
-                }
-            }
-        }
-        if follow && let Some(next) = page.next() {
-            requests.push_back((continuation(next, &mut offset)?, true));
-        }
+        session.fresh(entries.len() * 64)?;
+        result.extend(entries.iter().cloned());
+        next = continuation(&request, &page)?;
     }
     Ok(result)
 }
-
 pub(in crate::assembly) fn child_nodes(
     session: &mut Session<'_>,
     workspace: &str,
@@ -183,137 +197,108 @@ pub(in crate::assembly) fn child_nodes(
         .map(|child| {
             let id = format!("{workspace}/{}", child.path);
             let title = format!("{} · {}", child.path, child.title);
-            let bytes = (id.len() * 3 + title.len() + workspace.len()) * 3;
-            session.fresh(bytes)?;
-            Ok(NavigationNode {
-                _source_lease: Some(session.cache.reserve(bytes)?),
-                children_loaded: true,
+            navigation::node(
+                session,
                 id,
                 title,
-                location: Location::Planning {
+                Location::Planning {
                     workspace: workspace.into(),
                     path: child.path.to_string(),
                     source,
                 },
-                children: Vec::new(),
-            })
+                Vec::new(),
+                true,
+            )
         })
         .collect()
 }
-
 pub(in crate::assembly) async fn activity(
     session: &mut Session<'_>,
     guard: &Guard,
     initial: Request,
     workspace: &str,
 ) -> Result<(), DashboardError> {
-    let mut requests = VecDeque::from([(initial, true)]);
-    let mut offset = 0;
+    let mut next = Some(initial);
     let mut preparation_shown = false;
-    while let Some((request, follow)) = requests.pop_front() {
+    while let Some(request) = next {
         let page = status_page(session.ask(&request).await?)?;
         guard.check(&page)?;
         match page.entries() {
-            Entries::Actions(entries) => {
+            core::StatusEntries::Actions(entries) => {
                 if !preparation_shown && let Some(preparation) = page.preparation() {
-                    session.activity("Initial lifecycle setup", preparation.explanation())?;
+                    session.activity(
+                        "Initial lifecycle setup",
+                        format!(
+                            "Establish the external lifecycle basis before execution: {:?}",
+                            preparation.required_inputs()
+                        ),
+                    )?;
+                    for query in preparation.source_inspection() {
+                        session.link(Link {
+                            label: format!(
+                                "Inspect source repository {}",
+                                query.repository().repository()
+                            ),
+                            location: address::read_location(
+                                workspace,
+                                "lifecycle source",
+                                Request::Query(core::Query::Repository(query.clone())),
+                            ),
+                        })?;
+                    }
                     preparation_shown = true;
                 }
-                for entry in entries {
-                    match entry {
-                        NavigationEntry::Deferred { deferred } => {
-                            if !follow {
-                                return Err(protocol("exact deferred action remained deferred"));
-                            }
-                            requests.push_back((deferred.request(), false));
-                        }
-                        NavigationEntry::Item(action) => {
-                            let mut detail = if action.blockers().is_empty() {
-                                "Ready choice; not reserved".into()
-                            } else {
-                                format!(
-                                    "Blocked: {}",
-                                    action
-                                        .blockers()
-                                        .iter()
-                                        .map(blocker_text)
-                                        .collect::<Vec<_>>()
-                                        .join("; ")
-                                )
-                            };
-                            if let Some(Next::AnswerAttestation { prompt, .. }) = action.next() {
-                                detail = format!(
-                                    "{detail}\n{}\nExternal guidance: {}\nThis dashboard does not answer attestations.",
-                                    prompt.prompt().question(),
-                                    prompt.skill()
-                                );
-                            }
-                            session.activity(
-                                format!(
-                                    "{} · {}",
-                                    action.target().revision(),
-                                    action.action().canonical_name()
-                                ),
-                                detail,
-                            )?;
-                        }
+                for action in entries {
+                    let mut detail = if action.blockers().is_empty() {
+                        "Ready choice; not reserved".into()
+                    } else {
+                        format!(
+                            "Blocked: {}",
+                            action
+                                .blockers()
+                                .iter()
+                                .map(blocker_text)
+                                .collect::<Vec<_>>()
+                                .join("; ")
+                        )
+                    };
+                    if let Some(core::ReadyAction::Attestation(offer)) = action.next() {
+                        detail = format!(
+                            "{detail}\n{}\nThis dashboard does not answer attestations.",
+                            offer.prompt().question()
+                        );
                     }
+                    session.activity(
+                        format!(
+                            "{} · {}",
+                            action.target().revision(),
+                            action.action().canonical_name()
+                        ),
+                        detail,
+                    )?;
                 }
             }
-            Entries::LiveOwners(entries) => {
-                for entry in entries {
-                    match entry {
-                        NavigationEntry::Deferred { deferred } => {
-                            if !follow {
-                                return Err(protocol("exact deferred owner remained deferred"));
-                            }
-                            requests.push_back((deferred.request(), false));
-                        }
-                        NavigationEntry::Item(owner) => {
-                            session.link(Link {
-                                label: format!("Live assignment for {}", owner.revision()),
-                                location: address::read_location(
-                                    workspace,
-                                    &owner.revision().to_string(),
-                                    owner.read().request(),
-                                ),
-                            })?;
-                        }
-                    }
+            core::StatusEntries::LiveOwners(entries) => {
+                for owner in entries {
+                    let request = Request::Core(core::NavigationQuery::Execution(
+                        core::ExecutionContextQuery::new(owner.execution().clone())
+                            .with_epoch(guard.epoch),
+                    ));
+                    session.link(Link {
+                        label: format!("Live assignment for {}", owner.revision()),
+                        location: address::read_location(
+                            workspace,
+                            &owner.revision().to_string(),
+                            request,
+                        ),
+                    })?;
                 }
             }
-            _ => {
-                return Err(protocol(
-                    "activity selector returned an unrelated collection",
-                ));
-            }
+            _ => return Err(protocol("activity query returned another collection")),
         }
-        if follow && let Some(next) = page.next() {
-            requests.push_back((continuation(next, &mut offset)?, true));
-        }
+        next = continuation(&request, &page)?;
     }
     Ok(())
-}
-fn continuation(
-    next: &inspection::StatusLink,
-    offset: &mut u32,
-) -> Result<Request, DashboardError> {
-    let request = next.request();
-    let Request::Status(value) = &request else {
-        return Err(protocol("planning continuation is not a status request"));
-    };
-    let inspection::Status::Planning(query) = value.selector() else {
-        return Err(protocol("planning continuation points outside planning"));
-    };
-    let after = query
-        .after()
-        .ok_or_else(|| protocol("planning continuation has no exact cursor"))?
-        .offset();
-    if after <= *offset {
-        return Err(protocol("planning continuation did not advance"));
-    }
-    *offset = after;
-    Ok(request)
 }
 fn blocker_text(value: &core::LifecycleBlocker) -> &'static str {
     match value {
@@ -338,7 +323,7 @@ fn blocker_text(value: &core::LifecycleBlocker) -> &'static str {
 pub(in crate::assembly) fn relationships(
     session: &mut Session<'_>,
     workspace: &str,
-    relationships: &[core::PlanningRelationship<true>],
+    relationships: &[core::PlanningRelationship],
 ) -> Result<(), DashboardError> {
     for relation in relationships {
         let (label, target) = match relation {
@@ -413,7 +398,7 @@ pub(in crate::assembly) fn scope_text(scope: &core::GitScope) -> String {
 
 pub(super) fn diagram_edges(
     workspace: &str,
-    relationships: &[core::PlanningRelationship<true>],
+    relationships: &[core::PlanningRelationship],
     diagrams: &mut BTreeMap<core::SequencePath, Diagram>,
 ) {
     for relationship in relationships {

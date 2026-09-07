@@ -1,8 +1,6 @@
 #![forbid(unsafe_code)]
 #![doc = include_str!("../README.md")]
 
-pub mod received;
-
 mod actor;
 mod config;
 mod error;

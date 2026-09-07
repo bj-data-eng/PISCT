@@ -5,7 +5,7 @@ use crate::model::{Document, Link, Section};
 pub(super) fn candidate(
     session: &mut Session<'_>,
     workspace: &str,
-    package: &core::PlanningReviewPackageView<true>,
+    package: &core::PlanningReviewPackageView,
 ) -> Result<(), DashboardError> {
     session.activity(
         "Candidate",
@@ -152,7 +152,7 @@ pub(super) fn candidate(
 pub(super) async fn role(
     session: &mut Session<'_>,
     workspace: &str,
-    value: &pisct_host::inspection::RoleInspection,
+    value: &core::RoleContextView,
 ) -> Result<(), DashboardError> {
     if value.project().workspace().as_str() != workspace
         || value.assignment().attempt().revision().path().project() != value.project().project()
@@ -186,13 +186,19 @@ pub(super) async fn role(
     if let Some(outcome) = value.submission() {
         completion_summary(session, workspace, outcome)?;
     }
-    if let Some(link) = value.evidence_read() {
+    if value.submission().is_some() {
         session.link(Link {
             label: "Complete frozen completion evidence".into(),
             location: address::read_location(
                 workspace,
                 &format!("{} evidence", assignment.attempt()),
-                link.request(),
+                Request::Core(core::NavigationQuery::RoleEvidence(
+                    core::RoleContextQuery::new(
+                        value.project().workspace().clone(),
+                        assignment.attempt(),
+                    )
+                    .with_epoch(value.epoch()),
+                )),
             ),
         })?;
     }
@@ -259,10 +265,10 @@ pub(super) async fn role(
         value.project(),
         value.epoch(),
         assignment,
-        Request::role(core::RoleContextQuery::new(
+        Request::Core(core::NavigationQuery::Role(core::RoleContextQuery::new(
             value.project().workspace().clone(),
             assignment.attempt(),
-        )),
+        ))),
     )
     .await
 }
@@ -270,7 +276,7 @@ pub(super) async fn role(
 pub(super) async fn evidence(
     session: &mut Session<'_>,
     workspace: &str,
-    value: &core::RoleEvidenceView<true>,
+    value: &core::RoleEvidenceView,
 ) -> Result<(), DashboardError> {
     session.cache.epoch(value.project(), value.epoch());
     session.snapshot.title = format!(
@@ -301,9 +307,11 @@ pub(super) async fn evidence(
         value.project(),
         value.epoch(),
         value.assignment(),
-        Request::role_evidence(core::RoleContextQuery::new(
-            value.project().workspace().clone(),
-            value.assignment().attempt(),
+        Request::Core(core::NavigationQuery::RoleEvidence(
+            core::RoleContextQuery::new(
+                value.project().workspace().clone(),
+                value.assignment().attempt(),
+            ),
         )),
     )
     .await
@@ -314,7 +322,7 @@ async fn frozen_assignment(
     workspace: &str,
     project: &core::ProjectKey,
     epoch: core::ProjectEpoch,
-    assignment: &core::RoleAssignmentView<true>,
+    assignment: &core::RoleAssignmentView,
     guard: Request,
 ) -> Result<(), DashboardError> {
     let mut pending = vec![assignment.evidence()];
@@ -397,8 +405,10 @@ async fn frozen_assignment(
         )
         .map_err(input_error)?
         .with_epoch(epoch);
-        let request = Request::document(query);
-        let ReadResult::Document(document) = session.ask_read(&request, workspace).await? else {
+        let request = Request::Core(core::NavigationQuery::Document(query));
+        let Response::Core(core::NavigationResult::Document(document)) =
+            session.ask(&request).await?
+        else {
             return Err(protocol("frozen document selector returned another result"));
         };
         if document.project() != project
@@ -413,9 +423,13 @@ async fn frozen_assignment(
         session.document(Some(doc.address.clone()), doc)?;
     }
     // Final exact role read establishes that multi-call assembly has not mixed epochs.
-    let (current_epoch, current_assignment) = match session.ask_read(&guard, workspace).await? {
-        ReadResult::Role(current) => (current.epoch(), current.assignment().clone()),
-        ReadResult::RoleEvidence(current) => (current.epoch(), current.assignment().clone()),
+    let (current_epoch, current_assignment) = match session.ask(&guard).await? {
+        Response::Core(core::NavigationResult::Role(current)) => {
+            (current.epoch(), current.assignment().clone())
+        }
+        Response::Core(core::NavigationResult::RoleEvidence(current)) => {
+            (current.epoch(), current.assignment().clone())
+        }
         _ => return Err(protocol("role guard check returned another result")),
     };
     if current_epoch != epoch || &current_assignment != assignment {
@@ -506,7 +520,7 @@ fn verification_basis(
 fn completion_summary(
     session: &mut Session<'_>,
     workspace: &str,
-    value: &core::RoleSubmissionView<true>,
+    value: &core::RoleSubmissionView,
 ) -> Result<(), DashboardError> {
     match value {
         core::RoleSubmissionView::Implementation(value) => {

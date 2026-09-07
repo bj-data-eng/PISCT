@@ -1,10 +1,8 @@
-//! The CLI attaches to an existing authority and never starts a host.
+//! Native query-only viewer over registered workspace databases.
 
 use std::{error::Error, ffi::OsString, path::PathBuf, process::ExitCode};
 
-use pisct_host::{StateResolutionContext, resolve_state_path};
-
-const USAGE: &str = "usage: pisct-dashboard [--state <absolute-path>] | --help | --version";
+const USAGE: &str = "usage: pisct-dashboard [--registry <absolute-path>] | --help | --version";
 
 enum Invocation {
     Help,
@@ -29,7 +27,7 @@ fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Invocation, In
         [] => Ok(Invocation::Serve(None)),
         [flag] if flag == "--help" || flag == "-h" => Ok(Invocation::Help),
         [flag] if flag == "--version" || flag == "-V" => Ok(Invocation::Version),
-        [flag, path] if flag == "--state" => Ok(Invocation::Serve(Some(PathBuf::from(path)))),
+        [flag, path] if flag == "--registry" => Ok(Invocation::Serve(Some(PathBuf::from(path)))),
         _ => Err(InvocationError),
     }
 }
@@ -38,7 +36,7 @@ fn main() -> ExitCode {
     match parse(std::env::args_os().skip(1)) {
         Ok(Invocation::Help) => {
             println!(
-                "pisct-dashboard [--state <absolute-path>]\n\nRead-only native viewer for an already-running standalone PISCT host.\nState selection: --state, PISCT_STATE, XDG_DATA_HOME, then the platform user-data default.\nNever starts a host or creates its state directory. Closing this window leaves the host running."
+                "pisct-dashboard [--registry <absolute-path>]\n\nRead-only native viewer for registered workspace databases.\nRegistry selection: --registry, PISCT_REGISTRY, XDG_DATA_HOME, then the platform user-data default.\nNo service or host is required. Closing the window drains owned snapshot reads."
             );
             ExitCode::SUCCESS
         }
@@ -61,9 +59,7 @@ fn main() -> ExitCode {
 }
 
 fn run(explicit: Option<PathBuf>) -> Result<(), Box<dyn Error + Send + Sync>> {
-    let context = StateResolutionContext::from_current_process();
-    let state = resolve_state_path(explicit.as_deref(), &context)?;
-    let config = pisct_dashboard::DashboardConfig::new(state.as_path())?;
+    let config = pisct_dashboard::DashboardConfig::from_environment(explicit.as_deref())?;
     pisct_dashboard::run(config)?;
     Ok(())
 }
@@ -85,7 +81,7 @@ mod tests {
     fn parse_accepts_no_argument_and_explicit_attach() {
         assert!(matches!(parse([]), Ok(Invocation::Serve(None))));
         assert!(matches!(
-            parse([OsString::from("--state"), OsString::from("/tmp/a")]),
+            parse([OsString::from("--registry"), OsString::from("/tmp/a")]),
             Ok(Invocation::Serve(Some(_)))
         ));
         assert!(matches!(
@@ -93,8 +89,8 @@ mod tests {
             Ok(Invocation::Help)
         ));
         for input in [
-            vec!["--state"],
-            vec!["--state", "/tmp/a", "extra"],
+            vec!["--registry"],
+            vec!["--registry", "/tmp/a", "extra"],
             vec!["--start", "/tmp/a"],
         ] {
             assert!(parse(input.into_iter().map(OsString::from)).is_err());

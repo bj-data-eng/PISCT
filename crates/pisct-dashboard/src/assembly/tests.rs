@@ -1,4 +1,4 @@
-//! Behavior against the real isolated host, never display-model-only fixtures.
+//! Behavior against real isolated registry and workspace databases.
 use crate::test_support as fixture;
 
 use super::*;
@@ -15,13 +15,6 @@ fn planning(path: &str, source: Source) -> Location {
     }
 }
 
-fn authority_bytes(state: &std::path::Path) -> Vec<Vec<u8>> {
-    [".runtime.lock", ".runtime.json"]
-        .into_iter()
-        .map(|suffix| std::fs::read(format!("{}{suffix}", state.display())).unwrap())
-        .collect()
-}
-
 fn bodies(snapshot: &crate::model::Snapshot) -> String {
     snapshot
         .documents
@@ -32,16 +25,87 @@ fn bodies(snapshot: &crate::model::Snapshot) -> String {
         .join("\n")
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[tokio::test]
+async fn composed_workspace_uses_one_snapshot_after_a_concurrent_database_commit() {
+    let directory = tempfile::tempdir().unwrap();
+    let fixture = Fixture::start(&directory.path().join("registry.db")).await;
+    let seed = fixture.seed().await;
+    let reader = fixture
+        .application
+        .read_workspace(seed.project.workspace())
+        .await
+        .unwrap();
+    fixture
+        .patch(
+            &seed.project,
+            "P01",
+            "Committed after the dashboard captured its snapshot.",
+        )
+        .await;
+    let mutation = pisct_ledger::DefectMutation::Create {
+        row: serde_json::from_value(fixture::row(388)).unwrap(),
+    };
+    let batch = pisct_ledger::ApplyLedgerBatch::new(
+        seed.ledger_guard.clone(),
+        seed.ledger.clone(),
+        None,
+        vec![mutation],
+    )
+    .unwrap();
+    fixture
+        .application
+        .command_ledger(
+            seed.project.workspace(),
+            pisct_ledger::Command::ApplyLedgerBatch(batch),
+        )
+        .await
+        .unwrap();
+    let cancellation = CancellationToken::new();
+    let mut cache = Cache::new(64 * 1024 * 1024);
+    let mut session = Session {
+        reader: Some(reader),
+        cancellation: &cancellation,
+        cache: &mut cache,
+        fresh: 0,
+        snapshot: Snapshot::default(),
+    };
+    planning::load(&mut session, WORKSPACE, "P01", Source::Draft)
+        .await
+        .unwrap();
+    let Response::Ledger(pisct_ledger::NavigationResult::Status(ledger)) = session
+        .ask(&Request::Ledger(pisct_ledger::NavigationQuery::Status(
+            seed.ledger.path().clone(),
+        )))
+        .await
+        .unwrap()
+    else {
+        panic!("ledger snapshot");
+    };
+    assert_eq!(ledger.rows(), 388);
+    assert!(bodies(&session.snapshot).contains("Newer mutable draft"));
+    assert!(!bodies(&session.snapshot).contains("Committed after the dashboard captured"));
+    session.reader.take().unwrap().shutdown().await.unwrap();
+    drop(session);
+    let fresh = load(
+        &fixture.application,
+        &planning("P01", Source::Draft),
+        &cancellation,
+        &mut cache,
+    )
+    .await
+    .unwrap();
+    assert!(bodies(&fresh).contains("Committed after the dashboard captured"));
+}
+
+#[tokio::test]
 async fn accepted_draft_candidate_role_and_exact_clause_reads_never_exchange_their_sources() {
     tokio::time::timeout(Duration::from_secs(45), async {
         let directory = tempfile::tempdir().unwrap();
-        let state = directory.path().canonicalize().unwrap().join("state.db");
-        let fixture = Fixture::start(&state).await;
-        let seed = fixture.seed().await;
-        let client = fixture.inspection().await;
-        let sidecars = authority_bytes(&state);
-        let cancellation = pisct_mcp::Shutdown::new();
+        let registry = directory.path().join("registry.db");
+        let fixture = Fixture::start(&registry).await;
+        let seed = fixture.seed_planning().await;
+        let client = fixture.application.clone();
+        let cancellation = CancellationToken::new();
         let mut cache = Cache::new(64 * 1024 * 1024);
         let accepted = load(
             &client,
@@ -117,45 +181,35 @@ async fn accepted_draft_candidate_role_and_exact_clause_reads_never_exchange_the
         .unwrap();
         assert_eq!(repeated.documents[0].title, "Native dashboard evidence");
         assert_eq!(
-            fixture.status(&seed.project).await["snapshot"]["epoch"],
+            fixture.status(&seed.project).await.epoch(),
             seed.epoch
         );
-        assert_eq!(
-            authority_bytes(&state),
-            sidecars,
-            "inspection cannot rewrite authority sidecars"
+        let finding = pisct_core::Finding::new(
+            pisct_core::FindingNumber::new(1).unwrap(), pisct_core::FindingKind::Planning,
+            pisct_core::FindingSeverity::Blocking, seed.frozen_attempt.revision(),
+            pisct_core::FindingText::new("The frozen proposal needs an explicit boundary.\n\nKeep this exact finding readable.").unwrap()
         );
-        let role_identity = json!({"workspace":WORKSPACE,"attempt":seed.frozen_attempt});
-        let context = fixture.read("read", "role", role_identity.clone()).await;
-        let subject = seed.frozen_attempt.rsplit_once('/').unwrap().0;
-        fixture.success("action", &json!({"op":"submit_role","request":{
-            "role":role_identity,"epoch":context["epoch"],
-            "outcome":{"kind":"review","value":{"verdict":"changes_requested","findings":[{
-                "number":1,"kind":"planning","severity":"blocking","subject":subject,
-                "text":"The frozen proposal needs an explicit boundary.\n\nKeep this exact finding readable."
-            }]}}
-        }})).await;
+        fixture.submit_review(&seed.project, seed.frozen_attempt, pisct_core::ReviewVerdict::ChangesRequested, vec![finding]).await;
         let returned = load(&client, &role, &cancellation, &mut cache).await.unwrap();
         assert!(returned.activity.iter().any(|(label,text)| label.starts_with("Finding 1") && text == "The frozen proposal needs an explicit boundary.\n\nKeep this exact finding readable."));
         assert!(returned.activity.iter().any(|(label,text)| label == "Current disposition" && text.starts_with("Terminal")));
         assert!(bodies(&returned).contains("Frozen candidate proposal"));
         assert!(!bodies(&returned).contains("Newer mutable draft"));
-        client.shutdown().await.unwrap();
         fixture.shutdown().await;
     })
     .await
     .expect("all source selections and owned cleanup complete");
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[tokio::test]
 async fn real_ledger_pages_preserve_all_388_typed_rows_and_stale_continuations_fail() {
     tokio::time::timeout(Duration::from_secs(45), async {
         let directory = tempfile::tempdir().unwrap();
-        let state = directory.path().canonicalize().unwrap().join("state.db");
-        let fixture = Fixture::start(&state).await;
-        let seed = fixture.seed().await;
-        let client = fixture.inspection().await;
-        let cancellation = pisct_mcp::Shutdown::new();
+        let registry = directory.path().join("registry.db");
+        let fixture = Fixture::start_primary(&registry).await;
+        let seed = fixture.seed_ledger().await;
+        let client = fixture.application.clone();
+        let cancellation = CancellationToken::new();
         let mut cache = Cache::new(64 * 1024 * 1024);
         let original = address(&format!("{WORKSPACE}/L01"), "").unwrap();
         let mut location = original.clone();
@@ -228,19 +282,47 @@ async fn real_ledger_pages_preserve_all_388_typed_rows_and_stale_continuations_f
                 ]
             );
         }
-        let first = fixture
-            .read(
-                "read",
-                "defect",
-                json!({"path":{"ledger":seed.ledger["path"],"path":"D01"},"revision":null}),
-            )
-            .await;
+        let reader = fixture
+            .application
+            .read_workspace(seed.project.workspace())
+            .await
+            .unwrap();
+        let defect = pisct_ledger::DefectPath::new(
+            seed.ledger.path().clone(),
+            pisct_ledger::DefectCode::new(1).unwrap(),
+        );
+        let pisct_ledger::NavigationResult::Defect(first) = reader
+            .navigate_ledger(pisct_ledger::NavigationQuery::Defect(
+                pisct_ledger::DefectQuery::new(defect, None),
+            ))
+            .unwrap()
+        else {
+            panic!("row");
+        };
+        reader.shutdown().await.unwrap();
         let mut replacement = fixture::row(0);
         replacement[0]["value"]["value"] = json!("Updated after a returned continuation");
-        let applied = fixture.success("ledger", &json!({"op":"apply_batch","request":{
-            "guard":seed.ledger_guard,"ledger":seed.ledger,"definition":null,
-            "mutations":[{"operation":"replace","target":first["revision"],"row":replacement}]
-        }})).await;
+        let batch = pisct_ledger::ApplyLedgerBatch::new(
+            seed.ledger_guard.clone(),
+            seed.ledger.clone(),
+            None,
+            vec![pisct_ledger::DefectMutation::Replace {
+                target: first.revision().clone(),
+                row: serde_json::from_value(replacement).unwrap(),
+            }],
+        )
+        .unwrap();
+        let pisct_ledger::CommandResult::BatchApplied { guard: applied, .. } = fixture
+            .application
+            .command_ledger(
+                seed.project.workspace(),
+                pisct_ledger::Command::ApplyLedgerBatch(batch),
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("batch");
+        };
         let stale = load(
             &client,
             &stale.expect("first page continuation"),
@@ -259,27 +341,23 @@ async fn real_ledger_pages_preserve_all_388_typed_rows_and_stale_continuations_f
             "Updated after a returned continuation"
         );
         assert_eq!(fresh.rows[0].address, format!("{WORKSPACE}/L01/D01/V02"));
-        assert_ne!(applied["guard"], seed.ledger_guard);
-        assert_eq!(
-            fixture.status(&seed.project).await["snapshot"]["epoch"],
-            seed.epoch
-        );
-        client.shutdown().await.unwrap();
+        assert_ne!(applied, seed.ledger_guard);
+        assert_eq!(fixture.status(&seed.project).await.epoch(), seed.epoch);
         fixture.shutdown().await;
     })
     .await
     .expect("full ledger journey and owned cleanup complete");
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[tokio::test]
 async fn real_accepted_initiative_is_one_ordered_document_with_exact_clauses_and_cycle_edges() {
     tokio::time::timeout(Duration::from_secs(45), async {
         let directory = tempfile::tempdir().unwrap();
-        let state = directory.path().canonicalize().unwrap().join("state.db");
-        let fixture = Fixture::start(&state).await;
-        let seed = fixture.seed().await;
-        let client = fixture.inspection().await;
-        let cancellation = pisct_mcp::Shutdown::new();
+        let registry = directory.path().join("registry.db");
+        let fixture = Fixture::start_primary(&registry).await;
+        let seed = fixture.seed_accepted_planning().await;
+        let client = fixture.application.clone();
+        let cancellation = CancellationToken::new();
         let mut cache = Cache::new(64 * 1024 * 1024);
         let snapshot = load(
             &client,
@@ -321,11 +399,7 @@ async fn real_accepted_initiative_is_one_ordered_document_with_exact_clauses_and
                 format!("{WORKSPACE}/P01/I03/S02/C07")
             )]
         );
-        assert_eq!(
-            fixture.status(&seed.project).await["snapshot"]["epoch"],
-            seed.epoch
-        );
-        client.shutdown().await.unwrap();
+        assert_eq!(fixture.status(&seed.project).await.epoch(), seed.epoch);
         fixture.shutdown().await;
     })
     .await

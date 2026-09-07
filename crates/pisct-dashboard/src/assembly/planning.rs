@@ -3,7 +3,6 @@ pub(super) mod status;
 use super::*;
 use crate::model::{Diagram, Link, NavigationNode, Source};
 use pisct_core as core;
-use pisct_host::inspection::{Entries, NavigationEntry, Read, ReadResult, StatusResult};
 use std::collections::BTreeSet;
 
 pub(super) use status::{
@@ -62,13 +61,18 @@ pub(super) async fn load(
         guard.epoch.get()
     );
     session.text(session.snapshot.title.len() + session.snapshot.subtitle.len())?;
-    if let Some(candidate) = page.select().candidate() {
+    if let Some(candidate) = page.snapshot().candidate() {
         session.link(Link {
             label: "Complete frozen candidate review package".into(),
             location: address::read_location(
                 workspace,
                 "candidate review package",
-                candidate.request(),
+                Request::Core(core::NavigationQuery::Candidate(
+                    core::CandidatePackageQuery::new(project.clone())
+                        .with_candidate(candidate)
+                        .map_err(input_error)?
+                        .with_epoch(guard.epoch),
+                )),
             ),
         })?;
     }
@@ -76,33 +80,49 @@ pub(super) async fn load(
         session.link(Link {
             label: format!(
                 "Planning review {} · {:?}",
-                review.attempt(),
+                review.decision().attempt(),
                 review.verdict()
             ),
             location: address::read_location(
                 workspace,
-                &review.attempt().to_string(),
-                review.read().request(),
+                &review.decision().attempt().to_string(),
+                Request::Core(core::NavigationQuery::Role(
+                    core::RoleContextQuery::new(
+                        project.workspace().clone(),
+                        review.decision().attempt(),
+                    )
+                    .with_epoch(guard.epoch),
+                )),
             ),
         })?;
     }
-    if let Some(review) = page.select().accepted_review() {
+    if let Some(review) = page.accepted_review() {
         session.link(Link {
             label: "Accepted planning's successful review".into(),
             location: address::read_location(
                 workspace,
                 "accepted planning review",
-                review.request(),
+                Request::Core(core::NavigationQuery::Role(review.clone())),
             ),
         })?;
     }
-    let first_children =
-        collect_children(session, &guard, page.select().children().request()).await?;
+    let first_children = collect_children(
+        session,
+        &guard,
+        guard.request(path, core::StatusCollection::Children)?,
+    )
+    .await?;
     let root_document = resolve_document(
         session,
         &guard,
         path,
-        page.select().document().map(|value| value.request()),
+        if matches!(guard.selected, core::ResolvedPlanningSource::Candidate(_))
+            && path.parent().is_some()
+        {
+            None
+        } else {
+            guard.document(path, None)?
+        },
     )
     .await?;
     if let Some(request) = root_document {
@@ -113,8 +133,12 @@ pub(super) async fn load(
             "No accepted document exists. Drafts and candidates are explicit alternate views.",
         )?;
     }
-    let relationships =
-        collect_relationships(session, &guard, page.select().relationships().request()).await?;
+    let relationships = collect_relationships(
+        session,
+        &guard,
+        guard.request(path, core::StatusCollection::Relationships)?,
+    )
+    .await?;
     status::relationships(session, workspace, &relationships)?;
     if matches!(path, core::PlanningPath::Project(_)) {
         session.snapshot.navigation_parent = Some(format!("{workspace}/{path}"));
@@ -166,7 +190,7 @@ pub(super) async fn load(
             let relations = collect_relationships(
                 session,
                 &guard,
-                child_page.select().relationships().request(),
+                guard.request(child.path, core::StatusCollection::Relationships)?,
             )
             .await?;
             status::relationships(session, workspace, &relations)?;
@@ -190,8 +214,12 @@ pub(super) async fn load(
                 }
                 _ => {}
             }
-            let children =
-                collect_children(session, &guard, child_page.select().children().request()).await?;
+            let children = collect_children(
+                session,
+                &guard,
+                guard.request(child.path, core::StatusCollection::Children)?,
+            )
+            .await?;
             pending.extend(children.into_iter().rev());
         }
         for (_, mut diagram) in diagrams {
@@ -230,14 +258,14 @@ pub(super) async fn load(
     status::activity(
         session,
         &guard,
-        page.select().actions().request(),
+        guard.request(path, core::StatusCollection::Actions)?,
         workspace,
     )
     .await?;
     status::activity(
         session,
         &guard,
-        page.select().live_owners().request(),
+        guard.request(path, core::StatusCollection::LiveOwners)?,
         workspace,
     )
     .await?;
@@ -282,14 +310,14 @@ async fn resolve_document(
     }
     if let core::ResolvedPlanningSource::Candidate(candidate) = guard.selected {
         let revision = core::ActionTarget::Candidate(candidate).revision();
-        return Ok(Some(Request::document(
+        return Ok(Some(Request::Core(core::NavigationQuery::Document(
             core::DocumentReadQuery::new(
                 guard.project.clone(),
                 core::DocumentSelection::Published(revision),
                 None,
             )
             .map_err(input_error)?,
-        )));
+        ))));
     }
     Err(protocol("selected document has no exact read selector"))
 }
@@ -299,8 +327,7 @@ pub(super) async fn read_document(
     guard: &Guard,
     request: &Request,
 ) -> Result<(), DashboardError> {
-    if let Request::Read(request) = request
-        && let Read::Document(query) = request.selector()
+    if let Request::Core(core::NavigationQuery::Document(query)) = request
         && let core::DocumentSelection::Published(revision) = query.selection()
     {
         let key = format!(
@@ -318,16 +345,10 @@ pub(super) async fn read_document(
             return Ok(());
         }
     }
-    let ReadResult::Document(view) = session
-        .ask_read(request, guard.project.workspace().as_str())
-        .await?
-    else {
+    let Response::Core(core::NavigationResult::Document(view)) = session.ask(request).await? else {
         return Err(protocol("document selector returned another result"));
     };
-    let Request::Read(request) = request else {
-        return Err(protocol("invalid document selector"));
-    };
-    let Read::Document(query) = request.selector() else {
+    let Request::Core(core::NavigationQuery::Document(query)) = request else {
         return Err(protocol("invalid document selector"));
     };
     if view.selection() != query.selection() || view.clause() != query.clause() {
@@ -370,7 +391,9 @@ mod required_child_tests {
         let child = status::Child {
             path: "P01/I01".parse().unwrap(),
             title: "Required document".into(),
-            status: Request::planning(core::StatusQuery::new(project, None).unwrap()),
+            status: Request::Core(core::NavigationQuery::Status(
+                core::StatusQuery::new(project, None).unwrap(),
+            )),
             read: None,
         };
         assert!(required_child_document(&child).is_err());

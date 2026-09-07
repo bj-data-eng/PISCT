@@ -68,11 +68,9 @@ page for presentation may construct the next cursor from its last delivered
 entry and original guard. The host owns encoded response budgets and formatting;
 this crate does not silently omit or truncate cell values.
 
-The optional `json-schema` feature exposes owner-local schemas for public wire
-types, using the same private wire structures as custom deserialization. It
-does not alter serialization, accepted domain values, storage, or default
-dependencies. Navigation inputs remain constructor-validated; produced views
-remain serialize-only and cannot be submitted as authored authority.
-`pisct_ledger::received::LedgerStatus` decodes the same field declaration into a
-distinct read-only phase. It provides the same getters but no conversion into
-an owner-produced snapshot, mutation input, or persisted authority.
+Direct callers use the owner-produced projections; this crate does not maintain
+transport schemas or received-response mirrors. Navigation inputs retain
+constructor-backed deserialization through their private wire types. Produced
+navigation views remain serialize-only and cannot be decoded or submitted as
+authored authority. Their JSON field names and storage representations are
+unchanged by the direct-call boundary.

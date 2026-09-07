@@ -36,7 +36,7 @@ pub(super) fn planning(address: String, planning: &PlanningDocument) -> Document
     }
 }
 
-pub(super) fn view(value: &DocumentView<true>) -> Result<Document, crate::DashboardError> {
+pub(super) fn view(value: &DocumentView) -> Result<Document, crate::DashboardError> {
     use pisct_core::DocumentSelection;
     let consistent = match value.selection() {
         DocumentSelection::Published(revision) => {
@@ -118,41 +118,21 @@ fn flatten(section: &DocumentSection, clause: String, depth: usize, output: &mut
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
-
-    fn clause() -> serde_json::Value {
-        json!({"project":{"workspace":"alpha","project":"P01"},"epoch":1,
-          "selection":{"kind":"published","path":"P01/V01"},"revision":"P01/V01","draft":null,"clause":"2.1",
-          "content":{"kind":"clause","value":{"heading":"Exact clause","body":"Authored **Markdown**.","children":[]}}})
-    }
-
     #[test]
-    fn exact_clause_address_is_formed_once_and_keeps_authored_body() {
-        let received: DocumentView<true> = serde_json::from_value(clause()).unwrap();
-        let document = view(&received).unwrap();
-        assert_eq!(document.address, "alpha/P01/V01");
+    fn nested_sections_keep_authored_markdown_and_clause_order() {
+        let planning_document: PlanningDocument = serde_json::from_value(serde_json::json!({
+            "title":"Example","sections":[{"heading":"Parent","body":"Authored **Markdown**.","children":[{"heading":"Child","body":"Exact nested body","children":[]}]}]
+        })).unwrap();
+        let document = planning("alpha/P01/V01".into(), &planning_document);
         assert_eq!(
-            format!("{}@{}", document.address, document.sections[0].clause),
-            "alpha/P01/V01@2.1"
+            document
+                .sections
+                .iter()
+                .map(|section| section.clause.as_str())
+                .collect::<Vec<_>>(),
+            ["1", "1.1"]
         );
         assert_eq!(document.sections[0].body, "Authored **Markdown**.");
-    }
-
-    #[test]
-    fn malformed_received_cross_fields_are_protocol_errors_not_panics() {
-        let mut missing = clause();
-        missing["clause"] = serde_json::Value::Null;
-        let received: DocumentView<true> = serde_json::from_value(missing).unwrap();
-        assert_eq!(
-            view(&received).unwrap_err().kind(),
-            crate::ErrorKind::Protocol
-        );
-        let mut wrong = clause();
-        wrong["revision"] = json!("P01/V02");
-        let received: DocumentView<true> = serde_json::from_value(wrong).unwrap();
-        assert_eq!(
-            view(&received).unwrap_err().kind(),
-            crate::ErrorKind::Protocol
-        );
+        assert_eq!(document.sections[1].body, "Exact nested body");
     }
 }

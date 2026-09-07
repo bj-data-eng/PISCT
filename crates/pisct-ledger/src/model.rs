@@ -20,12 +20,9 @@ fn invalid(message: impl Into<String>) -> LedgerError {
 macro_rules! validated_text {
     ($name:ident, $label:literal, $max:expr, $validator:expr) => {
         #[doc = $label]
-        #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
         #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
         #[serde(transparent)]
-        pub struct $name(
-            #[cfg_attr(feature = "json-schema", schemars(length(min = 1, max = $max)))] String,
-        );
+        pub struct $name(String);
 
         impl $name {
             pub fn new(value: impl Into<String>) -> Result<Self> {
@@ -102,7 +99,6 @@ validated_text!(
 
 macro_rules! positive_code {
     ($name:ident, $inner:ty, $primitive:ty) => {
-        #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
         #[derive(
             Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize,
         )]
@@ -135,7 +131,6 @@ positive_code!(DefectCode, NonZeroU16, u16);
 positive_code!(LogicalRevision, NonZeroU64, u64);
 
 /// A monotonic workspace mutation guard. Zero denotes an absent workspace.
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[derive(
     Clone, Copy, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize,
 )]
@@ -159,12 +154,9 @@ impl WorkspaceRevision {
 }
 
 /// A bounded workspace discovery page size.
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(transparent)]
-pub struct WorkspacePageSize(
-    #[cfg_attr(feature = "json-schema", schemars(range(min = 1, max = 256)))] u16,
-);
+pub struct WorkspacePageSize(u16);
 
 impl WorkspacePageSize {
     /// Largest workspace-name page returned by this crate.
@@ -203,9 +195,7 @@ fn format_code(prefix: char, code: u16) -> String {
 }
 
 /// Canonical workspace-local ledger path.
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-#[cfg_attr(feature = "json-schema", schemars(with = "LedgerPathWire"))]
 pub struct LedgerPath {
     workspace: WorkspaceName,
     code: LedgerCode,
@@ -233,9 +223,7 @@ impl fmt::Display for LedgerPath {
 }
 
 /// Canonical defect-row path.
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-#[cfg_attr(feature = "json-schema", schemars(with = "DefectPathWire"))]
 pub struct DefectPath {
     ledger: LedgerPath,
     code: DefectCode,
@@ -267,9 +255,7 @@ impl fmt::Display for DefectPath {
 }
 
 /// Exact immutable ledger-definition revision.
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-#[cfg_attr(feature = "json-schema", schemars(with = "LedgerRevisionPathWire"))]
 pub struct LedgerRevisionPath {
     path: LedgerPath,
     revision: LogicalRevision,
@@ -297,9 +283,7 @@ impl fmt::Display for LedgerRevisionPath {
 }
 
 /// Exact immutable defect-row revision.
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-#[cfg_attr(feature = "json-schema", schemars(with = "DefectRevisionPathWire"))]
 pub struct DefectRevisionPath {
     path: DefectPath,
     revision: LogicalRevision,
@@ -355,7 +339,6 @@ impl FromStr for DefectCode {
     }
 }
 
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct LedgerPathWire {
@@ -387,7 +370,6 @@ impl<'de> Deserialize<'de> for LedgerPath {
     }
 }
 
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct DefectPathWire {
@@ -419,7 +401,6 @@ impl<'de> Deserialize<'de> for DefectPath {
     }
 }
 
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct LedgerRevisionPathWire {
@@ -448,7 +429,6 @@ impl<'de> Deserialize<'de> for LedgerRevisionPath {
     }
 }
 
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct DefectRevisionPathWire {
@@ -478,10 +458,8 @@ impl<'de> Deserialize<'de> for DefectRevisionPath {
 }
 
 /// Closed column value type.
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(tag = "kind", content = "options", rename_all = "snake_case")]
-#[cfg_attr(feature = "json-schema", schemars(with = "ColumnTypeWire"))]
 pub enum ColumnType {
     Text,
     Integer,
@@ -496,7 +474,6 @@ impl ColumnType {
     }
 }
 
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[derive(Deserialize)]
 #[serde(
     tag = "kind",
@@ -528,12 +505,9 @@ impl<'de> Deserialize<'de> for ColumnType {
 }
 
 /// A nonempty, duplicate-free ordered choice domain.
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(transparent)]
-pub struct ChoiceOptions(
-    #[cfg_attr(feature = "json-schema", schemars(length(min = 1)))] Vec<ChoiceValue>,
-);
+pub struct ChoiceOptions(Vec<ChoiceValue>);
 
 impl ChoiceOptions {
     pub fn new(options: Vec<ChoiceValue>) -> Result<Self> {
@@ -566,7 +540,6 @@ impl<'de> Deserialize<'de> for ChoiceOptions {
 }
 
 /// One ordered ledger column.
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Column {
@@ -605,12 +578,9 @@ impl Column {
 }
 
 /// Ordered versioned schema for one ledger.
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(transparent)]
-pub struct LedgerSchema(
-    #[cfg_attr(feature = "json-schema", schemars(length(min = 1)))] Vec<Column>,
-);
+pub struct LedgerSchema(Vec<Column>);
 
 impl LedgerSchema {
     pub fn new(columns: Vec<Column>) -> Result<Self> {
@@ -651,7 +621,6 @@ impl<'de> Deserialize<'de> for LedgerSchema {
 }
 
 /// One typed cell value.
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(
     tag = "kind",
@@ -668,7 +637,6 @@ pub enum CellValue {
 }
 
 /// One uniquely keyed row cell.
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Cell {
@@ -689,7 +657,6 @@ impl Cell {
 }
 
 /// Canonical defect-row payload.
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(transparent)]
 pub struct DefectRow(Vec<Cell>);
@@ -751,7 +718,6 @@ impl<'de> Deserialize<'de> for DefectRow {
 }
 
 /// Ledger title and schema at one logical revision.
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LedgerDefinition {
@@ -772,7 +738,6 @@ impl LedgerDefinition {
 }
 
 /// Exact workspace mutation guard.
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WorkspaceGuard {
@@ -795,7 +760,6 @@ impl WorkspaceGuard {
     }
 }
 
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CreateLedger {
@@ -814,7 +778,6 @@ impl CreateLedger {
     }
 }
 
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
 pub enum DefectMutation {
@@ -827,9 +790,7 @@ pub enum DefectMutation {
     },
 }
 
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-#[cfg_attr(feature = "json-schema", schemars(with = "ApplyLedgerBatchWire"))]
 pub struct ApplyLedgerBatch {
     guard: WorkspaceGuard,
     ledger: LedgerRevisionPath,
@@ -837,7 +798,6 @@ pub struct ApplyLedgerBatch {
     mutations: Vec<DefectMutation>,
 }
 
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ApplyLedgerBatchWire {
@@ -888,7 +848,6 @@ impl ApplyLedgerBatch {
     }
 }
 
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(
     tag = "kind",
@@ -909,7 +868,6 @@ impl PurgeTarget {
     }
 }
 
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PurgeLedger {
@@ -928,7 +886,6 @@ impl PurgeLedger {
     }
 }
 
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(
     tag = "command",
@@ -951,7 +908,6 @@ impl Command {
     }
 }
 
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(
     tag = "result",
@@ -975,7 +931,6 @@ pub enum CommandResult {
     },
 }
 
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LedgerQuery {
@@ -994,9 +949,7 @@ impl LedgerQuery {
     }
 }
 
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-#[cfg_attr(feature = "json-schema", schemars(with = "TablePageQueryWire"))]
 pub struct TablePageQuery {
     guard: WorkspaceGuard,
     ledger: LedgerPath,
@@ -1004,7 +957,6 @@ pub struct TablePageQuery {
     limit: usize,
 }
 
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct TablePageQueryWire {
@@ -1055,7 +1007,6 @@ impl TablePageQuery {
 }
 
 /// Lexical workspace-name discovery query.
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WorkspacePageQuery {
@@ -1077,7 +1028,6 @@ impl WorkspacePageQuery {
     }
 }
 
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(
     tag = "query",
@@ -1095,9 +1045,7 @@ pub enum Query {
 }
 
 /// One bounded lexical page of workspace names.
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-#[cfg_attr(feature = "json-schema", schemars(with = "WorkspacePageWire"))]
 pub struct WorkspacePage {
     workspaces: Vec<WorkspaceName>,
     next_after: Option<WorkspaceName>,
@@ -1132,7 +1080,6 @@ impl WorkspacePage {
     }
 }
 
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct WorkspacePageWire {
@@ -1150,7 +1097,6 @@ impl<'de> Deserialize<'de> for WorkspacePage {
     }
 }
 
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WorkspaceView {
@@ -1166,7 +1112,6 @@ impl WorkspaceView {
     }
 }
 
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LedgerView {
@@ -1182,7 +1127,6 @@ impl LedgerView {
     }
 }
 
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DefectView {
@@ -1198,7 +1142,6 @@ impl DefectView {
     }
 }
 
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
 #[serde(
     tag = "kind",
@@ -1212,7 +1155,6 @@ pub enum ProgressValue {
     Unset,
 }
 
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProgressCount {
@@ -1232,7 +1174,6 @@ impl ProgressCount {
     }
 }
 
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TablePage {
@@ -1280,7 +1221,6 @@ impl TablePage {
     }
 }
 
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PurgePreview {
@@ -1312,7 +1252,6 @@ impl PurgePreview {
     }
 }
 
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(
     tag = "result",

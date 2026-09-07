@@ -428,44 +428,31 @@ fn navigation_constructor_and_json_reject_foreign_cursors_and_invalid_limits() {
     assert!(serde_json::from_value::<LedgerDirectoryQuery>(invalid).is_err());
 }
 
-#[cfg(feature = "json-schema")]
 #[test]
-fn schema_feature_exposes_closed_canonical_wires_without_changing_serialization() {
-    fn resolved<'a>(
-        root: &'a serde_json::Value,
-        value: &'a serde_json::Value,
-    ) -> &'a serde_json::Value {
-        match value.get("$ref").and_then(serde_json::Value::as_str) {
-            Some(reference) => resolved(
-                root,
-                root.pointer(reference.strip_prefix('#').unwrap()).unwrap(),
-            ),
-            None => value,
-        }
-    }
-    let schema = serde_json::to_value(schemars::schema_for!(LedgerDirectoryQuery)).unwrap();
-    let query = resolved(&schema, &schema);
-    assert_eq!(query["additionalProperties"], false);
-    let limit = resolved(&schema, &query["properties"]["limit"]);
-    assert_eq!(limit["minimum"], 1);
-    assert_eq!(limit["maximum"], 128);
-    assert_eq!(query["properties"]["limit"]["default"], 32);
-    let schema = serde_json::to_value(schemars::schema_for!(LedgerPath)).unwrap();
-    let path = resolved(&schema, &schema);
-    assert_eq!(path["additionalProperties"], false);
-    assert!(path["properties"].get("workspace").is_some());
-    assert!(path["properties"].get("path").is_some());
-    assert!(path["properties"].get("code").is_none());
+fn canonical_ledger_path_round_trips_and_incomplete_batch_input_is_rejected() {
     let wire = serde_json::json!({"workspace": "navigation", "path": "L01"});
     assert_eq!(
         serde_json::to_value(serde_json::from_value::<LedgerPath>(wire.clone()).unwrap()).unwrap(),
         wire
     );
-    let schema = serde_json::to_value(schemars::schema_for!(Command)).unwrap();
-    assert_eq!(schema["oneOf"].as_array().unwrap().len(), 3);
-    let schema = serde_json::to_value(schemars::schema_for!(NavigationResult)).unwrap();
-    assert_eq!(schema["oneOf"].as_array().unwrap().len(), 6);
     assert!(serde_json::from_value::<ApplyLedgerBatch>(serde_json::json!({"extra":true})).is_err());
+}
+
+#[test]
+fn owner_status_keeps_its_exact_serialized_representation() {
+    let status = LedgerStatus::new(
+        WorkspaceGuard::new(workspace(), WorkspaceRevision::new(7)),
+        LedgerRevisionPath::new(
+            LedgerPath::new(workspace(), LedgerCode::new(2).unwrap()),
+            LogicalRevision::new(3).unwrap(),
+        ),
+        0,
+        Vec::new(),
+    );
+    assert_eq!(
+        serde_json::to_string(&status).unwrap(),
+        r#"{"guard":{"workspace":"navigation","revision":7},"ledger":{"path":{"workspace":"navigation","path":"L02"},"revision":3},"rows":0,"progress":[]}"#,
+    );
 }
 
 #[tokio::test]

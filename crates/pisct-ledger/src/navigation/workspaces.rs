@@ -2,17 +2,13 @@ use super::*;
 
 /// Exact name-set guard. Ledger content changes do not invalidate name-only pages.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
-#[cfg_attr(feature = "json-schema", schemars(with = "WorkspaceNamesGuardWire"))]
 pub struct WorkspaceNamesGuard {
     workspaces: Box<[WorkspaceName]>,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 struct WorkspaceNamesGuardWire {
-    #[cfg_attr(feature = "json-schema", schemars(length(max = 4096)))]
     workspaces: Box<[WorkspaceName]>,
 }
 
@@ -52,8 +48,6 @@ impl<'de> Deserialize<'de> for WorkspaceNamesGuard {
 
 /// Exact continuation after a name delivered from the guarded directory.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
-#[cfg_attr(feature = "json-schema", schemars(with = "WorkspaceNamesCursorWire"))]
 pub struct WorkspaceNamesCursor {
     guard: WorkspaceNamesGuard,
     after: WorkspaceName,
@@ -61,7 +55,6 @@ pub struct WorkspaceNamesCursor {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 struct WorkspaceNamesCursorWire {
     guard: WorkspaceNamesGuard,
     after: WorkspaceName,
@@ -95,11 +88,6 @@ impl<'de> Deserialize<'de> for WorkspaceNamesCursor {
 
 /// Begin a workspace directory or continue its exact name-set snapshot.
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
-#[cfg_attr(
-    feature = "json-schema",
-    schemars(with = "WorkspaceNamesNavigationQueryWire")
-)]
 pub struct WorkspaceNamesNavigationQuery {
     limit: NavigationPageSize,
     guard: Option<WorkspaceNamesGuard>,
@@ -108,7 +96,6 @@ pub struct WorkspaceNamesNavigationQuery {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 struct WorkspaceNamesNavigationQueryWire {
     #[serde(default)]
     limit: NavigationPageSize,
@@ -181,7 +168,6 @@ impl<'de> Deserialize<'de> for WorkspaceNamesNavigationQuery {
 /// Name-only page with an exact guard; never accepted as persisted authority.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 pub struct WorkspaceNamesNavigationPage {
     guard: WorkspaceNamesGuard,
     workspaces: Box<[WorkspaceName]>,

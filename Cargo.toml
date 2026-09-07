@@ -9,9 +9,7 @@ members = [
     "crates/pisct-git",
     "crates/pisct-host",
     "crates/pisct-ledger",
-    "crates/pisct-mcp",
     "crates/pisct-process",
-    "crates/pisct-runtime",
     "crates/pisct-state-machine",
     "crates/pisct-state-machine-macros",
 ]
@@ -25,25 +23,13 @@ default-members = [
     "crates/pisct-git",
     "crates/pisct-host",
     "crates/pisct-ledger",
-    "crates/pisct-mcp",
     "crates/pisct-process",
-    "crates/pisct-runtime",
     "crates/pisct-state-machine",
     "crates/pisct-state-machine-macros",
 ]
 resolver = "3"
 
-# Release-derived packaging profile; never copy Cargo intermediates into the plugin.
-[profile.native-cli]
-inherits = "release"
-opt-level = "s"
-lto = "thin"
-codegen-units = 1
-strip = "symbols"
-debug = 0
-incremental = false
-
-# Optimized host/dashboard distribution; component versions remain independent.
+# Optimized CLI/dashboard distribution; component versions remain independent.
 [profile.native-release]
 inherits = "release"
 opt-level = 3

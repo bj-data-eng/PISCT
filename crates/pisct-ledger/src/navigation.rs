@@ -21,10 +21,7 @@ fn invalid(message: &'static str) -> LedgerError {
 /// Item bound for navigation, independent of persisted ledger limits.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(transparent)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
-pub struct NavigationPageSize(
-    #[cfg_attr(feature = "json-schema", schemars(range(min = 1, max = 128)))] u16,
-);
+pub struct NavigationPageSize(u16);
 
 impl NavigationPageSize {
     pub const MAX: u16 = 128;
@@ -61,7 +58,6 @@ impl<'de> Deserialize<'de> for NavigationPageSize {
 /// Exact directory continuation after one delivered ledger code.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 pub struct LedgerDirectoryCursor {
     guard: WorkspaceGuard,
     after: LedgerCode,
@@ -82,8 +78,6 @@ impl LedgerDirectoryCursor {
 /// Read an initial ledger directory, or continue its exact workspace snapshot.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(try_from = "LedgerDirectoryQueryWire")]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
-#[cfg_attr(feature = "json-schema", schemars(with = "LedgerDirectoryQueryWire"))]
 pub struct LedgerDirectoryQuery {
     workspace: WorkspaceName,
     continuation: Option<LedgerDirectoryCursor>,
@@ -92,7 +86,6 @@ pub struct LedgerDirectoryQuery {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 struct LedgerDirectoryQueryWire {
     workspace: WorkspaceName,
     #[serde(default)]
@@ -142,8 +135,6 @@ impl LedgerDirectoryQuery {
 /// Table continuation bound to both workspace state and exact schema revision.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(try_from = "LedgerTableCursorWire")]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
-#[cfg_attr(feature = "json-schema", schemars(with = "LedgerTableCursorWire"))]
 pub struct LedgerTableCursor {
     guard: WorkspaceGuard,
     ledger: LedgerRevisionPath,
@@ -152,7 +143,6 @@ pub struct LedgerTableCursor {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 struct LedgerTableCursorWire {
     guard: WorkspaceGuard,
     ledger: LedgerRevisionPath,
@@ -197,8 +187,6 @@ impl LedgerTableCursor {
 /// Atomically read a current schema and rows, or continue that exact snapshot.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(try_from = "LedgerTableQueryWire")]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
-#[cfg_attr(feature = "json-schema", schemars(with = "LedgerTableQueryWire"))]
 pub struct LedgerTableQuery {
     ledger: LedgerPath,
     continuation: Option<LedgerTableCursor>,
@@ -207,7 +195,6 @@ pub struct LedgerTableQuery {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 struct LedgerTableQueryWire {
     ledger: LedgerPath,
     #[serde(default)]
@@ -255,7 +242,6 @@ impl LedgerTableQuery {
 /// Read the current row when revision is absent, otherwise an immutable revision.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 pub struct DefectQuery {
     path: DefectPath,
     revision: Option<LogicalRevision>,
@@ -281,7 +267,6 @@ impl DefectQuery {
     rename_all = "snake_case",
     deny_unknown_fields
 )]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 pub enum NavigationQuery {
     Workspaces(WorkspaceNamesNavigationQuery),
     Directory(LedgerDirectoryQuery),
@@ -294,7 +279,6 @@ pub enum NavigationQuery {
 /// Compact current ledger identity and title, without history or schema payload.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 pub struct LedgerSummary {
     ledger: LedgerRevisionPath,
     title: LedgerTitle,
@@ -323,7 +307,6 @@ impl LedgerSummary {
 /// Exact directory page and the guard required by a subsequent mutation.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 pub struct LedgerDirectory {
     guard: WorkspaceGuard,
     ledgers: Vec<LedgerSummary>,
@@ -354,12 +337,15 @@ impl LedgerDirectory {
 }
 
 /// Exact current definition reference and derived progress from one snapshot.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+///
+/// This output-only projection cannot be decoded as authored authority.
+///
+/// ```compile_fail
+/// let _: pisct_ledger::LedgerStatus = serde_json::from_str("{}").unwrap();
+/// ```
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
-#[serde(bound(deserialize = "crate::received::Phase<RECEIVED>: crate::received::Receivable"))]
-#[cfg_attr(feature = "json-schema", schemars(rename = "LedgerStatus"))]
-pub struct LedgerStatus<const RECEIVED: bool = false> {
+pub struct LedgerStatus {
     guard: WorkspaceGuard,
     ledger: LedgerRevisionPath,
     rows: usize,
@@ -380,9 +366,6 @@ impl LedgerStatus {
             progress,
         }
     }
-}
-
-impl<const RECEIVED: bool> LedgerStatus<RECEIVED> {
     pub const fn guard(&self) -> &WorkspaceGuard {
         &self.guard
     }
@@ -400,7 +383,6 @@ impl<const RECEIVED: bool> LedgerStatus<RECEIVED> {
 /// Current definition and one complete row page resolved in the same actor turn.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 pub struct LedgerTable {
     guard: WorkspaceGuard,
     ledger: LedgerRevisionPath,
@@ -460,7 +442,6 @@ impl LedgerTable {
     rename_all = "snake_case",
     deny_unknown_fields
 )]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 pub enum NavigationResult {
     Workspaces(Box<WorkspaceNamesNavigationPage>),
     Directory(LedgerDirectory),

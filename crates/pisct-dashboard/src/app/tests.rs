@@ -1,7 +1,7 @@
 use super::*;
 use egui_kittest::{Harness, kittest::Queryable};
-use pisct_mcp::Shutdown;
 use tokio::sync::{mpsc, watch};
+use tokio_util::sync::CancellationToken as Shutdown;
 
 fn fixture() -> (Dashboard, mpsc::Sender<Event>, watch::Receiver<Interest>) {
     let (events, receiver) = mpsc::channel(4);
@@ -37,11 +37,17 @@ fn waiting_window_exposes_refresh_without_starting_host() {
     ));
     assert!(harness.query_by_label("Read-only dashboard").is_some());
     events
-        .try_send(Event::Waiting("Authentication failed".into()))
+        .try_send(Event::Failed {
+            id: crate::refresh::LoadId {
+                navigation: harness.state().view.navigation,
+                connection: harness.state().view.connection,
+            },
+            message: "Workspace unavailable".into(),
+        })
         .unwrap();
     harness.run();
     assert!(harness.state().view.stale);
-    assert_eq!(harness.state().notice, "Authentication failed");
+    assert!(harness.state().notice.contains("Workspace unavailable"));
 }
 
 #[test]

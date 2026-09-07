@@ -10,8 +10,6 @@ pub enum ErrorKind {
     Persistence,
     Core,
     Ledger,
-    Protocol,
-    Runtime,
     Shutdown,
     Internal,
     InvalidInput,
@@ -27,9 +25,6 @@ pub enum ErrorKind {
 #[non_exhaustive]
 pub enum Phase {
     Construction,
-    Election,
-    Session,
-    Tool,
     Shutdown,
     Registry,
     Invocation,

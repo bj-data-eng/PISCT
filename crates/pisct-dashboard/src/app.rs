@@ -40,7 +40,7 @@ impl Dashboard {
             repository: String::new(),
             search: String::new(),
             focused: true,
-            notice: "Waiting for PISCT host".into(),
+            notice: "Reading workspace registry".into(),
             activity: false,
         }
     }
@@ -92,19 +92,13 @@ impl Dashboard {
             .unwrap_or_default();
         while let Ok(event) = self.backend.events.try_recv() {
             match event {
-                Event::Connected(generation) => {
+                Event::Ready(generation) => {
                     self.view.connection = generation;
                     self.view.pending = None;
                     self.pending_location = None;
                     self.view.stale = true;
-                    self.notice = "Connected; refreshing…".into();
+                    self.notice = "Reading workspace snapshot…".into();
                     self.navigate(crate::assembly::fresh_location(&self.location));
-                }
-                Event::Waiting(message) => {
-                    self.notice = message;
-                    self.view.pending = None;
-                    self.pending_location = None;
-                    self.view.stale = true;
                 }
                 Event::Failed { id, message }
                     if id.navigation == self.view.navigation
@@ -127,7 +121,7 @@ impl Dashboard {
                         self.notice = if selection {
                             "Update ready; retained while text is selected"
                         } else {
-                            "Connected · read-only"
+                            "Current snapshot · read-only"
                         }
                         .into();
                     }
@@ -158,7 +152,7 @@ impl Dashboard {
             self.widgets.focus_clause(visible);
         }
         if was_pending && self.view.pending.is_none() {
-            self.notice = "Connected · read-only".into();
+            self.notice = "Current snapshot · read-only".into();
         }
         if let Some(snapshot) = &self.view.current
             && (!snapshot.navigation.is_empty() || snapshot.navigation_parent.is_some())
@@ -302,7 +296,7 @@ impl Dashboard {
             } else {
                 ui.heading("Connect to your planning");
                 ui.label(&self.notice);
-                ui.label("Start the standalone host separately using the same state path. This app will never start it for you.");
+                ui.label("Register a workspace with 'pisct workspace register'. Select a workspace to read its database directly.");
             }
         });
         if context.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::R)) {

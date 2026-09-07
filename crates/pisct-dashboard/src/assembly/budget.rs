@@ -87,7 +87,7 @@ mod tests {
     fn reconnect_does_not_release_source_still_displayed_by_the_previous_connection() {
         let mut cache = super::super::Cache::new(4);
         let source = cache.reserve(4).unwrap();
-        cache.begin_connection();
+        cache.begin_snapshot();
         assert!(cache.reserve(1).is_err());
         drop(source);
         assert!(cache.reserve(4).is_ok());

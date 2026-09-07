@@ -1,6 +1,6 @@
 [package]
 name = "pisct-generation"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.97"
 license = "MIT"
@@ -12,10 +12,10 @@ name = "pisct_generation"
 path = "src/lib.rs"
 
 [dependencies]
-pisct-core = { path = "../pisct-core", version = "=0.1.0" }
+pisct-core = { path = "../pisct-core", version = "=0.2.0" }
 
 [dev-dependencies]
-pisct-db = { path = "../pisct-db", version = "=0.1.0" }
+pisct-db = { path = "../pisct-db", version = "=0.2.0" }
 pisct-git = { path = "../pisct-git", version = "=0.1.0" }
 tempfile = "3.20"
 tokio = { version = "1.48", features = ["macros", "rt-multi-thread", "sync", "time"] }

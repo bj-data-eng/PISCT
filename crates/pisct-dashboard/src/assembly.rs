@@ -12,7 +12,8 @@ mod tests;
 
 use std::{collections::BTreeMap, sync::Arc};
 
-use pisct_host::inspection::{self, Outcome, Request, Response};
+use pisct_host::{Application, WorkspaceRead};
+use tokio_util::sync::CancellationToken;
 
 use crate::{
     DashboardError, ErrorKind,
@@ -22,6 +23,24 @@ use crate::{
 pub(crate) use address::address;
 pub(crate) use address::fresh_location;
 pub(crate) use budget::SourceLease;
+
+/// Dashboard navigation carries the domain's own query, never a transport request.
+#[derive(Clone, Debug)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "retained requests already live behind Arc<Request>; boxing core navigation would add a second allocation to every core read only to shrink short-lived stack values"
+)]
+pub(crate) enum Request {
+    Core(pisct_core::NavigationQuery),
+    Query(pisct_core::Query),
+    Ledger(pisct_ledger::NavigationQuery),
+}
+
+enum Response {
+    Core(pisct_core::NavigationResult),
+    Query(pisct_core::QueryResult),
+    Ledger(pisct_ledger::NavigationResult),
+}
 
 pub(crate) struct Cache {
     pool: budget::Pool,
@@ -38,8 +57,8 @@ impl Cache {
         }
     }
 
-    /// A replacement server may reuse purged addresses; no cache crosses it.
-    pub(crate) fn begin_connection(&mut self) {
+    /// Each refresh may observe a relocated or replaced database.
+    pub(crate) fn begin_snapshot(&mut self) {
         self.documents.clear();
         self.epochs.clear();
     }
@@ -70,36 +89,32 @@ impl Cache {
 }
 
 struct Session<'a> {
-    client: &'a inspection::Client,
-    cancellation: &'a pisct_mcp::Shutdown,
+    reader: Option<WorkspaceRead>,
+    cancellation: &'a CancellationToken,
     cache: &'a mut Cache,
     fresh: usize,
     snapshot: Snapshot,
 }
 
 impl Session<'_> {
-    async fn ask_read(
-        &mut self,
-        request: &Request,
-        workspace: &str,
-    ) -> Result<inspection::ReadResult, DashboardError> {
-        nested_read_result(request, self.ask(request).await?, workspace)
-    }
     async fn ask(&mut self, request: &Request) -> Result<Response, DashboardError> {
-        // Nonzero envelope accounting bounds even empty-page responses.
-        self.fresh(64)?;
-        match self
-            .client
-            .inspect(request, self.cancellation)
-            .await
-            .map_err(|error| DashboardError::with_source(ErrorKind::Protocol, error))?
-        {
-            Outcome::Success(response) => Ok(response),
-            Outcome::Failure(failure) => Err(DashboardError::message(
+        if self.cancellation.is_cancelled() {
+            return Err(DashboardError::message(
                 ErrorKind::Inspection,
-                format!("{:?}: {}", failure.kind(), failure.message()),
-            )),
+                "Read cancelled",
+            ));
         }
+        self.fresh(64)?;
+        let reader = self
+            .reader
+            .as_mut()
+            .ok_or_else(|| protocol("workspace read is absent"))?;
+        match request {
+            Request::Core(query) => reader.navigate_core(query.clone()).map(Response::Core),
+            Request::Query(query) => reader.query_core(query.clone()).await.map(Response::Query),
+            Request::Ledger(query) => reader.navigate_ledger(query.clone()).map(Response::Ledger),
+        }
+        .map_err(|error| DashboardError::with_source(ErrorKind::Inspection, error))
     }
 
     fn fresh(&mut self, bytes: usize) -> Result<(), DashboardError> {
@@ -163,92 +178,73 @@ impl Session<'_> {
 }
 
 pub(crate) async fn load(
-    client: &inspection::Client,
+    application: &Application,
     location: &Location,
-    cancellation: &pisct_mcp::Shutdown,
+    cancellation: &CancellationToken,
     cache: &mut Cache,
 ) -> Result<Snapshot, DashboardError> {
+    cache.begin_snapshot();
+    let reader = if matches!(location, Location::Workspaces) {
+        None
+    } else {
+        let workspace =
+            pisct_core::WorkspaceName::new(location.workspace()).map_err(input_error)?;
+        Some(
+            application
+                .read_workspace(&workspace)
+                .await
+                .map_err(input_error)?,
+        )
+    };
     let mut session = Session {
-        client,
+        reader,
         cancellation,
         cache,
         fresh: 0,
         snapshot: Snapshot::default(),
     };
-    match location {
-        Location::Workspaces => navigation::workspaces(&mut session).await?,
-        Location::Workspace(workspace) => navigation::workspace(&mut session, workspace).await?,
-        Location::Planning {
-            workspace,
-            path,
-            source,
-        } => planning::load(&mut session, workspace, path, *source).await?,
-        Location::Read {
-            workspace, request, ..
-        } => reads::load(&mut session, workspace, request).await?,
-        Location::Repository { workspace, name } => {
-            let key = pisct_core::RepositoryKey::new(
-                pisct_core::WorkspaceName::new(workspace.as_str()).map_err(input_error)?,
-                pisct_core::RepositoryName::new(name.as_str()).map_err(input_error)?,
-            );
-            let request = Request::repository(pisct_core::RepositoryQuery::new(key));
-            reads::load(&mut session, workspace, &request).await?;
+    let result = async {
+        match location {
+            Location::Workspaces => navigation::workspaces(&mut session, application).await?,
+            Location::Workspace(workspace) => {
+                navigation::workspace(&mut session, workspace).await?
+            }
+            Location::Planning {
+                workspace,
+                path,
+                source,
+            } => planning::load(&mut session, workspace, path, *source).await?,
+            Location::Read {
+                workspace, request, ..
+            } => reads::load(&mut session, workspace, request).await?,
+            Location::Repository { workspace, name } => {
+                let key = pisct_core::RepositoryKey::new(
+                    pisct_core::WorkspaceName::new(workspace.as_str()).map_err(input_error)?,
+                    pisct_core::RepositoryName::new(name.as_str()).map_err(input_error)?,
+                );
+                let request = Request::Query(pisct_core::Query::Repository(
+                    pisct_core::RepositoryQuery::new(key),
+                ));
+                reads::load(&mut session, workspace, &request).await?;
+            }
         }
+        Ok::<(), DashboardError>(())
     }
+    .await;
+    if let Some(reader) = session.reader.take() {
+        reader
+            .shutdown()
+            .await
+            .map_err(|error| DashboardError::with_source(ErrorKind::Shutdown, error))?;
+    }
+    result?;
     session.snapshot.source_bytes = session.fresh;
     Ok(session.snapshot)
 }
 
 fn protocol(message: impl Into<String>) -> DashboardError {
-    DashboardError::message(ErrorKind::Protocol, message)
-}
-fn read_result(response: Response) -> Result<inspection::ReadResult, DashboardError> {
-    match response {
-        Response::Read(result) => Ok(*result),
-        _ => Err(protocol("read selector returned a non-read result")),
-    }
-}
-fn nested_read_result(
-    request: &Request,
-    response: Response,
-    workspace: &str,
-) -> Result<inspection::ReadResult, DashboardError> {
-    let response = read_result(response)?;
-    reads::validate_response(request, &response, workspace)?;
-    Ok(response)
-}
-fn status_result(response: Response) -> Result<inspection::StatusResult, DashboardError> {
-    match response {
-        Response::Status(result) => Ok(*result),
-        _ => Err(protocol("status selector returned a non-status result")),
-    }
+    DashboardError::message(ErrorKind::Inspection, message)
 }
 fn input_error(error: impl std::error::Error + Send + Sync + 'static) -> DashboardError {
     DashboardError::with_source(ErrorKind::Inspection, error)
-}
-
-#[cfg(test)]
-mod nested_read_tests {
-    use super::*;
-    use serde_json::json;
-    #[test]
-    fn boundary_exact_read_rejects_a_typed_wrong_row_revision() {
-        let Location::Read { request, .. } = address("alpha/L01/D01/V01", "").unwrap() else {
-            panic!("exact typed row selector");
-        };
-        let response:Response=serde_json::from_value(json!({"op":"read","value":{"kind":"defect","value":{
-            "revision":{"path":{"ledger":{"workspace":"alpha","path":"L01"},"path":"D01"},"revision":2},"row":[]
-        }}})).unwrap();
-        assert!(nested_read_result(&request, response, "alpha").is_err());
-    }
-    #[test]
-    fn boundary_exact_read_accepts_only_the_requested_row_revision() {
-        let Location::Read { request, .. } = address("alpha/L01/D01/V01", "").unwrap() else {
-            panic!("exact typed row selector");
-        };
-        let response:Response=serde_json::from_value(json!({"op":"read","value":{"kind":"defect","value":{
-            "revision":{"path":{"ledger":{"workspace":"alpha","path":"L01"},"path":"D01"},"revision":1},"row":[]
-        }}})).unwrap();
-        assert!(nested_read_result(&request, response, "alpha").is_ok());
-    }
 }

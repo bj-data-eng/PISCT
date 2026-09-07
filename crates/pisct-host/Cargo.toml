@@ -1,10 +1,10 @@
 [package]
 name = "pisct-host"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.97"
 license = "MIT"
-description = "Local composition host for the standalone PISCT kernels"
+description = "Short-lived application composition for registered PISCT workspaces"
 publish = false
 autobins = false
 
@@ -13,11 +13,11 @@ name = "pisct_host"
 path = "src/lib.rs"
 
 [dependencies]
-pisct-core = { path = "../pisct-core", version = "=0.1.0" }
-pisct-db = { path = "../pisct-db", version = "=0.1.0" }
-pisct-generation = { path = "../pisct-generation", version = "=0.1.0" }
+pisct-core = { path = "../pisct-core", version = "=0.2.0" }
+pisct-db = { path = "../pisct-db", version = "=0.2.0" }
+pisct-generation = { path = "../pisct-generation", version = "=0.2.0" }
 pisct-git = { path = "../pisct-git", version = "=0.1.0" }
-pisct-ledger = { path = "../pisct-ledger", version = "=0.1.0" }
+pisct-ledger = { path = "../pisct-ledger", version = "=0.2.0" }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 tempfile = "3.20"

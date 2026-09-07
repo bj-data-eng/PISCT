@@ -2,14 +2,14 @@ use std::process::Command;
 
 fn dashboard() -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_pisct-dashboard"));
-    for variable in ["PISCT_STATE", "XDG_DATA_HOME", "HOME", "LOCALAPPDATA"] {
+    for variable in ["PISCT_REGISTRY", "XDG_DATA_HOME", "HOME", "LOCALAPPDATA"] {
         command.env_remove(variable);
     }
     command
 }
 
 #[test]
-fn no_argument_startup_reaches_state_resolution() {
+fn no_argument_startup_reaches_registry_resolution() {
     let output = dashboard()
         .env("XDG_DATA_HOME", "relative-xdg")
         .output()
@@ -25,19 +25,33 @@ fn no_argument_startup_reaches_state_resolution() {
 }
 
 #[test]
-fn relative_environment_state_is_rejected_without_creating_a_default() {
+fn relative_environment_registry_is_rejected_without_creating_a_default() {
     let root = tempfile::tempdir().expect("private temporary directory");
     let xdg = root.path().join("xdg");
     std::fs::create_dir(&xdg).expect("XDG base");
     let xdg = xdg.canonicalize().expect("canonical XDG base");
     let output = dashboard()
-        .env("PISCT_STATE", "relative.db")
+        .env("PISCT_REGISTRY", "relative.db")
         .env("XDG_DATA_HOME", &xdg)
         .output()
-        .expect("run dashboard with relative environment state");
+        .expect("run dashboard with relative environment registry");
     let stderr = String::from_utf8_lossy(&output.stderr);
 
     assert!(!output.status.success());
-    assert!(stderr.contains("PISCT_STATE must be absolute"), "{stderr}");
+    assert!(stderr.contains("must be an absolute"), "{stderr}");
     assert!(!xdg.join("pisct").exists());
+}
+
+#[test]
+fn retired_state_flag_is_rejected_and_help_describes_registry_selection() {
+    let help = dashboard().arg("--help").output().unwrap();
+    assert!(help.status.success());
+    let text = String::from_utf8(help.stdout).unwrap();
+    assert!(text.contains("--registry"));
+    assert!(!text.contains("PISCT_STATE"));
+    let retired = dashboard()
+        .args(["--state", "/tmp/unused"])
+        .output()
+        .unwrap();
+    assert_eq!(retired.status.code(), Some(2));
 }

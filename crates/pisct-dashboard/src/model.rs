@@ -1,6 +1,6 @@
 //! Lossy display models only: no wire decoding, mutation input, or persisted authority.
 
-use pisct_host::inspection::Request;
+use crate::assembly::Request;
 use std::sync::Arc;
 
 #[derive(Clone, Debug)]

@@ -1,4 +1,4 @@
-//! Read-only, attach-only native presentation of PISCT host inspection.
+//! Read-only native presentation of registered PISCT workspace snapshots.
 #![forbid(unsafe_code)]
 
 mod app;
@@ -17,7 +17,7 @@ mod test_support;
 pub use config::{DashboardConfig, DashboardError, ErrorKind};
 
 /// Run the native read-only dashboard on the main thread. Closing the window
-/// joins its background client owner before returning; it never stops the host.
+/// joins its background snapshot reader before returning.
 pub fn run(config: DashboardConfig) -> Result<(), DashboardError> {
     let context = egui::Context::default();
     let (owner, backend) = connection::BackendOwner::start(config, context.clone())?;

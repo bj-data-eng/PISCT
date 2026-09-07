@@ -1,13 +1,12 @@
 //! Owner-guarded table pages; historical rows never adopt a current schema.
 use super::*;
 use crate::model::{Link, Row, Table};
-use pisct_host::inspection::{NavigationEntry, Read, ReadResult, StatusResult};
 use pisct_ledger as ledger;
 
 pub(super) async fn status(
     session: &mut Session<'_>,
     workspace: &str,
-    value: inspection::LedgerStatus,
+    value: ledger::LedgerStatus,
 ) -> Result<(), DashboardError> {
     let query = ledger::LedgerTableQuery::new(
         value.ledger().path().clone(),
@@ -15,70 +14,31 @@ pub(super) async fn status(
         ledger::NavigationPageSize::default(),
     )
     .map_err(input_error)?;
-    let ReadResult::LedgerRows(page) = session
-        .ask_read(&Request::read(Read::LedgerRows(query)), workspace)
+    let Response::Ledger(ledger::NavigationResult::Table(page)) = session
+        .ask(&Request::Ledger(ledger::NavigationQuery::Table(query)))
         .await?
     else {
-        return Err(protocol("ledger selector returned another result"));
+        return Err(protocol("ledger query returned another result"));
     };
     if page.guard() != value.guard() || page.ledger() != value.ledger() {
         return Err(stale());
     }
-    table(session, workspace, *page).await
+    table(session, workspace, page).await
 }
-
 pub(super) async fn table(
     session: &mut Session<'_>,
     workspace: &str,
-    page: inspection::LedgerTable,
+    page: ledger::LedgerTable,
 ) -> Result<(), DashboardError> {
     if page.ledger().path().workspace().as_str() != workspace
         || page.guard().workspace().as_str() != workspace
     {
         return Err(protocol("ledger table belongs to another workspace"));
     }
-    let definition = match page.definition() {
-        NavigationEntry::Item(value) => value.clone(),
-        NavigationEntry::Deferred { deferred } => {
-            let ReadResult::LedgerDefinition(value) =
-                session.ask_read(&deferred.request(), workspace).await?
-            else {
-                return Err(protocol("deferred definition returned another result"));
-            };
-            if value.revision() != page.ledger() {
-                return Err(stale());
-            }
-            value.definition().clone()
-        }
-    };
-    let progress = match page.progress() {
-        NavigationEntry::Item(value) => value.clone(),
-        NavigationEntry::Deferred { deferred } => {
-            let ReadResult::LedgerProgress(value) =
-                session.ask_read(&deferred.request(), workspace).await?
-            else {
-                return Err(protocol("deferred progress returned another result"));
-            };
-            if value.guard() != page.guard() || value.ledger() != page.ledger() {
-                return Err(stale());
-            }
-            value.progress().to_vec()
-        }
-    };
+    let definition = page.definition();
     let mut rows = Vec::new();
     let mut last_code = None;
-    for entry in page.rows() {
-        let value = match entry {
-            NavigationEntry::Item(value) => value.clone(),
-            NavigationEntry::Deferred { deferred } => {
-                let ReadResult::Defect(value) =
-                    session.ask_read(&deferred.request(), workspace).await?
-                else {
-                    return Err(protocol("deferred row returned another result"));
-                };
-                value
-            }
-        };
+    for value in page.rows() {
         if value.revision().path().ledger() != page.ledger().path()
             || last_code.is_some_and(|last| last >= value.revision().path().code())
         {
@@ -87,28 +47,38 @@ pub(super) async fn table(
         last_code = Some(value.revision().path().code());
         let address = format!("{workspace}/{}", value.revision());
         let cells = row_cells(value.row(), definition.schema())?;
-        let request = Request::read(Read::Defect(ledger::DefectQuery::new(
+        let request = Request::Ledger(ledger::NavigationQuery::Defect(ledger::DefectQuery::new(
             value.revision().path().clone(),
             Some(value.revision().revision()),
         )));
-        let read = Link {
-            label: address.clone(),
-            location: address::read_location(workspace, &value.revision().to_string(), request),
-        };
         rows.push(Row {
-            address,
+            address: address.clone(),
             cells,
-            read,
+            read: Link {
+                label: address,
+                location: address::read_location(workspace, &value.revision().to_string(), request),
+            },
         });
     }
-    let next = page.next().map(|link| Link {
-        label: "Next rows (same ledger snapshot)".into(),
-        location: address::read_location(
-            workspace,
-            &format!("{} next page", page.ledger()),
-            link.request(),
-        ),
-    });
+    let next = page
+        .next()
+        .map(|cursor| -> Result<Link, DashboardError> {
+            let query = ledger::LedgerTableQuery::new(
+                page.ledger().path().clone(),
+                Some(cursor.clone()),
+                ledger::NavigationPageSize::default(),
+            )
+            .map_err(input_error)?;
+            Ok(Link {
+                label: "Next rows (same ledger snapshot)".into(),
+                location: address::read_location(
+                    workspace,
+                    &format!("{} next page", page.ledger()),
+                    Request::Ledger(ledger::NavigationQuery::Table(query)),
+                ),
+            })
+        })
+        .transpose()?;
     let table = Table {
         title: definition.title().to_string(),
         address: format!("{workspace}/{}", page.ledger()),
@@ -119,34 +89,25 @@ pub(super) async fn table(
             .map(|column| column.label().to_string())
             .collect(),
         rows,
-        progress: progress_text(&progress),
+        progress: progress_text(page.progress()),
         next,
     };
     session.text(table_bytes(&table))?;
     session.snapshot.title.clone_from(&table.title);
     session.snapshot.subtitle.clone_from(&table.address);
     session.text(table.title.len() + table.address.len())?;
-    let StatusResult::Ledger(current) = status_result(
-        session
-            .ask(&Request::ledger(page.ledger().path().clone()))
-            .await?,
-    )?
-    else {
-        return Err(protocol("ledger guard check returned another result"));
-    };
-    if current.guard() != page.guard() || current.ledger() != page.ledger() {
-        return Err(stale());
-    }
     session.snapshot.table = Some(table);
     session.link(Link {
         label: format!("Exact table schema {}", page.ledger()),
         location: address::read_location(
             workspace,
             &page.ledger().to_string(),
-            Request::read(Read::LedgerDefinition(ledger::LedgerQuery::new(
-                page.ledger().path().clone(),
-                Some(page.ledger().revision()),
-            ))),
+            Request::Ledger(ledger::NavigationQuery::Definition(
+                ledger::LedgerQuery::new(
+                    page.ledger().path().clone(),
+                    Some(page.ledger().revision()),
+                ),
+            )),
         ),
     })?;
     Ok(())
@@ -179,7 +140,9 @@ pub(super) fn definition(
         location: address::read_location(
             workspace,
             &value.revision().path().to_string(),
-            Request::ledger(value.revision().path().clone()),
+            Request::Ledger(ledger::NavigationQuery::Status(
+                value.revision().path().clone(),
+            )),
         ),
     })
 }
@@ -229,7 +192,7 @@ fn row_cells(
     schema: &ledger::LedgerSchema,
 ) -> Result<Vec<String>, DashboardError> {
     row.validate_against(schema)
-        .map_err(|error| DashboardError::with_source(ErrorKind::Protocol, error))?;
+        .map_err(|error| DashboardError::with_source(ErrorKind::Inspection, error))?;
     Ok(schema
         .columns()
         .iter()
@@ -326,7 +289,7 @@ mod row_validation_tests {
 
     fn assert_protocol_rejection(value: Value) {
         let error = row_cells(&received_row(value), &schema()).expect_err("invalid received row");
-        assert_eq!(error.kind(), ErrorKind::Protocol);
+        assert_eq!(error.kind(), ErrorKind::Inspection);
     }
 
     #[test]
