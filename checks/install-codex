@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Install an exact release using Python stdlib and the supported Codex CLI."""
+"""Install an exact release after manual removal of any existing PISCT plugin."""
 from pathlib import Path
 import sys
 

@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import shlex
 import shutil
 import stat
 import subprocess
@@ -17,7 +18,8 @@ import tempfile
 from release_contract import ContractError, MAX_BYTES, TARGET, plain_version, read_json, require, validate_archive, validate_tree
 
 REPOSITORY = "bj-data-eng/PISCT"
-OWNER = {"schemaVersion": 1, "owner": "pisct-release-installer"}
+OWNER = {"schemaVersion": 2, "owner": "pisct-release-installer"}
+TRANSACTION_SCHEMA = 2
 MARKETPLACE = {"name": "pisct", "interface": {"displayName": "PISCT"}, "plugins": [{
     "name": "pisct", "source": {"source": "local", "path": "./plugins/pisct"},
     "policy": {"installation": "AVAILABLE", "authentication": "ON_INSTALL"},
@@ -90,7 +92,13 @@ def _locked(base):
             "installer directory must be owned by this user and not group/world writable")
     marker = base / "INSTALLER.json"
     if marker.exists():
-        require(_read_managed_json(marker) == OWNER, "installer ownership marker mismatch")
+        try:
+            owner = _read_managed_json(marker)
+        except (ContractError, OSError) as error:
+            raise ContractError(f"manual cleanup required: installer state at {base} is not recognized; "
+                                "inspect and remove it before rerunning") from error
+        require(owner == OWNER, f"manual cleanup required: legacy or mismatched installer state at {base}; "
+                "inspect and remove it before rerunning")
     else:
         require(not any(base.iterdir()), f"unmanaged install-path collision: {base}")
         current = base.parent / "marketplace"
@@ -153,33 +161,51 @@ def _listed(codex):
     return markets["marketplaces"], plugins["installed"]
 
 
-def _preflight(codex, marketplace, replace):
-    markets, plugins = _listed(codex)
+def _retry_journal(base, package):
+    marker = base / "INSTALLER.json"
+    journal_path = base / "transaction.json"
+    if not base.is_dir() or base.is_symlink() or not marker.exists() or not journal_path.exists():
+        return None
+    try:
+        if _read_managed_json(marker) != OWNER:
+            return None
+        journal = _read_managed_json(journal_path)
+    except (ContractError, OSError):
+        return None
+    current_protocol = (isinstance(journal, dict) and
+                        set(journal) == {"schemaVersion", "phase", "version", "checksum"} and
+                        journal["schemaVersion"] == TRANSACTION_SCHEMA and
+                        journal["phase"] in ("external", "complete"))
+    if current_protocol:
+        require(journal["version"] == package.metadata["bundle"]["version"] and
+                journal["checksum"] == package.checksum,
+                "unfinished Codex install must be retried with the exact same archive before manual cleanup")
+        return journal
+    return None
+
+
+def _require_installable_codex_state(markets, plugins, marketplace, package, retry):
     ours = [row for row in markets if row["name"] == "pisct"]
-    require(len(ours) <= 1, "duplicate pisct marketplace registrations")
-    for row in ours:
-        require(row["root"] == str(marketplace), "pisct marketplace name is registered at another root")
-        source = row.get("marketplaceSource")
-        require(source is None or source == {"sourceType": "local", "source": str(marketplace)},
-                "pisct marketplace source collision")
-    personal = False
-    seen = set()
-    for row in plugins:
-        identity = row["pluginId"]
-        if row["name"] != "pisct" and not identity.startswith("pisct@"):
-            continue
-        require(row["name"] == "pisct" and identity.startswith("pisct@"),
-                "inconsistent PISCT plugin identity")
-        require(identity not in seen, "duplicate installed PISCT identity")
-        seen.add(identity)
-        if identity == "pisct@personal":
-            require(replace == "pisct@personal", "pisct@personal is installed; use --replace pisct@personal explicitly")
-            personal = True
-        else:
-            require(identity == "pisct@pisct", f"PISCT plugin collision: {identity}; resolve it explicitly")
-            require(row.get("source") == {"source": "local", "path": str(marketplace / "plugins/pisct")},
-                    "installed pisct@pisct has a different source")
-    return bool(ours), personal, markets, plugins
+    installed = [row for row in plugins
+                 if row["name"] == "pisct" or row["pluginId"].startswith("pisct@")]
+    retry_marketplace = (retry is not None and len(ours) == 1 and
+                         ours[0]["root"] == str(marketplace) and
+                         ours[0].get("marketplaceSource") in (
+                             None, {"sourceType": "local", "source": str(marketplace)}))
+    retry_plugin = (retry is not None and len(installed) == 1 and
+                    _desired_plugin_is_current(installed, marketplace,
+                                               package.metadata["bundle"]["version"]))
+    if installed and not retry_plugin:
+        commands = ", then ".join(
+            f"{shlex.join(['codex', 'plugin', 'remove', row['pluginId']])}"
+            for row in installed)
+        raise ContractError(f"PISCT is already installed. Remove it manually with {commands}, then rerun "
+                            "this installer; no existing plugin was changed")
+    if ours and not retry_marketplace:
+        raise ContractError("a PISCT marketplace is already registered. Remove it manually with "
+                            "codex plugin marketplace remove pisct, then rerun this installer; no "
+                            "existing registration was changed")
+    return bool(ours)
 
 
 def _desired_plugin_is_current(plugins, marketplace, version):
@@ -212,6 +238,16 @@ def _validate_marketplace(path):
     return validate_tree(path / "plugins/pisct")
 
 
+def _require_retry_artifact(path, package):
+    try:
+        metadata = _validate_marketplace(path)
+    except (ContractError, OSError) as error:
+        raise ContractError(f"installer artifact at {path} is not the exact retry archive; manual cleanup "
+                            "required") from error
+    require(metadata == package.metadata,
+            f"installer artifact at {path} differs from the exact retry archive; manual cleanup required")
+
+
 def _discard(path):
     if path.exists():
         _directory(path)
@@ -225,57 +261,49 @@ def _recover(base, package):
     for path in (stage, current, rollback):
         require(not path.is_symlink(), f"managed directory is a symlink: {path}")
     if not journal_path.exists():
-        require(not rollback.exists(), "rollback exists without transaction; manual reconciliation required")
-        _discard(stage)  # only private staging exists before journal admission
-        if current.exists():
-            metadata = _validate_marketplace(current)
-            require(metadata["bundle"]["version"] != package.metadata["bundle"]["version"] or
-                    metadata == package.metadata,
-                    "the same version is already installed with different release content")
+        residue = [str(path) for path in (stage, current, rollback) if path.exists()]
+        require(not residue, "local PISCT installation residue requires manual cleanup before rerunning: " +
+                ", ".join(residue))
         return None
-    journal = _read_managed_json(journal_path)
-    require(isinstance(journal, dict) and set(journal) == {"schemaVersion", "phase", "version", "checksum", "previous"}
-            and journal["schemaVersion"] == 1 and journal["phase"] in ("prepared", "external", "complete")
-            and type(journal["previous"]) is bool, "invalid installer transaction record")
+    try:
+        journal = _read_managed_json(journal_path)
+    except (ContractError, OSError) as error:
+        raise ContractError(f"installer transaction at {journal_path} is not recognized; inspect and remove "
+                            "it manually before rerunning") from error
+    require(isinstance(journal, dict) and
+            set(journal) == {"schemaVersion", "phase", "version", "checksum"} and
+            journal["schemaVersion"] == TRANSACTION_SCHEMA and
+            journal["phase"] in ("prepared", "external", "complete"),
+            f"legacy or mismatched installer transaction at {journal_path}; inspect and remove it manually "
+            "before rerunning")
+    require(journal["version"] == package.metadata["bundle"]["version"] and
+            journal["checksum"] == package.checksum,
+            "unfinished Codex install must be retried with the exact same archive before manual cleanup")
+    require(not rollback.exists(), f"unexpected rollback residue at {rollback}; inspect and remove it "
+            "manually before rerunning")
     if journal["phase"] == "prepared":
-        # No external command has been admitted. Restore the prior local source.
-        require(not journal["previous"] or current.exists() or rollback.exists(),
-                "prior marketplace is missing from both current and rollback; manual reconciliation required")
-        if rollback.exists():
-            _validate_marketplace(rollback)
-            _discard(current)
-            rollback.rename(current)
-            _sync(base.parent)
-        elif not journal["previous"]:
-            _discard(current)
+        # No external command has been admitted. Discard only exact artifacts of
+        # this transaction, then restart its local preparation.
+        for path in (stage, current):
+            if path.exists():
+                _require_retry_artifact(path, package)
+        _discard(current)
         _discard(stage)
         journal_path.unlink()
         _sync(base)
         _sync(base.parent)
         return None
-    if journal["phase"] == "complete":
-        require(journal["version"] == package.metadata["bundle"]["version"] and
-                journal["checksum"] == package.checksum,
-                "completed Codex install must be finalized with the exact same archive")
-        metadata = _validate_marketplace(current)
-        require(metadata == package.metadata,
-                "completed installed source differs from the validated archive")
-        if rollback.exists():
-            _validate_marketplace(rollback)
-        return journal
-    require(journal["version"] == package.metadata["bundle"]["version"] and
-            journal["checksum"] == package.checksum,
-            "unfinished Codex install may have changed external state; retry the exact same archive first")
-    metadata = _validate_marketplace(current)
-    require(metadata == package.metadata, "pending installed source differs from the validated archive")
-    if rollback.exists():
-        _validate_marketplace(rollback)
+    require(not stage.exists(), f"unexpected staging residue at {stage}; inspect and remove it manually "
+            "before rerunning")
+    _require_retry_artifact(current, package)
     return journal
 
 
 def _prepare(base, package):
     stage, rollback = (base / name for name in ("stage", "rollback"))
     current = base.parent / "marketplace"
+    require(not any(path.exists() or path.is_symlink() for path in (stage, rollback, current)),
+            "local PISCT installation residue requires manual cleanup before preparing an install")
     stage.mkdir(mode=0o700)
     plugin = stage / "plugins/pisct"
     plugin.mkdir(parents=True, mode=0o755)
@@ -284,13 +312,9 @@ def _prepare(base, package):
     definitions.mkdir(parents=True, mode=0o755)
     _json_write(definitions / "marketplace.json", MARKETPLACE)
     _validate_marketplace(stage)
-    journal = {"schemaVersion": 1, "phase": "prepared", "version": package.metadata["bundle"]["version"],
-               "checksum": package.checksum, "previous": current.exists()}
+    journal = {"schemaVersion": TRANSACTION_SCHEMA, "phase": "prepared",
+               "version": package.metadata["bundle"]["version"], "checksum": package.checksum}
     _json_write(base / "transaction.json", journal)
-    if current.exists():
-        current.rename(rollback)
-        _sync(base)
-        _sync(base.parent)
     stage.rename(current)
     _sync(base)
     _sync(base.parent)
@@ -306,17 +330,21 @@ def _finish_transaction(base):
     _sync(base)
 
 
-def _install(package, replace):
+def _install(package):
     codex = _tool("codex")
     base = _base_path()
     current = base.parent / "marketplace"
+    markets, plugins = _listed(codex)
+    retry = _retry_journal(base, package)
+    _require_installable_codex_state(markets, plugins, current, package, retry)
     with _locked(base):
-        # Inspect identities before any source promotion or explicit replacement.
-        registered, personal, markets, plugins = _preflight(codex, current, replace)
+        markets, plugins = _listed(codex)
+        retry = _retry_journal(base, package)
+        registered = _require_installable_codex_state(
+            markets, plugins, current, package, retry)
         journal = _recover(base, package)
         if journal is not None and journal["phase"] == "complete":
             _require_current_codex_state(markets, plugins, current, journal["version"])
-            require(not personal, "completed Codex install still contains pisct@personal")
             _finish_transaction(base)
             journal = None
         else:
@@ -329,15 +357,10 @@ def _install(package, replace):
                     _command(codex, "plugin", "add", "pisct@pisct", "--json")
                 markets, plugins = _listed(codex)
                 _require_current_codex_state(markets, plugins, current, journal["version"])
-                if personal:
-                    _command(codex, "plugin", "remove", "pisct@personal", "--json")
-                    _, plugins = _listed(codex)
-                    require(not any(row["pluginId"] == "pisct@personal" for row in plugins),
-                            "Codex readback still shows pisct@personal")
             except (ContractError, OSError) as error:
                 raise ContractError(f"{error}\nCodex state may have changed. The validated current source and any "
-                                    f"previous source at {base / 'rollback'} were retained. Retry the exact same archive "
-                                    "and replacement option; no automatic Codex rollback was attempted.") from error
+                                    "transaction record were retained. Retry the exact same archive; no automatic "
+                                    "Codex rollback or removal was attempted.") from error
             journal["phase"] = "complete"
             _json_write(base / "transaction.json", journal)
             _finish_transaction(base)
@@ -382,16 +405,18 @@ def _acquire(options, directory):
 
 
 def main(arguments=None):
-    parser = argparse.ArgumentParser(description="Install an exact validated PISCT release into Codex.", allow_abbrev=False)
+    parser = argparse.ArgumentParser(
+        description="Install an exact validated PISCT release into Codex.",
+        epilog="Remove any existing PISCT plugin and marketplace manually before a fresh installation.",
+        allow_abbrev=False)
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--archive", help="release .tar.gz with adjacent .sha256")
     source.add_argument("--version", help="exact plain SemVer of a published bj-data-eng/PISCT GitHub release")
-    parser.add_argument("--replace", choices=["pisct@personal"], help="explicitly remove only the old personal plugin after successful installation")
     arguments = list(sys.argv[1:] if arguments is None else arguments)
     seen = set()
     for argument in arguments:
         option = argument.split("=", 1)[0]
-        if option in ("--archive", "--version", "--replace"):
+        if option in ("--archive", "--version"):
             if option in seen:
                 parser.error(f"option may be supplied only once: {option}")
             seen.add(option)
@@ -402,7 +427,7 @@ def main(arguments=None):
         with tempfile.TemporaryDirectory(prefix="pisct-release-") as temporary:
             archive = _acquire(options, Path(temporary))
             package = validate_archive(archive, options.version)
-            _install(package, options.replace)
+            _install(package)
         return 0
     except (ContractError, OSError, EOFError, tarfile.TarError, subprocess.TimeoutExpired) as error:
         print(f"install-codex: {error}", file=sys.stderr)
