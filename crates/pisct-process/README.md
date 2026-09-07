@@ -16,14 +16,15 @@ bin/pisct run --timeout-seconds 900 -- cargo test --offline --locked -p package
 ```
 
 The packaging command runs from any directory, builds offline with locked
-dependencies using the release-derived `native-cli` profile, and atomically
-copies only the native optimized, stripped executable into
-`bin/pisct`. Its isolated temporary Cargo target tree
-is removed after packaging; existing workspace caches are untouched. The binary
-is generated and Git-ignored. Include it when packaging the plugin for the matching
-OS/architecture. The trusted session hook or explicit `bin/pisct self install`
-copies it directly to `~/.local/bin/pisct`. The process skill resolves the installed
-CLI from PATH and requires the supported `pisct 0.1.x` version. Source packaging
+dependencies using the release-derived `native-release` profile, and copies the
+native optimized, stripped CLI/dashboard pair into `bin/pisct` and
+`bin/pisct-dashboard`. Each replacement is atomic; the pair is not. Its isolated
+temporary Cargo target tree is removed after packaging; existing workspace caches
+are untouched. Both binaries are generated and Git-ignored. Include both when
+packaging the plugin for the matching OS/architecture. The trusted session hook
+or explicit `bin/pisct self install` installs the pair into `~/.local/bin`.
+The process skill resolves the installed CLI from PATH and requires the supported
+`pisct 0.2.x` version. Source packaging
 does not modify an installed plugin or global Codex configuration. Skill execution
 never builds, downloads, or installs anything. See the
 [CLI setup guide](../../docs/getting-started.md#prove-first-success).
