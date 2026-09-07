@@ -21,6 +21,7 @@ const POLL: Duration = Duration::from_millis(10);
 struct Fixture {
     directory: tempfile::TempDir,
     home: PathBuf,
+    bundle: PathBuf,
 }
 
 impl Fixture {
@@ -33,7 +34,16 @@ impl Fixture {
             .join("home with spaces");
         fs::create_dir(&home).unwrap();
         fs::set_permissions(&home, fs::Permissions::from_mode(0o700)).unwrap();
-        Self { directory, home }
+        let bundle = directory.path().join("bundle with spaces");
+        fs::create_dir(&bundle).unwrap();
+        for name in ["pisct", "pisct-dashboard"] {
+            fs::copy(env!("CARGO_BIN_EXE_pisct"), bundle.join(name)).unwrap();
+        }
+        Self {
+            directory,
+            home,
+            bundle,
+        }
     }
 
     fn bin(&self) -> PathBuf {
@@ -60,7 +70,7 @@ impl Fixture {
     }
 
     fn cli(&self) -> Command {
-        self.command(env!("CARGO_BIN_EXE_pisct"))
+        self.command(self.bundle.join("pisct"))
     }
 
     fn run(&self, args: &[&str]) -> Output {
@@ -82,13 +92,17 @@ impl Fixture {
         );
         let version = self.execute(self.command(self.target()).arg("--version"));
         assert_success(&version);
-        assert_eq!(version.stdout, b"pisct 0.1.0\n");
+        assert_eq!(
+            version.stdout,
+            format!("pisct {}\n", env!("CARGO_PKG_VERSION")).as_bytes()
+        );
         let receipt = fs::read(self.state().join("ownership.json")).expect("ownership receipt");
         let _: serde_json::Value = serde_json::from_slice(&receipt).expect("JSON receipt");
     }
 
     fn assert_removed(&self) {
         assert!(!self.target().exists());
+        assert!(!self.bin().join("pisct-dashboard").exists());
         assert!(!self.state().join("ownership.json").exists());
         assert!(self.state().join("install.lock").is_file());
     }
@@ -607,6 +621,11 @@ impl DeclaredHook {
             .join("plugin root with spaces");
         fs::create_dir_all(plugin.join("bin")).unwrap();
         fs::copy(env!("CARGO_BIN_EXE_pisct"), plugin.join("bin/pisct")).unwrap();
+        fs::copy(
+            env!("CARGO_BIN_EXE_pisct"),
+            plugin.join("bin/pisct-dashboard"),
+        )
+        .unwrap();
         Self {
             command,
             timeout,
@@ -655,11 +674,15 @@ fn concurrent_declared_hooks_converge_on_one_usable_installation() {
         assert_success(&process.wait());
     }
     fixture.assert_installed();
-    let files: Vec<_> = fs::read_dir(fixture.bin())
+    let mut files: Vec<_> = fs::read_dir(fixture.bin())
         .unwrap()
         .map(|entry| entry.unwrap().file_name())
         .collect();
-    assert_eq!(files, [OsString::from("pisct")]);
+    files.sort();
+    assert_eq!(
+        files,
+        [OsString::from("pisct"), OsString::from("pisct-dashboard")]
+    );
     let repeated = hook.start(&fixture).wait();
     assert_success(&repeated);
     assert!(repeated.stdout.is_empty(), "{repeated:?}");

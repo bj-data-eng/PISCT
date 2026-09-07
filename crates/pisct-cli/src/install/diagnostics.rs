@@ -17,6 +17,9 @@ enum PathStatus {
 }
 
 fn path_status(target: &Path, path: Option<&std::ffi::OsStr>) -> PathStatus {
+    let Some(name) = target.file_name() else {
+        return PathStatus::Missing;
+    };
     let Some(path) = path else {
         return PathStatus::Missing;
     };
@@ -25,9 +28,9 @@ fn path_status(target: &Path, path: Option<&std::ffi::OsStr>) -> PathStatus {
     };
     for directory in std::env::split_paths(path) {
         let candidate = if directory.as_os_str().is_empty() {
-            PathBuf::from(".").join("pisct")
+            PathBuf::from(".").join(name)
         } else {
-            directory.join("pisct")
+            directory.join(name)
         };
         if let Ok(metadata) = std::fs::metadata(&candidate)
             && metadata.is_file()
@@ -55,10 +58,16 @@ pub(super) fn message(
     })?;
     let target = home.join(".local/bin/pisct");
     let mut message = match change {
-        Change::Installed => format!("Installed pisct at {}.", quoted(&target)),
-        Change::Updated => format!("Updated pisct at {}.", quoted(&target)),
+        Change::Installed => format!(
+            "Installed pisct and pisct-dashboard in {}.",
+            quoted(&home.join(".local/bin"))
+        ),
+        Change::Updated => format!(
+            "Updated pisct and pisct-dashboard in {}.",
+            quoted(&home.join(".local/bin"))
+        ),
         Change::Uninstalled => format!(
-            "Uninstalled pisct from {}. The stable installation lock remains.",
+            "Uninstalled owned pisct and pisct-dashboard from {}. The stable installation lock remains.",
             quoted(&target)
         ),
         Change::Unchanged if uninstall => format!(
@@ -68,11 +77,22 @@ pub(super) fn message(
         Change::Unchanged => format!("pisct is already current at {}.", quoted(&target)),
     };
     if !uninstall {
-        match path_status(&target, config.path.as_deref()) {
-            PathStatus::Healthy if hook && change == Change::Unchanged => return Ok(None),
-            PathStatus::Healthy => {},
-            PathStatus::Missing => message.push_str(&format!(" PATH does not resolve this installation. Add {} to PATH, or invoke {} directly.", quoted(&home.join(".local/bin")), quoted(&target))),
-            PathStatus::Shadowed(candidate) => message.push_str(&format!(" PATH resolves {} first. Move {} before that directory in PATH, or invoke {} directly.", quoted(&candidate), quoted(&home.join(".local/bin")), quoted(&target))),
+        let mut healthy = true;
+        for target in [&target, &home.join(".local/bin/pisct-dashboard")] {
+            match path_status(target, config.path.as_deref()) {
+                PathStatus::Healthy => {}
+                PathStatus::Missing => {
+                    healthy = false;
+                    message.push_str(&format!(" PATH does not resolve this installation. Add {} to PATH, or invoke {} directly.", quoted(&home.join(".local/bin")), quoted(target)));
+                }
+                PathStatus::Shadowed(candidate) => {
+                    healthy = false;
+                    message.push_str(&format!(" PATH resolves {} first. Move {} before that directory in PATH, or invoke {} directly.", quoted(&candidate), quoted(&home.join(".local/bin")), quoted(target)));
+                }
+            }
+        }
+        if healthy && hook && change == Change::Unchanged {
+            return Ok(None);
         }
     }
     Ok(Some(message))

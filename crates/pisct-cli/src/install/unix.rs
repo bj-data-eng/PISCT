@@ -1,3 +1,5 @@
+#[path = "artifacts.rs"]
+mod artifacts;
 #[path = "diagnostics.rs"]
 mod diagnostics;
 #[path = "filesystem.rs"]
@@ -5,14 +7,13 @@ mod filesystem;
 #[path = "receipt.rs"]
 mod receipt;
 
+use artifacts::{CLI, Current, DASHBOARD, Sources, observed_owned};
 use filesystem::Directory;
-use receipt::{
-    Identity, Pending, Receipt, StoredReceipt, Temporary, observe, remove_exact, require_identity,
-};
+use receipt::{Identity, StoredReceipt, remove_exact, require_identity};
 use std::fmt;
 use std::fs::File;
-use std::io::{Seek, Write};
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::io::Write;
+use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
@@ -89,6 +90,7 @@ enum Checkpoint {
     RecoverySync,
     BeforePending,
     BeforeRename,
+    AfterDashboardRename,
     AfterRename,
     AfterUnlink,
     #[cfg(test)]
@@ -188,43 +190,43 @@ fn reconcile(
     bin: &Directory,
     state: &Directory,
     stored: &mut StoredReceipt,
-) -> Result<(Option<Identity>, bool)> {
-    let target = observe(bin, "pisct")?;
-    let Some(receipt) = stored.receipt.clone() else {
-        if target.is_some() {
-            return Err(Error::ForeignFile(bin.path.join("pisct")));
-        }
-        return Ok((None, false));
+    uninstall: bool,
+) -> Result<(Current, bool)> {
+    let receipt = stored.receipt.clone();
+    let cli = receipt.as_ref().and_then(|receipt| receipt.current.clone());
+    let dashboard = receipt
+        .as_ref()
+        .and_then(|receipt| receipt.dashboard.clone());
+    let pending = receipt.as_ref().and_then(|receipt| receipt.pending.clone());
+    let pending_dashboard = receipt
+        .as_ref()
+        .and_then(|receipt| receipt.pending_dashboard.clone());
+    // Validate both destinations and journalled stages before cleaning either.
+    let current = Current {
+        cli: observed_owned(bin, CLI, &cli, &pending, uninstall)?,
+        dashboard: observed_owned(bin, DASHBOARD, &dashboard, &pending_dashboard, uninstall)?,
     };
-    if let Some(pending) = receipt.pending {
-        if target.as_ref() == Some(&pending.identity) {
+    let recovered = pending
+        .as_ref()
+        .is_some_and(|pending| current.cli.as_ref() == Some(&pending.identity))
+        || pending_dashboard
+            .as_ref()
+            .is_some_and(|pending| current.dashboard.as_ref() == Some(&pending.identity));
+    if pending.is_some()
+        || pending_dashboard.is_some()
+        || current.cli != cli
+        || current.dashboard != dashboard
+    {
+        // A pair is not rename-atomic. Preserve an already-published slot and
+        // discard only identified unpublished stages; the bundle repairs the
+        // remaining slot on this unchanged retry. Never pretend to roll back.
+        for pending in [pending, pending_dashboard].into_iter().flatten() {
             remove_exact(bin, &pending.temporary, &pending.identity)?;
-            bin.sync()?;
-            stored.store(
-                state,
-                Some(Receipt::new(Some(pending.identity.clone()), None)),
-            )?;
-            return Ok((Some(pending.identity), true));
         }
-        if target.is_some() && target != receipt.current {
-            return Err(Error::ForeignFile(bin.path.join("pisct")));
-        }
-        remove_exact(bin, &pending.temporary, &pending.identity)?;
-        let reconciled = target
-            .clone()
-            .map(|current| Receipt::new(Some(current), None));
         bin.sync()?;
-        stored.store(state, reconciled)?;
-        return Ok((target, false));
+        stored.store(state, current.receipt())?;
     }
-    if target.is_some() && target != receipt.current {
-        return Err(Error::ForeignFile(bin.path.join("pisct")));
-    }
-    if target.is_none() {
-        bin.sync()?;
-        stored.store(state, None)?;
-    }
-    Ok((target, false))
+    Ok((current, recovered))
 }
 
 fn run(config: &Config, uninstall: bool) -> Result<Change> {
@@ -268,104 +270,48 @@ fn run(config: &Config, uninstall: bool) -> Result<Change> {
     if config.interruption == Some(Checkpoint::RecoverySync) {
         bin.fail_next_sync();
     }
-    let (current, recovered) = reconcile(&bin, &state, &mut stored)?;
+    let (mut current, recovered) = reconcile(&bin, &state, &mut stored, uninstall)?;
     if uninstall {
-        if let Some(current) = current {
-            remove_exact(&bin, "pisct", &current)?;
+        if current.any() {
+            for (name, identity) in [(DASHBOARD, &current.dashboard), (CLI, &current.cli)] {
+                if let Some(identity) = identity {
+                    remove_exact(&bin, name, identity)?;
+                }
+            }
             config.checkpoint(Checkpoint::AfterUnlink)?;
             stored.store(&state, None)?;
             return Ok(Change::Uninstalled);
         }
         return Ok(Change::Unchanged);
     }
-    let mut source = rustix::fs::open(
-        &config.source,
-        rustix::fs::OFlags::RDONLY
-            | rustix::fs::OFlags::NOFOLLOW
-            | rustix::fs::OFlags::NONBLOCK
-            | rustix::fs::OFlags::CLOEXEC,
-        rustix::fs::Mode::empty(),
-    )
-    .map(File::from)
-    .map_err(|source| Error::Io {
-        action: "open running executable",
-        source: source.into(),
-    })?;
-    let source_identity = Identity::read(&mut source, &config.source, true)?;
-    if current
-        .as_ref()
-        .is_some_and(|identity| identity.same_content(&source_identity))
-    {
-        require_identity(&bin, "pisct", current.as_ref())?;
+    let mut sources = Sources::open(config)?;
+    let was_installed = current.any();
+    let mut staged = sources.stage(config, &bin, &current)?;
+    if !staged.any() {
+        current.require(&bin)?;
         return Ok(if recovered {
             Change::Updated
         } else {
             Change::Unchanged
         });
     }
-    let mut temporary = Temporary::new(&bin, receipt::TEMP_PREFIX)?;
-    let preparation = (|| {
-        source.rewind().map_err(|source| Error::Io {
-            action: "rewind running executable",
-            source,
-        })?;
-        std::io::copy(&mut source, &mut temporary.file).map_err(|source| Error::Io {
-            action: "stage executable",
-            source,
-        })?;
-        temporary
-            .file
-            .set_permissions(std::fs::Permissions::from_mode(0o755))
-            .and_then(|()| temporary.file.sync_all())
-            .map_err(|source| Error::Io {
-                action: "sync staged executable",
-                source,
-            })?;
-        let identity = Identity::read(&mut temporary.file, &bin.path.join(&temporary.name), false)?;
-        if !source_identity.same_content(&identity)
-            || Identity::read(&mut source, &config.source, true)? != source_identity
-        {
-            return Err(Error::UnsafePath(config.source.clone()));
-        }
-        bin.sync()?;
-        config.checkpoint(Checkpoint::BeforePending)?;
-        Ok(identity)
-    })();
-    let pending_identity = match preparation {
-        Ok(identity) => identity,
-        Err(error) => return Err(temporary.failure(error)),
-    };
-    let publication = stored.store(
-        &state,
-        Some(Receipt::new(
-            current.clone(),
-            Some(Pending {
-                identity: pending_identity.clone(),
-                temporary: temporary.name.clone(),
-            }),
-        )),
-    );
+    if let Err(error) = bin
+        .sync()
+        .and_then(|()| config.checkpoint(Checkpoint::BeforePending))
+    {
+        return Err(staged.failure(error));
+    }
+    let publication = stored.store(&state, Some(staged.receipt(&current)));
     // A record rename may have succeeded even when its directory sync failed.
     // In that uncertain case recovery owns the staged file on the next retry.
-    if stored
-        .receipt
-        .as_ref()
-        .and_then(|receipt| receipt.pending.as_ref())
-        .is_some_and(|pending| pending.temporary == temporary.name)
-    {
-        temporary.retain();
-    }
+    staged.retain_recorded(stored.receipt.as_ref());
     if let Err(error) = publication {
-        return Err(temporary.failure(error));
+        return Err(staged.failure(error));
     }
     config.checkpoint(Checkpoint::BeforeRename)?;
-    require_identity(&bin, "pisct", current.as_ref())?;
-    require_identity(&bin, &temporary.name, Some(&pending_identity))?;
-    bin.rename(&temporary.name, "pisct", current.is_none())?;
-    config.checkpoint(Checkpoint::AfterRename)?;
-    bin.sync()?;
-    stored.store(&state, Some(Receipt::new(Some(pending_identity), None)))?;
-    Ok(if current.is_some() {
+    staged.publish(config, &bin, &mut current)?;
+    stored.store(&state, current.receipt())?;
+    Ok(if was_installed {
         Change::Updated
     } else {
         Change::Installed

@@ -1,6 +1,10 @@
+use super::receipt::Temporary;
 use super::*;
 use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+#[path = "paired_tests.rs"]
+mod paired;
 
 struct Fixture {
     _temp: tempfile::TempDir,
@@ -15,6 +19,10 @@ impl Fixture {
         let source = home.join("source");
         fs::write(&source, b"first executable").expect("source bytes");
         fs::set_permissions(&source, fs::Permissions::from_mode(0o700)).expect("executable source");
+        let dashboard = source.with_file_name("pisct-dashboard");
+        fs::write(&dashboard, b"dashboard executable").expect("dashboard source");
+        fs::set_permissions(&dashboard, fs::Permissions::from_mode(0o700))
+            .expect("dashboard permissions");
         Self {
             _temp: temp,
             config: Config {
@@ -595,6 +603,8 @@ fn failed_recovery_sync_preserves_ownership_until_an_unchanged_retry() {
         } else {
             run(&fixture.config, false).expect("initial install");
             fs::remove_file(fixture.target()).expect("prior uncertain executable removal");
+            fs::remove_file(fixture.target().with_file_name("pisct-dashboard"))
+                .expect("prior uncertain companion removal");
         }
         let before = fs::read(receipt_path(&fixture)).expect("ownership before recovery");
         fixture.config.interruption = Some(Checkpoint::RecoverySync);

@@ -95,14 +95,64 @@ pub(super) struct Pending {
     pub(super) temporary: String,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, Serialize)]
 pub(super) struct Receipt {
     version: u8,
-    #[serde(deserialize_with = "required_option")]
     pub(super) current: Option<Identity>,
-    #[serde(deserialize_with = "required_option")]
     pub(super) pending: Option<Pending>,
+    pub(super) dashboard: Option<Identity>,
+    pub(super) pending_dashboard: Option<Pending>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PairReceipt {
+    version: u8,
+    #[serde(deserialize_with = "required_option")]
+    current: Option<Identity>,
+    #[serde(deserialize_with = "required_option")]
+    pending: Option<Pending>,
+    #[serde(deserialize_with = "required_option")]
+    dashboard: Option<Identity>,
+    #[serde(deserialize_with = "required_option")]
+    pending_dashboard: Option<Pending>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LegacyReceipt {
+    version: u8,
+    #[serde(deserialize_with = "required_option")]
+    current: Option<Identity>,
+    #[serde(deserialize_with = "required_option")]
+    pending: Option<Pending>,
+}
+
+impl<'de> Deserialize<'de> for Receipt {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Wire {
+            Pair(PairReceipt),
+            Legacy(LegacyReceipt),
+        }
+        let receipt = match Wire::deserialize(deserializer)? {
+            Wire::Pair(wire) if wire.version == 2 => Self::pair(
+                wire.current,
+                wire.pending,
+                wire.dashboard,
+                wire.pending_dashboard,
+            ),
+            Wire::Legacy(wire) if wire.version == 1 => {
+                Self::pair(wire.current, wire.pending, None, None)
+            }
+            _ => return Err(serde::de::Error::custom("unsupported ownership record")),
+        };
+        receipt.validate().map_err(serde::de::Error::custom)?;
+        Ok(receipt)
+    }
 }
 
 fn required_option<'de, D, T>(deserializer: D) -> std::result::Result<Option<T>, D::Error>
@@ -114,22 +164,45 @@ where
 }
 
 impl Receipt {
-    pub(super) fn new(current: Option<Identity>, pending: Option<Pending>) -> Self {
+    pub(super) fn pair(
+        current: Option<Identity>,
+        pending: Option<Pending>,
+        dashboard: Option<Identity>,
+        pending_dashboard: Option<Pending>,
+    ) -> Self {
         Self {
-            version: 1,
+            version: 2,
             current,
             pending,
+            dashboard,
+            pending_dashboard,
         }
     }
 
     fn validate(&self) -> Result<()> {
-        if self.version != 1 || (self.current.is_none() && self.pending.is_none()) {
+        if self.version != 2
+            || (self.current.is_none()
+                && self.pending.is_none()
+                && self.dashboard.is_none()
+                && self.pending_dashboard.is_none())
+        {
             return Err(Error::InvalidReceipt);
         }
-        if let Some(identity) = &self.current {
+        for identity in [&self.current, &self.dashboard].into_iter().flatten() {
             identity.validate()?;
         }
-        if let Some(pending) = &self.pending {
+        if self
+            .pending
+            .as_ref()
+            .zip(self.pending_dashboard.as_ref())
+            .is_some_and(|(cli, dashboard)| cli.temporary == dashboard.temporary)
+        {
+            return Err(Error::InvalidReceipt);
+        }
+        for pending in [&self.pending, &self.pending_dashboard]
+            .into_iter()
+            .flatten()
+        {
             pending.identity.validate()?;
             let Some(suffix) = pending.temporary.strip_prefix(TEMP_PREFIX) else {
                 return Err(Error::InvalidReceipt);
