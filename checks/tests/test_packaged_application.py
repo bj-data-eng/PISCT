@@ -120,7 +120,17 @@ class PackagedApplication(unittest.TestCase):
         self.assertGreater(len(command), 1)
         self.assertEqual(command[0], "pisct")
         self.assertTrue(all(isinstance(argument, str) for argument in command))
-        return self.invoke(*command[1:], environment=environment)
+        self.assertIn("--registry", command)
+        self.assertEqual(command[command.index("--registry") + 1], str(self.registry))
+        # Follow the returned request itself. Prefixing invocation defaults would
+        # duplicate its registry and hide whether it retained the original scope.
+        arguments = command[1:]
+        if "--json" not in arguments:
+            arguments = ["--json", *arguments]
+        stdout, stderr = self._run([self.cli, *arguments], environment=environment)
+        self.assertEqual(stderr, b"")
+        self.assertTrue(stdout.endswith(b"\n"))
+        return json.loads(stdout)
 
     def write_json(self, name, value):
         path = self.directory / name
