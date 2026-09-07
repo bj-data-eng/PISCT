@@ -326,7 +326,7 @@ impl ProjectPlanning {
         if draft.base != expected_accepted || self.accepted_revision != expected_accepted {
             return Err(stale("draft accepted basis changed"));
         }
-        draft.plan.validate(&self.limits)?;
+        draft.plan.validate_for_publication(&self.limits)?;
 
         let mut before_scopes = self
             .accepted_git_scopes_map()

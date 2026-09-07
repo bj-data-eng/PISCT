@@ -179,8 +179,8 @@ impl DraftLineage {
     }
 }
 
-/// One complete mutable project selection before immutable versions are
-/// allocated.
+/// One intrinsically valid mutable project selection before immutable versions
+/// are allocated. Symbolic relationships may remain unresolved until publication.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DraftPlan {
     pub(in crate::planning) project: ProjectPath,
@@ -192,9 +192,10 @@ pub struct DraftPlan {
 }
 
 impl DraftPlan {
-    /// Constructs a complete normalized planning snapshot. Inputs must already
-    /// be in canonical path/name order so wire decoders cannot silently repair
-    /// duplicate or reordered authority.
+    /// Constructs a normalized editable planning snapshot. Missing parents,
+    /// unresolved targets, dependency cycles, and cross-entity scope overlap
+    /// are rejected at publication, not while authoring. Inputs must already be
+    /// in canonical path/name order so decoding cannot silently repair authority.
     pub fn new(
         project: ProjectPath,
         entities: Vec<DraftEntity>,
@@ -298,11 +299,6 @@ impl DraftPlan {
             document
                 .validate(limits)
                 .map_err(|error| document_error("invalid draft document", error))?;
-            if let Some(parent) = path.parent()
-                && !self.entities.contains_key(&parent)
-            {
-                return Err(invalid("every selected path must have its selected parent"));
-            }
         }
         if self.git_scopes.keys().copied().collect::<BTreeSet<_>>()
             != self.entities.keys().copied().collect()
@@ -311,14 +307,15 @@ impl DraftPlan {
                 "draft Git-scope entries must exactly cover authored planning paths",
             ));
         }
-        validate_project_scope_partition(self.git_scopes())?;
         let mut per_dependent = BTreeMap::<PlanningPath, usize>::new();
         let mut per_local_graph = BTreeMap::<PlanningPath, usize>::new();
         for dependency in &self.dependencies {
-            if !self.entities.contains_key(&dependency.predecessor)
-                || !self.entities.contains_key(&dependency.dependent)
+            if dependency.predecessor.project() != self.project
+                || dependency.dependent.project() != self.project
             {
-                return Err(invalid("draft dependencies must target selected paths"));
+                return Err(invalid(
+                    "draft dependencies cannot cross project boundaries",
+                ));
             }
             let count = per_dependent.entry(dependency.dependent).or_default();
             *count += 1;
@@ -335,6 +332,37 @@ impl DraftPlan {
                 return Err(resource_limit("local dependency edge limit exceeded"));
             }
         }
+        for reference in &self.references {
+            if reference.target.project() != self.project {
+                return Err(invalid("draft references cannot cross project boundaries"));
+            }
+        }
+        for edge in &self.lineage {
+            if edge.source.project() != self.project || edge.target.project() != self.project {
+                return Err(invalid("draft lineage cannot cross project boundaries"));
+            }
+        }
+        Ok(())
+    }
+
+    /// Resolves whole-draft consistency at the immutable publication boundary.
+    pub(in crate::planning) fn validate_for_publication(&self, limits: &CoreLimits) -> Result<()> {
+        self.validate(limits)?;
+        for path in self.entities.keys() {
+            if let Some(parent) = path.parent()
+                && !self.entities.contains_key(&parent)
+            {
+                return Err(invalid("every selected path must have its selected parent"));
+            }
+        }
+        validate_project_scope_partition(self.git_scopes())?;
+        for dependency in &self.dependencies {
+            if !self.entities.contains_key(&dependency.predecessor)
+                || !self.entities.contains_key(&dependency.dependent)
+            {
+                return Err(invalid("draft dependencies must target selected paths"));
+            }
+        }
         validate_dependency_dag(&self.dependencies)?;
         for reference in &self.references {
             let document = self
@@ -343,11 +371,6 @@ impl DraftPlan {
                 .ok_or_else(|| invalid("draft reference targets an unselected path"))?;
             if document.section(&reference.clause).is_none() {
                 return Err(invalid("draft reference targets an unknown clause"));
-            }
-        }
-        for edge in &self.lineage {
-            if edge.source.project() != self.project || edge.target.project() != self.project {
-                return Err(invalid("draft lineage cannot cross project boundaries"));
             }
         }
         Ok(())
@@ -406,27 +429,22 @@ impl DraftPlan {
                     if !patched.entities.contains_key(&root) {
                         return Err(not_found("draft subtree root does not exist"));
                     }
-                    let removed = patched
-                        .entities
-                        .keys()
-                        .copied()
-                        .filter(|path| *path == root || path.is_descendant_of(root))
-                        .collect::<BTreeSet<_>>();
-                    patched.entities.retain(|path, _| !removed.contains(path));
-                    patched.git_scopes.retain(|path, _| !removed.contains(path));
-                    patched.dependencies.retain(|edge| {
-                        !removed.contains(&edge.predecessor) && !removed.contains(&edge.dependent)
-                    });
+                    let removed = |path: PlanningPath| path == root || path.is_descendant_of(root);
+                    patched.entities.retain(|path, _| !removed(*path));
+                    patched.git_scopes.retain(|path, _| !removed(*path));
+                    patched
+                        .dependencies
+                        .retain(|edge| !removed(edge.predecessor) && !removed(edge.dependent));
                     patched.references = patched
                         .references
                         .iter()
-                        .filter(|reference| !removed.contains(&reference.target))
+                        .filter(|reference| !removed(reference.target))
                         .cloned()
                         .collect::<Vec<_>>()
                         .into_boxed_slice();
-                    patched.lineage.retain(|edge| {
-                        !removed.contains(&edge.source) && !removed.contains(&edge.target)
-                    });
+                    patched
+                        .lineage
+                        .retain(|edge| !removed(edge.source) && !removed(edge.target));
                 }
                 crate::DraftEdit::MoveSubtree(movement) => {
                     if locked_prefixes.iter().any(|locked| {

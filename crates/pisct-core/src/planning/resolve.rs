@@ -12,29 +12,21 @@ pub(in crate::planning) fn move_subtree(
     if plan.entities.contains_key(&destination) {
         return Err(conflict("destination path is already selected"));
     }
-    if let Some(parent) = destination.parent()
-        && !plan.entities.contains_key(&parent)
-    {
-        return Err(invalid("destination parent is not selected"));
-    }
-
-    let mut remapped = BTreeMap::new();
-    for path in plan.entities.keys().copied() {
-        let target = if path == source || path.is_descendant_of(source) {
-            rebase_path(path, source, destination)?
+    // Symbolic descendants move with their owning subtree even when their
+    // documents have not been authored yet.
+    let remap = |path: PlanningPath| {
+        if path == source || path.is_descendant_of(source) {
+            rebase_path(path, source, destination)
         } else {
-            path
-        };
-        if remapped.insert(path, target).is_some() {
-            return Err(corrupt("duplicate draft path during subtree move"));
+            Ok(path)
         }
-    }
+    };
     let mut entities = plan
         .entities
         .iter()
         .map(|(path, document)| {
             DraftEntity::scoped(
-                remapped[path],
+                remap(*path)?,
                 document.clone(),
                 plan.git_scopes
                     .get(path)
@@ -54,10 +46,7 @@ pub(in crate::planning) fn move_subtree(
         .dependencies
         .iter()
         .map(|dependency| {
-            DraftDependency::new(
-                remapped[&dependency.predecessor],
-                remapped[&dependency.dependent],
-            )
+            DraftDependency::new(remap(dependency.predecessor)?, remap(dependency.dependent)?)
         })
         .collect::<Result<Vec<_>>>()?;
     dependencies.sort();
@@ -65,23 +54,26 @@ pub(in crate::planning) fn move_subtree(
         .references
         .iter()
         .map(|reference| {
-            DraftReference::new(
+            Ok(DraftReference::new(
                 reference.name.clone(),
-                remapped[&reference.target],
+                remap(reference.target)?,
                 reference.clause.clone(),
-            )
+            ))
         })
-        .collect::<Vec<_>>();
+        .collect::<Result<Vec<_>>>()?;
     references.sort_by(|left, right| left.name.cmp(&right.name));
     let mut lineage = plan
         .lineage
         .iter()
         .map(|edge| {
-            DraftLineage::new(
-                edge.kind,
-                remapped.get(&edge.source).copied().unwrap_or(edge.source),
-                remapped.get(&edge.target).copied().unwrap_or(edge.target),
-            )
+            // An unselected source identifies accepted history, not a future
+            // authored descendant. Retain that historical address.
+            let source = if plan.entities.contains_key(&edge.source) {
+                remap(edge.source)?
+            } else {
+                edge.source
+            };
+            DraftLineage::new(edge.kind, source, remap(edge.target)?)
         })
         .collect::<Result<Vec<_>>>()?;
     lineage.sort();
