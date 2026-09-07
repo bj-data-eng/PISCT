@@ -1,6 +1,52 @@
 use super::*;
 
 #[test]
+fn returned_commands_retain_explicit_registry_selection() {
+    let fixture = Fixture::new();
+    fixture.success(&["--workspace", "selected", "workspace", "create"]);
+    let draft = fixture.success(&[
+        "--workspace",
+        "selected",
+        "plan",
+        "create",
+        "P01",
+        "--title",
+        "Selected registry",
+    ]);
+    let published = fixture.publish("selected", "P01", &draft);
+    let command = &published["commands"][0];
+    let arguments: Vec<_> = command
+        .as_array()
+        .unwrap()
+        .iter()
+        .skip(1)
+        .map(|value| value.as_str().unwrap())
+        .collect();
+    let output = Command::new(env!("CARGO_BIN_EXE_pisct"))
+        .env(
+            "PISCT_REGISTRY",
+            fixture.directory.path().join("different-registry.db"),
+        )
+        .arg("--json")
+        .args(arguments)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "returned command must be independently copy-ready: {output:?}"
+    );
+    let candidate: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(candidate["kind"], "candidate");
+    assert!(
+        !fixture
+            .directory
+            .path()
+            .join("different-registry.db")
+            .exists()
+    );
+}
+
+#[test]
 fn full_document_input_needs_no_redundant_title_and_conflicts_are_rejected() {
     let fixture = Fixture::new();
     fixture.success(&["--workspace", "inputs", "workspace", "create"]);
