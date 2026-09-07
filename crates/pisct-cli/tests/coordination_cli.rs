@@ -5,11 +5,100 @@ use std::process::Command;
 mod generation;
 #[path = "coordination/input_contract.rs"]
 mod input_contract;
+#[path = "coordination/lifecycle.rs"]
+mod lifecycle;
 #[path = "coordination/recovery.rs"]
 mod recovery;
 
 struct Fixture {
     directory: tempfile::TempDir,
+}
+
+#[test]
+fn every_coordination_leaf_explains_usage_and_an_example_without_storage() {
+    let fixture = Fixture::new();
+    let families: &[(&str, &[&str])] = &[
+        (
+            "workspace",
+            &[
+                "list",
+                "show",
+                "create",
+                "register",
+                "relocate",
+                "unregister",
+            ],
+        ),
+        (
+            "read",
+            &[
+                "document",
+                "candidate",
+                "role",
+                "role-evidence",
+                "execution",
+                "repository",
+                "file",
+                "blob",
+                "ledger",
+                "row",
+                "table",
+            ],
+        ),
+        (
+            "plan",
+            &[
+                "create",
+                "start-draft",
+                "patch",
+                "rebase-draft",
+                "abandon-draft",
+                "add-document",
+                "replace-document",
+                "insert-section",
+                "replace-section",
+                "remove-section",
+                "move-section",
+                "remove-subtree",
+                "move-subtree",
+                "set-scopes",
+                "add-dependency",
+                "remove-dependency",
+                "add-reference",
+                "remove-reference",
+                "add-lineage",
+                "remove-lineage",
+                "publish-draft",
+                "preview-candidate",
+                "confirm-candidate",
+                "abandon-candidate",
+                "establish-lifecycle-basis",
+                "resolve-finding",
+                "archive",
+                "unarchive",
+                "generate",
+            ],
+        ),
+        ("action", &["checkout", "submit", "return", "attest"]),
+        ("ledger", &["create", "status", "apply-batch"]),
+        ("repository", &["preview", "confirm"]),
+        ("purge", &["preview", "confirm"]),
+    ];
+    for (family, leaves) in families {
+        for leaf in *leaves {
+            let output = fixture.call(&[family, leaf, "--help"]);
+            assert!(output.status.success(), "{family} {leaf}: {output:?}");
+            let help = String::from_utf8(output.stdout).unwrap();
+            assert!(
+                help.contains("Usage:") && help.contains("Example:"),
+                "{family} {leaf}: {help}"
+            );
+        }
+    }
+    assert_eq!(
+        std::fs::read_dir(fixture.directory.path()).unwrap().count(),
+        0
+    );
 }
 
 impl Fixture {
@@ -136,7 +225,13 @@ impl Fixture {
             .skip(1)
             .map(|item| item.as_str().unwrap())
             .collect();
-        self.success(&args)
+        let output = Command::new(env!("CARGO_BIN_EXE_pisct"))
+            .arg("--json")
+            .args(&args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{args:?}: {output:?}");
+        serde_json::from_slice(&output.stdout).unwrap()
     }
 }
 

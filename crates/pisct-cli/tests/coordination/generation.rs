@@ -1,7 +1,7 @@
 use super::*;
 use std::{fs, path::Path};
 
-fn git(root: &Path, arguments: &[&str]) {
+pub(super) fn git(root: &Path, arguments: &[&str]) {
     let output = Command::new("git")
         .current_dir(root)
         .env("GIT_CONFIG_NOSYSTEM", "1")
@@ -20,11 +20,15 @@ fn git(root: &Path, arguments: &[&str]) {
 
 pub(super) fn repository() -> tempfile::TempDir {
     let root = tempfile::tempdir().unwrap();
-    git(root.path(), &["init", "-q"]);
-    fs::write(root.path().join("tracked.txt"), "unrelated source\n").unwrap();
-    git(root.path(), &["add", "tracked.txt"]);
-    git(root.path(), &["commit", "-qm", "fixture source"]);
+    initialize(root.path());
     root
+}
+
+pub(super) fn initialize(root: &Path) {
+    git(root, &["init", "-q"]);
+    fs::write(root.join("tracked.txt"), "unrelated source\n").unwrap();
+    git(root, &["add", "tracked.txt"]);
+    git(root, &["commit", "-qm", "fixture source"]);
 }
 
 #[test]
