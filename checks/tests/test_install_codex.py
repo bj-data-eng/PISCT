@@ -177,63 +177,75 @@ class Installation(unittest.TestCase):
         state.update(changes)
         self.state.write_text(json.dumps(state))
 
-    def test_reinstall_and_upgrade_leave_one_current_and_no_stage_or_rollback(self):
-        for version in ("0.10.0", "0.10.0", "0.11.0"):
-            self.archive = package(self.root, version)
-            code, output = self.run_installer()
-            self.assertEqual(code, 0, output)
-        base = self.home / "data/pisct"
-        self.assertEqual({x.name for x in base.iterdir()}, {"marketplace", ".plugin-install"})
-        self.assertEqual({x.name for x in (base / ".plugin-install").iterdir()}, {"install.lock", "INSTALLER.json"})
-        self.assertEqual(json.loads(self.state.read_text())["installed"][0]["version"], "0.11.0")
+    def test_existing_managed_install_requires_manual_removal_without_payload_validation(self):
+        self.assertEqual(self.run_installer()[0], 0)
+        metadata = self.home / "data/pisct/marketplace/plugins/pisct/RELEASE-METADATA.json"
+        metadata.write_bytes(b"old payload that does not satisfy the current schema")
+        self.state_change(calls=[])
 
-    def test_install_and_update_preserve_application_database_sidecars_and_unrelated_files(self):
+        self.archive = package(self.root, "0.11.0")
+        code, output = self.run_installer()
+
+        self.assertEqual(code, 1, output)
+        self.assertIn("codex plugin remove pisct@pisct", output)
+        self.assertEqual(metadata.read_bytes(), b"old payload that does not satisfy the current schema")
+        self.assertEqual(json.loads(self.state.read_text())["calls"], [
+            ["plugin", "marketplace", "list", "--json"],
+            ["plugin", "list", "--json"],
+        ])
+        private = self.home / "data/pisct/.plugin-install"
+        self.assertFalse((private / "stage").exists())
+        self.assertFalse((private / "rollback").exists())
+        self.assertFalse((private / "transaction.json").exists())
+
+    def test_clean_install_preserves_application_database_sidecars_and_unrelated_files(self):
         application = self.home / "data/pisct"
         application.mkdir(parents=True)
         expected = {"state.db": b"database", "state.db-wal": b"wal", "state.db.lock": b"lease",
                     "state.db.discovery": b"endpoint", "unrelated.txt": b"keep"}
         for name, content in expected.items():
             (application / name).write_bytes(content)
-        for version in ("0.10.0", "0.11.0"):
-            self.archive = package(self.root, version)
-            code, output = self.run_installer()
-            self.assertEqual(code, 0, output)
-            self.assertEqual({name:(application / name).read_bytes() for name in expected}, expected)
+        code, output = self.run_installer()
+        self.assertEqual(code, 0, output)
+        self.assertEqual({name:(application / name).read_bytes() for name in expected}, expected)
         self.assertTrue((application / "marketplace/plugins/pisct").is_dir())
         self.assertTrue((application / ".plugin-install/install.lock").is_file())
 
-    def test_same_version_with_different_source_is_rejected(self):
-        self.assertEqual(self.run_installer()[0], 0)
-        self.archive = package(self.root, change_metadata=lambda value: value.update(sourceCommit="b" * 40))
-        code, output = self.run_installer()
-        self.assertEqual(code, 1, output)
-        self.assertIn("same version", output)
+    def test_existing_pisct_identities_require_manual_removal_before_local_writes(self):
+        identities = [
+            {"pluginId":"pisct@personal", "name":"pisct", "marketplaceName":"personal",
+             "installed":True, "enabled":True, "version":"0.9.0"},
+            {"pluginId":"pisct@pisct", "name":"pisct", "marketplaceName":"pisct",
+             "installed":True, "enabled":True, "version":"0.10.0",
+             "source":{"source":"local", "path":str(self.home / "data/pisct/marketplace/plugins/pisct")}},
+        ]
+        for installed in identities:
+            with self.subTest(identity=installed["pluginId"]):
+                self.state_change(installed=[installed], marketplaces=[], calls=[])
+                code, output = self.run_installer()
+                self.assertEqual(code, 1, output)
+                self.assertIn(f"codex plugin remove {installed['pluginId']}", output)
+                self.assertEqual(json.loads(self.state.read_text())["installed"], [installed])
+                self.assertEqual(json.loads(self.state.read_text())["calls"], [
+                    ["plugin", "marketplace", "list", "--json"],
+                    ["plugin", "list", "--json"],
+                ])
+                self.assertFalse((self.home / "data").exists())
 
-    def test_personal_replacement_requires_exact_explicit_selector(self):
-        personal = {"pluginId":"pisct@personal", "name":"pisct", "marketplaceName":"personal",
-                    "installed":True, "enabled":True, "version":"0.9.0"}
-        self.state_change(installed=[personal])
-        code, output = self.run_installer()
-        self.assertEqual(code, 1)
-        self.assertIn("--replace pisct@personal", output)
-        self.assertEqual(json.loads(self.state.read_text())["installed"], [personal])
-        code, output = self.run_installer("--replace", "pisct@personal")
-        self.assertEqual(code, 0, output)
-        state = json.loads(self.state.read_text())
-        self.assertEqual([x["pluginId"] for x in state["installed"]], ["pisct@pisct"])
-        removal = ["plugin", "remove", "pisct@personal", "--json"]
-        self.assertLess(state["calls"].index(["plugin", "add", "pisct@pisct", "--json"]),
-                        state["calls"].index(removal))
-
-    def test_other_marketplace_plugin_and_marketplace_root_collisions_do_not_mutate_codex(self):
-        for changes in ({"installed":[{"pluginId":"pisct@elsewhere","name":"pisct"}]},
-                        {"marketplaces":[{"name":"pisct","root":"/foreign"}]}):
+    def test_other_pisct_identity_and_registration_collisions_require_manual_removal(self):
+        for changes, instruction in (
+                ({"installed":[{"pluginId":"pisct@elsewhere","name":"pisct"}]},
+                 "codex plugin remove pisct@elsewhere"),
+                ({"marketplaces":[{"name":"pisct","root":"/foreign"}]},
+                 "codex plugin marketplace remove pisct")):
             with self.subTest(changes=changes):
                 self.state_change(installed=[], marketplaces=[], calls=[])
                 self.state_change(**changes)
-                code, output = self.run_installer("--replace", "pisct@personal")
+                code, output = self.run_installer()
                 self.assertEqual(code, 1, output)
+                self.assertIn(instruction, output)
                 self.assertTrue(all("list" in call for call in json.loads(self.state.read_text())["calls"]))
+                self.assertFalse((self.home / "data").exists())
 
     def test_foreign_install_directory_and_symlink_are_preserved(self):
         base = self.home / "data/pisct/.plugin-install"
@@ -251,18 +263,44 @@ class Installation(unittest.TestCase):
         self.assertTrue(base.is_symlink())
         self.assertEqual(list(foreign.iterdir()), [])
 
-    def test_failed_codex_install_retains_bounded_rollback_and_exact_retry_converges(self):
+    def test_leftover_marketplace_after_manual_codex_removal_requires_cleanup_without_validation(self):
         self.assertEqual(self.run_installer()[0], 0)
-        self.archive = package(self.root, "0.11.0")
+        metadata = self.home / "data/pisct/marketplace/plugins/pisct/RELEASE-METADATA.json"
+        metadata.write_bytes(b"legacy payload")
+        self.state_change(installed=[], marketplaces=[], calls=[])
+
+        code, output = self.run_installer()
+
+        self.assertEqual(code, 1, output)
+        self.assertIn("manual cleanup", output)
+        self.assertEqual(metadata.read_bytes(), b"legacy payload")
+        self.assertEqual(json.loads(self.state.read_text())["calls"], [
+            ["plugin", "marketplace", "list", "--json"],
+            ["plugin", "list", "--json"],
+        ])
+
+    def test_legacy_installer_marker_requires_manual_cleanup(self):
+        base = self.home / "data/pisct/.plugin-install"
+        base.mkdir(parents=True)
+        marker = base / "INSTALLER.json"
+        marker.write_text(json.dumps({"schemaVersion": 1, "owner": "pisct-release-installer"}))
+
+        code, output = self.run_installer()
+
+        self.assertEqual(code, 1, output)
+        self.assertIn("manual cleanup", output)
+        self.assertEqual(json.loads(marker.read_text()),
+                         {"schemaVersion": 1, "owner": "pisct-release-installer"})
+
+    def test_failed_codex_install_retains_exact_retry_without_rollback(self):
         self.state_change(fail_add=True)
         code, output = self.run_installer()
         self.assertEqual(code, 1, output)
         self.assertIn("Codex state may have changed", output)
         base = self.home / "data/pisct/.plugin-install"
-        previous = base / "rollback/plugins/pisct/.codex-plugin/plugin.json"
-        self.assertEqual(json.loads(previous.read_text())["version"], "0.10.0")
+        self.assertFalse((base / "rollback").exists())
         retry = self.archive
-        self.archive = package(self.root, "0.12.0")
+        self.archive = package(self.root, "0.11.0")
         code, output = self.run_installer()
         self.assertEqual(code, 1)
         self.assertIn("retry the exact same archive", output)
@@ -273,8 +311,6 @@ class Installation(unittest.TestCase):
         self.assertFalse((base / "rollback").exists())
 
     def test_interrupted_local_promotion_restores_before_retry(self):
-        self.assertEqual(self.run_installer()[0], 0)
-        self.archive = package(self.root, "0.11.0")
         rename = Path.rename
         def interrupt(path, destination):
             result = rename(path, destination)
@@ -287,6 +323,25 @@ class Installation(unittest.TestCase):
         code, output = self.run_installer()
         self.assertEqual(code, 0, output)
         self.assertFalse((self.home / "data/pisct/.plugin-install/rollback").exists())
+
+    def test_unjournaled_private_stage_is_preserved_for_manual_cleanup(self):
+        base = self.home / "data/pisct/.plugin-install"
+        base.mkdir(parents=True)
+        (base / "INSTALLER.json").write_text(json.dumps(install_codex.OWNER))
+        stage = base / "stage"
+        stage.mkdir()
+        sentinel = stage / "sentinel"
+        sentinel.write_bytes(b"keep")
+
+        code, output = self.run_installer()
+
+        self.assertEqual(code, 1, output)
+        self.assertIn("manual cleanup", output)
+        self.assertEqual(sentinel.read_bytes(), b"keep")
+        self.assertEqual(json.loads(self.state.read_text())["calls"], [
+            ["plugin", "marketplace", "list", "--json"],
+            ["plugin", "list", "--json"],
+        ])
 
     def test_active_lock_rejects_concurrent_installer_before_codex_commands(self):
         self.assertEqual(self.run_installer()[0], 0)
@@ -435,7 +490,6 @@ class Installation(unittest.TestCase):
         cases = [
             ["--archive", str(self.archive), "--archive", str(self.archive)],
             ["--version", "0.10.0", "--version=0.11.0"],
-            ["--archive", str(self.archive), "--replace", "pisct@personal", "--replace=pisct@personal"],
             ["--arch", str(self.archive)],
         ]
         for arguments in cases:
@@ -444,6 +498,13 @@ class Installation(unittest.TestCase):
             self.assertEqual(result.exception.code, 2)
             self.assertEqual(json.loads(self.state.read_text())["calls"], [])
             self.assertFalse((self.home / "data").exists())
+
+    def test_replace_option_is_rejected_before_side_effects(self):
+        with self.assertRaises(SystemExit) as result:
+            self.run_arguments(["--archive", str(self.archive), "--replace", "pisct@personal"])
+        self.assertEqual(result.exception.code, 2)
+        self.assertEqual(json.loads(self.state.read_text())["calls"], [])
+        self.assertFalse((self.home / "data").exists())
 
     def test_oversized_managed_json_fails_before_reading_codex_state(self):
         self.assertEqual(self.run_installer()[0], 0)
