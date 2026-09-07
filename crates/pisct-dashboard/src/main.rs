@@ -96,4 +96,26 @@ mod tests {
             assert!(parse(input.into_iter().map(OsString::from)).is_err());
         }
     }
+
+    #[test]
+    fn parse_accepts_only_closed_launcher_invocations() {
+        assert!(parse([OsString::from("--launcher-protocol")]).is_ok());
+        assert!(
+            parse([
+                OsString::from("--private-launch"),
+                OsString::from("1"),
+                OsString::from("--registry"),
+                OsString::from("/tmp/registry with spaces.db"),
+            ])
+            .is_ok()
+        );
+        for input in [
+            vec!["--private-launch"],
+            vec!["--private-launch", "1"],
+            vec!["--private-launch", "2", "--registry", "/tmp/a"],
+            vec!["--private-launch", "1", "--registry", "/tmp/a", "extra"],
+        ] {
+            assert!(parse(input.into_iter().map(OsString::from)).is_err());
+        }
+    }
 }
