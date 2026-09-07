@@ -12,6 +12,9 @@ use pisct_git::RepoPath;
 #[path = "planning/readable_tests.rs"]
 mod readable_views;
 
+#[path = "planning/incomplete_tests.rs"]
+mod incomplete;
+
 fn document(title: &str, body: &str) -> PlanningDocument {
     PlanningDocument::new(
         Heading::new(title).expect("title"),
@@ -306,24 +309,27 @@ fn draft_patch_validates_one_final_state_and_advances_once() {
         "Patched atomically",
     );
 
-    let before = current.clone();
-    let invalid = vec![
+    let incomplete = vec![
         crate::DraftEdit::RemoveSubtree(
             crate::DraftSubtreeRemoval::new(cycle).expect("subtree removal"),
         ),
         crate::DraftEdit::CreateEntity(DraftEntity::new(
             second_task,
-            document("Orphan task", "invalid"),
+            document("Orphan task", "Parent will be authored next"),
         )),
     ];
+    let revision = planning
+        .patch_draft(revision, &incomplete)
+        .expect("incomplete authored state");
+    let before = planning.draft().cloned();
     assert_eq!(
         planning
-            .patch_draft(revision, &invalid)
-            .expect_err("orphaned final state")
+            .publish(revision, None, &[])
+            .expect_err("orphaned publication")
             .kind(),
         ErrorKind::InvalidInput,
     );
-    assert_eq!(planning.draft(), Some(&before));
+    assert_eq!(planning.draft(), before.as_ref());
 }
 
 fn accepted_review_decision(target: RevisionPath) -> ReviewDecision {
@@ -627,7 +633,7 @@ fn dependency_cycles_and_stale_guards_fail_closed() {
         PathCode::new(2).expect("code"),
     )
     .into();
-    let error = DraftPlan::new(
+    let draft = DraftPlan::new(
         project,
         vec![
             DraftEntity::new(project.into(), document("Project", "Body")),
@@ -644,7 +650,11 @@ fn dependency_cycles_and_stale_guards_fail_closed() {
         Vec::new(),
         &CoreLimits::default(),
     )
-    .expect_err("cycle");
+    .expect("cyclic draft remains editable");
+    let mut cyclic = ProjectPlanning::new(project, draft, CoreLimits::default()).expect("draft");
+    let error = cyclic
+        .publish(DraftRevision::INITIAL, None, &[])
+        .expect_err("cycle");
     assert_eq!(error.kind(), ErrorKind::InvalidInput);
 
     let mut planning =
@@ -1808,7 +1818,7 @@ fn candidate_freezes_scope_allocation_and_scope_changes_consume_path_versions() 
 }
 
 #[test]
-fn one_planning_snapshot_rejects_overlapping_scope_owners() {
+fn publication_rejects_overlapping_scope_owners_in_an_editable_draft() {
     let (project, initiative, _, _, task) = paths();
     let base = plan("One");
     let repository = crate::RepositoryName::new("core").expect("repository");
@@ -1831,16 +1841,22 @@ fn one_planning_snapshot_rejects_overlapping_scope_owners() {
             DraftEntity::scoped(path, document.clone(), scopes).expect("entity")
         })
         .collect::<Vec<_>>();
-    assert!(
-        DraftPlan::new(
-            project,
-            entities,
-            base.dependencies().collect(),
-            base.references().to_vec(),
-            base.lineage().collect(),
-            &CoreLimits::default(),
-        )
-        .is_err()
+    let draft = DraftPlan::new(
+        project,
+        entities,
+        base.dependencies().collect(),
+        base.references().to_vec(),
+        base.lineage().collect(),
+        &CoreLimits::default(),
+    )
+    .expect("scope partition may be edited incrementally");
+    let mut planning = ProjectPlanning::new(project, draft, CoreLimits::default()).expect("draft");
+    assert_eq!(
+        planning
+            .publish(DraftRevision::INITIAL, None, &[])
+            .expect_err("overlapping owners")
+            .kind(),
+        ErrorKind::InvalidInput,
     );
 }
 
