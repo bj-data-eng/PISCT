@@ -5,7 +5,7 @@ state. It owns canonical P/I/S/C/T documents, reviewed planning selection,
 role attempts, findings and resolutions, lifecycle eligibility and closure,
 and passive repository reconciliation.
 
-The public front door is [`CoreOwner`](src/actor.rs). `CoreOwner::open` consumes
+The mutation front door is [`CoreOwner`](src/actor.rs). `CoreOwner::open` consumes
 one `pisct_db::Database`, one `pisct_git::GitRuntime`, and a validated
 `CoreConfig`. Callers clone a `CoreHandle` for the closed `Command` and `Query`
 interfaces, retain a one-way `CoreShutdown`, and run the non-cloneable owner on
@@ -14,6 +14,31 @@ Once admitted, a request finishes even if its caller stops waiting; shutdown
 closes admission, drains accepted work, and shuts down passive Git observation.
 The `run` future owns those resources inline. Cancelling it closes admission
 and drops the owner; the crate never detaches an authority-owning task.
+
+Short-lived composition uses `CoreOwner::open_prepared` with an already-captured
+`pisct_db::Preparation`. All participating domains share that preparation and its
+allocation basis. Domain reconstruction and Git observation happen outside the
+database transaction; the short write checks the captured global commit revision
+before changing anything. Snapshot conflict is reported, never silently retried
+against newer authority. A fresh invocation may use the original domain guards.
+
+`CoreReader::from_snapshot` reconstructs the same read authority from a
+`pisct_db::Snapshot` without a database handle, allocator, mailbox, or mutation
+capability. It exposes `navigate`, `query`, and `generation_snapshot`; its caller
+closes the supplied passive Git runtime through `shutdown`. An absent core family
+fails instead of initializing storage. `CoreOwner::reader` borrows its exact
+read projection. Both paths use the same domain reconstruction and query methods.
+Purge previews use a temporary private encoder, not database identity allocation.
+
+```compile_fail
+fn mutate(reader: &pisct_core::CoreReader, command: pisct_core::Command) {
+    reader.command(command);
+}
+```
+
+```compile_fail
+let _: pisct_core::DocumentView = serde_json::from_str("{}").unwrap();
+```
 
 Mutation calls require a non-serializable `HostExecutionContext`. Coordinators
 own planning, repository reconciliation, checkout, finding resolution, purge,
@@ -30,18 +55,15 @@ that assignment; coordinators cannot submit on its behalf.
 | [`pisct-git`](../pisct-git/) | Bounded passive worktree observation, committed blobs, file references, and deterministic source-span evidence. Git mutation is unavailable. |
 
 The dependency direction is one way: these crates do not depend on PISCT
-workflow types. `pisct-core` has no dependency on the root `pisct` application,
-`pisct-mcp`, or `pisct-runtime`. An application host supplies transport,
-single-owner process routing, and validated calls into the closed core API.
+workflow types. An application host supplies workspace registration, direct
+invocation composition, and validated calls into the closed core API.
 Core does not execute target-repository work. A host may write narrowly owned
 generated presentation output; external skills perform workflow work before a
 coordinator answers the corresponding attestation.
 
-The optional `json-schema` feature supplies draft-2020-12 schemas for focused
-action, planning, document, repository, purge, and bounded navigation DTOs.
-It is disabled by default and changes no domain
-validation: constructor-backed deserialization remains authoritative for
-cross-field and current-workflow invariants.
+Constructor-backed deserialization remains authoritative for cross-field and
+current-workflow invariants. Transport schemas and received-view mirrors are not
+part of this direct-call kernel. Inspection views remain output-only.
 
 `CoreHandle::navigate` uses the existing FIFO mailbox for output-only reads.
 First reads return their current epoch; continuations retain exact scope,
@@ -199,10 +221,9 @@ leaves immutable database documents unreachable, and makes only the purged
 identities reusable from `V01`. An exact immediate lost-ack retry is retained
 in the containing epoch until the next mutation.
 
-Repository-confirmation retry identity uses the canonical worktree root. A
-missing canonical root can still recover its immutable historical result. If
-the original request used a symlink or other alias, that alias must remain
-resolvable so the core can prove which canonical worktree it named.
+Repository-confirmation retry identity uses the canonical worktree root frozen
+in its preview file. A missing canonical root can still recover an exact
+immutable historical result; aliases used during observation need not survive.
 
 ## Portable Git evidence
 
@@ -216,18 +237,13 @@ the affected authority stale.
 
 Public command and query values expose logical repository names, revisions,
 scopes, impact, and the minimum head identity needed to bind confirmation.
-Physical administration paths, status identities, and complete commit-DAG span
-proofs remain private persisted evidence. The core derives source transitions
+An explicit `RepositoryPreviewFile` carries the compact summary, exact original
+Git observation, and optional span proof between invocations. Its strict wire
+contract is bounded to 64 MiB; it grants no authority. `ConfirmRepository::new`
+takes that file alone, derives its path, reobserves Git, and compares current
+guards, blockers, and complete evidence before committing. Changed evidence
+cannot masquerade as a lost-ack retry. The core derives source transitions
 through `pisct-git`; callers cannot author post-operation source authority.
-
-## Received inspection projections
-
-Inspection consumers decode output-only projections through `pisct_core::received`.
-Each received view shares the owner's field declaration and getters, but is a
-distinct phase: ordinary owner-produced views remain non-deserializable, and
-no received-to-produced conversion exists. These views are never accepted by
-commands, stored, or interpreted as fresh authority. Optional schemas retain
-the existing wire identities for both phases.
 
 ## Non-goals
 

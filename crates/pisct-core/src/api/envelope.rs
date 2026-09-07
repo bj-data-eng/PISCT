@@ -116,7 +116,7 @@ pub enum QueryResult {
     DraftDocument(DraftDocument),
     DraftClause(DraftClause),
     Repository(RepositoryAttachment),
-    RepositoryPreview(RepositoryChangePreview),
+    RepositoryPreview(RepositoryPreviewFile),
     RepositoryFileReference(RepositoryFileReference),
     RepositoryBlob(RepositoryBlobEvidence),
     Project(ProjectSnapshot),

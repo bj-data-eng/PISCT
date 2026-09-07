@@ -4,8 +4,6 @@ use crate::FindingReference;
 /// Exact project and workspace revisions guarding one planning purge.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
-#[cfg_attr(feature = "json-schema", schemars(deny_unknown_fields))]
 pub struct PlanningPurgeGuard {
     project_epoch: ProjectEpoch,
     workspace_epoch: WorkspaceEpoch,
@@ -94,7 +92,6 @@ impl PlanningPurgePreviewQuery {
 }
 
 #[derive(Deserialize)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 struct PlanningPurgePreviewQueryWire<L> {
     project: ProjectKey,
@@ -105,29 +102,7 @@ struct PlanningPurgePreviewQueryWire<L> {
     #[serde(default)]
     // The input specialization is optional; the canonical output is not.
     // Do not manufacture a domain `Default` merely to document Serde's input.
-    #[cfg_attr(feature = "json-schema", schemars(!default))]
     limit: L,
-}
-
-#[cfg(feature = "json-schema")]
-impl schemars::JsonSchema for PlanningPurgePreviewQuery {
-    fn schema_name() -> std::borrow::Cow<'static, str> {
-        "PlanningPurgePreviewQuery".into()
-    }
-
-    fn schema_id() -> std::borrow::Cow<'static, str> {
-        concat!(module_path!(), "::PlanningPurgePreviewQuery").into()
-    }
-
-    fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
-        if generator.contract().is_deserialize() {
-            <PlanningPurgePreviewQueryWire<Option<InspectionPageSize>> as schemars::JsonSchema>::json_schema(generator)
-        } else {
-            <PlanningPurgePreviewQueryWire<InspectionPageSize> as schemars::JsonSchema>::json_schema(
-                generator,
-            )
-        }
-    }
 }
 
 impl<'de> Deserialize<'de> for PlanningPurgePreviewQuery {
@@ -147,8 +122,6 @@ impl<'de> Deserialize<'de> for PlanningPurgePreviewQuery {
 /// Reads workspace-wide live execution ownership before destructive work.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
-#[cfg_attr(feature = "json-schema", schemars(deny_unknown_fields))]
 pub struct WorkspaceQuiescenceQuery {
     workspace: WorkspaceName,
 }
@@ -168,8 +141,6 @@ impl WorkspaceQuiescenceQuery {
 /// Confirms one exact previewed planning purge.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
-#[cfg_attr(feature = "json-schema", schemars(deny_unknown_fields))]
 pub struct PurgePlanningPath {
     project: ProjectKey,
     target: crate::PlanningPath,
@@ -226,8 +197,6 @@ impl<'de> Deserialize<'de> for PurgePlanningPath {
 /// One project-qualified live owner in a workspace quiescence view.
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(deny_unknown_fields)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
-#[cfg_attr(feature = "json-schema", schemars(deny_unknown_fields))]
 pub struct WorkspaceLiveOwner {
     project: ProjectPath,
     execution: crate::ExecutionReference,
@@ -275,8 +244,6 @@ impl WorkspaceLiveOwner {
 /// Exact live-owner inventory at one workspace revision.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
-#[cfg_attr(feature = "json-schema", schemars(deny_unknown_fields))]
 pub struct WorkspaceQuiescence {
     workspace: WorkspaceName,
     workspace_epoch: Option<WorkspaceEpoch>,
@@ -341,8 +308,6 @@ impl<'de> Deserialize<'de> for WorkspaceQuiescence {
 /// One typed item in the canonical semantic purge blast radius.
 #[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
-#[cfg_attr(feature = "json-schema", schemars(deny_unknown_fields))]
 pub enum PlanningPurgeImpactItem {
     Path(crate::PlanningPath),
     Revision(crate::RevisionPath),
@@ -376,8 +341,6 @@ impl PlanningPurgeImpactItem {
 /// Exact category totals for a purge preview, independent of page size.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
-#[cfg_attr(feature = "json-schema", schemars(deny_unknown_fields))]
 pub struct PlanningPurgeImpactTotals {
     paths: u64,
     revisions: u64,
@@ -534,8 +497,6 @@ impl<'de> Deserialize<'de> for PlanningPurgeImpactTotals {
 /// Exact totals plus one bounded canonical page of a planning purge impact.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
-#[cfg_attr(feature = "json-schema", schemars(deny_unknown_fields))]
 pub struct PlanningPurgePreview {
     project: ProjectKey,
     target: crate::PlanningPath,
@@ -672,8 +633,6 @@ impl<'de> Deserialize<'de> for PlanningPurgePreview {
 /// Result of one committed or exactly recovered planning purge.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
-#[cfg_attr(feature = "json-schema", schemars(deny_unknown_fields))]
 pub struct PlanningPathPurged {
     project: ProjectKey,
     target: crate::PlanningPath,

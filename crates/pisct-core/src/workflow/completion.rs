@@ -16,7 +16,6 @@ use super::TargetKind;
 
 /// The positive revision of one immutable completion contract.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[serde(transparent)]
 pub struct CompletionContractRevision(NonZeroU32);
 
@@ -525,7 +524,6 @@ macro_rules! completion_registry {
         #[derive(
             Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize,
         )]
-        #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
         #[serde(rename_all = "snake_case")]
         pub(crate) enum CompletionContractId {
             $($id,)*
@@ -535,7 +533,6 @@ macro_rules! completion_registry {
         #[derive(
             Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize,
         )]
-        #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
         #[serde(deny_unknown_fields)]
         pub(crate) struct CompletionContractReference {
             id: CompletionContractId,

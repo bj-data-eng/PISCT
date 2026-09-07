@@ -955,6 +955,7 @@ async fn legacy_broad_generation_keeps_unchanged_t02_work_after_t03_revision() {
 
     let semantic_generation = harness
         .owner()
+        .reader
         .projects
         .get(&project)
         .expect("planning authority")
@@ -988,6 +989,7 @@ async fn legacy_broad_generation_keeps_unchanged_t02_work_after_t03_revision() {
     );
     epoch = harness
         .owner()
+        .reader
         .current_epoch(&project)
         .expect("legacy fixture epoch");
     let implementation_basis = lifecycle_package(&checked_out).basis().clone();
@@ -1027,6 +1029,7 @@ async fn legacy_broad_generation_keeps_unchanged_t02_work_after_t03_revision() {
 
     let mut review_epoch = harness
         .owner()
+        .reader
         .current_epoch(&project)
         .expect("current epoch");
     let review_authority =
@@ -1048,12 +1051,14 @@ async fn legacy_broad_generation_keeps_unchanged_t02_work_after_t03_revision() {
         .await;
     review_epoch = harness
         .owner()
+        .reader
         .current_epoch(&project)
         .expect("legacy review fixture epoch");
     submit_review(&mut harness, &project, &mut review_epoch, &review).await;
 
     let preserved_history = harness
         .owner()
+        .reader
         .projects
         .get(&project)
         .expect("legacy planning")
@@ -1064,6 +1069,7 @@ async fn legacy_broad_generation_keeps_unchanged_t02_work_after_t03_revision() {
             project.clone(),
             harness
                 .owner()
+                .reader
                 .current_epoch(&project)
                 .expect("current epoch"),
             Some(second.accepted()),
@@ -1122,6 +1128,7 @@ async fn legacy_broad_generation_keeps_unchanged_t02_work_after_t03_revision() {
 
     let lifecycle = harness
         .owner()
+        .reader
         .lifecycles
         .get(&project)
         .expect("replayed lifecycle");
@@ -1169,7 +1176,7 @@ async fn legacy_broad_generation_keeps_unchanged_t02_work_after_t03_revision() {
         second.accepted(),
         "retained T02 review uses the same legacy broad G2 as W01",
     );
-    let immutable_documents = harness.owner().domain.cloned_documents();
+    let immutable_documents = harness.owner().reader.domain.cloned_documents();
     let retained_executions = lifecycle
         .execution_references()
         .cloned()
@@ -1177,18 +1184,21 @@ async fn legacy_broad_generation_keeps_unchanged_t02_work_after_t03_revision() {
     let retained_completions = lifecycle.completion_references().collect::<Vec<_>>();
     let before_reopen_epoch = harness
         .owner()
+        .reader
         .current_epoch(&project)
         .expect("current epoch");
     harness.reopen().await;
     assert_eq!(
         harness
             .owner()
+            .reader
             .current_epoch(&project)
             .expect("reopened epoch"),
         before_reopen_epoch,
     );
     let replayed_history = harness
         .owner()
+        .reader
         .projects
         .get(&project)
         .expect("reopened planning")
@@ -1202,12 +1212,13 @@ async fn legacy_broad_generation_keeps_unchanged_t02_work_after_t03_revision() {
         "old candidate history is structurally unchanged"
     );
     assert_eq!(
-        harness.owner().domain.cloned_documents(),
+        harness.owner().reader.domain.cloned_documents(),
         immutable_documents,
         "cold reopen preserves every immutable document record by id and revision"
     );
     let reopened_lifecycle = harness
         .owner()
+        .reader
         .lifecycles
         .get(&project)
         .expect("reopened lifecycle");
@@ -1264,6 +1275,7 @@ async fn legacy_broad_generation_keeps_unchanged_t02_work_after_t03_revision() {
     harness.reopen().await;
     let purged_lifecycle = harness
         .owner()
+        .reader
         .lifecycles
         .get(&project)
         .expect("purged lifecycle");
@@ -1576,6 +1588,7 @@ async fn partial_purge_preserves_resolution_bound_to_an_older_cross_subtree_cand
     assert!(
         harness
             .owner()
+            .reader
             .projects
             .get(&project)
             .expect("purged planning")
@@ -1613,6 +1626,7 @@ async fn partial_purge_preserves_resolution_bound_to_an_older_cross_subtree_cand
     assert_eq!(
         harness
             .owner()
+            .reader
             .lifecycles
             .get(&project)
             .expect("retained lifecycle")
@@ -1624,6 +1638,7 @@ async fn partial_purge_preserves_resolution_bound_to_an_older_cross_subtree_cand
         resolved.epoch()
             < harness
                 .owner()
+                .reader
                 .current_epoch(&project)
                 .expect("current epoch")
     );
@@ -1631,6 +1646,7 @@ async fn partial_purge_preserves_resolution_bound_to_an_older_cross_subtree_cand
     assert!(
         harness
             .owner()
+            .reader
             .projects
             .get(&project)
             .expect("reopened planning")
@@ -1640,6 +1656,7 @@ async fn partial_purge_preserves_resolution_bound_to_an_older_cross_subtree_cand
     assert_eq!(
         harness
             .owner()
+            .reader
             .lifecycles
             .get(&project)
             .expect("reopened lifecycle")
@@ -1826,6 +1843,7 @@ async fn persisted_architectural_review_remediation_trace() {
     );
     let first_worker_before_replanning = harness
         .owner()
+        .reader
         .role_record(&project, first_worker)
         .expect("read first worker")
         .expect("first worker record");
@@ -1882,6 +1900,7 @@ async fn persisted_architectural_review_remediation_trace() {
     assert_eq!(
         harness
             .owner()
+            .reader
             .role_record(&project, first_worker)
             .expect("read first worker after replanning")
             .expect("preserved first worker record"),
@@ -2023,6 +2042,7 @@ async fn persisted_architectural_review_remediation_trace() {
 
     let retained_candidates = harness
         .owner()
+        .reader
         .projects
         .get(&project)
         .expect("planning")
@@ -2032,6 +2052,7 @@ async fn persisted_architectural_review_remediation_trace() {
         .collect::<BTreeSet<_>>();
     let purge_change = harness
         .owner()
+        .reader
         .lifecycles
         .get(&project)
         .expect("lifecycle")
@@ -2170,6 +2191,7 @@ async fn persisted_architectural_review_remediation_trace() {
     let expected_workers = [first_worker, second_worker];
     let repository_revision_before_finalization = harness
         .owner()
+        .reader
         .repositories
         .get(&repository_key)
         .expect("attached repository before finalization")
@@ -2198,6 +2220,7 @@ async fn persisted_architectural_review_remediation_trace() {
         .expect("finalization repository revision");
     let finalized_repository = harness
         .owner()
+        .reader
         .repositories
         .get(&repository_key)
         .expect("attached repository after finalization");
@@ -2274,6 +2297,7 @@ async fn persisted_architectural_review_remediation_trace() {
     ));
     let complete = harness
         .owner()
+        .reader
         .machine
         .query::<crate::program::coordination::project_complete::Relation>(
             &crate::program::coordination::project_complete::Pattern::default(),
@@ -2322,6 +2346,7 @@ async fn persisted_architectural_review_remediation_trace() {
     );
     let retired_basis = harness
         .owner()
+        .reader
         .repositories
         .get(&repository_key)
         .expect("repository survives planning purge")
@@ -2343,6 +2368,7 @@ async fn persisted_architectural_review_remediation_trace() {
     );
     let reopened_retired_basis = harness
         .owner()
+        .reader
         .repositories
         .get(&repository_key)
         .expect("repository survives cold recovery")

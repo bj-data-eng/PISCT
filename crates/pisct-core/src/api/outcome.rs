@@ -3,8 +3,6 @@ use super::*;
 /// Exact state returned after creating, starting, replacing, or moving a draft.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
-#[cfg_attr(feature = "json-schema", schemars(deny_unknown_fields))]
 pub struct DraftCurrent {
     epoch: ProjectEpoch,
     draft: DraftRevision,
@@ -89,8 +87,6 @@ impl<'de> Deserialize<'de> for CandidatePublished {
 /// Exact state returned after candidate confirmation.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
-#[cfg_attr(feature = "json-schema", schemars(deny_unknown_fields))]
 pub struct CandidateConfirmed {
     epoch: ProjectEpoch,
     accepted: ProjectRevision,
@@ -115,8 +111,6 @@ impl CandidateConfirmed {
 /// Exact state returned after candidate abandonment.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
-#[cfg_attr(feature = "json-schema", schemars(deny_unknown_fields))]
 pub struct CandidateAbandoned {
     epoch: ProjectEpoch,
     candidate: CandidateReference,
@@ -141,8 +135,6 @@ impl CandidateAbandoned {
 /// Exact state returned after an archive-state transition.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
-#[cfg_attr(feature = "json-schema", schemars(deny_unknown_fields))]
 pub struct ArchiveChanged {
     epoch: ProjectEpoch,
     archived: bool,
@@ -151,8 +143,6 @@ pub struct ArchiveChanged {
 /// Exact state returned after a mutable draft is abandoned.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
-#[cfg_attr(feature = "json-schema", schemars(deny_unknown_fields))]
 pub struct DraftAbandoned {
     epoch: ProjectEpoch,
 }
@@ -187,8 +177,6 @@ impl ArchiveChanged {
 /// Exact result of the one-time lifecycle-basis establishment.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
-#[cfg_attr(feature = "json-schema", schemars(deny_unknown_fields))]
 pub struct LifecycleBasisEstablished {
     epoch: ProjectEpoch,
     basis: LifecycleBasisAuthority,
@@ -211,7 +199,7 @@ impl LifecycleBasisEstablished {
 }
 
 /// Frozen role assignment derived and persisted by the core.
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct RoleCheckedOut {
@@ -236,7 +224,7 @@ impl RoleCheckedOut {
 }
 
 /// Immutable terminal return of one role attempt.
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct RoleSubmitted {
@@ -343,8 +331,6 @@ impl EffectSubmitted {
 /// Immutable accepted resolution binding for one blocking finding.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
-#[cfg_attr(feature = "json-schema", schemars(deny_unknown_fields))]
 pub struct FindingResolved {
     epoch: ProjectEpoch,
     resolution: FindingResolution,
@@ -368,8 +354,6 @@ impl FindingResolved {
 
 /// Successful confirmation of one exact repository preview.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
-#[cfg_attr(feature = "json-schema", schemars(deny_unknown_fields))]
 pub struct RepositoryConfirmed {
     workspace_epoch: WorkspaceEpoch,
     attachment: RepositoryAttachment,

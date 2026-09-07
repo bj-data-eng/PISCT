@@ -13,17 +13,9 @@ use crate::{CoreError, ErrorKind, Phase, Result};
 /// administrative paths, and commit-DAG evidence.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 pub struct RepositoryHeadIdentity {
-    #[cfg_attr(
-        feature = "json-schema",
-        schemars(with = "crate::schema::ReferenceNameSchema")
-    )]
     reference: ReferenceName,
-    #[cfg_attr(
-        feature = "json-schema",
-        schemars(with = "crate::schema::ObjectIdSchema")
-    )]
+
     commit: ObjectId,
 }
 
@@ -45,7 +37,7 @@ impl RepositoryHeadIdentity {
 }
 
 /// Platform family used to interpret one persisted UTF-8 worktree location.
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum WorktreePlatform {
@@ -65,12 +57,11 @@ impl WorktreePlatform {
 }
 
 /// Portable, platform-tagged spelling of one physical worktree root.
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
-#[cfg_attr(feature = "json-schema", schemars(deny_unknown_fields))]
+
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
 pub(crate) struct WorktreeLocation {
     platform: WorktreePlatform,
-    #[cfg_attr(feature = "json-schema", schemars(length(min = 1, max = 4096)))]
+
     path: Box<str>,
 }
 
@@ -237,16 +228,11 @@ impl<'de> Deserialize<'de> for PortableRepositorySnapshot {
 /// moved to another operating system, so stored paths carry their originating
 /// platform and are converted back to `pisct-git` only on that platform.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
-#[cfg_attr(feature = "json-schema", schemars(deny_unknown_fields))]
 pub(super) struct PortableRepositoryIdentity {
     repository_directory: WorktreeLocation,
     pub(super) worktree_root: WorktreeLocation,
     git_directory: WorktreeLocation,
-    #[cfg_attr(
-        feature = "json-schema",
-        schemars(with = "crate::schema::ObjectFormatSchema")
-    )]
+
     object_format: ObjectFormat,
 }
 
@@ -515,39 +501,19 @@ impl<'de> Deserialize<'de> for PortableSpanBasis {
 
 /// Portable persistence boundary for deterministic Git span evidence.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
-#[cfg_attr(feature = "json-schema", schemars(deny_unknown_fields))]
 pub(super) struct PortableSpanEvidence {
     pub(super) identity: PortableRepositoryIdentity,
-    #[cfg_attr(
-        feature = "json-schema",
-        schemars(with = "crate::schema::ReferenceNameSchema")
-    )]
+
     reference: ReferenceName,
-    #[cfg_attr(
-        feature = "json-schema",
-        schemars(with = "crate::schema::ObjectIdSchema")
-    )]
+
     base: ObjectId,
-    #[cfg_attr(
-        feature = "json-schema",
-        schemars(with = "crate::schema::ObjectIdSchema")
-    )]
+
     head: ObjectId,
-    #[cfg_attr(
-        feature = "json-schema",
-        schemars(with = "crate::schema::ObjectIdSchema")
-    )]
+
     head_tree: ObjectId,
-    #[cfg_attr(
-        feature = "json-schema",
-        schemars(with = "crate::schema::ChangeScopeSchema")
-    )]
+
     scope: ChangeScope,
-    #[cfg_attr(
-        feature = "json-schema",
-        schemars(with = "Vec<crate::schema::CommitEvidenceSchema>")
-    )]
+
     commits: Box<[CommitEvidence]>,
 }
 

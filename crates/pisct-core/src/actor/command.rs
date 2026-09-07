@@ -4,12 +4,11 @@ impl CoreOwner {
     pub(super) async fn execute(&mut self, command: Command) -> Result<CommandResult> {
         match command {
             Command::ConfirmRepository(request) => {
-                self.confirm_repository(request.preview().clone(), request.worktree())
-                    .await
+                self.confirm_repository(request.preview().clone()).await
             }
             Command::CreateProjectDraft(request) => {
-                if let Some(planning) = self.projects.get(request.project()) {
-                    let current = self.current_epoch(request.project())?;
+                if let Some(planning) = self.reader.projects.get(request.project()) {
+                    let current = self.reader.current_epoch(request.project())?;
                     let retry_epoch_matches = match request.guard() {
                         ProjectGuard::Absent => current == ProjectEpoch::INITIAL,
                         ProjectGuard::Exact(tombstone) => tombstone.checked_next() == Some(current),
@@ -32,7 +31,7 @@ impl CoreOwner {
                         ProjectGuard::Exact(_) => stale("project creation tombstone epoch changed"),
                     });
                 }
-                let retained_epoch = self.project_epoch(request.project())?;
+                let retained_epoch = self.reader.project_epoch(request.project())?;
                 match (request.guard(), retained_epoch) {
                     (ProjectGuard::Absent, None) => {}
                     (ProjectGuard::Absent, Some(_)) => {
@@ -56,7 +55,7 @@ impl CoreOwner {
                 let planning = ProjectPlanning::new(
                     request.project().project(),
                     request.plan().clone(),
-                    self.domain.limits().clone(),
+                    self.reader.domain.limits().clone(),
                 )?;
                 let key = request.project().clone();
                 let epoch = self.insert_project(key, planning).await?;
@@ -66,10 +65,12 @@ impl CoreOwner {
                 )))
             }
             Command::StartDraft(request) => {
-                if let Some((epoch, immediate)) =
-                    self.retained_retry_epoch(request.project(), request.epoch())?
+                if let Some((epoch, immediate)) = self
+                    .reader
+                    .retained_retry_epoch(request.project(), request.epoch())?
                 {
                     if let Some(draft) = self
+                        .reader
                         .project(request.project())?
                         .retry_start(request.accepted())?
                     {
@@ -77,8 +78,9 @@ impl CoreOwner {
                     }
                     return Err(retry_miss(immediate));
                 }
-                self.guard_epoch(request.project(), request.epoch())?;
-                let mut planning = self.project(request.project())?.clone();
+                self.reader
+                    .guard_epoch(request.project(), request.epoch())?;
+                let mut planning = self.reader.project(request.project())?.clone();
                 let draft = planning.start_draft(request.accepted())?;
                 let epoch = self
                     .replace_project(request.project().clone(), planning)
@@ -86,10 +88,12 @@ impl CoreOwner {
                 Ok(CommandResult::DraftCurrent(DraftCurrent::new(epoch, draft)))
             }
             Command::ReplaceDraft(request) => {
-                if let Some((epoch, immediate)) =
-                    self.retained_retry_epoch(request.project(), request.epoch())?
+                if let Some((epoch, immediate)) = self
+                    .reader
+                    .retained_retry_epoch(request.project(), request.epoch())?
                 {
                     if let Some(draft) = self
+                        .reader
                         .project(request.project())?
                         .retry_replace(request.draft(), request.plan())
                     {
@@ -97,8 +101,9 @@ impl CoreOwner {
                     }
                     return Err(retry_miss(immediate));
                 }
-                self.guard_epoch(request.project(), request.epoch())?;
-                let mut planning = self.project(request.project())?.clone();
+                self.reader
+                    .guard_epoch(request.project(), request.epoch())?;
+                let mut planning = self.reader.project(request.project())?.clone();
                 let draft = planning.replace_draft(request.draft(), request.plan().clone())?;
                 let epoch = self
                     .replace_project(request.project().clone(), planning)
@@ -106,10 +111,12 @@ impl CoreOwner {
                 Ok(CommandResult::DraftCurrent(DraftCurrent::new(epoch, draft)))
             }
             Command::PatchDraft(request) => {
-                if let Some((epoch, immediate)) =
-                    self.retained_retry_epoch(request.project(), request.epoch())?
+                if let Some((epoch, immediate)) = self
+                    .reader
+                    .retained_retry_epoch(request.project(), request.epoch())?
                 {
                     if let Some(draft) = self
+                        .reader
                         .project(request.project())?
                         .retry_patch(request.draft(), request.edits())
                     {
@@ -117,8 +124,9 @@ impl CoreOwner {
                     }
                     return Err(retry_miss(immediate));
                 }
-                self.guard_epoch(request.project(), request.epoch())?;
-                let mut planning = self.project(request.project())?.clone();
+                self.reader
+                    .guard_epoch(request.project(), request.epoch())?;
+                let mut planning = self.reader.project(request.project())?.clone();
                 let draft = planning.patch_draft(request.draft(), request.edits())?;
                 let epoch = self
                     .replace_project(request.project().clone(), planning)
@@ -126,10 +134,11 @@ impl CoreOwner {
                 Ok(CommandResult::DraftCurrent(DraftCurrent::new(epoch, draft)))
             }
             Command::RebaseDraft(request) => {
-                if let Some((epoch, immediate)) =
-                    self.retained_retry_epoch(request.project(), request.epoch())?
+                if let Some((epoch, immediate)) = self
+                    .reader
+                    .retained_retry_epoch(request.project(), request.epoch())?
                 {
-                    if let Some(draft) = self.project(request.project())?.retry_rebase(
+                    if let Some(draft) = self.reader.project(request.project())?.retry_rebase(
                         request.draft(),
                         request.accepted(),
                         request.plan(),
@@ -138,8 +147,9 @@ impl CoreOwner {
                     }
                     return Err(retry_miss(immediate));
                 }
-                self.guard_epoch(request.project(), request.epoch())?;
-                let mut planning = self.project(request.project())?.clone();
+                self.reader
+                    .guard_epoch(request.project(), request.epoch())?;
+                let mut planning = self.reader.project(request.project())?.clone();
                 let draft = planning.rebase_draft(
                     request.draft(),
                     request.accepted(),
@@ -151,10 +161,12 @@ impl CoreOwner {
                 Ok(CommandResult::DraftCurrent(DraftCurrent::new(epoch, draft)))
             }
             Command::AbandonDraft(request) => {
-                if let Some((epoch, immediate)) =
-                    self.retained_retry_epoch(request.project(), request.epoch())?
+                if let Some((epoch, immediate)) = self
+                    .reader
+                    .retained_retry_epoch(request.project(), request.epoch())?
                 {
                     if self
+                        .reader
                         .project(request.project())?
                         .retry_abandon_draft(request.draft())
                     {
@@ -162,8 +174,9 @@ impl CoreOwner {
                     }
                     return Err(retry_miss(immediate));
                 }
-                self.guard_epoch(request.project(), request.epoch())?;
-                let mut planning = self.project(request.project())?.clone();
+                self.reader
+                    .guard_epoch(request.project(), request.epoch())?;
+                let mut planning = self.reader.project(request.project())?.clone();
                 planning.abandon_draft(request.draft())?;
                 let epoch = self
                     .replace_project(request.project().clone(), planning)
@@ -171,10 +184,11 @@ impl CoreOwner {
                 Ok(CommandResult::DraftAbandoned(DraftAbandoned::new(epoch)))
             }
             Command::MoveDraftSubtree(request) => {
-                if let Some((epoch, immediate)) =
-                    self.retained_retry_epoch(request.project(), request.epoch())?
+                if let Some((epoch, immediate)) = self
+                    .reader
+                    .retained_retry_epoch(request.project(), request.epoch())?
                 {
-                    if let Some(draft) = self.project(request.project())?.retry_move(
+                    if let Some(draft) = self.reader.project(request.project())?.retry_move(
                         request.draft(),
                         request.source(),
                         request.destination(),
@@ -183,8 +197,9 @@ impl CoreOwner {
                     }
                     return Err(retry_miss(immediate));
                 }
-                self.guard_epoch(request.project(), request.epoch())?;
-                let mut planning = self.project(request.project())?.clone();
+                self.reader
+                    .guard_epoch(request.project(), request.epoch())?;
+                let mut planning = self.reader.project(request.project())?.clone();
                 let draft = planning.move_draft_subtree(
                     request.draft(),
                     request.source(),
@@ -196,10 +211,11 @@ impl CoreOwner {
                 Ok(CommandResult::DraftCurrent(DraftCurrent::new(epoch, draft)))
             }
             Command::PublishDraft(request) => {
-                if let Some((epoch, immediate)) =
-                    self.retained_retry_epoch(request.project(), request.epoch())?
+                if let Some((epoch, immediate)) = self
+                    .reader
+                    .retained_retry_epoch(request.project(), request.epoch())?
                 {
-                    if let Some(candidate) = self.project(request.project())?.retry_publish(
+                    if let Some(candidate) = self.reader.project(request.project())?.retry_publish(
                         request.draft(),
                         request.accepted(),
                         request.supersedes(),
@@ -212,13 +228,15 @@ impl CoreOwner {
                     }
                     return Err(retry_miss(immediate));
                 }
-                self.guard_epoch(request.project(), request.epoch())?;
+                self.reader
+                    .guard_epoch(request.project(), request.epoch())?;
                 if let Some(superseded) = request.supersedes() {
-                    self.ensure_candidate_has_no_live_review(request.project(), superseded)?;
+                    self.reader
+                        .ensure_candidate_has_no_live_review(request.project(), superseded)?;
                 }
-                let live_owners = self.authoritative_live_owners(request.project())?;
+                let live_owners = self.reader.authoritative_live_owners(request.project())?;
                 let before_source = {
-                    let planning = self.project(request.project())?;
+                    let planning = self.reader.project(request.project())?;
                     planning
                         .accepted_source_basis()
                         .into_iter()
@@ -227,16 +245,18 @@ impl CoreOwner {
                         .collect::<Vec<_>>()
                 };
                 let source = {
-                    let planning = self.project(request.project())?;
+                    let planning = self.reader.project(request.project())?;
                     planning.draft_git_scopes().cloned().collect::<Vec<_>>()
                 };
                 let before_source = self
+                    .reader
                     .observed_source_basis_for(request.project().workspace(), &before_source)
                     .await?;
                 let source = self
+                    .reader
                     .observed_source_basis_for(request.project().workspace(), &source)
                     .await?;
-                let mut planning = self.project(request.project())?.clone();
+                let mut planning = self.reader.project(request.project())?.clone();
                 let candidate = match request.supersedes() {
                     Some(superseded) => planning.publish_superseding_with_source(
                         superseded,
@@ -276,8 +296,9 @@ impl CoreOwner {
                         "initial lifecycle basis cannot contain finalization source authority",
                     ));
                 }
-                let stored = projection::initial_lifecycle_basis(&self.domain, request.project())?;
-                if let Some(epoch) = self.lifecycle_retry_epoch(
+                let stored =
+                    projection::initial_lifecycle_basis(&self.reader.domain, request.project())?;
+                if let Some(epoch) = self.reader.lifecycle_retry_epoch(
                     request.project(),
                     request.epoch(),
                     stored.as_ref().map(|(epoch, _)| *epoch),
@@ -289,8 +310,10 @@ impl CoreOwner {
                         LifecycleBasisEstablished::new(epoch, request.basis().clone()),
                     ));
                 }
-                self.guard_epoch(request.project(), request.epoch())?;
+                self.reader
+                    .guard_epoch(request.project(), request.epoch())?;
                 if self
+                    .reader
                     .project(request.project())?
                     .accepted_revision()
                     .is_none()
@@ -302,6 +325,7 @@ impl CoreOwner {
                     ));
                 }
                 let current_source = self
+                    .reader
                     .observed_accepted_source_basis(request.project())
                     .await?;
                 if request.basis().implementation_source() != &current_source {
@@ -311,7 +335,7 @@ impl CoreOwner {
                         "initial lifecycle basis does not match current attached repositories",
                     ));
                 }
-                let mut lifecycle = self.lifecycle(request.project())?.clone();
+                let mut lifecycle = self.reader.lifecycle(request.project())?.clone();
                 if lifecycle.basis_state() != &LifecycleBasisState::Unestablished
                     || !lifecycle.live_owners().is_empty()
                 {
@@ -342,15 +366,18 @@ impl CoreOwner {
                     role,
                     request.expected_attempt(),
                 );
-                let stored_epoch =
-                    projection::role_checkout_epoch(&self.domain, request.project(), attempt)?;
-                let stored = self.role_record(request.project(), attempt)?;
+                let stored_epoch = projection::role_checkout_epoch(
+                    &self.reader.domain,
+                    request.project(),
+                    attempt,
+                )?;
+                let stored = self.reader.role_record(request.project(), attempt)?;
                 let same = stored.as_ref().is_some_and(|record| {
                     record.assignment().action() == request.action()
                         && record.assignment().target() == request.target()
                         && record.assignment().attempt() == attempt
                 });
-                if let Some(epoch) = self.lifecycle_retry_epoch(
+                if let Some(epoch) = self.reader.lifecycle_retry_epoch(
                     request.project(),
                     request.epoch(),
                     stored_epoch,
@@ -364,23 +391,23 @@ impl CoreOwner {
                             .clone(),
                     )));
                 }
-                self.guard_epoch(request.project(), request.epoch())?;
-                let context = self.lifecycle_context(request.project())?;
-                let mut lifecycle = self.lifecycle(request.project())?.clone();
+                self.reader
+                    .guard_epoch(request.project(), request.epoch())?;
+                let context = self.reader.lifecycle_context(request.project())?;
+                let mut lifecycle = self.reader.lifecycle(request.project())?.clone();
                 let prepared = lifecycle.prepare_role_assignment(
                     request.project(),
                     &context,
                     request.action(),
                     request.target(),
                     request.expected_attempt(),
-                    self.domain.limits(),
+                    self.reader.domain.limits(),
                 )?;
-                self.observe_assignment_evidence(
-                    request.project().workspace(),
-                    prepared.evidence(),
-                )
-                .await?;
+                self.reader
+                    .observe_assignment_evidence(request.project().workspace(), prepared.evidence())
+                    .await?;
                 let repository_spans = self
+                    .reader
                     .capture_role_assignment_spans(request.project(), &context, &prepared)
                     .await?;
                 let assignment = lifecycle.checkout_role_with_spans(
@@ -388,7 +415,7 @@ impl CoreOwner {
                     &context,
                     prepared,
                     repository_spans,
-                    self.domain.limits(),
+                    self.reader.domain.limits(),
                 )?;
                 let epoch = self
                     .replace_lifecycle_with_workspace(request.project().clone(), lifecycle)
@@ -399,13 +426,16 @@ impl CoreOwner {
             }
             Command::SubmitRole(request) => {
                 let attempt = request.submission().attempt();
-                let stored_epoch =
-                    projection::role_outcome_epoch(&self.domain, request.project(), attempt)?;
-                let stored = self.role_record(request.project(), attempt)?;
+                let stored_epoch = projection::role_outcome_epoch(
+                    &self.reader.domain,
+                    request.project(),
+                    attempt,
+                )?;
+                let stored = self.reader.role_record(request.project(), attempt)?;
                 let same = stored.as_ref().is_some_and(|record| {
                     role_submission_retry_matches(record, request.submission())
                 });
-                if let Some(epoch) = self.lifecycle_retry_epoch(
+                if let Some(epoch) = self.reader.lifecycle_retry_epoch(
                     request.project(),
                     request.epoch(),
                     stored_epoch,
@@ -421,13 +451,15 @@ impl CoreOwner {
                         record.basis_after().cloned(),
                     )));
                 }
-                self.guard_epoch(request.project(), request.epoch())?;
+                self.reader
+                    .guard_epoch(request.project(), request.epoch())?;
                 let assignment = stored
                     .as_ref()
                     .ok_or_else(|| not_found("role assignment was not found"))?
                     .assignment()
                     .clone();
                 if !self
+                    .reader
                     .lifecycle(request.project())?
                     .role_assignment_is_actionable(&assignment)?
                     && !matches!(request.submission(), RoleSubmission::Returned(_))
@@ -439,7 +471,7 @@ impl CoreOwner {
                     ));
                 }
                 validate_role_submission_shape(&assignment, request.submission())?;
-                let context = self.lifecycle_context(request.project())?;
+                let context = self.reader.lifecycle_context(request.project())?;
                 let contract = assignment
                     .completion_contract()
                     .resolve()
@@ -452,18 +484,19 @@ impl CoreOwner {
                             if outcome.status() == ImplementationStatus::Completed
                     ) {
                     let completion = projection::role_completion_reference(
-                        &self.domain,
+                        &self.reader.domain,
                         request.project(),
                         assignment.attempt(),
                     )?
                     .ok_or_else(|| corrupt("role assignment has no frozen execution"))?;
-                    self.derive_implementation_return(
-                        request.project(),
-                        &assignment,
-                        request.submission(),
-                        &completion,
-                    )
-                    .await?
+                    self.reader
+                        .derive_implementation_return(
+                            request.project(),
+                            &assignment,
+                            request.submission(),
+                            &completion,
+                        )
+                        .await?
                 } else {
                     reject_caller_repository_spans(request.submission())?;
                     let semantically_accepted = role_submission_semantically_accepted(
@@ -473,18 +506,20 @@ impl CoreOwner {
                     if semantically_accepted
                         && !matches!(assignment.evidence(), AssignmentEvidence::Lifecycle(_))
                     {
-                        self.observe_assignment_evidence(
-                            request.project().workspace(),
-                            assignment.evidence(),
-                        )
-                        .await?;
+                        self.reader
+                            .observe_assignment_evidence(
+                                request.project().workspace(),
+                                assignment.evidence(),
+                            )
+                            .await?;
                     }
                     let basis_after = match assignment.evidence() {
                         AssignmentEvidence::Lifecycle(_) if !semantically_accepted => {
                             Some(BasisObservation::Unknown)
                         }
                         AssignmentEvidence::Lifecycle(_) => Some(BasisObservation::Known(
-                            self.observe_current_lifecycle_authority(request.project())
+                            self.reader
+                                .observe_current_lifecycle_authority(request.project())
                                 .await?,
                         )),
                         AssignmentEvidence::Candidate(_) | AssignmentEvidence::SourceReview(_) => {
@@ -502,13 +537,13 @@ impl CoreOwner {
                     basis_after,
                     repository_updates,
                 } = prepared;
-                let mut lifecycle = self.lifecycle(request.project())?.clone();
+                let mut lifecycle = self.reader.lifecycle(request.project())?.clone();
                 let submission = lifecycle.submit_role(
                     request.project(),
                     &context,
                     prepared_submission,
                     basis_after.clone(),
-                    self.domain.limits(),
+                    self.reader.domain.limits(),
                 )?;
                 let claims =
                     role_submission_claims(assignment.completion_contract(), Some(&submission))?
@@ -520,7 +555,7 @@ impl CoreOwner {
                         ));
                     };
                     let evidence = crate::PlanningReviewEvidence::new(candidate, decision.clone())?;
-                    let mut planning = self.project(request.project())?.clone();
+                    let mut planning = self.reader.project(request.project())?.clone();
                     planning.record_planning_review(evidence)?;
                     self.replace_authority_with_workspace(
                         request.project().clone(),
@@ -546,10 +581,14 @@ impl CoreOwner {
                 )))
             }
             Command::SubmitAttestation(request) => {
-                if let Some(result_epoch) = self.retry_epoch(request.project(), request.epoch())? {
+                if let Some(result_epoch) = self
+                    .reader
+                    .retry_epoch(request.project(), request.epoch())?
+                {
                     let reference =
                         ExecutionReference::new(request.project().clone(), result_epoch);
                     let record = self
+                        .reader
                         .lifecycle(request.project())?
                         .attestation(&reference)
                         .ok_or_else(retry_conflict)?;
@@ -582,16 +621,18 @@ impl CoreOwner {
                         AttestationSubmitted::Accepted(record.receipt().clone()),
                     ));
                 }
-                self.guard_epoch(request.project(), request.epoch())?;
-                let context = self.lifecycle_context(request.project())?;
+                self.reader
+                    .guard_epoch(request.project(), request.epoch())?;
+                let context = self.reader.lifecycle_context(request.project())?;
                 let assignment = self
+                    .reader
                     .lifecycle(request.project())?
                     .prepare_attestation_assignment(
                         request.project(),
                         &context,
                         request.action(),
                         request.target(),
-                        self.domain.limits(),
+                        self.reader.domain.limits(),
                     )?;
                 let prompt = assignment.prompt();
                 if prompt.contract_revision() != request.contract_revision() {
@@ -613,6 +654,7 @@ impl CoreOwner {
                 let execution = ExecutionReference::new(request.project().clone(), result_epoch);
                 let completion = CompletionReference::new(execution.clone());
                 let prepared = self
+                    .reader
                     .prepare_attestation_observation(request.project(), &assignment, &completion)
                     .await?;
                 let receipt = AttestationReceipt::new(
@@ -621,14 +663,14 @@ impl CoreOwner {
                     request.target(),
                     request.contract_revision(),
                 );
-                let mut lifecycle = self.lifecycle(request.project())?.clone();
+                let mut lifecycle = self.reader.lifecycle(request.project())?.clone();
                 let record = AttestationRecord::new(assignment, receipt, prepared.basis_after)?;
                 let receipt = lifecycle.submit_attestation(
                     request.project(),
                     &context,
                     execution,
                     record,
-                    self.domain.limits(),
+                    self.reader.domain.limits(),
                 )?;
                 let epoch = if prepared.repository_updates.is_empty() {
                     self.replace_lifecycle(request.project().clone(), lifecycle)
@@ -657,14 +699,17 @@ impl CoreOwner {
                     request.action(),
                     request.expected_attempt(),
                 )?;
-                let stored_epoch =
-                    projection::effect_checkout_epoch(&self.domain, request.project(), checkout)?;
-                let stored = self.effect_record(request.project(), checkout)?;
+                let stored_epoch = projection::effect_checkout_epoch(
+                    &self.reader.domain,
+                    request.project(),
+                    checkout,
+                )?;
+                let stored = self.reader.effect_record(request.project(), checkout)?;
                 let same = stored.as_ref().is_some_and(|record| {
                     record.assignment().action() == request.action()
                         && record.assignment().checkout() == checkout
                 });
-                if let Some(epoch) = self.lifecycle_retry_epoch(
+                if let Some(epoch) = self.reader.lifecycle_retry_epoch(
                     request.project(),
                     request.epoch(),
                     stored_epoch,
@@ -678,20 +723,23 @@ impl CoreOwner {
                             .clone(),
                     )));
                 }
-                self.guard_epoch(request.project(), request.epoch())?;
-                let context = self.lifecycle_context(request.project())?;
-                let mut lifecycle = self.lifecycle(request.project())?.clone();
+                self.reader
+                    .guard_epoch(request.project(), request.epoch())?;
+                let context = self.reader.lifecycle_context(request.project())?;
+                let mut lifecycle = self.reader.lifecycle(request.project())?.clone();
                 let prepared = lifecycle.prepare_effect_assignment(
                     request.project(),
                     &context,
                     request.action(),
                     request.target(),
                     request.expected_attempt(),
-                    self.domain.limits(),
+                    self.reader.domain.limits(),
                 )?;
-                self.observe_evidence_package(request.project().workspace(), prepared.evidence())
+                self.reader
+                    .observe_evidence_package(request.project().workspace(), prepared.evidence())
                     .await?;
                 let repository_spans = self
+                    .reader
                     .capture_effect_assignment_spans(request.project(), &context, &prepared)
                     .await?;
                 let assignment = lifecycle.checkout_effect_with_spans(
@@ -699,7 +747,7 @@ impl CoreOwner {
                     &context,
                     prepared,
                     repository_spans,
-                    self.domain.limits(),
+                    self.reader.domain.limits(),
                 )?;
                 let epoch = self
                     .replace_lifecycle_with_workspace(request.project().clone(), lifecycle)
@@ -711,9 +759,12 @@ impl CoreOwner {
             #[cfg(test)]
             Command::SubmitEffect(request) => {
                 let checkout = request.submission().outcome().checkout();
-                let stored_epoch =
-                    projection::effect_outcome_epoch(&self.domain, request.project(), checkout)?;
-                let stored = self.effect_record(request.project(), checkout)?;
+                let stored_epoch = projection::effect_outcome_epoch(
+                    &self.reader.domain,
+                    request.project(),
+                    checkout,
+                )?;
+                let stored = self.reader.effect_record(request.project(), checkout)?;
                 let canonical_submission = stored
                     .as_ref()
                     .map(|record| {
@@ -726,7 +777,7 @@ impl CoreOwner {
                 let same = stored.as_ref().is_some_and(|record| {
                     effect_submission_retry_matches(record, &canonical_submission)
                 });
-                if let Some(epoch) = self.lifecycle_retry_epoch(
+                if let Some(epoch) = self.reader.lifecycle_retry_epoch(
                     request.project(),
                     request.epoch(),
                     stored_epoch,
@@ -750,8 +801,9 @@ impl CoreOwner {
                         ),
                     )));
                 }
-                self.guard_epoch(request.project(), request.epoch())?;
-                let context = self.lifecycle_context(request.project())?;
+                self.reader
+                    .guard_epoch(request.project(), request.epoch())?;
+                let context = self.reader.lifecycle_context(request.project())?;
                 let assignment = stored
                     .as_ref()
                     .ok_or_else(|| not_found("external effect was not found"))?
@@ -763,6 +815,7 @@ impl CoreOwner {
                 )?;
                 if semantically_accepted
                     && !self
+                        .reader
                         .lifecycle(request.project())?
                         .effect_assignment_is_actionable(&assignment)?
                 {
@@ -776,18 +829,19 @@ impl CoreOwner {
                     && source_mutation_transition(assignment.action()).is_some()
                 {
                     let completion = projection::effect_completion_reference(
-                        &self.domain,
+                        &self.reader.domain,
                         request.project(),
                         assignment.checkout(),
                     )?
                     .ok_or_else(|| corrupt("effect assignment has no frozen execution"))?;
-                    self.derive_effect_return(
-                        request.project(),
-                        &assignment,
-                        &canonical_submission,
-                        &completion,
-                    )
-                    .await?
+                    self.reader
+                        .derive_effect_return(
+                            request.project(),
+                            &assignment,
+                            &canonical_submission,
+                            &completion,
+                        )
+                        .await?
                 } else {
                     if !canonical_submission.repository_spans().is_empty() {
                         return Err(CoreError::message(
@@ -800,7 +854,8 @@ impl CoreOwner {
                         submission: canonical_submission,
                         basis_after: if semantically_accepted {
                             BasisObservation::Known(
-                                self.observe_current_lifecycle_authority(request.project())
+                                self.reader
+                                    .observe_current_lifecycle_authority(request.project())
                                     .await?,
                             )
                         } else {
@@ -814,13 +869,13 @@ impl CoreOwner {
                     basis_after,
                     repository_updates,
                 } = prepared;
-                let mut lifecycle = self.lifecycle(request.project())?.clone();
+                let mut lifecycle = self.reader.lifecycle(request.project())?.clone();
                 let submission = lifecycle.submit_effect(
                     request.project(),
                     &context,
                     prepared_submission,
                     basis_after.clone(),
-                    self.domain.limits(),
+                    self.reader.domain.limits(),
                 )?;
                 let epoch = if repository_updates.is_empty() {
                     self.replace_lifecycle_with_workspace(request.project().clone(), lifecycle)
@@ -839,14 +894,15 @@ impl CoreOwner {
             }
             Command::ResolveFinding(request) => {
                 let stored_epoch = projection::finding_resolution_epoch(
-                    &self.domain,
+                    &self.reader.domain,
                     request.project(),
                     request.resolution().finding(),
                 )?;
-                let stored =
-                    self.finding_resolution(request.project(), request.resolution().finding())?;
+                let stored = self
+                    .reader
+                    .finding_resolution(request.project(), request.resolution().finding())?;
                 let same = stored.as_ref() == Some(request.resolution());
-                if let Some(epoch) = self.lifecycle_retry_epoch(
+                if let Some(epoch) = self.reader.lifecycle_retry_epoch(
                     request.project(),
                     request.epoch(),
                     stored_epoch,
@@ -857,14 +913,15 @@ impl CoreOwner {
                         request.resolution().clone(),
                     )));
                 }
-                self.guard_epoch(request.project(), request.epoch())?;
-                let context = self.lifecycle_context(request.project())?;
-                let mut lifecycle = self.lifecycle(request.project())?.clone();
+                self.reader
+                    .guard_epoch(request.project(), request.epoch())?;
+                let context = self.reader.lifecycle_context(request.project())?;
+                let mut lifecycle = self.reader.lifecycle(request.project())?.clone();
                 let resolution = lifecycle.resolve_finding(
                     request.project(),
                     &context,
                     request.resolution().clone(),
-                    self.domain.limits(),
+                    self.reader.domain.limits(),
                 )?;
                 let epoch = self
                     .replace_lifecycle(request.project().clone(), lifecycle)
@@ -874,10 +931,12 @@ impl CoreOwner {
                 )))
             }
             Command::ConfirmCandidate(request) => {
-                if let Some((epoch, immediate)) =
-                    self.retained_retry_epoch(request.project(), request.epoch())?
+                if let Some((epoch, immediate)) = self
+                    .reader
+                    .retained_retry_epoch(request.project(), request.epoch())?
                 {
                     if let Some(accepted) = self
+                        .reader
                         .project(request.project())?
                         .retry_confirm(request.candidate())
                     {
@@ -887,8 +946,12 @@ impl CoreOwner {
                     }
                     return Err(retry_miss(immediate));
                 }
-                self.guard_epoch(request.project(), request.epoch())?;
-                if !self.candidate_confirmable(request.project(), request.candidate())? {
+                self.reader
+                    .guard_epoch(request.project(), request.epoch())?;
+                if !self
+                    .reader
+                    .candidate_confirmable(request.project(), request.candidate())?
+                {
                     return Err(CoreError::message(
                         ErrorKind::InvalidTransition,
                         Phase::Derive,
@@ -896,7 +959,7 @@ impl CoreOwner {
                     ));
                 }
                 let frozen_source = {
-                    let planning = self.project(request.project())?;
+                    let planning = self.reader.project(request.project())?;
                     let candidate = planning
                         .candidate()
                         .ok_or_else(|| not_found("project has no current candidate"))?;
@@ -905,24 +968,25 @@ impl CoreOwner {
                         candidate.before_source_basis(),
                     )?
                 };
-                self.observe_exact_source_basis(request.project().workspace(), &frozen_source)
+                self.reader
+                    .observe_exact_source_basis(request.project().workspace(), &frozen_source)
                     .await?;
-                let mut planning = self.project(request.project())?.clone();
-                let live_owners = self.authoritative_live_owners(request.project())?;
+                let mut planning = self.reader.project(request.project())?.clone();
+                let live_owners = self.reader.authoritative_live_owners(request.project())?;
                 let preview = planning.preview_confirmation(request.candidate(), &live_owners)?;
                 let accepted = planning.confirm(&preview, &live_owners)?;
                 let accepted_source = planning
                     .accepted_source_basis()
                     .cloned()
                     .ok_or_else(|| corrupt("confirmed planning lacks source authority"))?;
-                let mut lifecycle = self.lifecycle(request.project())?.clone();
+                let mut lifecycle = self.reader.lifecycle(request.project())?.clone();
                 lifecycle.reconcile_confirmed_source(accepted_source);
                 let proposed_context = lifecycle_context_for(
                     request.project(),
                     &planning,
                     &lifecycle,
-                    &self.repositories,
-                    self.domain.limits(),
+                    &self.reader.repositories,
+                    self.reader.domain.limits(),
                 )?
                 .ok_or_else(|| corrupt("confirmed planning lacks lifecycle context"))?;
                 lifecycle.validate_resolution_continuity(&proposed_context)?;
@@ -938,10 +1002,12 @@ impl CoreOwner {
                 )))
             }
             Command::AbandonCandidate(request) => {
-                if let Some((epoch, immediate)) =
-                    self.retained_retry_epoch(request.project(), request.epoch())?
+                if let Some((epoch, immediate)) = self
+                    .reader
+                    .retained_retry_epoch(request.project(), request.epoch())?
                 {
                     if self
+                        .reader
                         .project(request.project())?
                         .retry_abandon_candidate(request.candidate())
                     {
@@ -952,9 +1018,11 @@ impl CoreOwner {
                     }
                     return Err(retry_miss(immediate));
                 }
-                self.guard_epoch(request.project(), request.epoch())?;
-                self.ensure_candidate_has_no_live_review(request.project(), request.candidate())?;
-                let mut planning = self.project(request.project())?.clone();
+                self.reader
+                    .guard_epoch(request.project(), request.epoch())?;
+                self.reader
+                    .ensure_candidate_has_no_live_review(request.project(), request.candidate())?;
+                let mut planning = self.reader.project(request.project())?.clone();
                 planning.abandon_candidate(request.candidate())?;
                 let epoch = self
                     .replace_project(request.project().clone(), planning)
@@ -965,29 +1033,36 @@ impl CoreOwner {
                 )))
             }
             Command::DeleteDraftProject(request) => {
-                if !self.projects.contains_key(request.project()) {
-                    let current = self.current_epoch(request.project())?;
+                if !self.reader.projects.contains_key(request.project()) {
+                    let current = self.reader.current_epoch(request.project())?;
                     if request.epoch().checked_next() == Some(current) {
                         return Ok(CommandResult::DraftProjectDeleted);
                     }
                     return Err(stale("project deletion identity is no longer current"));
                 }
                 if self
+                    .reader
                     .retry_epoch(request.project(), request.epoch())?
                     .is_some()
                 {
                     return Err(retry_conflict());
                 }
-                self.guard_epoch(request.project(), request.epoch())?;
-                self.project(request.project())?
+                self.reader
+                    .guard_epoch(request.project(), request.epoch())?;
+                self.reader
+                    .project(request.project())?
                     .clone()
                     .semantic_delete(request.draft())?;
                 self.delete_project(request.project()).await?;
                 Ok(CommandResult::DraftProjectDeleted)
             }
             Command::SetProjectArchived(request) => {
-                if let Some(epoch) = self.retry_epoch(request.project(), request.epoch())? {
+                if let Some(epoch) = self
+                    .reader
+                    .retry_epoch(request.project(), request.epoch())?
+                {
                     if self
+                        .reader
                         .project(request.project())?
                         .retry_archive(request.accepted(), request.archived())
                     {
@@ -998,8 +1073,9 @@ impl CoreOwner {
                     }
                     return Err(retry_conflict());
                 }
-                self.guard_epoch(request.project(), request.epoch())?;
-                let mut planning = self.project(request.project())?.clone();
+                self.reader
+                    .guard_epoch(request.project(), request.epoch())?;
+                let mut planning = self.reader.project(request.project())?.clone();
                 planning.set_archived(request.accepted(), request.archived())?;
                 let epoch = self
                     .replace_project(request.project().clone(), planning)
@@ -1011,23 +1087,30 @@ impl CoreOwner {
             }
             Command::PurgePlanningPath(request) => {
                 let guard = request.guard();
-                let current_project = self.project_epoch(request.project())?;
-                let current_workspace = self.workspace_epoch(request.project().workspace())?;
+                let current_project = self.reader.project_epoch(request.project())?;
+                let current_workspace =
+                    self.reader.workspace_epoch(request.project().workspace())?;
                 if current_project != Some(guard.project_epoch())
                     || current_workspace != Some(guard.workspace_epoch())
                 {
-                    if let Some(recovered) = self.recovered_planning_purge(&request)? {
+                    if let Some(recovered) = self.reader.recovered_planning_purge(&request)? {
                         return Ok(CommandResult::PlanningPathPurged(recovered));
                     }
                     return Err(stale("planning purge revision guard changed"));
                 }
-                let live_owners = self.workspace_live_owners(request.project().workspace())?;
+                let live_owners = self
+                    .reader
+                    .workspace_live_owners(request.project().workspace())?;
                 if !live_owners.is_empty() {
                     return Err(conflict(
                         "workspace-wide role and effect ownership must be quiescent before purge",
                     ));
                 }
-                let prepared = self.prepare_planning_purge(request.project(), request.target())?;
+                let prepared = self.reader.prepare_planning_purge_with(
+                    &self.persistence,
+                    request.project(),
+                    request.target(),
+                )?;
                 if prepared.guard() != guard {
                     return Err(stale("planning purge preview changed"));
                 }
@@ -1046,13 +1129,14 @@ impl CoreOwner {
                     project_root,
                 ))
                 .await?;
-                let project_epoch = self.project_epoch(request.project())?;
+                let project_epoch = self.reader.project_epoch(request.project())?;
                 if project_root != project_epoch.is_none() {
                     return Err(corrupt(
                         "planning purge produced an inconsistent project epoch",
                     ));
                 }
                 let workspace_epoch = self
+                    .reader
                     .workspace_epoch(request.project().workspace())?
                     .ok_or_else(|| corrupt("purge removed its workspace epoch"))?;
                 Ok(CommandResult::PlanningPathPurged(PlanningPathPurged::new(

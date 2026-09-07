@@ -237,9 +237,9 @@ async fn caller_cancellation_before_mailbox_admission_has_no_authoritative_effec
     let reloaded = CoreOwner::open(database, git, config)
         .await
         .expect("core reload");
-    assert!(reloaded.project(&cancelled_project).is_err());
-    assert!(reloaded.project(&recovery_project).is_ok());
-    reloaded.git.shutdown().await.expect("Git shutdown");
+    assert!(reloaded.reader.project(&cancelled_project).is_err());
+    assert!(reloaded.reader.project(&recovery_project).is_ok());
+    reloaded.reader.git.shutdown().await.expect("Git shutdown");
 }
 
 #[tokio::test]

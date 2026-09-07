@@ -485,7 +485,6 @@ pub(in crate::lifecycle) fn validate_exact_assignment_spans_for_contract(
     Ok(())
 }
 
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RoleAssignmentWire {
@@ -498,9 +497,6 @@ struct RoleAssignmentWire {
     completion_contract: CompletionContractReference,
     target_kind: TargetKind,
 }
-
-#[cfg(feature = "json-schema")]
-crate::schema::impl_json_schema_via_wire!(RoleAssignment, RoleAssignmentWire, "RoleAssignment");
 
 impl<'de> Deserialize<'de> for RoleAssignment {
     fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>

@@ -1,8 +1,6 @@
 #![forbid(unsafe_code)]
 #![doc = include_str!("../README.md")]
 
-pub mod received;
-
 mod actor;
 mod api;
 mod codec;
@@ -21,14 +19,11 @@ mod planning;
 mod program;
 mod projection;
 mod repository;
-#[cfg(feature = "json-schema")]
-mod schema;
-#[cfg(all(test, feature = "json-schema"))]
-mod schema_tests;
+
 mod state;
 mod workflow;
 
-pub use actor::{CoreHandle, CoreOwner, CoreShutdown, HostExecutionContext, ServeExit};
+pub use actor::{CoreHandle, CoreOwner, CoreReader, CoreShutdown, HostExecutionContext, ServeExit};
 pub use api::{
     AbandonCandidate, AbandonDraft, AcceptedPlanning, AcceptedPlanningQuery, ActionAuthorityQuery,
     ActionCursor, ArchiveChanged, CandidateAbandoned, CandidateConfirmed, CandidatePublished,
@@ -45,11 +40,11 @@ pub use api::{
     ProjectInspectionQuery, ProjectQuery, ProjectSnapshot, PublishDraft, PublishedClause,
     PublishedClauseQuery, PurgePlanningPath, Query, QueryResult, RebaseDraft, ReplaceDraft,
     RepositoryBlobQuery, RepositoryBlockingOwner, RepositoryChangePreview, RepositoryConfirmed,
-    RepositoryFileReferenceQuery, RepositoryPreviewQuery, RepositoryQuery, ResolveFinding,
-    RoleAttemptQuery, RoleCheckedOut, RoleSubmitted, SetProjectArchived, StartDraft,
-    SubmitAttestation, SubmitRole, WorkspaceGuard, WorkspaceLiveOwner, WorkspaceNamesPage,
-    WorkspaceNamesQuery, WorkspaceProjectsPage, WorkspaceProjectsQuery, WorkspaceQuiescence,
-    WorkspaceQuiescenceQuery,
+    RepositoryFileReferenceQuery, RepositoryPreviewFile, RepositoryPreviewQuery, RepositoryQuery,
+    ResolveFinding, RoleAttemptQuery, RoleCheckedOut, RoleSubmitted, SetProjectArchived,
+    StartDraft, SubmitAttestation, SubmitRole, WorkspaceGuard, WorkspaceLiveOwner,
+    WorkspaceNamesPage, WorkspaceNamesQuery, WorkspaceProjectsPage, WorkspaceProjectsQuery,
+    WorkspaceQuiescence, WorkspaceQuiescenceQuery,
 };
 pub use config::{CoreConfig, StorageRecordLimit};
 pub use document::{

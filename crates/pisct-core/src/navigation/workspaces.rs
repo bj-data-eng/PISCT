@@ -6,10 +6,8 @@ pub struct WorkspaceNamesGuard {
     workspaces: Box<[WorkspaceName]>,
 }
 #[derive(Deserialize)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 struct WorkspaceNamesGuardWire {
-    #[cfg_attr(feature = "json-schema", schemars(length(max = 4096)))]
     workspaces: Box<[WorkspaceName]>,
 }
 impl WorkspaceNamesGuard {
@@ -41,12 +39,6 @@ impl<'de> Deserialize<'de> for WorkspaceNamesGuard {
             .map_err(serde::de::Error::custom)
     }
 }
-#[cfg(feature = "json-schema")]
-crate::schema::impl_json_schema_via_wire!(
-    WorkspaceNamesGuard,
-    WorkspaceNamesGuardWire,
-    "WorkspaceNamesGuard"
-);
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct WorkspaceNamesCursor {
@@ -54,7 +46,6 @@ pub struct WorkspaceNamesCursor {
     after: WorkspaceName,
 }
 #[derive(Deserialize)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 struct WorkspaceNamesCursorWire {
     guard: WorkspaceNamesGuard,
@@ -87,12 +78,6 @@ impl<'de> Deserialize<'de> for WorkspaceNamesCursor {
         Self::new(wire.guard, wire.after).map_err(serde::de::Error::custom)
     }
 }
-#[cfg(feature = "json-schema")]
-crate::schema::impl_json_schema_via_wire!(
-    WorkspaceNamesCursor,
-    WorkspaceNamesCursorWire,
-    "WorkspaceNamesCursor"
-);
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
 pub struct WorkspaceNamesNavigationQuery {
@@ -101,7 +86,6 @@ pub struct WorkspaceNamesNavigationQuery {
     after: Option<WorkspaceNamesCursor>,
 }
 #[derive(Deserialize)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 struct WorkspaceNamesNavigationQueryWire {
     #[serde(default)]
@@ -169,15 +153,8 @@ impl<'de> Deserialize<'de> for WorkspaceNamesNavigationQuery {
         Ok(value)
     }
 }
-#[cfg(feature = "json-schema")]
-crate::schema::impl_json_schema_via_wire!(
-    WorkspaceNamesNavigationQuery,
-    WorkspaceNamesNavigationQueryWire,
-    "WorkspaceNamesNavigationQuery"
-);
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct WorkspaceNamesNavigationPage {
     guard: WorkspaceNamesGuard,

@@ -1,6 +1,6 @@
 use super::*;
 
-impl CoreOwner {
+impl CoreReader {
     pub(super) fn project(&self, key: &ProjectKey) -> Result<&ProjectPlanning> {
         self.projects
             .get(key)

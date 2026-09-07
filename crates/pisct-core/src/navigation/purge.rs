@@ -10,7 +10,6 @@ pub struct PlanningPurgeContextGuard {
     purge: PlanningPurgeGuard,
 }
 #[derive(Deserialize)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 struct PlanningPurgeContextGuardWire {
     project: ProjectKey,
@@ -69,12 +68,6 @@ impl<'de> Deserialize<'de> for PlanningPurgeContextGuard {
             .map_err(serde::de::Error::custom)
     }
 }
-#[cfg(feature = "json-schema")]
-crate::schema::impl_json_schema_via_wire!(
-    PlanningPurgeContextGuard,
-    PlanningPurgeContextGuardWire,
-    "PlanningPurgeContextGuard"
-);
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct PlanningPurgeContextCursor {
@@ -82,7 +75,6 @@ pub struct PlanningPurgeContextCursor {
     after: PlanningPurgeImpactItem,
 }
 #[derive(Deserialize)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 struct PlanningPurgeContextCursorWire {
     guard: PlanningPurgeContextGuard,
@@ -115,12 +107,6 @@ impl<'de> Deserialize<'de> for PlanningPurgeContextCursor {
         Self::new(wire.guard, wire.after).map_err(serde::de::Error::custom)
     }
 }
-#[cfg(feature = "json-schema")]
-crate::schema::impl_json_schema_via_wire!(
-    PlanningPurgeContextCursor,
-    PlanningPurgeContextCursorWire,
-    "PlanningPurgeContextCursor"
-);
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct PlanningPurgeContextQuery {
@@ -131,7 +117,6 @@ pub struct PlanningPurgeContextQuery {
     after: Option<PlanningPurgeContextCursor>,
 }
 #[derive(Deserialize)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 struct PlanningPurgeContextQueryWire {
     project: ProjectKey,
@@ -225,15 +210,8 @@ impl<'de> Deserialize<'de> for PlanningPurgeContextQuery {
         Ok(value)
     }
 }
-#[cfg(feature = "json-schema")]
-crate::schema::impl_json_schema_via_wire!(
-    PlanningPurgeContextQuery,
-    PlanningPurgeContextQueryWire,
-    "PlanningPurgeContextQuery"
-);
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct PlanningPurgeContextView {
     guard: PlanningPurgeContextGuard,

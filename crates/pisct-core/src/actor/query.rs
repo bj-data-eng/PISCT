@@ -1,6 +1,6 @@
 use super::*;
 
-impl CoreOwner {
+impl CoreReader {
     pub(super) async fn execute_query(&mut self, query: Query) -> Result<QueryResult> {
         match query {
             Query::WorkspaceNames(request) => {

@@ -6,7 +6,7 @@ use crate::navigation::*;
 mod source;
 use source::*;
 
-impl CoreOwner {
+impl CoreReader {
     pub(super) fn execute_navigation(&self, query: NavigationQuery) -> Result<NavigationResult> {
         match query {
             NavigationQuery::Workspaces(request) => {

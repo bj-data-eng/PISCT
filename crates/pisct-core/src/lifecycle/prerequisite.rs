@@ -2,8 +2,6 @@ use super::*;
 
 /// Exact accepted prerequisite outcome frozen into a later assignment.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
-#[cfg_attr(feature = "json-schema", schemars(deny_unknown_fields))]
 #[serde(rename_all = "snake_case")]
 pub enum PrerequisiteEvidence {
     Role(RolePrerequisite),
@@ -13,8 +11,6 @@ pub enum PrerequisiteEvidence {
 
 /// Private-field payload identifying one exact role prerequisite.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
-#[cfg_attr(feature = "json-schema", schemars(deny_unknown_fields))]
 pub struct RolePrerequisite {
     action: ActionKind,
     target: ActionTarget,
@@ -25,8 +21,6 @@ pub struct RolePrerequisite {
 
 /// Private-field payload identifying one exact external-effect prerequisite.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
-#[cfg_attr(feature = "json-schema", schemars(deny_unknown_fields))]
 pub struct EffectPrerequisite {
     action: ActionKind,
     target: RevisionPath,
@@ -37,8 +31,6 @@ pub struct EffectPrerequisite {
 
 /// Private-field payload identifying one exact attestation prerequisite.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
-#[cfg_attr(feature = "json-schema", schemars(deny_unknown_fields))]
 pub struct AttestationPrerequisite {
     action: ActionKind,
     target: ActionTarget,

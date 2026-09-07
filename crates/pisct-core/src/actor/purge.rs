@@ -67,9 +67,20 @@ impl PreparedPlanningPurge {
     }
 }
 
-impl CoreOwner {
+impl CoreReader {
     pub(super) fn prepare_planning_purge(
         &self,
+        project: &ProjectKey,
+        target: crate::PlanningPath,
+    ) -> Result<PreparedPlanningPurge> {
+        let encoder =
+            crate::persistence::PreviewEncoder::new(&self.domain, self.storage_record_limit)?;
+        self.prepare_planning_purge_with(&encoder, project, target)
+    }
+
+    pub(super) fn prepare_planning_purge_with(
+        &self,
+        encoder: &impl crate::persistence::DocumentEncoder,
         project: &ProjectKey,
         target: crate::PlanningPath,
     ) -> Result<PreparedPlanningPurge> {
@@ -235,7 +246,7 @@ impl CoreOwner {
             )
         };
         let mut projection = crate::projection::prepare_authority_project_for_purge(
-            &self.persistence,
+            encoder,
             &self.domain,
             project,
             next_planning.as_ref(),

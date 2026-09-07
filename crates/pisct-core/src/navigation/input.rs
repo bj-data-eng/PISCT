@@ -34,19 +34,8 @@ impl<'de> Deserialize<'de> for NavigationPageSize {
     }
 }
 
-#[cfg(feature = "json-schema")]
-impl schemars::JsonSchema for NavigationPageSize {
-    fn schema_name() -> std::borrow::Cow<'static, str> {
-        "NavigationPageSize".into()
-    }
-    fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
-        schemars::json_schema!({"type":"integer","minimum":1,"maximum":128})
-    }
-}
-
 /// Human-selected planning source. Current is accepted planning, never a draft.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[serde(
     tag = "kind",
     content = "revision",
@@ -63,7 +52,6 @@ pub enum PlanningSource {
 
 /// Exact source selected by the owner in one snapshot.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[serde(
     tag = "kind",
     content = "revision",
@@ -79,7 +67,6 @@ pub enum ResolvedPlanningSource {
 
 /// Independently paged status collections; no collection expands the full tree.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum StatusCollection {
     #[default]
@@ -101,7 +88,6 @@ pub struct NavigationCursor {
 }
 
 #[derive(Deserialize)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 struct NavigationCursorWire {
     project: ProjectKey,
@@ -183,12 +169,6 @@ impl<'de> Deserialize<'de> for NavigationCursor {
         .map_err(serde::de::Error::custom)
     }
 }
-#[cfg(feature = "json-schema")]
-crate::schema::impl_json_schema_via_wire!(
-    NavigationCursor,
-    NavigationCursorWire,
-    "NavigationCursor"
-);
 
 /// Scoped first-read or guarded continuation request.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -203,7 +183,6 @@ pub struct StatusQuery {
 }
 
 #[derive(Deserialize)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 struct StatusQueryWire {
     project: ProjectKey,
@@ -347,12 +326,9 @@ impl<'de> Deserialize<'de> for StatusQuery {
         }
     }
 }
-#[cfg(feature = "json-schema")]
-crate::schema::impl_json_schema_via_wire!(StatusQuery, StatusQueryWire, "StatusQuery");
 
 /// Whole published documents remain addressable without locating a clause first.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[serde(
     tag = "kind",
     content = "path",
@@ -382,7 +358,6 @@ pub struct DocumentReadQuery {
     epoch: Option<ProjectEpoch>,
 }
 #[derive(Deserialize)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 struct DocumentReadQueryWire {
     project: ProjectKey,
@@ -439,12 +414,6 @@ impl<'de> Deserialize<'de> for DocumentReadQuery {
         Ok(value)
     }
 }
-#[cfg(feature = "json-schema")]
-crate::schema::impl_json_schema_via_wire!(
-    DocumentReadQuery,
-    DocumentReadQueryWire,
-    "DocumentReadQuery"
-);
 
 /// First read may omit both guards; an exact repeat can retain either guard.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -454,7 +423,6 @@ pub struct CandidatePackageQuery {
     epoch: Option<ProjectEpoch>,
 }
 #[derive(Deserialize)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 struct CandidatePackageQueryWire {
     project: ProjectKey,
@@ -514,16 +482,9 @@ impl<'de> Deserialize<'de> for CandidatePackageQuery {
         Ok(value)
     }
 }
-#[cfg(feature = "json-schema")]
-crate::schema::impl_json_schema_via_wire!(
-    CandidatePackageQuery,
-    CandidatePackageQueryWire,
-    "CandidatePackageQuery"
-);
 
 /// Exact role handoff address; project identity is derived from the attempt.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct RoleContextQuery {
     workspace: WorkspaceName,
@@ -567,7 +528,6 @@ impl RoleContextQuery {
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ExecutionContextQuery {
     reference: ExecutionReference,
@@ -604,7 +564,6 @@ pub struct ConfirmationContextQuery {
     epoch: Option<ProjectEpoch>,
 }
 #[derive(Deserialize)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 struct ConfirmationContextQueryWire {
     project: ProjectKey,
@@ -654,9 +613,3 @@ impl<'de> Deserialize<'de> for ConfirmationContextQuery {
         Ok(value)
     }
 }
-#[cfg(feature = "json-schema")]
-crate::schema::impl_json_schema_via_wire!(
-    ConfirmationContextQuery,
-    ConfirmationContextQueryWire,
-    "ConfirmationContextQuery"
-);

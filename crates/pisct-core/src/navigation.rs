@@ -22,7 +22,6 @@ pub use workspaces::*;
 
 /// Ordered read operation serviced by the existing core mailbox.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[serde(
     tag = "kind",
     content = "target",
@@ -44,7 +43,6 @@ pub enum NavigationQuery {
 
 /// Readable projections. These are deliberately not persistence inputs.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[serde(tag = "kind", content = "value", rename_all = "snake_case")]
 pub enum NavigationResult {
     Workspaces(Box<WorkspaceNamesNavigationPage>),

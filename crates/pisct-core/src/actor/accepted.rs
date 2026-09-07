@@ -1,6 +1,6 @@
 use super::*;
 
-impl CoreOwner {
+impl CoreReader {
     /// Shares exact accepted-selection assembly across bounded downstream views.
     /// Check the document bound before cloning each retained immutable document.
     pub(super) fn accepted_planning_content(

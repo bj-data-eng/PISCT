@@ -3,8 +3,6 @@ use super::*;
 /// Exact workspace-epoch precondition frozen into a repository preview.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "snake_case")]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
-#[cfg_attr(feature = "json-schema", schemars(deny_unknown_fields))]
 pub enum WorkspaceGuard {
     /// The workspace has no persisted mutation epoch yet.
     Absent,
@@ -27,8 +25,6 @@ impl WorkspaceGuard {
 /// Reads one current workspace-local repository attachment.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
-#[cfg_attr(feature = "json-schema", schemars(deny_unknown_fields))]
 pub struct RepositoryQuery {
     repository: RepositoryKey,
 }
@@ -75,18 +71,10 @@ impl RepositoryPreviewQuery {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 struct RepositoryPreviewQueryWire {
     repository: RepositoryKey,
     worktree: PathBuf,
 }
-
-#[cfg(feature = "json-schema")]
-crate::schema::impl_json_schema_via_wire!(
-    RepositoryPreviewQuery,
-    RepositoryPreviewQueryWire,
-    "RepositoryPreviewQuery"
-);
 
 impl<'de> Deserialize<'de> for RepositoryPreviewQuery {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
@@ -101,8 +89,6 @@ impl<'de> Deserialize<'de> for RepositoryPreviewQuery {
 /// One live lifecycle owner which intersects a proposed repository change.
 #[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(deny_unknown_fields)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
-#[cfg_attr(feature = "json-schema", schemars(deny_unknown_fields))]
 pub struct RepositoryBlockingOwner {
     project: ProjectKey,
     execution: crate::ExecutionReference,
@@ -127,9 +113,7 @@ impl RepositoryBlockingOwner {
 
 /// Compact logical preview of a repository change.
 ///
-/// Exact Git observations remain owner-private transient evidence. A preview
-/// therefore must be confirmed through the same live owner, which reobserves
-/// the requested worktree before committing any authority change.
+/// Exact Git observations travel separately in a [`RepositoryPreviewFile`].
 #[derive(Clone, Eq, PartialEq, Serialize)]
 pub struct RepositoryChangePreview {
     repository: RepositoryKey,
@@ -294,7 +278,6 @@ impl RepositoryChangePreview {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 struct RepositoryChangePreviewWire {
     repository: RepositoryKey,
     guard: WorkspaceGuard,
@@ -306,13 +289,6 @@ struct RepositoryChangePreviewWire {
     affected_projects: Vec<ProjectKey>,
     blockers: Vec<RepositoryBlockingOwner>,
 }
-
-#[cfg(feature = "json-schema")]
-crate::schema::impl_json_schema_via_wire!(
-    RepositoryChangePreview,
-    RepositoryChangePreviewWire,
-    "RepositoryChangePreview"
-);
 
 impl<'de> Deserialize<'de> for RepositoryChangePreview {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
@@ -335,44 +311,134 @@ impl<'de> Deserialize<'de> for RepositoryChangePreview {
     }
 }
 
-/// Confirms exactly one previously observed repository change.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-pub struct ConfirmRepository {
-    preview: RepositoryChangePreview,
-    worktree: PathBuf,
+/// Bounded, non-authoritative evidence for confirmation in a fresh invocation.
+///
+/// Ordinary output uses [`Self::preview`]. This explicit file also carries the
+/// original passive observation and span proof; confirmation must reobserve
+/// the repository and check current authority before accepting it.
+#[derive(Clone, Eq, PartialEq, Serialize)]
+pub struct RepositoryPreviewFile {
+    preview: Box<RepositoryChangePreview>,
+    observation: Box<pisct_git::RepositoryObservation>,
+    span_proof: Option<Box<pisct_git::SpanEvidence>>,
 }
 
-impl ConfirmRepository {
-    pub fn new(preview: RepositoryChangePreview, worktree: PathBuf) -> crate::Result<Self> {
-        validate_worktree_argument(&worktree)?;
-        Ok(Self { preview, worktree })
+impl fmt::Debug for RepositoryPreviewFile {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("RepositoryPreviewFile")
+            .field("preview", &self.preview)
+            .finish_non_exhaustive()
+    }
+}
+
+impl RepositoryPreviewFile {
+    /// Maximum encoded size accepted by this explicit evidence-file contract.
+    pub const MAX_BYTES: usize = 64 * 1024 * 1024;
+
+    pub(crate) fn new(
+        preview: RepositoryChangePreview,
+        observation: pisct_git::RepositoryObservation,
+        span_proof: Option<pisct_git::SpanEvidence>,
+    ) -> crate::Result<Self> {
+        validate_worktree_argument(observation.identity().worktree_root())?;
+        if !observation.status().entries().is_empty()
+            || preview.head().commit() != observation.head().commit()
+            || preview.head().reference() != observation.head().reference()
+        {
+            return Err(invalid(
+                "repository preview contradicts its frozen observation",
+            ));
+        }
+        crate::repository::RepositoryBasis::new_with_span_proof(
+            crate::repository::RepositoryBasisParts {
+                repository: preview.repository().clone(),
+                revision: preview.next_revision(),
+                predecessor: preview.previous_revision(),
+                established_workspace_epoch: preview.guard().result_epoch()?,
+                kind: preview.kind(),
+                observation: observation.clone(),
+                impact: preview.impact().clone(),
+                provenance: None,
+            },
+            span_proof.clone(),
+        )?;
+        let file = Self {
+            preview: Box::new(preview),
+            observation: Box::new(observation),
+            span_proof: span_proof.map(Box::new),
+        };
+        let bytes = serde_json::to_vec(&file).map_err(|error| invalid(error.to_string()))?;
+        if bytes.len() > Self::MAX_BYTES {
+            return Err(resource_limit(
+                "repository preview file exceeds its encoded byte bound",
+            ));
+        }
+        Ok(file)
     }
 
+    /// Compact intent, guards, impact, and blocking owners.
     #[must_use]
-    pub const fn preview(&self) -> &RepositoryChangePreview {
+    pub fn preview(&self) -> &RepositoryChangePreview {
         &self.preview
     }
 
+    /// Exact canonical root captured in the passive observation.
     #[must_use]
     pub fn worktree(&self) -> &Path {
-        &self.worktree
+        self.observation.identity().worktree_root()
+    }
+
+    pub(crate) fn observation(&self) -> &pisct_git::RepositoryObservation {
+        &self.observation
+    }
+    pub(crate) fn span_proof(&self) -> Option<&pisct_git::SpanEvidence> {
+        self.span_proof.as_deref()
     }
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
-struct ConfirmRepositoryWire {
+struct RepositoryPreviewFileWire {
     preview: RepositoryChangePreview,
-    worktree: PathBuf,
+    observation: pisct_git::RepositoryObservation,
+    span_proof: Option<pisct_git::SpanEvidence>,
 }
 
-#[cfg(feature = "json-schema")]
-crate::schema::impl_json_schema_via_wire!(
-    ConfirmRepository,
-    ConfirmRepositoryWire,
-    "ConfirmRepository"
-);
+impl<'de> Deserialize<'de> for RepositoryPreviewFile {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let wire = RepositoryPreviewFileWire::deserialize(deserializer)?;
+        Self::new(wire.preview, wire.observation, wire.span_proof).map_err(serde::de::Error::custom)
+    }
+}
+
+/// Confirms exactly one previously observed repository change.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct ConfirmRepository {
+    preview: RepositoryPreviewFile,
+}
+
+impl ConfirmRepository {
+    pub fn new(preview: RepositoryPreviewFile) -> crate::Result<Self> {
+        Ok(Self { preview })
+    }
+
+    #[must_use]
+    pub const fn preview(&self) -> &RepositoryPreviewFile {
+        &self.preview
+    }
+
+    #[must_use]
+    pub fn worktree(&self) -> &Path {
+        self.preview.worktree()
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ConfirmRepositoryWire {
+    preview: RepositoryPreviewFile,
+}
 
 impl<'de> Deserialize<'de> for ConfirmRepository {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
@@ -380,27 +446,19 @@ impl<'de> Deserialize<'de> for ConfirmRepository {
         D: serde::Deserializer<'de>,
     {
         let wire = ConfirmRepositoryWire::deserialize(deserializer)?;
-        Self::new(wire.preview, wire.worktree).map_err(serde::de::Error::custom)
+        Self::new(wire.preview).map_err(serde::de::Error::custom)
     }
 }
 
 /// Reads one repository-explicit live file reference at an exact logical basis.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
-#[cfg_attr(feature = "json-schema", schemars(deny_unknown_fields))]
 pub struct RepositoryFileReferenceQuery {
     repository: RepositoryKey,
     revision: RepositoryRevision,
-    #[cfg_attr(
-        feature = "json-schema",
-        schemars(with = "crate::schema::RepoPathSchema")
-    )]
+
     path: RepoPath,
-    #[cfg_attr(
-        feature = "json-schema",
-        schemars(with = "crate::schema::SymlinkPolicySchema")
-    )]
+
     symlink_policy: SymlinkPolicy,
 }
 
@@ -444,20 +502,12 @@ impl RepositoryFileReferenceQuery {
 /// Reads one immutable blob from the current exact logical repository basis.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
-#[cfg_attr(feature = "json-schema", schemars(deny_unknown_fields))]
 pub struct RepositoryBlobQuery {
     repository: RepositoryKey,
     revision: RepositoryRevision,
-    #[cfg_attr(
-        feature = "json-schema",
-        schemars(with = "crate::schema::RepoPathSchema")
-    )]
+
     path: RepoPath,
-    #[cfg_attr(
-        feature = "json-schema",
-        schemars(with = "crate::schema::BlobRequirementSchema")
-    )]
+
     requirement: BlobRequirement,
 }
 

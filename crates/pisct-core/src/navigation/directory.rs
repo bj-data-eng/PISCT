@@ -5,7 +5,6 @@ use super::*;
 const MAX_DIRECTORY_PROJECTS: usize = 4_096;
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct DirectoryProjectRevision {
     project: ProjectPath,
@@ -34,12 +33,11 @@ pub struct WorkspaceDirectoryGuard {
     projects: Box<[DirectoryProjectRevision]>,
 }
 #[derive(Deserialize)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 struct WorkspaceDirectoryGuardWire {
     workspace: WorkspaceName,
     workspace_epoch: Option<WorkspaceEpoch>,
-    #[cfg_attr(feature = "json-schema", schemars(length(max = 4096)))]
+
     projects: Box<[DirectoryProjectRevision]>,
 }
 impl WorkspaceDirectoryGuard {
@@ -91,12 +89,6 @@ impl<'de> Deserialize<'de> for WorkspaceDirectoryGuard {
             .map_err(serde::de::Error::custom)
     }
 }
-#[cfg(feature = "json-schema")]
-crate::schema::impl_json_schema_via_wire!(
-    WorkspaceDirectoryGuard,
-    WorkspaceDirectoryGuardWire,
-    "WorkspaceDirectoryGuard"
-);
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct WorkspaceDirectoryCursor {
@@ -104,7 +96,6 @@ pub struct WorkspaceDirectoryCursor {
     after: ProjectPath,
 }
 #[derive(Deserialize)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 struct WorkspaceDirectoryCursorWire {
     guard: WorkspaceDirectoryGuard,
@@ -141,12 +132,6 @@ impl<'de> Deserialize<'de> for WorkspaceDirectoryCursor {
         Self::new(wire.guard, wire.after).map_err(serde::de::Error::custom)
     }
 }
-#[cfg(feature = "json-schema")]
-crate::schema::impl_json_schema_via_wire!(
-    WorkspaceDirectoryCursor,
-    WorkspaceDirectoryCursorWire,
-    "WorkspaceDirectoryCursor"
-);
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct WorkspaceDirectoryQuery {
@@ -156,7 +141,6 @@ pub struct WorkspaceDirectoryQuery {
     after: Option<WorkspaceDirectoryCursor>,
 }
 #[derive(Deserialize)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 struct WorkspaceDirectoryQueryWire {
     workspace: WorkspaceName,
@@ -243,9 +227,3 @@ impl<'de> Deserialize<'de> for WorkspaceDirectoryQuery {
         Ok(value)
     }
 }
-#[cfg(feature = "json-schema")]
-crate::schema::impl_json_schema_via_wire!(
-    WorkspaceDirectoryQuery,
-    WorkspaceDirectoryQueryWire,
-    "WorkspaceDirectoryQuery"
-);

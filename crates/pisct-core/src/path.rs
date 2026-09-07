@@ -26,24 +26,6 @@ macro_rules! impl_string_serde {
                 authored.parse().map_err(de::Error::custom)
             }
         }
-
-        #[cfg(feature = "json-schema")]
-        impl schemars::JsonSchema for $type {
-            fn schema_name() -> std::borrow::Cow<'static, str> {
-                stringify!($type).into()
-            }
-
-            fn schema_id() -> std::borrow::Cow<'static, str> {
-                concat!(module_path!(), "::", stringify!($type)).into()
-            }
-
-            fn json_schema(_generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
-                schemars::json_schema!({
-                    "type": "string",
-                    "pattern": $pattern,
-                })
-            }
-        }
     };
 }
 

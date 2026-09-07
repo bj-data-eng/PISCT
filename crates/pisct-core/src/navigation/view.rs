@@ -2,7 +2,6 @@ use super::*;
 
 /// A reusable next request, not a reservation or permission to bypass its guard.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[serde(
     tag = "kind",
     content = "request",
@@ -15,7 +14,6 @@ pub enum ReadyAction {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct AttestationOffer {
     project: ProjectKey,
@@ -59,7 +57,6 @@ impl AttestationOffer {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ActionOffer {
     action: ActionKind,
@@ -101,7 +98,6 @@ impl ActionOffer {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct PlanningChild {
     path: PlanningPath,
@@ -135,32 +131,26 @@ impl PlanningChild {
 }
 
 /// Local incident edges; at project scope the reference variants form the registry.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(
     tag = "kind",
     content = "value",
     rename_all = "snake_case",
     deny_unknown_fields
 )]
-#[serde(bound(deserialize = "crate::received::Phase<RECEIVED>: crate::received::Receivable"))]
-#[cfg_attr(feature = "json-schema", schemars(rename = "PlanningRelationship"))]
-pub enum PlanningRelationship<const RECEIVED: bool = false> {
+pub enum PlanningRelationship {
     Dependency(Dependency),
     DraftDependency(DraftDependency),
     Lineage(Lineage),
     DraftLineage(DraftLineage),
     Reference(NamedReference),
     DraftReference(DraftReference),
-    GitScope(ScopedPlanningGit<RECEIVED>),
+    GitScope(ScopedPlanningGit),
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
-#[serde(bound(deserialize = "crate::received::Phase<RECEIVED>: crate::received::Receivable"))]
-#[cfg_attr(feature = "json-schema", schemars(rename = "ScopedPlanningGit"))]
-pub struct ScopedPlanningGit<const RECEIVED: bool = false> {
+pub struct ScopedPlanningGit {
     path: PlanningPath,
     scope: GitScope,
 }
@@ -169,7 +159,7 @@ impl ScopedPlanningGit {
         Self { path, scope }
     }
 }
-impl<const RECEIVED: bool> ScopedPlanningGit<RECEIVED> {
+impl ScopedPlanningGit {
     #[must_use]
     pub const fn path(&self) -> PlanningPath {
         self.path
@@ -181,7 +171,6 @@ impl<const RECEIVED: bool> ScopedPlanningGit<RECEIVED> {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[serde(
     tag = "kind",
     content = "entries",
@@ -211,7 +200,6 @@ impl StatusEntries {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct StatusView {
     snapshot: ProjectSnapshot,
@@ -288,8 +276,7 @@ impl StatusView {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(
     tag = "kind",
     content = "value",
@@ -301,12 +288,9 @@ pub enum DocumentContent {
     Clause(DocumentSection),
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
-#[serde(bound(deserialize = "crate::received::Phase<RECEIVED>: crate::received::Receivable"))]
-#[cfg_attr(feature = "json-schema", schemars(rename = "DocumentView"))]
-pub struct DocumentView<const RECEIVED: bool = false> {
+pub struct DocumentView {
     project: ProjectKey,
     epoch: ProjectEpoch,
     selection: DocumentSelection,
@@ -334,7 +318,7 @@ impl DocumentView {
         }
     }
 }
-impl<const RECEIVED: bool> DocumentView<RECEIVED> {
+impl DocumentView {
     #[must_use]
     pub const fn project(&self) -> &ProjectKey {
         &self.project
@@ -365,15 +349,12 @@ impl<const RECEIVED: bool> DocumentView<RECEIVED> {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
-#[serde(bound(deserialize = "crate::received::Phase<RECEIVED>: crate::received::Receivable"))]
-#[cfg_attr(feature = "json-schema", schemars(rename = "CandidatePackageView"))]
-pub struct CandidatePackageView<const RECEIVED: bool = false> {
+pub struct CandidatePackageView {
     project: ProjectKey,
     epoch: ProjectEpoch,
-    package: PlanningReviewPackageView<RECEIVED>,
+    package: PlanningReviewPackageView,
 }
 impl CandidatePackageView {
     pub(crate) fn new(
@@ -388,7 +369,7 @@ impl CandidatePackageView {
         }
     }
 }
-impl<const RECEIVED: bool> CandidatePackageView<RECEIVED> {
+impl CandidatePackageView {
     #[must_use]
     pub const fn project(&self) -> &ProjectKey {
         &self.project
@@ -398,17 +379,14 @@ impl<const RECEIVED: bool> CandidatePackageView<RECEIVED> {
         self.epoch
     }
     #[must_use]
-    pub const fn package(&self) -> &PlanningReviewPackageView<RECEIVED> {
+    pub const fn package(&self) -> &PlanningReviewPackageView {
         &self.package
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
-#[serde(bound(deserialize = "crate::received::Phase<RECEIVED>: crate::received::Receivable"))]
-#[cfg_attr(feature = "json-schema", schemars(rename = "FindingContextView"))]
-pub struct FindingContextView<const RECEIVED: bool = false> {
+pub struct FindingContextView {
     reference: FindingReference,
     finding: Finding,
     resolution: Option<FindingResolution>,
@@ -426,7 +404,7 @@ impl FindingContextView {
         }
     }
 }
-impl<const RECEIVED: bool> FindingContextView<RECEIVED> {
+impl FindingContextView {
     #[must_use]
     pub const fn reference(&self) -> FindingReference {
         self.reference
@@ -441,19 +419,16 @@ impl<const RECEIVED: bool> FindingContextView<RECEIVED> {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
-#[serde(bound(deserialize = "crate::received::Phase<RECEIVED>: crate::received::Receivable"))]
-#[cfg_attr(feature = "json-schema", schemars(rename = "RoleContextView"))]
-pub struct RoleContextView<const RECEIVED: bool = false> {
+pub struct RoleContextView {
     project: ProjectKey,
     epoch: ProjectEpoch,
-    assignment: RoleAssignmentView<RECEIVED>,
+    assignment: RoleAssignmentView,
     disposition: RoleDisposition,
-    submission: Option<RoleSubmissionView<RECEIVED>>,
+    submission: Option<RoleSubmissionView>,
     basis_after: Option<BasisObservation>,
-    findings: Box<[FindingContextView<RECEIVED>]>,
+    findings: Box<[FindingContextView]>,
 }
 impl RoleContextView {
     pub(crate) fn new(
@@ -474,7 +449,7 @@ impl RoleContextView {
         }
     }
 }
-impl<const RECEIVED: bool> RoleContextView<RECEIVED> {
+impl RoleContextView {
     #[must_use]
     pub const fn project(&self) -> &ProjectKey {
         &self.project
@@ -484,7 +459,7 @@ impl<const RECEIVED: bool> RoleContextView<RECEIVED> {
         self.epoch
     }
     #[must_use]
-    pub const fn assignment(&self) -> &RoleAssignmentView<RECEIVED> {
+    pub const fn assignment(&self) -> &RoleAssignmentView {
         &self.assignment
     }
     #[must_use]
@@ -492,7 +467,7 @@ impl<const RECEIVED: bool> RoleContextView<RECEIVED> {
         self.disposition
     }
     #[must_use]
-    pub const fn submission(&self) -> Option<&RoleSubmissionView<RECEIVED>> {
+    pub const fn submission(&self) -> Option<&RoleSubmissionView> {
         self.submission.as_ref()
     }
     #[must_use]
@@ -500,21 +475,18 @@ impl<const RECEIVED: bool> RoleContextView<RECEIVED> {
         self.basis_after.as_ref()
     }
     #[must_use]
-    pub fn findings(&self) -> &[FindingContextView<RECEIVED>] {
+    pub fn findings(&self) -> &[FindingContextView] {
         &self.findings
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
-#[serde(bound(deserialize = "crate::received::Phase<RECEIVED>: crate::received::Receivable"))]
-#[cfg_attr(feature = "json-schema", schemars(rename = "ExecutionContextView"))]
-pub struct ExecutionContextView<const RECEIVED: bool = false> {
+pub struct ExecutionContextView {
     epoch: ProjectEpoch,
     execution: ExecutionInspection,
     completion: Option<CompletionInspection>,
-    role: Option<Box<RoleContextView<RECEIVED>>>,
+    role: Option<Box<RoleContextView>>,
     attestation: Option<AttestationReceipt>,
 }
 impl ExecutionContextView {
@@ -534,7 +506,7 @@ impl ExecutionContextView {
         }
     }
 }
-impl<const RECEIVED: bool> ExecutionContextView<RECEIVED> {
+impl ExecutionContextView {
     #[must_use]
     pub const fn epoch(&self) -> ProjectEpoch {
         self.epoch
@@ -548,7 +520,7 @@ impl<const RECEIVED: bool> ExecutionContextView<RECEIVED> {
         self.completion.as_ref()
     }
     #[must_use]
-    pub fn role(&self) -> Option<&RoleContextView<RECEIVED>> {
+    pub fn role(&self) -> Option<&RoleContextView> {
         self.role.as_deref()
     }
     #[must_use]
@@ -557,12 +529,9 @@ impl<const RECEIVED: bool> ExecutionContextView<RECEIVED> {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
-#[serde(bound(deserialize = "crate::received::Phase<RECEIVED>: crate::received::Receivable"))]
-#[cfg_attr(feature = "json-schema", schemars(rename = "ConfirmationContextView"))]
-pub struct ConfirmationContextView<const RECEIVED: bool = false> {
+pub struct ConfirmationContextView {
     project: ProjectKey,
     epoch: ProjectEpoch,
     candidate: CandidateReference,
@@ -588,7 +557,7 @@ impl ConfirmationContextView {
         }
     }
 }
-impl<const RECEIVED: bool> ConfirmationContextView<RECEIVED> {
+impl ConfirmationContextView {
     #[must_use]
     pub const fn project(&self) -> &ProjectKey {
         &self.project
@@ -620,7 +589,6 @@ impl<const RECEIVED: bool> ConfirmationContextView<RECEIVED> {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct WorkspaceProjectSummary {
     snapshot: ProjectSnapshot,
@@ -641,7 +609,6 @@ impl WorkspaceProjectSummary {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct WorkspaceDirectoryPage {
     guard: WorkspaceDirectoryGuard,

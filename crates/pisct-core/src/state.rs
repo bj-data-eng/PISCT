@@ -328,6 +328,10 @@ impl DomainState {
         self.documents.get(&reference)
     }
 
+    pub(crate) fn document_references(&self) -> impl Iterator<Item = DocumentReference> + '_ {
+        self.documents.keys().copied()
+    }
+
     pub(crate) fn workspace_epoch(&self, workspace: &WorkspaceName) -> Option<EpochAnchor> {
         self.workspace_epochs.get(workspace).copied()
     }

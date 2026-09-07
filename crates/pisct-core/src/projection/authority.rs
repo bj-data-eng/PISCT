@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::{
     CompletionReference, ProjectKey, ProjectPlanning, RepositoryKey, Result,
     lifecycle::LifecycleState,
-    persistence::{Persistence, StateMutation},
+    persistence::{DocumentEncoder, StateMutation},
     repository::RepositoryLedger,
     state::{DomainState, referenced_documents_in_facts},
 };
@@ -62,7 +62,7 @@ impl PreparedAuthorityProjection {
 
 /// Prepares and cross-validates one atomic planning+lifecycle project delta.
 pub(crate) fn prepare_authority_project(
-    persistence: &Persistence,
+    persistence: &impl DocumentEncoder,
     domain: &DomainState,
     key: &ProjectKey,
     planning: Option<&ProjectPlanning>,
@@ -72,7 +72,7 @@ pub(crate) fn prepare_authority_project(
 }
 
 pub(crate) fn prepare_authority_project_for_purge(
-    persistence: &Persistence,
+    persistence: &impl DocumentEncoder,
     domain: &DomainState,
     key: &ProjectKey,
     planning: Option<&ProjectPlanning>,
@@ -90,7 +90,7 @@ pub(crate) fn prepare_authority_project_for_purge(
 }
 
 fn prepare_authority_project_with_transition(
-    persistence: &Persistence,
+    persistence: &impl DocumentEncoder,
     domain: &DomainState,
     key: &ProjectKey,
     planning: Option<&ProjectPlanning>,

@@ -1,17 +1,72 @@
 use super::*;
 
 #[tokio::test]
+async fn repository_preview_file_is_strict_and_never_turns_authored_evidence_into_authority() {
+    let (_directory, mut owner) = owner().await;
+    let repository = repository();
+    let root = repository_path(&repository);
+    let key = repository_key();
+    let file = owner.reader.preview_repository(&key, &root).await.unwrap();
+    let wire = serde_json::to_value(&file).unwrap();
+    for changed in [
+        {
+            let mut value = wire.clone();
+            value["unexpected"] = serde_json::json!(true);
+            value
+        },
+        {
+            let mut value = wire.clone();
+            value.as_object_mut().unwrap().remove("observation");
+            value
+        },
+        {
+            let mut value = wire.clone();
+            value["preview"]["head"]["commit"] = serde_json::json!("1".repeat(40));
+            value
+        },
+    ] {
+        assert!(serde_json::from_value::<crate::RepositoryPreviewFile>(changed).is_err());
+    }
+    let mut changed = wire;
+    changed["observation"]["head"]["tree"] = serde_json::json!("1".repeat(40));
+    let changed: crate::RepositoryPreviewFile = serde_json::from_value(changed).unwrap();
+    assert_eq!(
+        owner
+            .confirm_repository(changed.clone())
+            .await
+            .unwrap_err()
+            .kind(),
+        ErrorKind::Stale,
+        "typed evidence files remain untrusted until fresh observation agrees"
+    );
+    assert!(owner.reader.repositories.is_empty());
+    owner.confirm_repository(file.clone()).await.unwrap();
+    assert_eq!(
+        owner.confirm_repository(changed).await.unwrap_err().kind(),
+        ErrorKind::Conflict,
+        "lost-ack retry compares the complete frozen evidence, not just its HEAD"
+    );
+    owner
+        .confirm_repository(file)
+        .await
+        .expect("unchanged retry recovers original result");
+    owner.reader.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn repository_preview_can_be_confirmed_after_owner_restart() {
-    let (database_directory, mut first) = owner().await;
+    let (database_directory, first) = owner().await;
     let repository_directory = repository();
     let worktree = repository_path(&repository_directory);
     let key = repository_key();
     let preview = first
+        .reader
         .preview_repository(&key, &worktree)
         .await
         .expect("first invocation captures exact preview");
     let encoded = serde_json::to_vec(&preview).expect("preview survives an explicit file boundary");
     first
+        .reader
         .git
         .shutdown()
         .await
@@ -29,8 +84,9 @@ async fn repository_preview_can_be_confirmed_after_owner_restart() {
     .await
     .expect("second invocation rebuilds authority");
     let preview = serde_json::from_slice(&encoded).expect("decode exact first-invocation preview");
-    let outcome = second.confirm_repository(preview, &worktree).await;
+    let outcome = second.confirm_repository(preview).await;
     second
+        .reader
         .git
         .shutdown()
         .await
@@ -119,11 +175,12 @@ async fn attestation_repository_fixture_with_scopes(
     let repository_path = repository_path(&repository_directory);
     let key = repository_key();
     let attach = owner
+        .reader
         .preview_repository(&key, &repository_path)
         .await
         .expect("attachment preview");
     owner
-        .confirm_repository(attach, &repository_path)
+        .confirm_repository(attach)
         .await
         .expect("attach repository");
     let scope = |path: &str| {
@@ -167,7 +224,7 @@ async fn attestation_repository_fixture_with_scopes(
         ))
         .await
         .expect("create project authority before installing isolated lifecycle fixture");
-    owner.lifecycles.insert(
+    owner.reader.lifecycles.insert(
         project.clone(),
         LifecycleState::from_projection(&projection, &crate::CoreLimits::default())
             .expect("lifecycle state"),
@@ -220,16 +277,18 @@ async fn repository_preview_confirmation_and_explicit_reads_are_exact() {
         QueryResult::RepositoryPreview(preview) => preview,
         _ => panic!("unexpected preview result"),
     };
-    assert_eq!(preview.kind(), RepositoryChangeKind::Attach);
-    assert_eq!(preview.next_revision(), RepositoryRevision::INITIAL);
-    let preview: RepositoryChangePreview = serde_json::from_value(
+    assert_eq!(preview.preview().kind(), RepositoryChangeKind::Attach);
+    assert_eq!(
+        preview.preview().next_revision(),
+        RepositoryRevision::INITIAL
+    );
+    let preview: crate::RepositoryPreviewFile = serde_json::from_value(
         serde_json::to_value(preview).expect("serialize repository preview"),
     )
     .expect("deserialize repository preview");
 
     let confirmation = Command::ConfirmRepository(
-        ConfirmRepository::new(preview.clone(), repository_request_path.clone())
-            .expect("confirmation request"),
+        ConfirmRepository::new(preview.clone()).expect("confirmation request"),
     );
     let first = handle
         .command(confirmation.clone())
@@ -254,7 +313,7 @@ async fn repository_preview_confirmation_and_explicit_reads_are_exact() {
         attachment_fields,
         BTreeSet::from(["current_revision", "repository", "result_workspace_epoch",])
     );
-    let preview_wire = serde_json::to_value(&preview).expect("serialize compact preview");
+    let preview_wire = serde_json::to_value(preview.preview()).expect("serialize compact preview");
     assert!(
         !preview_wire
             .to_string()
@@ -353,20 +412,22 @@ async fn repository_confirmation_rejects_changed_meaning_and_changed_observation
     let key = repository_key();
 
     let accepted = owner
+        .reader
         .preview_repository(&key, &first_path)
         .await
         .expect("first preview");
     let conflicting = owner
+        .reader
         .preview_repository(&key, &other_path)
         .await
         .expect("alternate preview");
     owner
-        .confirm_repository(accepted, &first_path)
+        .confirm_repository(accepted)
         .await
         .expect("first confirmation");
     assert_eq!(
         owner
-            .confirm_repository(conflicting, &other_path)
+            .confirm_repository(conflicting)
             .await
             .expect_err("one natural identity cannot acquire changed meaning")
             .kind(),
@@ -374,6 +435,7 @@ async fn repository_confirmation_rejects_changed_meaning_and_changed_observation
     );
 
     let current = owner
+        .reader
         .preview_repository(&key, &other_path)
         .await
         .expect("reattachment preview");
@@ -385,14 +447,14 @@ async fn repository_confirmation_rejects_changed_meaning_and_changed_observation
     commit_all(other_repository.path(), "invalidate preview");
     assert_eq!(
         owner
-            .confirm_repository(current, &other_path)
+            .confirm_repository(current)
             .await
             .expect_err("changed observation must invalidate confirmation")
             .kind(),
         ErrorKind::Stale
     );
 
-    owner.git.shutdown().await.expect("Git shutdown");
+    owner.reader.git.shutdown().await.expect("Git shutdown");
 }
 
 #[tokio::test]
@@ -402,18 +464,17 @@ async fn repository_confirmation_retry_binds_the_exact_commit_identity() {
     let path = repository_path(&repository);
     let key = repository_key();
     let attach = owner
+        .reader
         .preview_repository(&key, &path)
         .await
         .expect("attachment preview");
-    owner
-        .confirm_repository(attach, &path)
-        .await
-        .expect("attachment");
+    owner.confirm_repository(attach).await.expect("attachment");
 
     std::fs::write(repository.path().join("tracked.txt"), b"candidate-a\n")
         .expect("write candidate A");
     commit_all(repository.path(), "candidate A");
     let preview_a = owner
+        .reader
         .preview_repository(&key, &path)
         .await
         .expect("candidate A preview");
@@ -422,13 +483,14 @@ async fn repository_confirmation_retry_binds_the_exact_commit_identity() {
         .expect("write candidate B");
     commit_all(repository.path(), "candidate B");
     let preview_b = owner
+        .reader
         .preview_repository(&key, &path)
         .await
         .expect("candidate B preview");
-    assert_eq!(preview_a.impact(), preview_b.impact());
-    assert_ne!(preview_a.head(), preview_b.head());
+    assert_eq!(preview_a.preview().impact(), preview_b.preview().impact());
+    assert_ne!(preview_a.preview().head(), preview_b.preview().head());
     let confirmed_b = owner
-        .confirm_repository(preview_b.clone(), &path)
+        .confirm_repository(preview_b.clone())
         .await
         .expect("confirm candidate B");
 
@@ -436,30 +498,31 @@ async fn repository_confirmation_retry_binds_the_exact_commit_identity() {
         .expect("write candidate C");
     commit_all(repository.path(), "candidate C");
     let preview_c = owner
+        .reader
         .preview_repository(&key, &path)
         .await
         .expect("candidate C preview");
     owner
-        .confirm_repository(preview_c, &path)
+        .confirm_repository(preview_c)
         .await
         .expect("confirm candidate C");
     assert_eq!(
         owner
-            .confirm_repository(preview_b, &path)
+            .confirm_repository(preview_b)
             .await
             .expect("historical exact retry"),
         confirmed_b,
     );
     assert_eq!(
         owner
-            .confirm_repository(preview_a, &path)
+            .confirm_repository(preview_a)
             .await
             .expect_err("candidate A cannot alias candidate B's retry identity")
             .kind(),
         ErrorKind::Conflict
     );
 
-    owner.git.shutdown().await.expect("Git shutdown");
+    owner.reader.git.shutdown().await.expect("Git shutdown");
 }
 
 #[tokio::test]
@@ -469,27 +532,20 @@ async fn manual_repository_retry_does_not_alias_owner_provenance() {
     let path = repository_path(&repository);
     let key = repository_key();
     let attach = owner
+        .reader
         .preview_repository(&key, &path)
         .await
         .expect("attachment preview");
-    owner
-        .confirm_repository(attach, &path)
-        .await
-        .expect("attachment");
+    owner.confirm_repository(attach).await.expect("attachment");
 
     std::fs::write(repository.path().join("tracked.txt"), b"owned change\n")
         .expect("write owned change");
     commit_all(repository.path(), "owned change");
     let preview = owner
+        .reader
         .preview_repository(&key, &path)
         .await
         .expect("manual preview");
-    let prepared = owner
-        .repository_previews
-        .values()
-        .find(|prepared| prepared.preview == preview)
-        .cloned()
-        .expect("prepared preview");
     let attempt = "P01/I01/S01/C01/T01/V01/W01"
         .parse::<crate::RoleAttemptPath>()
         .expect("worker attempt");
@@ -499,22 +555,27 @@ async fn manual_repository_retry_does_not_alias_owner_provenance() {
     ));
     let owned = RepositoryBasis::new(RepositoryBasisParts {
         repository: key.clone(),
-        revision: preview.next_revision(),
-        predecessor: preview.previous_revision(),
-        established_workspace_epoch: preview.guard().result_epoch().expect("result epoch"),
-        kind: preview.kind(),
-        observation: prepared.observation,
-        impact: preview.impact().clone(),
+        revision: preview.preview().next_revision(),
+        predecessor: preview.preview().previous_revision(),
+        established_workspace_epoch: preview
+            .preview()
+            .guard()
+            .result_epoch()
+            .expect("result epoch"),
+        kind: preview.preview().kind(),
+        observation: preview.observation().clone(),
+        impact: preview.preview().impact().clone(),
         provenance: Some(RepositoryChangeProvenance::new(completion)),
     })
     .expect("owner-provenanced basis");
     let mut history = owner
+        .reader
         .repository(&key)
         .expect("repository ledger")
         .history()
         .to_vec();
     history.push(owned.clone());
-    owner.repositories.insert(
+    owner.reader.repositories.insert(
         key,
         RepositoryLedger::new(crate::RepositoryAttachment::from_basis(&owned), history)
             .expect("owned repository ledger"),
@@ -522,13 +583,13 @@ async fn manual_repository_retry_does_not_alias_owner_provenance() {
 
     assert_eq!(
         owner
-            .confirm_repository(preview, &path)
+            .confirm_repository(preview)
             .await
             .expect_err("manual retry cannot claim owner provenance")
             .kind(),
         ErrorKind::Conflict,
     );
-    owner.git.shutdown().await.expect("Git shutdown");
+    owner.reader.git.shutdown().await.expect("Git shutdown");
 }
 
 #[tokio::test]
@@ -538,11 +599,12 @@ async fn historical_repository_retry_survives_a_missing_canonical_worktree() {
     let path = repository_path(&repository);
     let key = repository_key();
     let preview = owner
+        .reader
         .preview_repository(&key, &path)
         .await
         .expect("attachment preview");
     let confirmed = owner
-        .confirm_repository(preview.clone(), &path)
+        .confirm_repository(preview.clone())
         .await
         .expect("attachment confirmation");
 
@@ -552,12 +614,12 @@ async fn historical_repository_retry_survives_a_missing_canonical_worktree() {
     assert!(!path.exists());
     assert_eq!(
         owner
-            .confirm_repository(preview, &path)
+            .confirm_repository(preview)
             .await
             .expect("missing-path historical retry"),
         confirmed,
     );
-    owner.git.shutdown().await.expect("Git shutdown");
+    owner.reader.git.shutdown().await.expect("Git shutdown");
 }
 
 #[tokio::test]
@@ -582,14 +644,13 @@ async fn equivalent_reattachment_and_changed_adoption_are_distinct() {
     let key = repository_key();
 
     let attach = owner
+        .reader
         .preview_repository(&key, &original_path)
         .await
         .expect("attachment preview");
-    owner
-        .confirm_repository(attach, &original_path)
-        .await
-        .expect("attachment");
+    owner.confirm_repository(attach).await.expect("attachment");
     let original_observation = owner
+        .reader
         .git
         .inspect_worktree(&original_path)
         .await
@@ -615,42 +676,47 @@ async fn equivalent_reattachment_and_changed_adoption_are_distinct() {
     )
     .expect("assignment span");
     let equivalent = owner
+        .reader
         .preview_repository(&key, &clone)
         .await
         .expect("equivalent reattachment preview");
-    assert_eq!(equivalent.kind(), RepositoryChangeKind::Reattach);
-    assert_eq!(equivalent.impact(), &RepositoryImpact::None);
+    assert_eq!(equivalent.preview().kind(), RepositoryChangeKind::Reattach);
+    assert_eq!(equivalent.preview().impact(), &RepositoryImpact::None);
     owner
-        .confirm_repository(equivalent, &clone)
+        .confirm_repository(equivalent)
         .await
         .expect("equivalent reattachment");
 
     let back_to_original = owner
+        .reader
         .preview_repository(&key, &original_path)
         .await
         .expect("equivalent return preview");
-    assert_eq!(back_to_original.impact(), &RepositoryImpact::None);
+    assert_eq!(back_to_original.preview().impact(), &RepositoryImpact::None);
     owner
-        .confirm_repository(back_to_original, &original_path)
+        .confirm_repository(back_to_original)
         .await
         .expect("equivalent return to original");
     owner
+        .reader
         .repository(&key)
         .expect("repository ledger")
         .validate_assignment_span(&assignment)
         .expect("repeated physical observation remains a valid assignment baseline");
 
     let back_to_clone = owner
+        .reader
         .preview_repository(&key, &clone)
         .await
         .expect("second equivalent clone preview");
     owner
-        .confirm_repository(back_to_clone, &clone)
+        .confirm_repository(back_to_clone)
         .await
         .expect("second equivalent clone reattachment");
 
     std::fs::write(clone.join("tracked.txt"), b"adopted\n").expect("change attached worktree");
     let dirty = owner
+        .reader
         .preview_repository(&key, &clone)
         .await
         .expect_err("manual adoption cannot freeze a dirty worktree");
@@ -658,17 +724,18 @@ async fn equivalent_reattachment_and_changed_adoption_are_distinct() {
     assert_eq!(dirty.phase(), Phase::Repository);
     commit_all(&clone, "adopt change");
     let changed = owner
+        .reader
         .preview_repository(&key, &clone)
         .await
         .expect("adoption preview");
-    assert_eq!(changed.kind(), RepositoryChangeKind::Adopt);
-    assert!(matches!(changed.impact(), RepositoryImpact::Paths(_)));
-    owner
-        .confirm_repository(changed, &clone)
-        .await
-        .expect("adoption");
+    assert_eq!(changed.preview().kind(), RepositoryChangeKind::Adopt);
+    assert!(matches!(
+        changed.preview().impact(),
+        RepositoryImpact::Paths(_)
+    ));
+    owner.confirm_repository(changed).await.expect("adoption");
 
-    owner.git.shutdown().await.expect("Git shutdown");
+    owner.reader.git.shutdown().await.expect("Git shutdown");
 }
 
 #[tokio::test]
@@ -678,13 +745,11 @@ async fn path_adoption_advances_only_intersecting_source_authority() {
     let repository_path = repository_path(&repository_directory);
     let key = repository_key();
     let attach = owner
+        .reader
         .preview_repository(&key, &repository_path)
         .await
         .expect("attachment preview");
-    owner
-        .confirm_repository(attach, &repository_path)
-        .await
-        .expect("attachment");
+    owner.confirm_repository(attach).await.expect("attachment");
 
     let tracked = crate::GitScope::new(
         key.repository().clone(),
@@ -694,9 +759,12 @@ async fn path_adoption_advances_only_intersecting_source_authority() {
         key.repository().clone(),
         crate::GitSelector::Exact(RepoPath::parse("other.txt").expect("disjoint path")),
     );
-    let before =
-        source_basis_from_repositories(&owner.repositories, key.workspace(), [&tracked, &disjoint])
-            .expect("initial source authority");
+    let before = source_basis_from_repositories(
+        &owner.reader.repositories,
+        key.workspace(),
+        [&tracked, &disjoint],
+    )
+    .expect("initial source authority");
     assert!(
         before
             .revisions()
@@ -714,11 +782,12 @@ async fn path_adoption_advances_only_intersecting_source_authority() {
         .checked_next()
         .expect("next repository revision");
     let preview = owner
+        .reader
         .preview_repository(&key, &repository_path)
         .await
         .expect("path adoption preview");
     assert_eq!(
-        preview.impact(),
+        preview.preview().impact(),
         &RepositoryImpact::Paths(
             crate::RepositoryPaths::new(vec![
                 RepoPath::parse("tracked.txt").expect("tracked path"),
@@ -727,19 +796,26 @@ async fn path_adoption_advances_only_intersecting_source_authority() {
         )
     );
     owner
-        .confirm_repository(preview, &repository_path)
+        .confirm_repository(preview)
         .await
         .expect("path adoption");
 
-    let after =
-        source_basis_from_repositories(&owner.repositories, key.workspace(), [&tracked, &disjoint])
-            .expect("updated source authority");
+    let after = source_basis_from_repositories(
+        &owner.reader.repositories,
+        key.workspace(),
+        [&tracked, &disjoint],
+    )
+    .expect("updated source authority");
     assert_eq!(after.revision_for(&tracked), Some(next));
     assert_eq!(
         after.revision_for(&disjoint),
         Some(RepositoryRevision::INITIAL)
     );
-    let ledger = owner.repositories.get(&key).expect("repository ledger");
+    let ledger = owner
+        .reader
+        .repositories
+        .get(&key)
+        .expect("repository ledger");
     ledger
         .validate_historical_source_revision(&SourceRevision::new(
             tracked.clone(),
@@ -767,7 +843,7 @@ async fn path_adoption_advances_only_intersecting_source_authority() {
         ErrorKind::CorruptState
     );
 
-    owner.git.shutdown().await.expect("Git shutdown");
+    owner.reader.git.shutdown().await.expect("Git shutdown");
     drop(owner);
     let database = Database::open(database_directory.path().join("core.db"))
         .await
@@ -777,7 +853,7 @@ async fn path_adoption_advances_only_intersecting_source_authority() {
         .await
         .expect("reopen core");
     let after_reload = source_basis_from_repositories(
-        &reopened.repositories,
+        &reopened.reader.repositories,
         key.workspace(),
         [&tracked, &disjoint],
     )
@@ -787,7 +863,7 @@ async fn path_adoption_advances_only_intersecting_source_authority() {
         after_reload.revision_for(&disjoint),
         Some(RepositoryRevision::INITIAL)
     );
-    reopened.git.shutdown().await.expect("Git shutdown");
+    reopened.reader.git.shutdown().await.expect("Git shutdown");
 }
 
 #[test]
@@ -864,11 +940,13 @@ async fn completed_multi_repository_worker_retains_only_changed_span_evidence() 
     ])
     .expect("combined source");
     let first_observation = owner
+        .reader
         .git
         .inspect_worktree(&first_path)
         .await
         .expect("first observation");
     let second_observation = owner
+        .reader
         .git
         .inspect_worktree(&second_path)
         .await
@@ -955,6 +1033,7 @@ async fn completed_multi_repository_worker_retains_only_changed_span_evidence() 
         .expect("change first repository");
     commit_all(first_repository.path(), "first repository only");
     let span = owner
+        .reader
         .git
         .derive_span(&first_physical)
         .await
@@ -1255,13 +1334,14 @@ async fn completed_multi_repository_worker_retains_only_changed_span_evidence() 
         ))
         .await
         .expect("fixture project epoch");
-    owner.projects.insert(project_key.clone(), planning);
-    owner.lifecycles.insert(project_key.clone(), state);
+    owner.reader.projects.insert(project_key.clone(), planning);
+    owner.reader.lifecycles.insert(project_key.clone(), state);
     let query = crate::NavigationQuery::RoleEvidence(crate::RoleContextQuery::new(
         project_key.workspace().clone(),
         attempt,
     ));
     let crate::NavigationResult::RoleEvidence(frozen) = owner
+        .reader
         .execute_navigation(query.clone())
         .expect("explicit frozen implementation evidence")
     else {
@@ -1289,6 +1369,7 @@ async fn completed_multi_repository_worker_retains_only_changed_span_evidence() 
     .expect("later repository change");
     commit_all(first_repository.path(), "later work after completion");
     let later_span = owner
+        .reader
         .git
         .derive_span(&first_physical)
         .await
@@ -1306,8 +1387,9 @@ async fn completed_multi_repository_worker_retains_only_changed_span_evidence() 
         frozen["submission"]["implementation"]["repository_spans"][0]["evidence"]["head"],
         "the repository now has different physical evidence"
     );
-    owner.git.shutdown().await.expect("Git shutdown");
+    owner.reader.git.shutdown().await.expect("Git shutdown");
     let crate::NavigationResult::RoleEvidence(retained) = owner
+        .reader
         .execute_navigation(query)
         .expect("frozen evidence does not require a running Git observer")
     else {
@@ -1422,11 +1504,12 @@ async fn candidate_confirmation_reconciles_changed_scope_selection_atomically() 
     let repository_path = repository_path(&repository_directory);
     let repository = repository_key();
     let attach = owner
+        .reader
         .preview_repository(&repository, &repository_path)
         .await
         .expect("attachment preview");
     owner
-        .confirm_repository(attach, &repository_path)
+        .confirm_repository(attach)
         .await
         .expect("attach repository");
 
@@ -1464,6 +1547,7 @@ async fn candidate_confirmation_reconciles_changed_scope_selection_atomically() 
     )
     .await;
     let initial_source = owner
+        .reader
         .observed_accepted_source_basis(&project)
         .await
         .expect("initial accepted source");
@@ -1493,15 +1577,19 @@ async fn candidate_confirmation_reconciles_changed_scope_selection_atomically() 
     .expect("change accepted scope");
     commit_all(repository_directory.path(), "adopt accepted scope");
     let adoption = owner
+        .reader
         .preview_repository(&repository, &repository_path)
         .await
         .expect("adoption preview");
     owner
-        .confirm_repository(adoption, &repository_path)
+        .confirm_repository(adoption)
         .await
         .expect("adoption retains now-stale lifecycle evidence");
-    let LifecycleBasisState::Current(stale) =
-        owner.lifecycle(&project).expect("lifecycle").basis_state()
+    let LifecycleBasisState::Current(stale) = owner
+        .reader
+        .lifecycle(&project)
+        .expect("lifecycle")
+        .basis_state()
     else {
         panic!("lifecycle authority is not current");
     };
@@ -1545,8 +1633,11 @@ async fn candidate_confirmation_reconciles_changed_scope_selection_atomically() 
         Some(first.accepted()),
     )
     .await;
-    let LifecycleBasisState::Current(current) =
-        owner.lifecycle(&project).expect("lifecycle").basis_state()
+    let LifecycleBasisState::Current(current) = owner
+        .reader
+        .lifecycle(&project)
+        .expect("lifecycle")
+        .basis_state()
     else {
         panic!("lifecycle authority is not current");
     };
@@ -1556,11 +1647,11 @@ async fn candidate_confirmation_reconciles_changed_scope_selection_atomically() 
     );
     assert!(current.finalization_source().is_none());
     assert_eq!(
-        owner.current_epoch(&project).expect("epoch"),
+        owner.reader.current_epoch(&project).expect("epoch"),
         second.epoch()
     );
 
-    owner.git.shutdown().await.expect("Git shutdown");
+    owner.reader.git.shutdown().await.expect("Git shutdown");
     drop(owner);
     let database = Database::open(database_directory.path().join("core.db"))
         .await
@@ -1570,6 +1661,7 @@ async fn candidate_confirmation_reconciles_changed_scope_selection_atomically() 
         .await
         .expect("reopen reconciled core");
     let LifecycleBasisState::Current(current) = reopened
+        .reader
         .lifecycle(&project)
         .expect("reloaded lifecycle")
         .basis_state()
@@ -1580,7 +1672,7 @@ async fn candidate_confirmation_reconciles_changed_scope_selection_atomically() 
         current.implementation_source().scopes().collect::<Vec<_>>(),
         vec![&replacement]
     );
-    reopened.git.shutdown().await.expect("Git shutdown");
+    reopened.reader.git.shutdown().await.expect("Git shutdown");
 }
 
 #[tokio::test]
@@ -1590,6 +1682,7 @@ async fn reload_rejects_an_unclaimed_role_owned_repository_basis() {
     let repository_path = repository_path(&repository_directory);
     let key = repository_key();
     let first_observation = owner
+        .reader
         .git
         .inspect_worktree(&repository_path)
         .await
@@ -1613,6 +1706,7 @@ async fn reload_rejects_an_unclaimed_role_owned_repository_basis() {
     .expect("change fixture");
     commit_all(repository_directory.path(), "role-owned change");
     let second_observation = owner
+        .reader
         .git
         .inspect_worktree(&repository_path)
         .await
@@ -1653,11 +1747,12 @@ async fn reload_rejects_an_unclaimed_role_owned_repository_basis() {
     .expect("repository ledger");
     let repositories = BTreeMap::from([(key, ledger)]);
 
-    let error = validate_repository_span_bijection(&owner.domain, &BTreeMap::new(), &repositories)
-        .expect_err("role-owned basis must be claimed by lifecycle span evidence");
+    let error =
+        validate_repository_span_bijection(&owner.reader.domain, &BTreeMap::new(), &repositories)
+            .expect_err("role-owned basis must be claimed by lifecycle span evidence");
     assert_eq!(error.kind(), ErrorKind::CorruptState);
 
-    owner.git.shutdown().await.expect("Git shutdown");
+    owner.reader.git.shutdown().await.expect("Git shutdown");
 }
 
 #[tokio::test]
@@ -1667,6 +1762,7 @@ async fn equivalent_reattachment_blocks_a_live_physical_worker_owner() {
     let repository_path = repository_path(&repository_directory);
     let key = repository_key();
     let observation = owner
+        .reader
         .git
         .inspect_worktree(&repository_path)
         .await
@@ -1740,9 +1836,10 @@ async fn equivalent_reattachment_blocks_a_live_physical_worker_owner() {
             execution.clone(),
         )
         .expect("bind provider-neutral execution identity");
-    owner.lifecycles.insert(project, lifecycle);
+    owner.reader.lifecycles.insert(project, lifecycle);
 
     let (affected, blockers) = owner
+        .reader
         .repository_impact(&key, &RepositoryImpact::None)
         .expect("repository impact");
     assert!(affected.is_empty());
@@ -1766,7 +1863,7 @@ async fn equivalent_reattachment_blocks_a_live_physical_worker_owner() {
     })
     .expect("equivalent reattachment may report physical-only blockers");
 
-    owner.git.shutdown().await.expect("Git shutdown");
+    owner.reader.git.shutdown().await.expect("Git shutdown");
 }
 
 #[tokio::test]
@@ -1786,6 +1883,7 @@ async fn require_unchanged_attestation_accepts_exact_source_and_rejects_physical
     ) = attestation_repository_fixture(crate::ActionKind::CycleVerification, target).await;
 
     let exact = owner
+        .reader
         .prepare_attestation_observation(&project, &assignment, &completion)
         .await
         .expect("unchanged source satisfies the attestation policy");
@@ -1794,6 +1892,7 @@ async fn require_unchanged_attestation_accepts_exact_source_and_rejects_physical
 
     std::fs::write(repository.path().join("tracked.txt"), b"dirty\n").expect("dirty tracked file");
     let Err(dirty) = owner
+        .reader
         .prepare_attestation_observation(&project, &assignment, &completion)
         .await
     else {
@@ -1803,6 +1902,7 @@ async fn require_unchanged_attestation_accepts_exact_source_and_rejects_physical
 
     commit_all(&repository_path, "committed source change");
     let Err(changed) = owner
+        .reader
         .prepare_attestation_observation(&project, &assignment, &completion)
         .await
     else {
@@ -1810,7 +1910,7 @@ async fn require_unchanged_attestation_accepts_exact_source_and_rejects_physical
     };
     assert_eq!(changed.kind(), ErrorKind::Stale);
 
-    owner.git.shutdown().await.expect("Git shutdown");
+    owner.reader.git.shutdown().await.expect("Git shutdown");
 }
 
 #[tokio::test]
@@ -1853,6 +1953,7 @@ async fn reconcile_attestation_rejects_recursive_evidence_outside_exact_action_s
     assert_eq!(recursive_source.revisions().len(), 2);
 
     let repository_revision = owner
+        .reader
         .repository(&repository_key())
         .expect("repository ledger")
         .attachment()
@@ -1864,6 +1965,7 @@ async fn reconcile_attestation_rejects_recursive_evidence_outside_exact_action_s
         "recursive evidence is not action authority",
     );
     let Err(out_of_scope) = owner
+        .reader
         .prepare_attestation_observation(&project, &assignment, &completion)
         .await
     else {
@@ -1871,6 +1973,7 @@ async fn reconcile_attestation_rejects_recursive_evidence_outside_exact_action_s
     };
     assert_eq!(out_of_scope.kind(), ErrorKind::Stale);
     let repository_ledger = owner
+        .reader
         .repository(&repository_key())
         .expect("repository ledger remains available");
     assert_eq!(
@@ -1880,7 +1983,7 @@ async fn reconcile_attestation_rejects_recursive_evidence_outside_exact_action_s
     );
     assert_eq!(repository_ledger.history().len(), 1);
 
-    owner.git.shutdown().await.expect("Git shutdown");
+    owner.reader.git.shutdown().await.expect("Git shutdown");
 }
 
 #[tokio::test]
@@ -1930,6 +2033,7 @@ async fn reconcile_attestation_adopts_exact_action_scope_with_span_proof() {
     );
 
     let predecessor = owner
+        .reader
         .repository(&repository_key())
         .expect("repository ledger")
         .current_basis()
@@ -1942,6 +2046,7 @@ async fn reconcile_attestation_adopts_exact_action_scope_with_span_proof() {
     commit_all(&repository_path, "exact finalization change");
 
     let reconciled = owner
+        .reader
         .prepare_attestation_observation(&project, &assignment, &completion)
         .await
         .expect("exact action-scoped source change is reconcilable");
@@ -2035,6 +2140,7 @@ async fn reconcile_attestation_adopts_exact_action_scope_with_span_proof() {
     );
 
     let observation = owner
+        .reader
         .git
         .inspect_worktree(&repository_path)
         .await
@@ -2068,7 +2174,7 @@ async fn reconcile_attestation_adopts_exact_action_scope_with_span_proof() {
         ErrorKind::CorruptState,
     );
 
-    owner.git.shutdown().await.expect("Git shutdown");
+    owner.reader.git.shutdown().await.expect("Git shutdown");
 }
 
 #[tokio::test]
@@ -2078,11 +2184,12 @@ async fn completion_owned_git_basis_retires_and_reopens_without_the_purged_ident
     let repository_path = repository_path(&repository_directory);
     let key = repository_key();
     let attach = owner
+        .reader
         .preview_repository(&key, &repository_path)
         .await
         .expect("attachment preview");
     owner
-        .confirm_repository(attach, &repository_path)
+        .confirm_repository(attach)
         .await
         .expect("attach repository");
 
@@ -2093,6 +2200,7 @@ async fn completion_owned_git_basis_retires_and_reopens_without_the_purged_ident
     .expect("write completion change");
     commit_all(repository_directory.path(), "completion-owned change");
     let observation = owner
+        .reader
         .git
         .inspect_worktree(&repository_path)
         .await
@@ -2124,21 +2232,25 @@ async fn completion_owned_git_basis_retires_and_reopens_without_the_purged_ident
         provenance: Some(RepositoryChangeProvenance::new(completion.clone())),
     })
     .expect("completion-owned basis");
-    let prepared =
-        crate::projection::prepare_repository_update(&owner.persistence, &owner.domain, &adopted)
-            .expect("prepare completion-owned basis");
+    let prepared = crate::projection::prepare_repository_update(
+        &owner.persistence,
+        &owner.reader.domain,
+        &adopted,
+    )
+    .expect("prepare completion-owned basis");
     let (mutation, expected) = prepared.into_parts();
     let committed = owner
         .persistence
-        .commit(&owner.domain, mutation)
+        .commit(&owner.reader.domain, mutation)
         .await
         .expect("commit completion-owned basis");
-    owner.domain = committed.into_state();
-    owner.repositories = crate::projection::rebuild_repositories(&owner.domain)
+    owner.reader.domain = committed.into_state();
+    owner.reader.repositories = crate::projection::rebuild_repositories(&owner.reader.domain)
         .expect("rebuild completion-owned basis");
-    assert_eq!(owner.repositories, expected);
+    assert_eq!(owner.reader.repositories, expected);
 
     let owner_fact = owner
+        .reader
         .domain
         .facts()
         .find(|fact| fact.relation() == crate::codec::Relation::GitBasisOwner)
@@ -2147,6 +2259,7 @@ async fn completion_owned_git_basis_retires_and_reopens_without_the_purged_ident
         crate::state::DocumentReference::from_value(&owner_fact.fields()[3], "Git-basis owner")
             .expect("owner document reference");
     let pisct_state_machine::Value::Record { fields, .. } = owner
+        .reader
         .domain
         .document(owner_document)
         .expect("owner document")
@@ -2166,21 +2279,22 @@ async fn completion_owned_git_basis_retires_and_reopens_without_the_purged_ident
     assert!(!owner_json.contains("effect"));
 
     let prepared = crate::projection::prepare_repository_owner_purge(
-        &owner.domain,
+        &owner.reader.domain,
         &BTreeSet::from([completion]),
     )
     .expect("prepare completion-owner retirement");
     let (mutation, expected) = prepared.into_parts();
     let committed = owner
         .persistence
-        .commit(&owner.domain, mutation)
+        .commit(&owner.reader.domain, mutation)
         .await
         .expect("commit completion-owner retirement");
-    owner.domain = committed.into_state();
-    owner.repositories = crate::projection::rebuild_repositories(&owner.domain)
+    owner.reader.domain = committed.into_state();
+    owner.reader.repositories = crate::projection::rebuild_repositories(&owner.reader.domain)
         .expect("rebuild retired completion owner");
-    assert_eq!(owner.repositories, expected);
+    assert_eq!(owner.reader.repositories, expected);
     let retired = owner
+        .reader
         .repository(&key)
         .expect("repository ledger")
         .basis(adopted.revision())
@@ -2188,7 +2302,7 @@ async fn completion_owned_git_basis_retires_and_reopens_without_the_purged_ident
     assert!(retired.owner_retired());
     assert_eq!(retired.provenance(), None);
 
-    owner.git.shutdown().await.expect("Git shutdown");
+    owner.reader.git.shutdown().await.expect("Git shutdown");
     drop(owner);
     let database = Database::open(database_directory.path().join("core.db"))
         .await
@@ -2198,13 +2312,14 @@ async fn completion_owned_git_basis_retires_and_reopens_without_the_purged_ident
         .await
         .expect("cold reopen retired completion owner");
     let retired = reopened
+        .reader
         .repository(&key)
         .expect("reopened repository ledger")
         .basis(adopted.revision())
         .expect("reopened retired basis");
     assert!(retired.owner_retired());
     assert_eq!(retired.provenance(), None);
-    reopened.git.shutdown().await.expect("Git shutdown");
+    reopened.reader.git.shutdown().await.expect("Git shutdown");
 }
 
 #[tokio::test]
@@ -2213,6 +2328,7 @@ async fn empty_commit_span_cannot_fabricate_repository_impact() {
     let repository_directory = repository();
     let repository_path = repository_path(&repository_directory);
     let observation = owner
+        .reader
         .git
         .inspect_worktree(&repository_path)
         .await
@@ -2234,12 +2350,17 @@ async fn empty_commit_span_cannot_fabricate_repository_impact() {
             "empty",
         ],
     );
-    let evidence = owner.git.derive_span(&basis).await.expect("empty span");
+    let evidence = owner
+        .reader
+        .git
+        .derive_span(&basis)
+        .await
+        .expect("empty span");
     let error = span_changed_paths(&evidence).expect_err("empty commits have no path impact");
     assert_eq!(error.kind(), ErrorKind::InvalidTransition);
     assert_eq!(error.phase(), Phase::Repository);
 
-    owner.git.shutdown().await.expect("Git shutdown");
+    owner.reader.git.shutdown().await.expect("Git shutdown");
 }
 
 #[tokio::test]
@@ -2276,6 +2397,7 @@ async fn persisted_physical_spans_decode_without_native_foreign_paths() {
     )])
     .expect("before source");
     let before_observation = owner
+        .reader
         .git
         .inspect_worktree(&repository_path)
         .await
@@ -2295,11 +2417,13 @@ async fn persisted_physical_spans_decode_without_native_foreign_paths() {
     .expect("change fixture");
     commit_all(repository_directory.path(), "portable span");
     let evidence = owner
+        .reader
         .git
         .derive_span(&physical)
         .await
         .expect("span evidence");
     let after_observation = owner
+        .reader
         .git
         .inspect_worktree(&repository_path)
         .await
@@ -2367,9 +2491,9 @@ async fn persisted_physical_spans_decode_without_native_foreign_paths() {
     let mut tampered_history_wire = history_wire.clone();
     tampered_history_wire[1]["whole_repository_basis"]["observation"]["identity"]["git_directory"]
         ["path"] = serde_json::json!(if cfg!(windows) {
-        "/foreign/other.git"
+        "/foreign/other.reader.git"
     } else {
-        "C:/foreign/other.git"
+        "C:/foreign/other.reader.git"
     });
     let tampered_history = serde_json::from_value::<Vec<RepositoryBasis>>(tampered_history_wire)
         .expect("each portable basis remains intrinsically valid");
@@ -2433,6 +2557,7 @@ async fn persisted_physical_spans_decode_without_native_foreign_paths() {
     .expect("write divergent fixture");
     commit_all(repository_directory.path(), "divergent native reattachment");
     let divergent_observation = owner
+        .reader
         .git
         .inspect_worktree(&repository_path)
         .await
@@ -2460,7 +2585,7 @@ async fn persisted_physical_spans_decode_without_native_foreign_paths() {
         RepositoryImpact::EntireRepository
     ));
 
-    owner.git.shutdown().await.expect("Git shutdown");
+    owner.reader.git.shutdown().await.expect("Git shutdown");
 }
 
 #[tokio::test]
@@ -2500,10 +2625,10 @@ async fn foreign_current_attachment_reattaches_through_public_core_flow() {
     else {
         panic!("unexpected attachment preview result");
     };
-    assert_eq!(attach.kind(), RepositoryChangeKind::Attach);
+    assert_eq!(attach.preview().kind(), RepositoryChangeKind::Attach);
     let CommandResult::RepositoryConfirmed(attached) = handle
         .command(Command::ConfirmRepository(
-            ConfirmRepository::new(attach, native_path.clone()).expect("attachment confirmation"),
+            ConfirmRepository::new(attach).expect("attachment confirmation"),
         ))
         .await
         .expect("attach repository")
@@ -2651,13 +2776,12 @@ async fn foreign_current_attachment_reattaches_through_public_core_flow() {
     else {
         panic!("unexpected repository-preview result");
     };
-    assert_eq!(equivalent.kind(), RepositoryChangeKind::Reattach);
-    assert_eq!(equivalent.impact(), &RepositoryImpact::None);
-    assert!(equivalent.affected_projects().is_empty());
+    assert_eq!(equivalent.preview().kind(), RepositoryChangeKind::Reattach);
+    assert_eq!(equivalent.preview().impact(), &RepositoryImpact::None);
+    assert!(equivalent.preview().affected_projects().is_empty());
     let CommandResult::RepositoryConfirmed(equivalent_confirmation) = handle
         .command(Command::ConfirmRepository(
-            ConfirmRepository::new(equivalent, native_path.clone())
-                .expect("equivalent confirmation request"),
+            ConfirmRepository::new(equivalent).expect("equivalent confirmation request"),
         ))
         .await
         .expect("confirm equivalent native reattachment")
@@ -2745,16 +2869,18 @@ async fn foreign_current_attachment_reattaches_through_public_core_flow() {
     else {
         panic!("unexpected repository-preview result");
     };
-    assert_eq!(divergent.kind(), RepositoryChangeKind::Reattach);
-    assert_eq!(divergent.impact(), &RepositoryImpact::EntireRepository);
+    assert_eq!(divergent.preview().kind(), RepositoryChangeKind::Reattach);
     assert_eq!(
-        divergent.affected_projects(),
+        divergent.preview().impact(),
+        &RepositoryImpact::EntireRepository
+    );
+    assert_eq!(
+        divergent.preview().affected_projects(),
         std::slice::from_ref(&project)
     );
     let CommandResult::RepositoryConfirmed(_) = handle
         .command(Command::ConfirmRepository(
-            ConfirmRepository::new(divergent, divergent_path)
-                .expect("divergent confirmation request"),
+            ConfirmRepository::new(divergent).expect("divergent confirmation request"),
         ))
         .await
         .expect("confirm divergent native reattachment")

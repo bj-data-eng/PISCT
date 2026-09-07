@@ -3,7 +3,6 @@ use super::*;
 
 /// Why a role attempt returned without an action result.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum ReturnReason {
     Returned,
@@ -14,7 +13,6 @@ pub enum ReturnReason {
 
 /// Terminal worker disposition.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum ImplementationStatus {
     Completed,
@@ -30,7 +28,6 @@ pub struct VerificationEvidence {
     identity: EvidenceIdentity,
 }
 
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct VerificationEvidenceWire {
@@ -38,13 +35,6 @@ struct VerificationEvidenceWire {
     basis: EvidenceBasis,
     identity: EvidenceIdentity,
 }
-
-#[cfg(feature = "json-schema")]
-crate::schema::impl_json_schema_via_wire!(
-    VerificationEvidence,
-    VerificationEvidenceWire,
-    "VerificationEvidence"
-);
 
 impl<'de> Deserialize<'de> for VerificationEvidence {
     fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
@@ -101,7 +91,6 @@ pub struct ImplementationOutcome {
     repository_spans: Box<[RepositorySpanEvidence]>,
 }
 
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ImplementationOutcomeWire {
@@ -111,13 +100,6 @@ struct ImplementationOutcomeWire {
     #[serde(default)]
     repository_spans: Box<[RepositorySpanEvidence]>,
 }
-
-#[cfg(feature = "json-schema")]
-crate::schema::impl_json_schema_via_wire!(
-    ImplementationOutcome,
-    ImplementationOutcomeWire,
-    "ImplementationOutcome"
-);
 
 impl<'de> Deserialize<'de> for ImplementationOutcome {
     fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
@@ -230,7 +212,7 @@ impl ImplementationOutcome {
 }
 
 /// Terminal return of one role assignment.
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum RoleSubmission {
@@ -242,7 +224,7 @@ pub enum RoleSubmission {
 }
 
 /// Private-field payload for a role that returned without a typed outcome.
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReturnedRole {

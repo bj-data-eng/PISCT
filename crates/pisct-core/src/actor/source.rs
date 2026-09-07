@@ -1,6 +1,6 @@
 use super::*;
 
-impl CoreOwner {
+impl CoreReader {
     pub(super) fn source_basis_for<'a>(
         &self,
         workspace: &crate::WorkspaceName,

@@ -15,7 +15,7 @@ use crate::{
         ExecutionAssignment, ExecutionRecord, LifecycleBasisAuthority, LifecycleBasisState,
         LifecycleState, PersistedCompletion, PersistedExecution,
     },
-    persistence::{Persistence, PreparedDocument},
+    persistence::{DocumentEncoder, PreparedDocument},
     repository::RepositoryLedger,
     state::{AuthoritativeFact, DocumentReference, DomainState},
 };
@@ -1797,7 +1797,7 @@ pub(crate) fn validate_evidence_execution_for_test(
 }
 
 pub(super) fn desired_lifecycle(
-    persistence: &Persistence,
+    persistence: &impl DocumentEncoder,
     domain: &DomainState,
     rows: &DecodedLifecycleRows,
     key: &ProjectKey,

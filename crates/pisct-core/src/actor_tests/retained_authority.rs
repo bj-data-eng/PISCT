@@ -214,13 +214,13 @@ fn assert_all_authority_consumers_reject(harness: &CoreHarness, domain: &DomainS
     let owner = harness.owner();
     for error in [
         projection::rebuild(domain).expect_err("planning replay must reject corruption"),
-        projection::rebuild_lifecycle(domain, &owner.projects)
+        projection::rebuild_lifecycle(domain, &owner.reader.projects)
             .expect_err("lifecycle replay must reject corruption"),
         MachineInputs::from_authority(
             domain,
-            &owner.projects,
-            &owner.lifecycles,
-            &owner.repositories,
+            &owner.reader.projects,
+            &owner.reader.lifecycles,
+            &owner.reader.repositories,
             domain.limits(),
         )
         .expect_err("machine preparation must reject corruption"),

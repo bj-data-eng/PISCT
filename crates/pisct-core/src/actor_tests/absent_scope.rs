@@ -91,6 +91,7 @@ async fn present_project_missing_internal_authority_remains_corrupt() {
     let (project, _) = draft_command();
     assert_eq!(
         owner
+            .reader
             .current_epoch(&project)
             .expect_err("absent project")
             .kind(),
@@ -98,12 +99,13 @@ async fn present_project_missing_internal_authority_remains_corrupt() {
     );
     assert_eq!(
         owner
+            .reader
             .lifecycle(&project)
             .expect_err("absent project")
             .kind(),
         ErrorKind::NotFound
     );
-    owner.projects.insert(
+    owner.reader.projects.insert(
         project.clone(),
         ProjectPlanning::new(
             project.project(),
@@ -114,6 +116,7 @@ async fn present_project_missing_internal_authority_remains_corrupt() {
     );
     assert_eq!(
         owner
+            .reader
             .current_epoch(&project)
             .expect_err("missing epoch")
             .kind(),
@@ -121,12 +124,13 @@ async fn present_project_missing_internal_authority_remains_corrupt() {
     );
     assert_eq!(
         owner
+            .reader
             .lifecycle(&project)
             .expect_err("missing lifecycle")
             .kind(),
         ErrorKind::CorruptState
     );
-    owner.projects.remove(&project);
+    owner.reader.projects.remove(&project);
     owner.shutdown().cancel();
     owner.run().await.expect("close fixture ownership");
 }

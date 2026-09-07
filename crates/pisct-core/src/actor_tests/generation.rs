@@ -7,10 +7,11 @@ async fn generation_snapshot_is_accepted_guarded_and_read_only_even_with_dirty_o
     let root = repository_path(&destination_repository);
     let repository_key = repository_key();
     let preview = owner
+        .reader
         .preview_repository(&repository_key, &root)
         .await
         .unwrap();
-    owner.confirm_repository(preview, &root).await.unwrap();
+    owner.confirm_repository(preview).await.unwrap();
     let second_repository = repository();
     let second_root = repository_path(&second_repository);
     let second_key = RepositoryKey::new(
@@ -18,13 +19,11 @@ async fn generation_snapshot_is_accepted_guarded_and_read_only_even_with_dirty_o
         RepositoryName::new("documentation").unwrap(),
     );
     let preview = owner
+        .reader
         .preview_repository(&second_key, &second_root)
         .await
         .unwrap();
-    owner
-        .confirm_repository(preview, &second_root)
-        .await
-        .unwrap();
+    owner.confirm_repository(preview).await.unwrap();
     let (project, create) = draft_command_with_body("Accepted generation content.");
     let CommandResult::DraftCurrent(draft) = owner.execute(create).await.unwrap() else {
         panic!("draft result");
@@ -164,10 +163,11 @@ async fn generation_snapshot_never_substitutes_draft_or_candidate_for_accepted_p
     let root = repository_path(&repository);
     let repository_key = repository_key();
     let preview = owner
+        .reader
         .preview_repository(&repository_key, &root)
         .await
         .unwrap();
-    owner.confirm_repository(preview, &root).await.unwrap();
+    owner.confirm_repository(preview).await.unwrap();
     let (project, create) = draft_command_with_body("Accepted source text.");
     let CommandResult::DraftCurrent(draft) = owner.execute(create).await.unwrap() else {
         panic!("draft")
@@ -183,6 +183,7 @@ async fn generation_snapshot_never_substitutes_draft_or_candidate_for_accepted_p
     };
     assert_eq!(
         owner
+            .reader
             .execute_generation_snapshot(query(draft.epoch()))
             .await
             .unwrap_err()
@@ -193,6 +194,7 @@ async fn generation_snapshot_never_substitutes_draft_or_candidate_for_accepted_p
         review_and_confirm_current_draft(&mut owner, &project, draft.epoch(), draft.draft(), None)
             .await;
     let before = owner
+        .reader
         .execute_generation_snapshot(query(accepted.epoch()))
         .await
         .unwrap();
@@ -238,14 +240,15 @@ async fn generation_snapshot_never_substitutes_draft_or_candidate_for_accepted_p
     else {
         panic!("publish candidate")
     };
-    let authoritative_before = owner.domain.clone();
+    let authoritative_before = owner.reader.domain.clone();
     let after = owner
+        .reader
         .execute_generation_snapshot(query(published.epoch()))
         .await
         .unwrap();
     assert_eq!(after.planning().selection(), before.planning().selection());
     assert_eq!(after.planning().documents(), before.planning().documents());
-    assert_eq!(owner.domain, authoritative_before);
+    assert_eq!(owner.reader.domain, authoritative_before);
     owner.shutdown().cancel();
     owner.run().await.unwrap();
 }
@@ -257,8 +260,8 @@ async fn generation_snapshot_reports_only_live_owners_intersecting_its_destinati
         let repository = repository();
         let root = repository_path(&repository);
         let key = repository_key();
-        let preview = owner.preview_repository(&key, &root).await.unwrap();
-        owner.confirm_repository(preview, &root).await.unwrap();
+        let preview = owner.reader.preview_repository(&key, &root).await.unwrap();
+        owner.confirm_repository(preview).await.unwrap();
         let (project, _) = draft_command();
         let scope = crate::GitScope::new(
             key.repository().clone(),
@@ -320,8 +323,9 @@ async fn generation_snapshot_reports_only_live_owners_intersecting_its_destinati
         else {
             panic!("checkout")
         };
-        let before = owner.domain.clone();
+        let before = owner.reader.domain.clone();
         let snapshot = owner
+            .reader
             .execute_generation_snapshot(crate::GenerationSnapshotQuery::new(
                 project.clone(),
                 role.epoch(),
@@ -344,7 +348,7 @@ async fn generation_snapshot_reports_only_live_owners_intersecting_its_destinati
             assert_eq!(snapshot.blockers()[0].project(), &project);
             assert_eq!(snapshot.blockers()[0].execution().opened_at(), role.epoch());
         }
-        assert_eq!(owner.domain, before);
+        assert_eq!(owner.reader.domain, before);
         owner.shutdown().cancel();
         owner.run().await.unwrap();
     }
@@ -366,8 +370,8 @@ async fn generation_snapshot_supports_large_accepted_projects_and_survives_resta
     let repository = repository();
     let root = repository_path(&repository);
     let key = repository_key();
-    let preview = owner.preview_repository(&key, &root).await.unwrap();
-    owner.confirm_repository(preview, &root).await.unwrap();
+    let preview = owner.reader.preview_repository(&key, &root).await.unwrap();
+    owner.confirm_repository(preview).await.unwrap();
     let (project, _) = draft_command();
     let small = draft_plan(&project, "Project overview.")
         .entities()
@@ -452,6 +456,7 @@ async fn generation_snapshot_supports_large_accepted_projects_and_survives_resta
     }
     assert_eq!(
         owner
+            .reader
             .execute_query(Query::AcceptedPlanning(crate::AcceptedPlanningQuery::new(
                 project.clone(),
                 epoch,
@@ -469,6 +474,7 @@ async fn generation_snapshot_supports_large_accepted_projects_and_survives_resta
         crate::GenerationSnapshotLimit::default(),
     );
     let before = owner
+        .reader
         .execute_generation_snapshot(query.clone())
         .await
         .unwrap();
@@ -488,7 +494,11 @@ async fn generation_snapshot_supports_large_accepted_projects_and_survives_resta
         .unwrap();
     let git = GitRuntime::new(GitLimits::default()).unwrap();
     let owner = CoreOwner::open(database, git, config).await.unwrap();
-    let after = owner.execute_generation_snapshot(query).await.unwrap();
+    let after = owner
+        .reader
+        .execute_generation_snapshot(query)
+        .await
+        .unwrap();
     assert!(
         before == after,
         "restart changed the complete generation snapshot"

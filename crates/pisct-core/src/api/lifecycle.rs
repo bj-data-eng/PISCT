@@ -44,19 +44,11 @@ impl EstablishLifecycleBasis {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 struct EstablishLifecycleBasisWire {
     project: ProjectKey,
     epoch: ProjectEpoch,
     basis: LifecycleBasisAuthority,
 }
-
-#[cfg(feature = "json-schema")]
-crate::schema::impl_json_schema_via_wire!(
-    EstablishLifecycleBasis,
-    EstablishLifecycleBasisWire,
-    "EstablishLifecycleBasis"
-);
 
 impl<'de> Deserialize<'de> for EstablishLifecycleBasis {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
@@ -133,7 +125,6 @@ impl CheckoutRole {
     }
 }
 
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CheckoutRoleWire {
@@ -143,9 +134,6 @@ struct CheckoutRoleWire {
     target: ActionTarget,
     expected_attempt: AttemptNumber,
 }
-
-#[cfg(feature = "json-schema")]
-crate::schema::impl_json_schema_via_wire!(CheckoutRole, CheckoutRoleWire, "CheckoutRole");
 
 impl<'de> Deserialize<'de> for CheckoutRole {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
@@ -205,7 +193,6 @@ impl SubmitRole {
     }
 }
 
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SubmitRoleWire {
@@ -213,9 +200,6 @@ struct SubmitRoleWire {
     epoch: ProjectEpoch,
     submission: RoleSubmission,
 }
-
-#[cfg(feature = "json-schema")]
-crate::schema::impl_json_schema_via_wire!(SubmitRole, SubmitRoleWire, "SubmitRole");
 
 impl<'de> Deserialize<'de> for SubmitRole {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
@@ -292,7 +276,6 @@ impl SubmitAttestation {
     }
 }
 
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SubmitAttestationWire {
@@ -303,13 +286,6 @@ struct SubmitAttestationWire {
     contract_revision: AttestationContractRevision,
     answer: AttestationAnswer,
 }
-
-#[cfg(feature = "json-schema")]
-crate::schema::impl_json_schema_via_wire!(
-    SubmitAttestation,
-    SubmitAttestationWire,
-    "SubmitAttestation"
-);
 
 impl<'de> Deserialize<'de> for SubmitAttestation {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
@@ -534,15 +510,11 @@ impl ResolveFinding {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 struct ResolveFindingWire {
     project: ProjectKey,
     epoch: ProjectEpoch,
     resolution: FindingResolution,
 }
-
-#[cfg(feature = "json-schema")]
-crate::schema::impl_json_schema_via_wire!(ResolveFinding, ResolveFindingWire, "ResolveFinding");
 
 impl<'de> Deserialize<'de> for ResolveFinding {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>

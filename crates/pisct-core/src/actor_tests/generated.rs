@@ -351,6 +351,7 @@ async fn trace(seed: u64) {
         );
         let planning = harness
             .owner()
+            .reader
             .projects
             .get(&project)
             .expect("confirmed project");
@@ -391,6 +392,7 @@ async fn trace(seed: u64) {
         );
         let planning = harness
             .owner()
+            .reader
             .projects
             .get(&project)
             .expect("abandoned project");

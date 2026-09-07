@@ -2,19 +2,22 @@ use super::*;
 
 impl CoreOwner {
     pub(super) async fn persist_repository(&mut self, desired: RepositoryBasis) -> Result<()> {
-        let prepared =
-            projection::prepare_repository_update(&self.persistence, &self.domain, &desired)?;
+        let prepared = projection::prepare_repository_update(
+            &self.persistence,
+            &self.reader.domain,
+            &desired,
+        )?;
         let (mutation, expected) = prepared.into_parts();
         let machine_inputs = MachineInputs::from_authority(
-            &self.domain,
-            &self.projects,
-            &self.lifecycles,
+            &self.reader.domain,
+            &self.reader.projects,
+            &self.reader.lifecycles,
             &expected,
-            self.domain.limits(),
+            self.reader.domain.limits(),
         )?;
-        let mut machine = self.machine.clone();
+        let mut machine = self.reader.machine.clone();
         machine
-            .apply(machine_inputs.delta_from(&self.machine_inputs))
+            .apply(machine_inputs.delta_from(&self.reader.machine_inputs))
             .map_err(|error| {
                 CoreError::with_source(
                     ErrorKind::InvalidTransition,
@@ -32,7 +35,10 @@ impl CoreOwner {
                 "incremental repository state differs from a complete rebuild",
             ));
         }
-        let committed = self.persistence.commit(&self.domain, mutation).await?;
+        let committed = self
+            .persistence
+            .commit(&self.reader.domain, mutation)
+            .await?;
         let disposition = committed.disposition();
         let domain = committed.into_state();
         let rebuilt = projection::rebuild_repositories(&domain)?;
@@ -48,12 +54,12 @@ impl CoreOwner {
                 domain.limits(),
             )?;
             let machine = machine_inputs.machine()?;
-            self.domain = domain;
-            self.projects = rebuilt_projects;
-            self.lifecycles = rebuilt_lifecycles;
-            self.repositories = rebuilt;
-            self.machine_inputs = machine_inputs;
-            self.machine = machine;
+            self.reader.domain = domain;
+            self.reader.projects = rebuilt_projects;
+            self.reader.lifecycles = rebuilt_lifecycles;
+            self.reader.repositories = rebuilt;
+            self.reader.machine_inputs = machine_inputs;
+            self.reader.machine = machine;
             return Err(CoreError::message(
                 kind,
                 Phase::Persist,
@@ -61,8 +67,8 @@ impl CoreOwner {
             ));
         }
         if rebuilt != expected
-            || rebuilt_projects != self.projects
-            || rebuilt_lifecycles != self.lifecycles
+            || rebuilt_projects != self.reader.projects
+            || rebuilt_lifecycles != self.reader.lifecycles
         {
             return Err(corrupt(
                 "committed repository authority differs from its prevalidated rebuild",
@@ -80,12 +86,12 @@ impl CoreOwner {
                 "committed repository projection changes coordination inputs",
             ));
         }
-        self.domain = domain;
-        self.projects = rebuilt_projects;
-        self.lifecycles = rebuilt_lifecycles;
-        self.repositories = rebuilt;
-        self.machine_inputs = committed_inputs;
-        self.machine = machine;
+        self.reader.domain = domain;
+        self.reader.projects = rebuilt_projects;
+        self.reader.lifecycles = rebuilt_lifecycles;
+        self.reader.repositories = rebuilt;
+        self.reader.machine_inputs = committed_inputs;
+        self.reader.machine = machine;
         Ok(())
     }
 
@@ -97,7 +103,7 @@ impl CoreOwner {
         let lifecycle = LifecycleState::new(key.project());
         Box::pin(self.persist_project(key.clone(), Some(planning), Some(lifecycle), true, &[]))
             .await?;
-        self.current_epoch(&key)
+        self.reader.current_epoch(&key)
     }
 
     pub(super) async fn replace_project(
@@ -106,13 +112,14 @@ impl CoreOwner {
         planning: ProjectPlanning,
     ) -> Result<ProjectEpoch> {
         let lifecycle = self
+            .reader
             .lifecycles
             .get(&key)
             .cloned()
             .ok_or_else(|| corrupt("project planning exists without lifecycle authority"))?;
         Box::pin(self.persist_project(key.clone(), Some(planning), Some(lifecycle), false, &[]))
             .await?;
-        self.current_epoch(&key)
+        self.reader.current_epoch(&key)
     }
 
     pub(super) async fn replace_project_with_workspace(
@@ -121,13 +128,14 @@ impl CoreOwner {
         planning: ProjectPlanning,
     ) -> Result<ProjectEpoch> {
         let lifecycle = self
+            .reader
             .lifecycles
             .get(&key)
             .cloned()
             .ok_or_else(|| corrupt("project planning exists without lifecycle authority"))?;
         Box::pin(self.persist_project(key.clone(), Some(planning), Some(lifecycle), true, &[]))
             .await?;
-        self.current_epoch(&key)
+        self.reader.current_epoch(&key)
     }
 
     pub(super) async fn replace_lifecycle(
@@ -135,10 +143,10 @@ impl CoreOwner {
         key: ProjectKey,
         lifecycle: LifecycleState,
     ) -> Result<ProjectEpoch> {
-        let planning = self.project(&key)?.clone();
+        let planning = self.reader.project(&key)?.clone();
         Box::pin(self.persist_project(key.clone(), Some(planning), Some(lifecycle), false, &[]))
             .await?;
-        self.current_epoch(&key)
+        self.reader.current_epoch(&key)
     }
 
     pub(super) async fn replace_lifecycle_with_workspace(
@@ -146,10 +154,10 @@ impl CoreOwner {
         key: ProjectKey,
         lifecycle: LifecycleState,
     ) -> Result<ProjectEpoch> {
-        let planning = self.project(&key)?.clone();
+        let planning = self.reader.project(&key)?.clone();
         Box::pin(self.persist_project(key.clone(), Some(planning), Some(lifecycle), true, &[]))
             .await?;
-        self.current_epoch(&key)
+        self.reader.current_epoch(&key)
     }
 
     pub(super) async fn replace_authority_with_workspace(
@@ -160,7 +168,7 @@ impl CoreOwner {
     ) -> Result<ProjectEpoch> {
         Box::pin(self.persist_project(key.clone(), Some(planning), Some(lifecycle), true, &[]))
             .await?;
-        self.current_epoch(&key)
+        self.reader.current_epoch(&key)
     }
 
     pub(super) async fn replace_lifecycle_with_repositories(
@@ -169,7 +177,7 @@ impl CoreOwner {
         lifecycle: LifecycleState,
         repository_updates: &[RepositoryBasis],
     ) -> Result<ProjectEpoch> {
-        let planning = self.project(&key)?.clone();
+        let planning = self.reader.project(&key)?.clone();
         Box::pin(self.persist_project(
             key.clone(),
             Some(planning),
@@ -178,11 +186,12 @@ impl CoreOwner {
             repository_updates,
         ))
         .await?;
-        self.current_epoch(&key)
+        self.reader.current_epoch(&key)
     }
 
     pub(super) async fn delete_project(&mut self, key: &ProjectKey) -> Result<()> {
         let lifecycle = self
+            .reader
             .lifecycles
             .get(key)
             .ok_or_else(|| corrupt("project planning exists without lifecycle authority"))?;
@@ -247,7 +256,7 @@ impl CoreOwner {
         };
         let prepared = projection::prepare_authority_project(
             &self.persistence,
-            &self.domain,
+            &self.reader.domain,
             &key,
             planning.as_ref(),
             lifecycle.as_ref(),
@@ -277,7 +286,7 @@ impl CoreOwner {
             repositories: purged_repositories,
         } = prepared.into_parts();
         let expected_repositories = if repository_updates.is_empty() {
-            purged_repositories.unwrap_or_else(|| self.repositories.clone())
+            purged_repositories.unwrap_or_else(|| self.reader.repositories.clone())
         } else {
             if purged_repositories.is_some() {
                 return Err(corrupt(
@@ -296,7 +305,7 @@ impl CoreOwner {
             }
             let prepared_repositories = projection::prepare_repository_updates(
                 &self.persistence,
-                &self.domain,
+                &self.reader.domain,
                 repository_updates,
             )?;
             let (repository_mutation, expected_repositories) = prepared_repositories.into_parts();
@@ -304,15 +313,15 @@ impl CoreOwner {
             expected_repositories
         };
         let machine_inputs = MachineInputs::from_authority(
-            &self.domain,
+            &self.reader.domain,
             &expected,
             &expected_lifecycles,
             &expected_repositories,
-            self.domain.limits(),
+            self.reader.domain.limits(),
         )?;
-        let mut machine = self.machine.clone();
+        let mut machine = self.reader.machine.clone();
         machine
-            .apply(machine_inputs.delta_from(&self.machine_inputs))
+            .apply(machine_inputs.delta_from(&self.reader.machine_inputs))
             .map_err(|error| {
                 CoreError::with_source(
                     ErrorKind::InvalidTransition,
@@ -342,7 +351,10 @@ impl CoreOwner {
         } else {
             mutation.touch_project(key);
         }
-        let committed = self.persistence.commit(&self.domain, mutation).await?;
+        let committed = self
+            .persistence
+            .commit(&self.reader.domain, mutation)
+            .await?;
         let disposition = committed.disposition();
         let domain = committed.into_state();
         let decoded = projection::DecodedLifecycle::new(&domain)?;
@@ -358,12 +370,12 @@ impl CoreOwner {
                 domain.limits(),
             )?;
             let authoritative_machine = authoritative_inputs.machine()?;
-            self.domain = domain;
-            self.projects = rebuilt;
-            self.lifecycles = rebuilt_lifecycles;
-            self.repositories = rebuilt_repositories;
-            self.machine_inputs = authoritative_inputs;
-            self.machine = authoritative_machine;
+            self.reader.domain = domain;
+            self.reader.projects = rebuilt;
+            self.reader.lifecycles = rebuilt_lifecycles;
+            self.reader.repositories = rebuilt_repositories;
+            self.reader.machine_inputs = authoritative_inputs;
+            self.reader.machine = authoritative_machine;
             return Err(CoreError::message(
                 kind,
                 Phase::Persist,
@@ -397,12 +409,12 @@ impl CoreOwner {
                 "committed authority changes prevalidated coordination inputs",
             ));
         }
-        self.domain = domain;
-        self.projects = rebuilt;
-        self.lifecycles = rebuilt_lifecycles;
-        self.repositories = rebuilt_repositories;
-        self.machine_inputs = committed_inputs;
-        self.machine = machine;
+        self.reader.domain = domain;
+        self.reader.projects = rebuilt;
+        self.reader.lifecycles = rebuilt_lifecycles;
+        self.reader.repositories = rebuilt_repositories;
+        self.reader.machine_inputs = committed_inputs;
+        self.reader.machine = machine;
         Ok(())
     }
 }

@@ -214,7 +214,6 @@ impl PlanningReviewEvidence {
 /// One provider-neutral execution that blocks promotion of affected planning.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(deny_unknown_fields)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 pub struct LivePlanningOwner {
     execution: crate::ExecutionReference,
     revision: RevisionPath,

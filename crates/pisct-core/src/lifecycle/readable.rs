@@ -2,32 +2,24 @@
 
 use super::*;
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(tag = "kind", content = "value", rename_all = "snake_case")]
-#[cfg_attr(feature = "json-schema", schemars(deny_unknown_fields))]
-#[serde(bound(deserialize = "crate::received::Phase<RECEIVED>: crate::received::Receivable"))]
-#[cfg_attr(feature = "json-schema", schemars(rename = "AssignmentEvidenceView"))]
 #[serde(deny_unknown_fields)]
-pub enum AssignmentEvidenceView<const RECEIVED: bool = false> {
-    Candidate(Box<CandidateEvidenceView<RECEIVED>>),
+pub enum AssignmentEvidenceView {
+    Candidate(Box<CandidateEvidenceView>),
     Lifecycle(Box<EvidencePackage>),
-    SourceReview(Box<SourceReviewEvidenceView<RECEIVED>>),
+    SourceReview(Box<SourceReviewEvidenceView>),
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
-#[cfg_attr(feature = "json-schema", schemars(deny_unknown_fields))]
-#[serde(bound(deserialize = "crate::received::Phase<RECEIVED>: crate::received::Receivable"))]
-#[cfg_attr(feature = "json-schema", schemars(rename = "CandidateEvidenceView"))]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
-pub struct CandidateEvidenceView<const RECEIVED: bool = false> {
-    package: crate::PlanningReviewPackageView<RECEIVED>,
+pub struct CandidateEvidenceView {
+    package: crate::PlanningReviewPackageView,
     rework_findings: Box<[FindingReference]>,
 }
-impl<const RECEIVED: bool> CandidateEvidenceView<RECEIVED> {
+impl CandidateEvidenceView {
     #[must_use]
-    pub const fn package(&self) -> &crate::PlanningReviewPackageView<RECEIVED> {
+    pub const fn package(&self) -> &crate::PlanningReviewPackageView {
         &self.package
     }
     #[must_use]
@@ -36,29 +28,25 @@ impl<const RECEIVED: bool> CandidateEvidenceView<RECEIVED> {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
-#[cfg_attr(feature = "json-schema", schemars(deny_unknown_fields))]
-#[serde(bound(deserialize = "crate::received::Phase<RECEIVED>: crate::received::Receivable"))]
-#[cfg_attr(feature = "json-schema", schemars(rename = "SourceReviewEvidenceView"))]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
-pub struct SourceReviewEvidenceView<const RECEIVED: bool = false> {
+pub struct SourceReviewEvidenceView {
     source: PrerequisiteEvidence,
-    frozen: Box<AssignmentEvidenceView<RECEIVED>>,
+    frozen: Box<AssignmentEvidenceView>,
     source_submission: Box<RoleSubmission>,
     source_outcome: SourceReviewOutcome,
     finding_reference: FindingReference,
     finding: Finding,
     architectural_change_kind: Option<ArchitecturalChangeKind>,
 }
-impl<const RECEIVED: bool> SourceReviewEvidenceView<RECEIVED> {
+impl SourceReviewEvidenceView {
     /// Exact frozen prerequisite identifying the disputed source review.
     #[must_use]
     pub const fn source(&self) -> &PrerequisiteEvidence {
         &self.source
     }
     #[must_use]
-    pub const fn frozen(&self) -> &AssignmentEvidenceView<RECEIVED> {
+    pub const fn frozen(&self) -> &AssignmentEvidenceView {
         &self.frozen
     }
     #[must_use]
@@ -110,18 +98,14 @@ impl From<&AssignmentEvidence> for AssignmentEvidenceView {
 }
 
 /// Frozen role contract and readable evidence, excluding private repository handles.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
-#[cfg_attr(feature = "json-schema", schemars(deny_unknown_fields))]
-#[serde(bound(deserialize = "crate::received::Phase<RECEIVED>: crate::received::Receivable"))]
-#[cfg_attr(feature = "json-schema", schemars(rename = "RoleAssignmentView"))]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
-pub struct RoleAssignmentView<const RECEIVED: bool = false> {
+pub struct RoleAssignmentView {
     attempt: RoleAttemptPath,
     action: ActionKind,
     target: ActionTarget,
     profile: RoleProfile,
-    evidence: AssignmentEvidenceView<RECEIVED>,
+    evidence: AssignmentEvidenceView,
     return_contract: ReturnContract,
     completion_contract: CompletionContractReference,
     target_kind: TargetKind,
@@ -140,7 +124,7 @@ impl From<&RoleAssignment> for RoleAssignmentView {
         }
     }
 }
-impl<const RECEIVED: bool> RoleAssignmentView<RECEIVED> {
+impl RoleAssignmentView {
     #[must_use]
     pub const fn attempt(&self) -> RoleAttemptPath {
         self.attempt
@@ -158,7 +142,7 @@ impl<const RECEIVED: bool> RoleAssignmentView<RECEIVED> {
         &self.profile
     }
     #[must_use]
-    pub const fn evidence(&self) -> &AssignmentEvidenceView<RECEIVED> {
+    pub const fn evidence(&self) -> &AssignmentEvidenceView {
         &self.evidence
     }
     #[must_use]
@@ -172,8 +156,7 @@ impl<const RECEIVED: bool> RoleAssignmentView<RECEIVED> {
 }
 
 /// Terminal state wins over current declaration changes; late submissions remain forbidden.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RoleDisposition {
     SubmitOrReturn,

@@ -20,7 +20,6 @@ const MAX_DECLARED_ACTIONS: usize = u64::BITS as usize;
 
 /// The kind of domain object on which an action operates.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum TargetKind {
     Candidate,
@@ -364,7 +363,6 @@ macro_rules! declare_workflow {
 
         /// Closed action identities known to this binary, including inactive history.
         #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
-        #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
         #[repr(u16)]
         pub enum ActionKind {
             $(

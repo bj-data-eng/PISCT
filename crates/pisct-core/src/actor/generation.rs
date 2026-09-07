@@ -1,6 +1,6 @@
 use super::*;
 
-impl CoreOwner {
+impl CoreReader {
     pub(super) async fn execute_generation_snapshot(
         &self,
         request: crate::GenerationSnapshotQuery,

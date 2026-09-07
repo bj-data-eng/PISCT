@@ -13,7 +13,7 @@ use crate::{
     ReferenceName, Result, RevisionLocator, RevisionPath, WorkspaceName,
     codec::Relation,
     lifecycle::{CompletionPayload, CompletionRecord, ExecutionAssignment, ExecutionRecord},
-    persistence::{Persistence, PreparedDocument},
+    persistence::{DocumentEncoder, PreparedDocument},
     planning::{
         DraftDisposition, DraftHistory, PlanningProjection, PlanningProjectionParts,
         PlanningPurgeBaseline, decode_document, decode_draft_plan, decode_frozen_candidate,
@@ -558,7 +558,7 @@ pub(super) fn rebuild_project(
 }
 
 pub(super) fn desired_project(
-    persistence: &Persistence,
+    persistence: &impl DocumentEncoder,
     domain: &DomainState,
     rows: &DecodedRows,
     key: &ProjectKey,

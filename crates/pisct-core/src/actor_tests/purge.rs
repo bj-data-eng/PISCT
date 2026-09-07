@@ -493,6 +493,7 @@ async fn descendant_purge_is_exact_recoverable_and_resets_only_its_path_version(
     let confirmed = create_and_accept(&mut harness, &project, plan.clone()).await;
     let before_sibling = harness
         .owner()
+        .reader
         .projects
         .get(&project)
         .expect("project")
@@ -520,7 +521,12 @@ async fn descendant_purge_is_exact_recoverable_and_resets_only_its_path_version(
         harness.apply(command.clone()).await.expect("exact retry"),
         CommandResult::PlanningPathPurged(purged.clone())
     );
-    let planning = harness.owner().projects.get(&project).expect("project");
+    let planning = harness
+        .owner()
+        .reader
+        .projects
+        .get(&project)
+        .expect("project");
     assert!(selected_revision(planning, paths[4]).is_none());
     assert_eq!(selected_revision(planning, paths[6]), Some(before_sibling));
 
@@ -549,6 +555,7 @@ async fn descendant_purge_is_exact_recoverable_and_resets_only_its_path_version(
         accept_draft(&mut harness, &project, replaced, Some(confirmed.accepted())).await;
     let restored = harness
         .owner()
+        .reader
         .projects
         .get(&project)
         .expect("project")
@@ -559,6 +566,7 @@ async fn descendant_purge_is_exact_recoverable_and_resets_only_its_path_version(
     assert_eq!(
         harness
             .owner()
+            .reader
             .projects
             .get(&project)
             .expect("project")
@@ -604,10 +612,11 @@ async fn project_purge_removes_its_epoch_preserves_siblings_and_reuses_p_v01() {
         harness.apply(command.clone()).await.expect("exact retry"),
         CommandResult::PlanningPathPurged(purged)
     );
-    assert!(!harness.owner().projects.contains_key(&first));
+    assert!(!harness.owner().reader.projects.contains_key(&first));
     assert_eq!(
         harness
             .owner()
+            .reader
             .projects
             .get(&second)
             .expect("unaffected project")
@@ -618,6 +627,7 @@ async fn project_purge_removes_its_epoch_preserves_siblings_and_reuses_p_v01() {
     let recreated = create_and_accept(&mut harness, &first, first_plan).await;
     let root_revision = harness
         .owner()
+        .reader
         .projects
         .get(&first)
         .expect("recreated project")
@@ -825,6 +835,7 @@ async fn every_nonproject_hierarchy_root_purges_its_exact_descendants() {
         harness.apply(command).await.expect("purge subtree");
         let surviving = harness
             .owner()
+            .reader
             .projects
             .get(&project)
             .expect("project")
@@ -996,6 +1007,7 @@ async fn purge_invalidates_mutable_planning_and_preserves_an_unaffected_version_
     };
     let abandoned_revision = harness
         .owner()
+        .reader
         .projects
         .get(&project)
         .and_then(ProjectPlanning::candidate)
@@ -1036,7 +1048,12 @@ async fn purge_invalidates_mutable_planning_and_preserves_an_unaffected_version_
     else {
         panic!("unexpected purge result");
     };
-    let planning = harness.owner().projects.get(&project).expect("project");
+    let planning = harness
+        .owner()
+        .reader
+        .projects
+        .get(&project)
+        .expect("project");
     assert!(planning.draft().is_none());
     assert!(planning.candidate().is_none());
 
@@ -1081,6 +1098,7 @@ async fn purge_invalidates_mutable_planning_and_preserves_an_unaffected_version_
         .expect("publish restored candidate");
     let next_revision = harness
         .owner()
+        .reader
         .projects
         .get(&project)
         .and_then(ProjectPlanning::candidate)
@@ -1211,7 +1229,12 @@ async fn purge_preserves_replayable_history_from_before_the_target_existed() {
         ))
         .await
         .expect("purge target");
-    let planning = harness.owner().projects.get(&project).expect("project");
+    let planning = harness
+        .owner()
+        .reader
+        .projects
+        .get(&project)
+        .expect("project");
     assert_eq!(planning.history().len(), 2);
     assert_eq!(planning.history()[1].reference(), published.candidate());
     assert_eq!(
@@ -1229,6 +1252,7 @@ async fn purge_preserves_replayable_history_from_before_the_target_existed() {
     assert!(
         harness
             .owner()
+            .reader
             .projects
             .get(&project)
             .expect("reopened project")
@@ -1337,7 +1361,12 @@ async fn repeated_purges_replay_checkpointed_history_after_cold_reopen() {
     };
 
     harness.reopen().await;
-    let planning = harness.owner().projects.get(&project).expect("project");
+    let planning = harness
+        .owner()
+        .reader
+        .projects
+        .get(&project)
+        .expect("project");
     let retained = planning
         .history()
         .iter()
@@ -1377,7 +1406,12 @@ async fn repeated_purges_replay_checkpointed_history_after_cold_reopen() {
     .await;
     assert_eq!(seventh.accepted().get(), 7);
     let continued_revision = selected_revision(
-        harness.owner().projects.get(&project).expect("project"),
+        harness
+            .owner()
+            .reader
+            .projects
+            .get(&project)
+            .expect("project"),
         paths[6],
     )
     .expect("continued task revision");
@@ -1417,6 +1451,7 @@ async fn repeated_purge_releases_cursor_only_historical_lineage_for_v01_reuse() 
     assert!(
         harness
             .owner()
+            .reader
             .projects
             .get(&project)
             .expect("project")
@@ -1438,6 +1473,7 @@ async fn repeated_purge_releases_cursor_only_historical_lineage_for_v01_reuse() 
     assert!(
         harness
             .owner()
+            .reader
             .projects
             .get(&project)
             .expect("project")
@@ -1458,7 +1494,12 @@ async fn repeated_purge_releases_cursor_only_historical_lineage_for_v01_reuse() 
         panic!("unexpected second purge result");
     };
     harness.reopen().await;
-    let planning = harness.owner().projects.get(&project).expect("project");
+    let planning = harness
+        .owner()
+        .reader
+        .projects
+        .get(&project)
+        .expect("project");
     assert!(planning.authoritative_paths_in(paths[5]).is_empty());
     assert!(
         planning
@@ -1476,7 +1517,12 @@ async fn repeated_purge_releases_cursor_only_historical_lineage_for_v01_reuse() 
     )
     .await;
     let restored_revision = selected_revision(
-        harness.owner().projects.get(&project).expect("project"),
+        harness
+            .owner()
+            .reader
+            .projects
+            .get(&project)
+            .expect("project"),
         paths[5],
     )
     .expect("restored path");
@@ -1517,6 +1563,7 @@ async fn purge_reconciles_established_basis_and_retracts_dangling_completed_hist
     let confirmed = create_and_accept(&mut harness, &project, plan).await;
     let source = harness
         .owner()
+        .reader
         .projects
         .get(&project)
         .and_then(ProjectPlanning::accepted_source_basis)
@@ -1541,7 +1588,12 @@ async fn purge_reconciles_established_basis_and_retracts_dangling_completed_hist
         panic!("unexpected lifecycle result");
     };
     let sibling_revision = selected_revision(
-        harness.owner().projects.get(&project).expect("project"),
+        harness
+            .owner()
+            .reader
+            .projects
+            .get(&project)
+            .expect("project"),
         paths[6],
     )
     .expect("sibling revision");
@@ -1587,8 +1639,18 @@ async fn purge_reconciles_established_basis_and_retracts_dangling_completed_hist
         ))
         .await
         .expect("purge target");
-    let planning = harness.owner().projects.get(&project).expect("project");
-    let lifecycle = harness.owner().lifecycles.get(&project).expect("lifecycle");
+    let planning = harness
+        .owner()
+        .reader
+        .projects
+        .get(&project)
+        .expect("project");
+    let lifecycle = harness
+        .owner()
+        .reader
+        .lifecycles
+        .get(&project)
+        .expect("lifecycle");
     let accepted_source = planning.accepted_source_basis().expect("accepted source");
     assert_eq!(accepted_source.revisions().len(), 1);
     assert_eq!(accepted_source.revisions()[0].scope(), &surviving_scope);
@@ -1642,6 +1704,7 @@ async fn repeated_purge_replaces_a_same_cursor_checkpoint_when_its_source_change
     let confirmed = create_and_accept(&mut harness, &project, plan).await;
     let source = harness
         .owner()
+        .reader
         .projects
         .get(&project)
         .and_then(ProjectPlanning::accepted_source_basis)
@@ -1672,6 +1735,7 @@ async fn repeated_purge_replaces_a_same_cursor_checkpoint_when_its_source_change
         .expect("first purge");
     let (first_project_cursor, first_draft_cursor, first_source) = harness
         .owner()
+        .reader
         .projects
         .get(&project)
         .expect("project after first purge")
@@ -1690,6 +1754,7 @@ async fn repeated_purge_replaces_a_same_cursor_checkpoint_when_its_source_change
         .expect("second purge");
     let (second_project_cursor, second_draft_cursor, second_source) = harness
         .owner()
+        .reader
         .projects
         .get(&project)
         .expect("project after second purge")
@@ -1704,6 +1769,7 @@ async fn repeated_purge_replaces_a_same_cursor_checkpoint_when_its_source_change
     harness.reopen().await;
     let accepted = harness
         .owner()
+        .reader
         .projects
         .get(&project)
         .and_then(ProjectPlanning::accepted_source_basis)
@@ -1713,6 +1779,7 @@ async fn repeated_purge_replaces_a_same_cursor_checkpoint_when_its_source_change
     assert_eq!(
         harness
             .owner()
+            .reader
             .lifecycles
             .get(&project)
             .and_then(crate::lifecycle::LifecycleState::basis)
@@ -1748,6 +1815,7 @@ async fn purge_reconciles_a_planning_produced_basis_across_cold_reopen() {
     let first = create_and_accept(&mut harness, &project, initial).await;
     let initial_source = harness
         .owner()
+        .reader
         .projects
         .get(&project)
         .and_then(ProjectPlanning::accepted_source_basis)
@@ -1789,6 +1857,7 @@ async fn purge_reconciles_a_planning_produced_basis_across_cold_reopen() {
     assert_eq!(
         harness
             .owner()
+            .reader
             .lifecycles
             .get(&project)
             .and_then(crate::lifecycle::LifecycleState::basis)
@@ -1810,6 +1879,7 @@ async fn purge_reconciles_a_planning_produced_basis_across_cold_reopen() {
     harness.reopen().await;
     let accepted_source = harness
         .owner()
+        .reader
         .projects
         .get(&project)
         .and_then(ProjectPlanning::accepted_source_basis)
@@ -1819,6 +1889,7 @@ async fn purge_reconciles_a_planning_produced_basis_across_cold_reopen() {
     assert_eq!(
         harness
             .owner()
+            .reader
             .lifecycles
             .get(&project)
             .and_then(crate::lifecycle::LifecycleState::basis)
@@ -1861,6 +1932,7 @@ async fn purge_checkpoints_a_removed_role_produced_basis_across_cold_reopen() {
     let confirmed = create_and_accept(&mut harness, &project, scoped).await;
     let source = harness
         .owner()
+        .reader
         .projects
         .get(&project)
         .and_then(ProjectPlanning::accepted_source_basis)
@@ -1884,7 +1956,12 @@ async fn purge_checkpoints_a_removed_role_produced_basis_across_cold_reopen() {
         panic!("unexpected lifecycle result");
     };
     let target = selected_revision(
-        harness.owner().projects.get(&project).expect("project"),
+        harness
+            .owner()
+            .reader
+            .projects
+            .get(&project)
+            .expect("project"),
         paths[4],
     )
     .expect("task revision");
@@ -1943,7 +2020,12 @@ async fn purge_checkpoints_a_removed_role_produced_basis_across_cold_reopen() {
         .await
         .expect("purge target");
     harness.reopen().await;
-    let lifecycle = harness.owner().lifecycles.get(&project).expect("lifecycle");
+    let lifecycle = harness
+        .owner()
+        .reader
+        .lifecycles
+        .get(&project)
+        .expect("lifecycle");
     assert!(
         lifecycle
             .role_attempts()

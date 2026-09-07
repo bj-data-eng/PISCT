@@ -17,7 +17,6 @@ const DRAFT_LINEAGE_TYPE: &str = "pisct.core.v3.draft_lineage";
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 struct DraftEntityWire {
     path: PlanningPath,
     document: PlanningDocument,
@@ -37,9 +36,6 @@ impl Serialize for DraftEntity {
         .serialize(serializer)
     }
 }
-
-#[cfg(feature = "json-schema")]
-crate::schema::impl_json_schema_via_wire!(DraftEntity, DraftEntityWire, "DraftEntity");
 
 impl<'de> Deserialize<'de> for DraftEntity {
     fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
@@ -64,7 +60,6 @@ impl<'de> Deserialize<'de> for DraftEntity {
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 struct DraftDependencyWire {
     predecessor: PlanningPath,
     dependent: PlanningPath,
@@ -83,9 +78,6 @@ impl Serialize for DraftDependency {
     }
 }
 
-#[cfg(feature = "json-schema")]
-crate::schema::impl_json_schema_via_wire!(DraftDependency, DraftDependencyWire, "DraftDependency");
-
 impl<'de> Deserialize<'de> for DraftDependency {
     fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
     where
@@ -98,7 +90,6 @@ impl<'de> Deserialize<'de> for DraftDependency {
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 struct DraftReferenceWire {
     name: ReferenceName,
     target: PlanningPath,
@@ -119,9 +110,6 @@ impl Serialize for DraftReference {
     }
 }
 
-#[cfg(feature = "json-schema")]
-crate::schema::impl_json_schema_via_wire!(DraftReference, DraftReferenceWire, "DraftReference");
-
 impl<'de> Deserialize<'de> for DraftReference {
     fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
     where
@@ -134,7 +122,6 @@ impl<'de> Deserialize<'de> for DraftReference {
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 struct DraftLineageWire {
     kind: LineageKind,
     source: PlanningPath,
@@ -155,9 +142,6 @@ impl Serialize for DraftLineage {
     }
 }
 
-#[cfg(feature = "json-schema")]
-crate::schema::impl_json_schema_via_wire!(DraftLineage, DraftLineageWire, "DraftLineage");
-
 impl<'de> Deserialize<'de> for DraftLineage {
     fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
     where
@@ -170,7 +154,6 @@ impl<'de> Deserialize<'de> for DraftLineage {
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 struct DraftPlanWire {
     project: ProjectPath,
     entities: Vec<DraftEntity>,
@@ -207,9 +190,6 @@ impl Serialize for DraftPlan {
     }
 }
 
-#[cfg(feature = "json-schema")]
-crate::schema::impl_json_schema_via_wire!(DraftPlan, DraftPlanWire, "DraftPlan");
-
 impl<'de> Deserialize<'de> for DraftPlan {
     fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
     where
@@ -230,7 +210,6 @@ impl<'de> Deserialize<'de> for DraftPlan {
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 struct ProjectDraftWire {
     base: Option<ProjectRevision>,
     revision: DraftRevision,
@@ -251,9 +230,6 @@ impl Serialize for ProjectDraft {
     }
 }
 
-#[cfg(feature = "json-schema")]
-crate::schema::impl_json_schema_via_wire!(ProjectDraft, ProjectDraftWire, "ProjectDraft");
-
 impl<'de> Deserialize<'de> for ProjectDraft {
     fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
     where
@@ -270,7 +246,6 @@ impl<'de> Deserialize<'de> for ProjectDraft {
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 struct PlanningReviewEvidenceWire {
     candidate: CandidateReference,
     decision: ReviewDecision,
@@ -289,13 +264,6 @@ impl Serialize for PlanningReviewEvidence {
     }
 }
 
-#[cfg(feature = "json-schema")]
-crate::schema::impl_json_schema_via_wire!(
-    PlanningReviewEvidence,
-    PlanningReviewEvidenceWire,
-    "PlanningReviewEvidence"
-);
-
 impl<'de> Deserialize<'de> for PlanningReviewEvidence {
     fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
     where
@@ -308,7 +276,6 @@ impl<'de> Deserialize<'de> for PlanningReviewEvidence {
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 struct ConfirmationPreviewWire {
     candidate: CandidateReference,
     basis: Option<ProjectRevision>,
@@ -330,13 +297,6 @@ impl Serialize for ConfirmationPreview {
         .serialize(serializer)
     }
 }
-
-#[cfg(feature = "json-schema")]
-crate::schema::impl_json_schema_via_wire!(
-    ConfirmationPreview,
-    ConfirmationPreviewWire,
-    "ConfirmationPreview"
-);
 
 impl<'de> Deserialize<'de> for ConfirmationPreview {
     fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
@@ -388,21 +348,6 @@ impl<'de> Deserialize<'de> for PlanningReviewPackage {
         let candidate = decode_candidate_reference(&fields[0]).map_err(de::Error::custom)?;
         decode_review_package(&value, candidate.project(), &CoreLimits::intrinsic_decode())
             .map_err(de::Error::custom)
-    }
-}
-
-#[cfg(feature = "json-schema")]
-impl schemars::JsonSchema for PlanningReviewPackage {
-    fn schema_name() -> std::borrow::Cow<'static, str> {
-        "PlanningReviewPackage".into()
-    }
-
-    fn schema_id() -> std::borrow::Cow<'static, str> {
-        concat!(module_path!(), "::PlanningReviewPackage").into()
-    }
-
-    fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
-        generator.subschema_for::<Vec<u8>>()
     }
 }
 

@@ -4,7 +4,6 @@ use super::*;
 
 /// Natural identity of one admitted lifecycle execution.
 #[derive(Clone, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ExecutionReference {
     project: ProjectKey,
@@ -30,7 +29,6 @@ impl ExecutionReference {
 
 /// Exact execution completed by one immutable terminal outcome.
 #[derive(Clone, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct CompletionReference {
     execution: ExecutionReference,

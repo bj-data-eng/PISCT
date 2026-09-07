@@ -41,7 +41,7 @@ impl CoreHarness {
     }
 
     pub(super) fn domain(&self) -> &crate::state::DomainState {
-        &self.owner().domain
+        &self.owner().reader.domain
     }
 
     fn owner_mut(&mut self) -> &mut CoreOwner {
@@ -55,13 +55,13 @@ impl CoreHarness {
             serde_json::to_value(command).expect("serialize public command"),
         )
         .expect("deserialize public command");
-        let before_domain = self.owner().domain.clone();
-        let before_projects = self.owner().projects.clone();
-        let before_lifecycles = self.owner().lifecycles.clone();
-        let before_repositories = self.owner().repositories.clone();
-        let before_inputs = self.owner().machine_inputs.clone();
-        let before_machine_basis = self.owner().machine.basis();
-        let before_machine_digests = self.owner().machine.digests();
+        let before_domain = self.owner().reader.domain.clone();
+        let before_projects = self.owner().reader.projects.clone();
+        let before_lifecycles = self.owner().reader.lifecycles.clone();
+        let before_repositories = self.owner().reader.repositories.clone();
+        let before_inputs = self.owner().reader.machine_inputs.clone();
+        let before_machine_basis = self.owner().reader.machine.basis();
+        let before_machine_digests = self.owner().reader.machine.digests();
         let result = self.owner_mut().execute(command).await;
         if let Ok(value) = &result {
             let wire = serde_json::to_value(value).expect("serialize public command result");
@@ -74,25 +74,28 @@ impl CoreHarness {
             );
         } else {
             let owner = self.owner();
-            assert_eq!(owner.domain, before_domain, "failed command mutated domain");
             assert_eq!(
-                owner.projects, before_projects,
+                owner.reader.domain, before_domain,
+                "failed command mutated domain"
+            );
+            assert_eq!(
+                owner.reader.projects, before_projects,
                 "failed command mutated planning"
             );
             assert_eq!(
-                owner.lifecycles, before_lifecycles,
+                owner.reader.lifecycles, before_lifecycles,
                 "failed command mutated lifecycle"
             );
             assert_eq!(
-                owner.repositories, before_repositories,
+                owner.reader.repositories, before_repositories,
                 "failed command mutated repositories"
             );
             assert_eq!(
-                owner.machine_inputs, before_inputs,
+                owner.reader.machine_inputs, before_inputs,
                 "failed command mutated machine inputs"
             );
-            assert_eq!(owner.machine.basis(), before_machine_basis);
-            assert_eq!(owner.machine.digests(), before_machine_digests);
+            assert_eq!(owner.reader.machine.basis(), before_machine_basis);
+            assert_eq!(owner.reader.machine.digests(), before_machine_digests);
         }
         self.assert_independent_rebuild();
         self.reopen_and_assert().await;
@@ -105,14 +108,14 @@ impl CoreHarness {
         let query =
             serde_json::from_value(serde_json::to_value(query).expect("serialize public query"))
                 .expect("deserialize public query");
-        let before_domain = self.owner().domain.clone();
-        let before_projects = self.owner().projects.clone();
-        let before_lifecycles = self.owner().lifecycles.clone();
-        let before_repositories = self.owner().repositories.clone();
-        let before_inputs = self.owner().machine_inputs.clone();
-        let before_machine_basis = self.owner().machine.basis();
-        let before_machine_digests = self.owner().machine.digests();
-        let result = self.owner_mut().execute_query(query).await;
+        let before_domain = self.owner().reader.domain.clone();
+        let before_projects = self.owner().reader.projects.clone();
+        let before_lifecycles = self.owner().reader.lifecycles.clone();
+        let before_repositories = self.owner().reader.repositories.clone();
+        let before_inputs = self.owner().reader.machine_inputs.clone();
+        let before_machine_basis = self.owner().reader.machine.basis();
+        let before_machine_digests = self.owner().reader.machine.digests();
+        let result = self.owner_mut().reader.execute_query(query).await;
         if let Ok(value) = &result {
             let wire = serde_json::to_value(value).expect("serialize public query result");
             let decoded: QueryResult =
@@ -124,22 +127,25 @@ impl CoreHarness {
             );
         }
         let owner = self.owner();
-        assert_eq!(owner.domain, before_domain, "query mutated domain");
-        assert_eq!(owner.projects, before_projects, "query mutated planning");
+        assert_eq!(owner.reader.domain, before_domain, "query mutated domain");
         assert_eq!(
-            owner.lifecycles, before_lifecycles,
+            owner.reader.projects, before_projects,
+            "query mutated planning"
+        );
+        assert_eq!(
+            owner.reader.lifecycles, before_lifecycles,
             "query mutated lifecycle"
         );
         assert_eq!(
-            owner.repositories, before_repositories,
+            owner.reader.repositories, before_repositories,
             "query mutated repositories"
         );
         assert_eq!(
-            owner.machine_inputs, before_inputs,
+            owner.reader.machine_inputs, before_inputs,
             "query mutated machine inputs"
         );
-        assert_eq!(owner.machine.basis(), before_machine_basis);
-        assert_eq!(owner.machine.digests(), before_machine_digests);
+        assert_eq!(owner.reader.machine.basis(), before_machine_basis);
+        assert_eq!(owner.reader.machine.digests(), before_machine_digests);
         self.assert_independent_rebuild();
         self.reopen_and_assert().await;
         result
@@ -184,9 +190,11 @@ impl CoreHarness {
         let (planning, lifecycle, assignment) = {
             let owner = self.owner_mut();
             owner
+                .reader
                 .guard_epoch(project, epoch)
                 .expect("fixture checkout epoch");
             let current = owner
+                .reader
                 .lifecycle_context(project)
                 .expect("fixture lifecycle context");
             let impact_generations = current
@@ -219,15 +227,17 @@ impl CoreHarness {
             let context = crate::LifecycleContext::new(
                 planning_context,
                 current.occupied_attempts().to_vec(),
-                owner.domain.limits(),
+                owner.reader.domain.limits(),
             )
             .expect("legacy fixture lifecycle context");
             let planning = owner
+                .reader
                 .projects
                 .get(project)
                 .expect("fixture planning authority")
                 .clone();
             let mut lifecycle = owner
+                .reader
                 .lifecycles
                 .get(project)
                 .expect("fixture lifecycle authority")
@@ -239,19 +249,27 @@ impl CoreHarness {
                     action,
                     crate::ActionTarget::Revision(target),
                     expected_attempt,
-                    owner.domain.limits(),
+                    owner.reader.domain.limits(),
                 )
                 .expect("fixture prepared assignment");
             owner
+                .reader
                 .observe_assignment_evidence(project.workspace(), prepared.evidence())
                 .await
                 .expect("fixture assignment observation");
             let spans = owner
+                .reader
                 .capture_role_assignment_spans(project, &context, &prepared)
                 .await
                 .expect("fixture assignment spans");
             let assignment = lifecycle
-                .checkout_role_with_spans(project, &context, prepared, spans, owner.domain.limits())
+                .checkout_role_with_spans(
+                    project,
+                    &context,
+                    prepared,
+                    spans,
+                    owner.reader.domain.limits(),
+                )
                 .expect("fixture checkout");
             (planning, lifecycle, assignment)
         };
@@ -270,13 +288,14 @@ impl CoreHarness {
     ) -> crate::RepositoryAttachment {
         let preview = self
             .owner_mut()
+            .reader
             .preview_repository(key, worktree)
             .await
             .expect("preview repository attachment");
         self.assert_independent_rebuild();
         let CommandResult::RepositoryConfirmed(confirmed) = self
             .owner_mut()
-            .confirm_repository(preview, worktree)
+            .confirm_repository(preview)
             .await
             .expect("confirm repository attachment")
         else {
@@ -290,58 +309,67 @@ impl CoreHarness {
 
     pub(super) async fn close(mut self) {
         let owner = self.owner.take().expect("harness owner is open");
-        owner.git.shutdown().await.expect("shut down Git runtime");
+        owner
+            .reader
+            .git
+            .shutdown()
+            .await
+            .expect("shut down Git runtime");
     }
 
     fn assert_independent_rebuild(&self) {
         let owner = self.owner();
-        let projects = crate::projection::rebuild(&owner.domain)
+        let projects = crate::projection::rebuild(&owner.reader.domain)
             .expect("independently rebuild planning projection");
-        assert_eq!(owner.projects, projects, "incremental planning diverged");
+        assert_eq!(
+            owner.reader.projects, projects,
+            "incremental planning diverged"
+        );
 
-        let lifecycles = crate::projection::rebuild_lifecycle(&owner.domain, &projects)
+        let lifecycles = crate::projection::rebuild_lifecycle(&owner.reader.domain, &projects)
             .expect("independently rebuild lifecycle projection");
         assert_eq!(
-            owner.lifecycles, lifecycles,
+            owner.reader.lifecycles, lifecycles,
             "incremental lifecycle diverged"
         );
 
-        let repositories = crate::projection::rebuild_repositories(&owner.domain)
+        let repositories = crate::projection::rebuild_repositories(&owner.reader.domain)
             .expect("independently rebuild repository projection");
         assert_eq!(
-            owner.repositories, repositories,
+            owner.reader.repositories, repositories,
             "incremental repository authority diverged"
         );
 
         let inputs = MachineInputs::from_authority(
-            &owner.domain,
+            &owner.reader.domain,
             &projects,
             &lifecycles,
             &repositories,
-            owner.domain.limits(),
+            owner.reader.domain.limits(),
         )
         .expect("independently rebuild machine inputs");
         assert_eq!(
-            owner.machine_inputs, inputs,
+            owner.reader.machine_inputs, inputs,
             "incremental machine inputs diverged"
         );
         let machine = inputs.machine().expect("independently rebuild machine");
-        assert_eq!(owner.machine.basis(), machine.basis());
-        assert_eq!(owner.machine.digests(), machine.digests());
+        assert_eq!(owner.reader.machine.basis(), machine.basis());
+        assert_eq!(owner.reader.machine.digests(), machine.digests());
     }
 
     async fn reopen_and_assert(&mut self) {
         let before = self.owner();
-        let expected_domain = before.domain.clone();
-        let expected_projects = before.projects.clone();
-        let expected_lifecycles = before.lifecycles.clone();
-        let expected_repositories = before.repositories.clone();
-        let expected_inputs = before.machine_inputs.clone();
-        let expected_machine_basis = before.machine.basis();
-        let expected_machine_digests = before.machine.digests();
+        let expected_domain = before.reader.domain.clone();
+        let expected_projects = before.reader.projects.clone();
+        let expected_lifecycles = before.reader.lifecycles.clone();
+        let expected_repositories = before.reader.repositories.clone();
+        let expected_inputs = before.reader.machine_inputs.clone();
+        let expected_machine_basis = before.reader.machine.basis();
+        let expected_machine_digests = before.reader.machine.digests();
 
         let owner = self.owner.take().expect("harness owner is open");
         owner
+            .reader
             .git
             .shutdown()
             .await
@@ -357,27 +385,27 @@ impl CoreHarness {
             .expect("reopen core owner");
 
         assert_eq!(
-            reopened.domain, expected_domain,
+            reopened.reader.domain, expected_domain,
             "cold domain load diverged"
         );
         assert_eq!(
-            reopened.projects, expected_projects,
+            reopened.reader.projects, expected_projects,
             "cold planning projection diverged"
         );
         assert_eq!(
-            reopened.lifecycles, expected_lifecycles,
+            reopened.reader.lifecycles, expected_lifecycles,
             "cold lifecycle projection diverged"
         );
         assert_eq!(
-            reopened.repositories, expected_repositories,
+            reopened.reader.repositories, expected_repositories,
             "cold repository projection diverged"
         );
         assert_eq!(
-            reopened.machine_inputs, expected_inputs,
+            reopened.reader.machine_inputs, expected_inputs,
             "cold machine inputs diverged"
         );
-        assert_eq!(reopened.machine.basis(), expected_machine_basis);
-        assert_eq!(reopened.machine.digests(), expected_machine_digests);
+        assert_eq!(reopened.reader.machine.basis(), expected_machine_basis);
+        assert_eq!(reopened.reader.machine.digests(), expected_machine_digests);
         self.owner = Some(reopened);
         self.assert_independent_rebuild();
     }

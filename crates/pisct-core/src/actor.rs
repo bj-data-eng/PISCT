@@ -254,18 +254,34 @@ pub struct CoreOwner {
     seed_sender: Option<mpsc::Sender<Request>>,
     shutdown: CoreShutdown,
     persistence: Persistence,
+    reader: CoreReader,
+}
+
+/// One immutable storage snapshot with domain-owned read projections.
+///
+/// This type contains no database, preparation, mailbox, or command capability.
+/// Passive Git reads use the supplied runtime; stored authority is never
+/// initialized, repaired, or refreshed by a read.
+pub struct CoreReader {
     domain: DomainState,
     projects: BTreeMap<ProjectKey, ProjectPlanning>,
     lifecycles: BTreeMap<ProjectKey, LifecycleState>,
     repositories: BTreeMap<RepositoryKey, RepositoryLedger>,
-    repository_previews:
-        BTreeMap<(RepositoryKey, RepositoryRevision, std::path::PathBuf), PreparedRepositoryChange>,
     machine_inputs: MachineInputs,
     machine: crate::program::coordination::Machine,
     git: GitRuntime,
+    storage_record_limit: crate::StorageRecordLimit,
 }
 
 impl CoreOwner {
+    /// Borrows the exact read authority captured by this owner.
+    ///
+    /// This shared borrow exposes no command, preparation, or mutable state.
+    #[must_use]
+    pub const fn reader(&self) -> &CoreReader {
+        &self.reader
+    }
+
     /// Loads authoritative state and constructs one bounded owner.
     pub async fn open(database: Database, git: GitRuntime, config: CoreConfig) -> Result<Self> {
         let (persistence, domain) = Persistence::open(
@@ -304,28 +320,7 @@ impl CoreOwner {
         config: CoreConfig,
     ) -> Result<Self> {
         let capacity = config.limits().mailbox_capacity();
-        let projects = projection::rebuild(&domain)?;
-        let lifecycles = projection::rebuild_lifecycle(&domain, &projects)?;
-        if lifecycles
-            .values()
-            .flat_map(LifecycleState::effects)
-            .any(crate::EffectRecord::is_live)
-        {
-            return Err(CoreError::message(
-                ErrorKind::Unsupported,
-                Phase::Decode,
-                "live managed-effect history has no active completion authority",
-            ));
-        }
-        let repositories = projection::rebuild_repositories(&domain)?;
-        let machine_inputs = MachineInputs::from_authority(
-            &domain,
-            &projects,
-            &lifecycles,
-            &repositories,
-            config.limits(),
-        )?;
-        let machine = machine_inputs.machine()?;
+        let reader = CoreReader::from_domain(domain, git, config)?;
         let (sender, receiver) = mpsc::channel(capacity);
         let shutdown = CoreShutdown {
             token: CancellationToken::new(),
@@ -336,14 +331,7 @@ impl CoreOwner {
             seed_sender: Some(sender),
             shutdown,
             persistence,
-            domain,
-            projects,
-            lifecycles,
-            repositories,
-            repository_previews: BTreeMap::new(),
-            machine_inputs,
-            machine,
-            git,
+            reader,
         })
     }
 
@@ -406,7 +394,7 @@ impl CoreOwner {
             }
         }
 
-        if let Err(error) = self.git.shutdown().await {
+        if let Err(error) = self.reader.git.shutdown().await {
             return Err(CoreError::with_source(
                 ErrorKind::Repository,
                 Phase::Shutdown,
@@ -445,7 +433,7 @@ impl CoreOwner {
                 }
             }
             Request::Query { query, response } => {
-                let result = self.execute_query(query).await;
+                let result = self.reader.execute_query(query).await;
                 match result {
                     Err(error) if is_fatal(error.kind()) => {
                         let _ = response.send(Err(error.clone()));
@@ -458,7 +446,7 @@ impl CoreOwner {
                 }
             }
             Request::Navigation { query, response } => {
-                let result = self.execute_navigation(*query);
+                let result = self.reader.execute_navigation(*query);
                 match result {
                     Err(error) if is_fatal(error.kind()) => {
                         let _ = response.send(Err(error.clone()));
@@ -471,7 +459,7 @@ impl CoreOwner {
                 }
             }
             Request::Generation { query, response } => {
-                let result = self.execute_generation_snapshot(*query).await;
+                let result = self.reader.execute_generation_snapshot(*query).await;
                 match result {
                     Err(error) if is_fatal(error.kind()) => {
                         let _ = response.send(Err(error.clone()));
@@ -484,6 +472,90 @@ impl CoreOwner {
                 }
             }
         }
+    }
+}
+
+impl CoreReader {
+    /// Reconstructs existing authority from one already-captured read snapshot.
+    pub fn from_snapshot(
+        snapshot: &pisct_db::Snapshot,
+        git: GitRuntime,
+        config: CoreConfig,
+    ) -> Result<Self> {
+        let domain = crate::persistence::decode_snapshot(
+            snapshot,
+            config.limits(),
+            config.storage_record_limit(),
+        )?
+        .ok_or_else(|| {
+            corrupt("core storage contract is absent; initialize the workspace first")
+        })?;
+        Self::from_domain(domain, git, config)
+    }
+
+    fn from_domain(domain: DomainState, git: GitRuntime, config: CoreConfig) -> Result<Self> {
+        let projects = projection::rebuild(&domain)?;
+        let lifecycles = projection::rebuild_lifecycle(&domain, &projects)?;
+        if lifecycles
+            .values()
+            .flat_map(LifecycleState::effects)
+            .any(crate::EffectRecord::is_live)
+        {
+            return Err(CoreError::message(
+                ErrorKind::Unsupported,
+                Phase::Decode,
+                "live managed-effect history has no active completion authority",
+            ));
+        }
+        let repositories = projection::rebuild_repositories(&domain)?;
+        let machine_inputs = MachineInputs::from_authority(
+            &domain,
+            &projects,
+            &lifecycles,
+            &repositories,
+            config.limits(),
+        )?;
+        let machine = machine_inputs.machine()?;
+        Ok(Self {
+            domain,
+            projects,
+            lifecycles,
+            repositories,
+            machine_inputs,
+            machine,
+            git,
+            storage_record_limit: config.storage_record_limit(),
+        })
+    }
+
+    /// Produces bounded navigation from exactly this snapshot.
+    pub fn navigate(&self, query: crate::NavigationQuery) -> Result<crate::NavigationResult> {
+        self.execute_navigation(query)
+    }
+
+    /// Reads exact authority or performs an explicitly selected passive Git read.
+    pub async fn query(&mut self, query: Query) -> Result<QueryResult> {
+        self.execute_query(query).await
+    }
+
+    /// Captures accepted content and the explicitly attached generation destination.
+    pub async fn generation_snapshot(
+        &self,
+        query: crate::GenerationSnapshotQuery,
+    ) -> Result<crate::GenerationSnapshot> {
+        self.execute_generation_snapshot(query).await
+    }
+
+    /// Closes and drains this reader's supplied passive Git runtime.
+    pub async fn shutdown(&self) -> Result<()> {
+        self.git.shutdown().await.map_err(|error| {
+            CoreError::with_source(
+                ErrorKind::Repository,
+                Phase::Shutdown,
+                "passive Git runtime shutdown failed",
+                error,
+            )
+        })
     }
 }
 

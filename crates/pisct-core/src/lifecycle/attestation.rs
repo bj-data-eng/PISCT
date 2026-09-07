@@ -7,7 +7,7 @@ use super::*;
 const MAX_ATTESTATION_QUESTION_BYTES: usize = 512;
 
 /// Stable logical guidance selected by an attestation contract.
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(rename_all = "snake_case")]
 #[repr(u8)]
@@ -17,7 +17,7 @@ pub enum GuidanceId {
 }
 
 /// Host interaction capabilities required by the active workflow.
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(rename_all = "snake_case")]
 #[repr(u8)]
@@ -34,7 +34,7 @@ pub const ACTIVE_HOST_CAPABILITY_IDS: &[HostCapabilityId] =
 pub const ACTIVE_GUIDANCE_IDS: &[GuidanceId] = &[GuidanceId::Workflow, GuidanceId::Versioning];
 
 /// Positive revision of one immutable yes/no proposition.
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(transparent)]
 pub struct AttestationContractRevision(NonZeroU32);
@@ -61,7 +61,7 @@ impl AttestationContractRevision {
 }
 
 /// Passive repository observation performed before accepting an attestation.
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AttestationObservationPolicy {
@@ -71,7 +71,7 @@ pub enum AttestationObservationPolicy {
 }
 
 /// Exact answer accepted by a yes/no attestation.
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AttestationAnswer {
@@ -80,20 +80,13 @@ pub enum AttestationAnswer {
 }
 
 /// Frozen question and passive-observation contract for one ready action.
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
-#[cfg_attr(feature = "json-schema", schemars(deny_unknown_fields))]
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct AttestationPrompt {
     action: ActionKind,
     target: ActionTarget,
     guidance: GuidanceId,
-    #[cfg_attr(
-        feature = "json-schema",
-        schemars(
-            length(min = 1, max = 512),
-            regex(pattern = r"^[^\u0000-\u001f\u007f]+\?$"),
-        )
-    )]
+
     question: Box<str>,
     contract_revision: AttestationContractRevision,
     observation_policy: AttestationObservationPolicy,
@@ -210,8 +203,7 @@ impl<'de> Deserialize<'de> for AttestationPrompt {
 }
 
 /// Immutable result of one accepted Boolean attestation.
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
-#[cfg_attr(feature = "json-schema", schemars(deny_unknown_fields))]
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct AttestationReceipt {
     attested_at: ProjectEpoch,
@@ -295,7 +287,7 @@ impl<'de> Deserialize<'de> for AttestationReceipt {
 }
 
 /// Result of answering an exact ready attestation prompt.
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "snake_case")]
 pub enum AttestationSubmitted {

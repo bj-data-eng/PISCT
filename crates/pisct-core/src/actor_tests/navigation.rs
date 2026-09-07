@@ -55,6 +55,7 @@ async fn accepted_status_without_erased_review_anchor_keeps_navigation_available
     // erased review, while surviving impact still names its retained G1 review.
     // This tests the read owner's valid projection seam, not a new purge policy.
     let purged = owner
+        .reader
         .project(&project)
         .unwrap()
         .purge_subtree("P01/I02".parse().unwrap(), &BTreeSet::new())
@@ -82,16 +83,16 @@ async fn accepted_status_without_erased_review_anchor_keeps_navigation_available
             archived: projection.is_archived(),
             purge_baseline: Some(Box::new(serde_json::from_value(baseline).unwrap())),
         });
-    let purged = ProjectPlanning::from_projection(legacy, owner.domain.limits().clone())
+    let purged = ProjectPlanning::from_projection(legacy, owner.reader.domain.limits().clone())
         .expect("valid legacy planning projection");
     let reviews = purged.confirmed_planning_reviews().unwrap();
     assert!(reviews.contains_key(&first.accepted()));
     assert!(!reviews.contains_key(&second));
-    owner.projects.insert(project.clone(), purged);
-    let result = owner.execute_navigation(NavigationQuery::Status(
+    owner.reader.projects.insert(project.clone(), purged);
+    let result = owner.reader.execute_navigation(NavigationQuery::Status(
         StatusQuery::new(project.clone(), None).unwrap(),
     ));
-    owner.git.shutdown().await.unwrap();
+    owner.reader.git.shutdown().await.unwrap();
     let NavigationResult::Status(view) =
         result.expect("missing erased anchor is unavailable, not corrupt")
     else {
@@ -160,8 +161,8 @@ async fn initial_basis_preparation_uses_accepted_sources_and_never_reinitializes
     let repository = repository();
     let root = repository_path(&repository);
     let key = repository_key();
-    let preview = owner.preview_repository(&key, &root).await.unwrap();
-    owner.confirm_repository(preview, &root).await.unwrap();
+    let preview = owner.reader.preview_repository(&key, &root).await.unwrap();
+    owner.confirm_repository(preview).await.unwrap();
     let project = ProjectKey::new(key.workspace().clone(), "P01".parse().unwrap());
     let scope = crate::GitScope::new(
         key.repository().clone(),
@@ -187,6 +188,7 @@ async fn initial_basis_preparation_uses_accepted_sources_and_never_reinitializes
         .with_collection(StatusCollection::Children)
         .unwrap();
     let NavigationResult::Status(view) = owner
+        .reader
         .execute_navigation(NavigationQuery::Status(query.clone()))
         .unwrap()
     else {
@@ -202,7 +204,10 @@ async fn initial_basis_preparation_uses_accepted_sources_and_never_reinitializes
             .collect::<Vec<_>>(),
         vec![&scope]
     );
-    assert_eq!(owner.current_epoch(&project).unwrap(), preparation.epoch());
+    assert_eq!(
+        owner.reader.current_epoch(&project).unwrap(),
+        preparation.epoch()
+    );
     let basis = LifecycleBasisAuthority::new(
         crate::CheckPolicyBasis::new("fixture-policy").unwrap(),
         crate::ToolchainBasis::new("fixture-toolchain").unwrap(),
@@ -218,6 +223,7 @@ async fn initial_basis_preparation_uses_accepted_sources_and_never_reinitializes
         .await
         .expect("establish using owner-returned source and guard");
     let NavigationResult::Status(current) = owner
+        .reader
         .execute_navigation(NavigationQuery::Status(query.clone()))
         .unwrap()
     else {
@@ -227,21 +233,22 @@ async fn initial_basis_preparation_uses_accepted_sources_and_never_reinitializes
 
     // Isolate the read projection's Unknown branch without mutating storage or
     // inventing an external failure. Lifecycle recovery itself is tested separately.
-    let lifecycle = owner.lifecycle(&project).unwrap();
+    let lifecycle = owner.reader.lifecycle(&project).unwrap();
     let unknown = crate::LifecycleProjection::new(
         project.project(),
         LifecycleBasisState::Unknown,
         lifecycle.role_attempts().cloned().collect::<Vec<_>>(),
         Vec::new(),
         Vec::new(),
-        owner.domain.limits(),
+        owner.reader.domain.limits(),
     )
     .unwrap();
-    owner.lifecycles.insert(
+    owner.reader.lifecycles.insert(
         project.clone(),
-        LifecycleState::from_projection(&unknown, owner.domain.limits()).unwrap(),
+        LifecycleState::from_projection(&unknown, owner.reader.domain.limits()).unwrap(),
     );
     let NavigationResult::Status(unknown) = owner
+        .reader
         .execute_navigation(NavigationQuery::Status(query))
         .unwrap()
     else {
@@ -249,7 +256,7 @@ async fn initial_basis_preparation_uses_accepted_sources_and_never_reinitializes
     };
     assert!(unknown.preparation().is_none());
     assert_eq!(unknown.snapshot().epoch(), current.snapshot().epoch());
-    owner.git.shutdown().await.unwrap();
+    owner.reader.git.shutdown().await.unwrap();
 }
 
 #[tokio::test]

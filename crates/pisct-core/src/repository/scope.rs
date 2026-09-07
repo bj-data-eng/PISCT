@@ -11,8 +11,6 @@ macro_rules! positive_u64 {
         #[derive(
             Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize,
         )]
-        #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
-        #[cfg_attr(feature = "json-schema", schemars(transparent))]
         #[serde(transparent)]
         pub struct $name(pub(super) NonZeroU64);
 
@@ -68,24 +66,11 @@ positive_u64!(
 
 /// One authored repository selector. Paths are always relative to a worktree.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum GitSelector {
     EntireRepository,
-    Exact(
-        #[cfg_attr(
-            feature = "json-schema",
-            schemars(with = "crate::schema::RepoPathSchema")
-        )]
-        RepoPath,
-    ),
-    Subtree(
-        #[cfg_attr(
-            feature = "json-schema",
-            schemars(with = "crate::schema::RepoPathSchema")
-        )]
-        RepoPath,
-    ),
+    Exact(RepoPath),
+    Subtree(RepoPath),
 }
 
 impl GitSelector {
@@ -116,8 +101,6 @@ impl GitSelector {
 
 /// One portable authored Git scope in a workspace-local named repository.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
-#[cfg_attr(feature = "json-schema", schemars(deny_unknown_fields))]
 #[serde(deny_unknown_fields)]
 pub struct GitScope {
     repository: RepositoryName,
@@ -161,8 +144,6 @@ impl GitScope {
 
 /// One exact effective repository revision for an authored Git scope.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
-#[cfg_attr(feature = "json-schema", schemars(deny_unknown_fields))]
 #[serde(deny_unknown_fields)]
 pub struct SourceRevision {
     scope: GitScope,
@@ -191,8 +172,6 @@ impl SourceRevision {
 
 /// Canonical source authority for a complete set of authored Git scopes.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
-#[cfg_attr(feature = "json-schema", schemars(deny_unknown_fields))]
 pub struct SourceBasis {
     revisions: Box<[SourceRevision]>,
 }
@@ -330,13 +309,7 @@ impl<'de> Deserialize<'de> for SourceBasis {
 
 /// Exact repository paths changed by one adopted logical revision.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
-#[cfg_attr(feature = "json-schema", schemars(deny_unknown_fields))]
 pub struct RepositoryPaths {
-    #[cfg_attr(
-        feature = "json-schema",
-        schemars(with = "Vec<crate::schema::RepoPathSchema>", length(min = 1))
-    )]
     paths: Box<[RepoPath]>,
 }
 
@@ -377,7 +350,6 @@ impl<'de> Deserialize<'de> for RepositoryPaths {
 /// Logical impact of adopting or reattaching one repository observation.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 pub enum RepositoryImpact {
     None,
     Paths(RepositoryPaths),

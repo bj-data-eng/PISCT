@@ -2,7 +2,6 @@ use super::*;
 
 /// External facts the coordinator must establish, not generated placeholder values.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum LifecycleBasisInput {
     CheckPolicy,
@@ -15,7 +14,6 @@ pub enum LifecycleBasisInput {
 /// Source identities are the owner's current attachment observations; the
 /// establishment command re-observes them before accepting the supplied basis.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct LifecycleBasisPreparation {
     project: ProjectKey,

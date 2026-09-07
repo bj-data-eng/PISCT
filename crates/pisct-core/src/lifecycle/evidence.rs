@@ -15,8 +15,6 @@ pub struct EvidencePackage {
 /// Frozen assignment evidence. Candidate planning review is bootstrapped from
 /// the exact core-owned review package and never fabricates lifecycle basis.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
-#[cfg_attr(feature = "json-schema", schemars(deny_unknown_fields))]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum AssignmentEvidence {
     Candidate(CandidateAssignmentEvidence),
@@ -26,7 +24,6 @@ pub enum AssignmentEvidence {
 
 /// Closed terminal review disposition frozen for adjudication provenance.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum SourceReviewOutcome {
     Review(ReviewVerdict),
@@ -35,8 +32,6 @@ pub enum SourceReviewOutcome {
 
 /// Exact source review owner, disposition, finding, and frozen evidence.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
-#[cfg_attr(feature = "json-schema", schemars(deny_unknown_fields))]
 pub struct SourceReviewAssignmentEvidence {
     source: PrerequisiteEvidence,
     frozen: Box<AssignmentEvidence>,
@@ -295,7 +290,6 @@ impl CandidateAssignmentEvidence {
 }
 
 #[derive(Deserialize)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 struct CandidateAssignmentEvidenceWire {
     package: crate::PlanningReviewPackage,
@@ -311,13 +305,6 @@ impl<'de> Deserialize<'de> for CandidateAssignmentEvidence {
         Self::new(wire.package, wire.rework_findings).map_err(de::Error::custom)
     }
 }
-
-#[cfg(feature = "json-schema")]
-crate::schema::impl_json_schema_via_wire!(
-    CandidateAssignmentEvidence,
-    CandidateAssignmentEvidenceWire,
-    "CandidateAssignmentEvidence"
-);
 
 impl AssignmentEvidence {
     #[must_use]
@@ -527,7 +514,6 @@ impl EvidencePackage {
 }
 
 #[derive(Deserialize)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 struct EvidencePackageWire {
     basis: EvidenceBasis,
@@ -554,6 +540,3 @@ impl<'de> Deserialize<'de> for EvidencePackage {
         .map_err(de::Error::custom)
     }
 }
-
-#[cfg(feature = "json-schema")]
-crate::schema::impl_json_schema_via_wire!(EvidencePackage, EvidencePackageWire, "EvidencePackage");

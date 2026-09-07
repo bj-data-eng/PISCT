@@ -1,7 +1,7 @@
 use super::*;
 
 /// Why a currently declared action is not available.
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LifecycleBlocker {
@@ -17,8 +17,7 @@ pub enum LifecycleBlocker {
 }
 
 /// Derived authority for one concrete action instance.
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
-#[cfg_attr(feature = "json-schema", schemars(deny_unknown_fields))]
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct ActionAuthority {
     action: ActionKind,

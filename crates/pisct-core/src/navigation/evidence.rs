@@ -3,13 +3,10 @@
 use super::*;
 
 /// Routine completion shape; authoritative submission encodings are unchanged.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
-#[serde(bound(deserialize = "crate::received::Phase<RECEIVED>: crate::received::Receivable"))]
-#[cfg_attr(feature = "json-schema", schemars(rename = "RoleSubmissionView"))]
-pub enum RoleSubmissionView<const RECEIVED: bool = false> {
-    Implementation(ImplementationCompletionView<RECEIVED>),
+pub enum RoleSubmissionView {
+    Implementation(ImplementationCompletionView),
     Review(ReviewDecision),
     ArchitecturalReview(ArchitecturalReviewDecision),
     Adjudication(AdjudicationDecision),
@@ -36,22 +33,16 @@ impl From<&RoleSubmission> for RoleSubmissionView {
 }
 
 /// Implementation completion identity and verification without physical Git payloads.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
-#[serde(bound(deserialize = "crate::received::Phase<RECEIVED>: crate::received::Receivable"))]
-#[cfg_attr(
-    feature = "json-schema",
-    schemars(rename = "ImplementationCompletionView")
-)]
-pub struct ImplementationCompletionView<const RECEIVED: bool = false> {
+pub struct ImplementationCompletionView {
     attempt: RoleAttemptPath,
     status: ImplementationStatus,
     verification: Option<VerificationEvidence>,
     span_count: usize,
 }
 
-impl<const RECEIVED: bool> ImplementationCompletionView<RECEIVED> {
+impl ImplementationCompletionView {
     #[must_use]
     pub const fn attempt(&self) -> RoleAttemptPath {
         self.attempt
@@ -72,15 +63,12 @@ impl<const RECEIVED: bool> ImplementationCompletionView<RECEIVED> {
 
 /// The original readable assignment and complete submitted evidence at an exact role identity.
 /// The epoch guards this read; no current repository observation replaces frozen evidence.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
-#[serde(bound(deserialize = "crate::received::Phase<RECEIVED>: crate::received::Receivable"))]
-#[cfg_attr(feature = "json-schema", schemars(rename = "RoleEvidenceView"))]
-pub struct RoleEvidenceView<const RECEIVED: bool = false> {
+pub struct RoleEvidenceView {
     project: ProjectKey,
     epoch: ProjectEpoch,
-    assignment: RoleAssignmentView<RECEIVED>,
+    assignment: RoleAssignmentView,
     submission: Option<RoleSubmission>,
     basis_after: Option<BasisObservation>,
 }
@@ -101,7 +89,7 @@ impl RoleEvidenceView {
     }
 }
 
-impl<const RECEIVED: bool> RoleEvidenceView<RECEIVED> {
+impl RoleEvidenceView {
     #[must_use]
     pub const fn project(&self) -> &ProjectKey {
         &self.project
@@ -111,7 +99,7 @@ impl<const RECEIVED: bool> RoleEvidenceView<RECEIVED> {
         self.epoch
     }
     #[must_use]
-    pub const fn assignment(&self) -> &RoleAssignmentView<RECEIVED> {
+    pub const fn assignment(&self) -> &RoleAssignmentView {
         &self.assignment
     }
     #[must_use]

@@ -5,12 +5,12 @@ use pisct_state_machine::Value;
 use crate::{
     CoreError, DraftRevision, ErrorKind, FindingNumber, Phase, ProjectEpoch, ProjectKey,
     ProjectPath, ProjectRevision, Result, RevisionPath, RoleAttemptPath, WorkspaceName,
-    persistence::{Persistence, PreparedDocument},
+    persistence::{DocumentEncoder, PreparedDocument},
     state::{DocumentReference, DomainState},
 };
 
 pub(super) fn resolve_document(
-    persistence: &Persistence,
+    persistence: &impl DocumentEncoder,
     domain: &DomainState,
     existing: Option<DocumentReference>,
     expected: Value,

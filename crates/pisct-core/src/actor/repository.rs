@@ -1,11 +1,11 @@
 use super::*;
 
-impl CoreOwner {
+impl CoreReader {
     pub(super) async fn preview_repository(
-        &mut self,
+        &self,
         key: &RepositoryKey,
         worktree: &std::path::Path,
-    ) -> Result<RepositoryChangePreview> {
+    ) -> Result<crate::RepositoryPreviewFile> {
         let worktree = canonicalize_repository_worktree(worktree).await?;
         let observation = self
             .git
@@ -15,24 +15,11 @@ impl CoreOwner {
         let prepared = self
             .repository_preview_from_observation(key, observation)
             .await?;
-        let preview = prepared.preview.clone();
-        let worktree = prepared
-            .observation
-            .identity()
-            .worktree_root()
-            .to_path_buf();
-        let preview_key = (key.clone(), preview.next_revision(), worktree);
-        if !self.repository_previews.contains_key(&preview_key)
-            && self.repository_previews.len() >= self.domain.limits().max_mutations_per_transition()
-        {
-            return Err(CoreError::message(
-                ErrorKind::ResourceLimit,
-                Phase::Repository,
-                "active repository preview capacity is exhausted",
-            ));
-        }
-        self.repository_previews.insert(preview_key, prepared);
-        Ok(preview)
+        crate::RepositoryPreviewFile::new(
+            prepared.preview,
+            prepared.observation,
+            prepared.span_proof,
+        )
     }
 
     pub(super) async fn repository_preview_from_observation(
@@ -227,16 +214,22 @@ impl CoreOwner {
         blockers.sort();
         Ok((affected, blockers))
     }
+}
 
+impl CoreOwner {
     pub(super) async fn confirm_repository(
         &mut self,
-        preview: RepositoryChangePreview,
-        worktree: &std::path::Path,
+        prepared: crate::RepositoryPreviewFile,
     ) -> Result<CommandResult> {
+        let preview = prepared.preview();
+        let worktree = prepared.worktree();
         let worktree = match canonicalize_repository_worktree(worktree).await {
             Ok(worktree) => worktree,
             Err(error) => {
-                if let Some(attachment) = self.repository_confirmation_retry(&preview, worktree)? {
+                if let Some(attachment) = self
+                    .reader
+                    .repository_confirmation_retry(&prepared, worktree)?
+                {
                     let established_epoch = attachment.result_workspace_epoch();
                     return Ok(CommandResult::RepositoryConfirmed(
                         RepositoryConfirmed::new(established_epoch, attachment)?,
@@ -246,32 +239,21 @@ impl CoreOwner {
             }
         };
 
-        if let Some(attachment) = self.repository_confirmation_retry(&preview, &worktree)? {
+        if let Some(attachment) = self
+            .reader
+            .repository_confirmation_retry(&prepared, &worktree)?
+        {
             let established_epoch = attachment.result_workspace_epoch();
             return Ok(CommandResult::RepositoryConfirmed(
                 RepositoryConfirmed::new(established_epoch, attachment)?,
             ));
         }
 
-        let prepared = self
-            .repository_previews
-            .get(&(
-                preview.repository().clone(),
-                preview.next_revision(),
-                worktree.clone(),
-            ))
-            .filter(|prepared| prepared.preview == preview)
-            .cloned()
-            .ok_or_else(|| {
-                repository_stale(
-                    "repository preview is not active on this owner and must be refreshed",
-                )
-            })?;
-
-        self.guard_workspace(preview.repository().workspace(), preview.guard())?;
+        self.reader
+            .guard_workspace(preview.repository().workspace(), preview.guard())?;
         match (
             preview.previous_revision(),
-            self.repositories.get(preview.repository()),
+            self.reader.repositories.get(preview.repository()),
         ) {
             (None, None) => {}
             (Some(expected), Some(current))
@@ -287,16 +269,18 @@ impl CoreOwner {
         }
 
         let observation = self
+            .reader
             .git
             .inspect_worktree(&worktree)
             .await
             .map_err(map_git_error)?;
         let fresh = self
+            .reader
             .repository_preview_from_observation(preview.repository(), observation)
             .await?;
-        if fresh.preview != preview
-            || fresh.observation != prepared.observation
-            || fresh.span_proof != prepared.span_proof
+        if &fresh.preview != preview
+            || &fresh.observation != prepared.observation()
+            || fresh.span_proof.as_ref() != prepared.span_proof()
         {
             return Err(repository_stale(
                 "repository observation, impact, or blocking ownership changed",
@@ -326,27 +310,46 @@ impl CoreOwner {
         )?;
 
         self.persist_repository(expected).await?;
-        self.repository_previews
-            .retain(|(repository, _, _), _| repository != preview.repository());
-        let attachment = self.repository(preview.repository())?.attachment().clone();
+        let attachment = self
+            .reader
+            .repository(preview.repository())?
+            .attachment()
+            .clone();
         let established_epoch = attachment.result_workspace_epoch();
         Ok(CommandResult::RepositoryConfirmed(
             RepositoryConfirmed::new(established_epoch, attachment)?,
         ))
     }
+}
 
+impl CoreReader {
     pub(super) fn repository_confirmation_retry(
         &self,
-        preview: &RepositoryChangePreview,
+        file: &crate::RepositoryPreviewFile,
         worktree: &std::path::Path,
     ) -> Result<Option<crate::RepositoryAttachment>> {
+        let preview = file.preview();
         let Some(ledger) = self.repositories.get(preview.repository()) else {
             return Ok(None);
         };
         let Some(established) = ledger.basis(preview.next_revision()) else {
             return Ok(None);
         };
-        if established.predecessor() == preview.previous_revision()
+        let expected = RepositoryBasis::new_with_span_proof(
+            RepositoryBasisParts {
+                repository: preview.repository().clone(),
+                revision: preview.next_revision(),
+                predecessor: preview.previous_revision(),
+                established_workspace_epoch: preview.guard().result_epoch()?,
+                kind: preview.kind(),
+                observation: file.observation().clone(),
+                impact: preview.impact().clone(),
+                provenance: None,
+            },
+            file.span_proof().cloned(),
+        )?;
+        if established == &expected
+            && established.predecessor() == preview.previous_revision()
             && established.established_workspace_epoch() == preview.guard().result_epoch()?
             && established.kind() == preview.kind()
             && &established.head_identity() == preview.head()

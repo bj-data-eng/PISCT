@@ -438,6 +438,7 @@ mod machine;
 mod navigation;
 mod planning;
 mod purge;
+mod reader;
 mod rebuild_harness;
 mod repository;
 mod retained_authority;

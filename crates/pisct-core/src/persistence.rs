@@ -38,16 +38,30 @@ pub(crate) struct Persistence {
 /// owner session but whose bytes have not necessarily committed yet.
 #[derive(Clone, Debug)]
 pub(crate) struct PreparedDocument {
-    create: DocumentCreate,
+    storage: PreparedStorage,
     reference: DocumentReference,
     value: Value,
-    preparation: Preparation,
+}
+
+#[derive(Clone, Debug)]
+enum PreparedStorage {
+    Durable {
+        create: DocumentCreate,
+        preparation: Preparation,
+    },
+    Preview,
 }
 
 impl PartialEq for PreparedDocument {
     fn eq(&self, other: &Self) -> bool {
-        self.create == other.create
-            && self.reference == other.reference
+        (match (&self.storage, &other.storage) {
+            (
+                PreparedStorage::Durable { create: left, .. },
+                PreparedStorage::Durable { create: right, .. },
+            ) => left == right,
+            (PreparedStorage::Preview, PreparedStorage::Preview) => true,
+            _ => false,
+        }) && self.reference == other.reference
             && self.value == other.value
     }
 }
@@ -55,12 +69,81 @@ impl PartialEq for PreparedDocument {
 impl Eq for PreparedDocument {}
 
 impl PreparedDocument {
+    fn create(&self) -> Result<&DocumentCreate> {
+        match &self.storage {
+            PreparedStorage::Durable { create, .. } => Ok(create),
+            PreparedStorage::Preview => Err(invalid_transition(
+                "read-only preview documents cannot be committed",
+            )),
+        }
+    }
+
+    fn preparation(&self) -> Result<&Preparation> {
+        match &self.storage {
+            PreparedStorage::Durable { preparation, .. } => Ok(preparation),
+            PreparedStorage::Preview => Err(invalid_transition(
+                "read-only preview documents cannot be committed",
+            )),
+        }
+    }
     pub(crate) const fn reference(&self) -> DocumentReference {
         self.reference
     }
 
     pub(crate) const fn value(&self) -> &Value {
         &self.value
+    }
+}
+
+/// Private encoding seam shared by durable projection and read-only impact.
+/// Preview identities exist only inside a temporary domain projection.
+pub(crate) trait DocumentEncoder {
+    fn prepare_document(&self, value: Value) -> Result<PreparedDocument>;
+}
+
+impl DocumentEncoder for Persistence {
+    fn prepare_document(&self, value: Value) -> Result<PreparedDocument> {
+        Persistence::prepare_document(self, value)
+    }
+}
+
+pub(crate) struct PreviewEncoder {
+    next: std::cell::Cell<i64>,
+    limit: StorageRecordLimit,
+}
+
+impl PreviewEncoder {
+    pub(crate) fn new(domain: &DomainState, limit: StorageRecordLimit) -> Result<Self> {
+        let maximum = domain
+            .document_references()
+            .map(|reference| reference.document_id().get())
+            .max()
+            .unwrap_or(0);
+        Ok(Self {
+            next: std::cell::Cell::new(maximum.checked_add(1).ok_or_else(epoch_exhausted)?),
+            limit,
+        })
+    }
+}
+
+impl DocumentEncoder for PreviewEncoder {
+    fn prepare_document(&self, value: Value) -> Result<PreparedDocument> {
+        if codec::document_body(value.clone()).as_bytes().len() > self.limit.get() {
+            return Err(CoreError::message(
+                ErrorKind::ResourceLimit,
+                Phase::Normalize,
+                "encoded core record exceeds the operational storage record byte limit",
+            ));
+        }
+        let id = self.next.get();
+        self.next
+            .set(id.checked_add(1).ok_or_else(epoch_exhausted)?);
+        let id = pisct_db::DocumentId::new(id).ok_or_else(epoch_exhausted)?;
+        Ok(PreparedDocument {
+            storage: PreparedStorage::Preview,
+            reference: DocumentReference::new(id, Revision::INITIAL),
+            value,
+        })
     }
 }
 
@@ -362,10 +445,12 @@ impl Persistence {
             .map_err(map_database_error)?;
         let reference = DocumentReference::new(create.document_id(), Revision::INITIAL);
         Ok(PreparedDocument {
-            create,
+            storage: PreparedStorage::Durable {
+                create,
+                preparation: preparation.clone(),
+            },
             reference,
             value,
-            preparation: preparation.clone(),
         })
     }
 
@@ -427,10 +512,13 @@ impl Persistence {
 
         // A retry may retain documents prepared before this owner reloaded.
         // Never relabel them with the newer snapshot or allocator.
-        let preparation = mutation.documents.values().next().map_or_else(
-            || self.preparation(),
-            |document| document.preparation.clone(),
-        );
+        let preparation = mutation
+            .documents
+            .values()
+            .next()
+            .map(|document| document.preparation().cloned())
+            .transpose()?
+            .unwrap_or_else(|| self.preparation());
         if decode_snapshot(
             preparation.snapshot(),
             &self.limits,
@@ -484,7 +572,7 @@ impl Persistence {
                 ));
             }
             batch
-                .create_document(document.create.clone())
+                .create_document(document.create()?.clone())
                 .map_err(map_batch_error)?;
         }
 
@@ -566,7 +654,7 @@ impl Persistence {
                     add_guard_fact(&mut batch, &mut facts, fact)?;
                     documents.insert(prepared.reference(), prepared.value().clone());
                     batch
-                        .create_document(prepared.create)
+                        .create_document(prepared.create()?.clone())
                         .map_err(map_batch_error)?;
                 }
             }
@@ -634,7 +722,7 @@ impl Persistence {
                     add_guard_fact(&mut batch, &mut facts, fact)?;
                     documents.insert(prepared.reference(), prepared.value().clone());
                     batch
-                        .create_document(prepared.create)
+                        .create_document(prepared.create()?.clone())
                         .map_err(map_batch_error)?;
                 }
             }
@@ -707,7 +795,7 @@ impl Persistence {
             .assert_fact(fact.to_input_fact())
             .map_err(map_batch_error)?;
         batch
-            .create_document(prepared.create)
+            .create_document(prepared.create()?.clone())
             .map_err(map_batch_error)?;
         match self.database.apply(&batch).await {
             Ok(_) => Ok(expected),
