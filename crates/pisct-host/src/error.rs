@@ -14,6 +14,12 @@ pub enum ErrorKind {
     Runtime,
     Shutdown,
     Internal,
+    InvalidInput,
+    Unavailable,
+    Stale,
+    Conflict,
+    Contention,
+    OutcomeUnknown,
 }
 
 /// Stable phase in which host composition failed.
@@ -25,6 +31,8 @@ pub enum Phase {
     Session,
     Tool,
     Shutdown,
+    Registry,
+    Invocation,
 }
 
 /// Typed failure at the host composition boundary.
@@ -58,15 +66,6 @@ impl HostError {
             message: message.into(),
             source: Some(Box::new(source)),
         }
-    }
-
-    pub(crate) fn configuration(source: impl Error + Send + Sync + 'static) -> Self {
-        Self::with_source(
-            ErrorKind::InvalidConfiguration,
-            Phase::Construction,
-            "invalid PISCT host configuration",
-            source,
-        )
     }
 
     pub(crate) fn aggregate(mut failures: Vec<Self>) -> Self {

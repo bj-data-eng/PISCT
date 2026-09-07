@@ -6,7 +6,8 @@ macro_rules! guidance_registry {
             $((GuidanceId::$id, $skill),)+
         ];
 
-        pub(crate) fn skill_name(id: GuidanceId) -> Option<&'static str> {
+        /// Resolve stable domain guidance through the application's single skill mapping.
+        pub fn skill_name(id: GuidanceId) -> Option<&'static str> {
             GUIDANCE_REGISTRY
                 .iter()
                 .find_map(|(registered, skill)| (*registered == id).then_some(*skill))
@@ -110,7 +111,8 @@ const fn registry_is_closed() -> bool {
 
 const _: () = assert!(registry_is_closed());
 
-pub(crate) fn validate() -> Result<(), &'static str> {
+#[cfg(test)]
+fn validate() -> Result<(), &'static str> {
     registry_is_closed()
         .then_some(())
         .ok_or("host guidance registry does not exactly cover active core guidance")

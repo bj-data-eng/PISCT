@@ -1,20 +1,19 @@
 //! One bounded derived-file operation, not a general repository executor.
 
 use pisct_core::{
-    CoreError, CoreHandle, GenerationSnapshotLimit, GenerationSnapshotQuery, ProjectEpoch,
+    CoreError, CoreReader, GenerationSnapshotLimit, GenerationSnapshotQuery, ProjectEpoch,
     ProjectKey, ProjectRevision, RepositoryBlockingOwner, RepositoryKey, RepositoryName,
     RepositoryRevision,
 };
 use pisct_generation::{GenerationError, GenerationLimits};
-use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::generation_writer::{WriteError, WriteOutcome, write_generated};
 
 /// The project supplies the workspace; a logical name selects its attached repository.
-#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct GenerationRequest {
+pub struct GenerationRequest {
     /// Workspace-qualified project whose accepted planning will be rendered.
     project: ProjectKey,
     /// Current project epoch from inspect.status planning; never silently refreshed.
@@ -25,39 +24,33 @@ pub(crate) struct GenerationRequest {
     repository_revision: RepositoryRevision,
 }
 
-/// Preparation for plan.generate, not a reservation or a complete request.
-/// Choose an attached logical repository and obtain its current_revision through
-/// inspect.read repository; supply these as repository and repository_revision.
-#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
-pub struct GenerationPreparation {
-    project: ProjectKey,
-    epoch: ProjectEpoch,
-    accepted: ProjectRevision,
-}
-
-impl GenerationPreparation {
-    pub(crate) fn new(snapshot: &pisct_core::ProjectSnapshot) -> Option<Self> {
-        snapshot.accepted().map(|accepted| Self {
-            project: snapshot.project().clone(),
-            epoch: snapshot.epoch(),
-            accepted,
-        })
-    }
-}
-
 impl GenerationRequest {
-    pub(crate) const fn project(&self) -> &ProjectKey {
+    #[must_use]
+    pub const fn new(
+        project: ProjectKey,
+        epoch: ProjectEpoch,
+        repository: RepositoryName,
+        repository_revision: RepositoryRevision,
+    ) -> Self {
+        Self {
+            project,
+            epoch,
+            repository,
+            repository_revision,
+        }
+    }
+    pub const fn project(&self) -> &ProjectKey {
         &self.project
     }
-    pub(crate) fn repository_key(&self) -> RepositoryKey {
+    pub fn repository_key(&self) -> RepositoryKey {
         RepositoryKey::new(self.project.workspace().clone(), self.repository.clone())
     }
 }
 
 /// A compact acknowledgement of derived bytes, never authoritative completion evidence.
-#[derive(Debug, Serialize, JsonSchema)]
+#[derive(Debug, Serialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct GenerationResult {
+pub struct GenerationResult {
     project: ProjectKey,
     epoch: ProjectEpoch,
     accepted: ProjectRevision,
@@ -69,7 +62,7 @@ pub(crate) struct GenerationResult {
     outcome: GenerationOutcome,
 }
 
-#[derive(Debug, Serialize, JsonSchema)]
+#[derive(Debug, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum GenerationOutcome {
     Written,
@@ -85,10 +78,10 @@ pub(crate) enum GenerationFailure {
     Task(tokio::task::JoinError),
 }
 
-/// Called only by the single host mutation owner. Once admitted, the caller's
-/// disappearance cannot drop this future or detach its blocking filesystem job.
+/// Captures accepted input from one read snapshot. A later planning revision
+/// does not invalidate these deterministic export bytes.
 pub(crate) async fn generate(
-    core: &CoreHandle,
+    core: &CoreReader,
     request: GenerationRequest,
     snapshot_limit: GenerationSnapshotLimit,
     output_limit: GenerationLimits,
@@ -135,17 +128,69 @@ pub(crate) async fn generate(
     .map_err(GenerationFailure::Task)?
 }
 
-impl GenerationPreparation {
-    #[must_use]
-    pub fn project(&self) -> &ProjectKey {
-        &self.project
+impl crate::Application {
+    /// Refreshes the fixed generator-owned file without changing domain state.
+    /// The CLI awaits this operation and its blocking writer before exiting.
+    pub async fn generate(&self, request: GenerationRequest) -> crate::Result<GenerationResult> {
+        let read = self.read_workspace(request.project().workspace()).await?;
+        let result = generate(
+            &read.core,
+            request,
+            GenerationSnapshotLimit::default(),
+            GenerationLimits::default(),
+        )
+        .await;
+        let cleanup = read.shutdown().await;
+        match result {
+            Ok(value) => {
+                cleanup.map_err(|error| crate::HostError::with_source(crate::ErrorKind::OutcomeUnknown, crate::Phase::Shutdown, "export completed but read cleanup failed; repeat the original generation request", error))?;
+                Ok(value)
+            }
+            Err(failure) => {
+                let primary = generation_error(failure);
+                match cleanup {
+                    Ok(()) => Err(primary),
+                    Err(error) => Err(crate::HostError::aggregate(vec![primary, error])),
+                }
+            }
+        }
     }
-    #[must_use]
-    pub fn epoch(&self) -> ProjectEpoch {
-        self.epoch
-    }
-    #[must_use]
-    pub fn accepted(&self) -> ProjectRevision {
-        self.accepted
+}
+
+fn generation_error(failure: GenerationFailure) -> crate::HostError {
+    use crate::{ErrorKind, HostError, Phase};
+    match failure {
+        GenerationFailure::Core(error) => crate::application::core_error(error),
+        GenerationFailure::Blocked(owners) => HostError::message(
+            ErrorKind::Conflict,
+            Phase::Invocation,
+            format!(
+                "generation destination conflicts with {} live owners; inspect owners before retrying",
+                owners.len()
+            ),
+        ),
+        GenerationFailure::Render(error) => HostError::with_source(
+            ErrorKind::InvalidInput,
+            Phase::Invocation,
+            error.to_string(),
+            error,
+        ),
+        GenerationFailure::Write(error) => {
+            let kind = match error.kind() {
+                crate::generation_writer::WriteErrorKind::OutcomeUnknown
+                | crate::generation_writer::WriteErrorKind::CleanupUnknown => {
+                    ErrorKind::OutcomeUnknown
+                }
+                crate::generation_writer::WriteErrorKind::UnsafePath => ErrorKind::Conflict,
+                crate::generation_writer::WriteErrorKind::Io => ErrorKind::Unavailable,
+            };
+            HostError::with_source(kind, Phase::Invocation, error.to_string(), error)
+        }
+        GenerationFailure::Task(error) => HostError::with_source(
+            ErrorKind::OutcomeUnknown,
+            Phase::Invocation,
+            "generation writer did not return; reconcile with an unchanged retry",
+            error,
+        ),
     }
 }
