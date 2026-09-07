@@ -199,7 +199,7 @@ impl Fixture {
         };
         let CommandResult::RepositoryConfirmed(attached) = command(
             &handle,
-            Command::ConfirmRepository(ConfirmRepository::new(preview, root).unwrap()),
+            Command::ConfirmRepository(ConfirmRepository::new(preview).unwrap()),
         )
         .await
         else {
