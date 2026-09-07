@@ -92,6 +92,32 @@ pub(crate) struct Document {
     pub(crate) notes: Vec<(String, String)>,
 }
 
+impl Document {
+    /// Compares visible content and stable link addresses for scroll retention.
+    /// Allocation, source leases, and hidden request payloads do not determine
+    /// whether replacing a snapshot should reposition the viewport.
+    pub(crate) fn same_scroll_content(&self, other: &Self) -> bool {
+        self.address == other.address
+            && self.title == other.title
+            && self.sections.len() == other.sections.len()
+            && self
+                .sections
+                .iter()
+                .zip(&other.sections)
+                .all(|(left, right)| {
+                    left.clause == right.clause
+                        && left.heading == right.heading
+                        && left.body == right.body
+                        && left.depth == right.depth
+                })
+            && self.links.len() == other.links.len()
+            && self.links.iter().zip(&other.links).all(|(left, right)| {
+                left.label == right.label && left.location.key() == right.location.key()
+            })
+            && self.notes == other.notes
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Diagram {
     pub(crate) sequence: String,

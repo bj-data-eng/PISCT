@@ -420,15 +420,20 @@ fn pointer_selection_periodic_reply_remains_deferred_during_genuine_text_selecti
 
 #[test]
 fn unchanged_periodic_document_refresh_preserves_visible_text_inside_long_clause() {
-    unchanged_periodic_refresh_preserves_visible_text(Source::Accepted, "alpha/P01/I03/V01");
+    periodic_refresh_inside_long_clause(Source::Accepted, "alpha/P01/I03/V01", false);
 }
 
 #[test]
 fn unchanged_periodic_draft_refresh_preserves_visible_text_inside_long_clause() {
-    unchanged_periodic_refresh_preserves_visible_text(Source::Draft, "alpha/P01/I03");
+    periodic_refresh_inside_long_clause(Source::Draft, "alpha/P01/I03", false);
 }
 
-fn unchanged_periodic_refresh_preserves_visible_text(source: Source, address: &str) {
+#[test]
+fn revised_periodic_draft_refresh_retains_visible_clause_context() {
+    periodic_refresh_inside_long_clause(Source::Draft, "alpha/P01/I03", true);
+}
+
+fn periodic_refresh_inside_long_clause(source: Source, address: &str, revised: bool) {
     let (mut app, events, _) = fixture();
     app.view.connection = 1;
     let location = Location::Planning {
@@ -485,6 +490,13 @@ fn unchanged_periodic_refresh_preserves_visible_text(source: Source, address: &s
         "the clause header must be outside the viewport before refresh"
     );
 
+    let mut replacement = (*document).clone();
+    if revised {
+        replacement.notes.push((
+            "Revision".into(),
+            "A newly available aggregate note changes the visible presentation.".into(),
+        ));
+    }
     events
         .try_send(Event::Loaded {
             id: crate::refresh::LoadId {
@@ -493,21 +505,32 @@ fn unchanged_periodic_refresh_preserves_visible_text(source: Source, address: &s
             },
             snapshot: Box::new(Snapshot {
                 title: "Accepted initiative".into(),
-                documents: vec![std::sync::Arc::new((*document).clone())],
+                documents: vec![std::sync::Arc::new(replacement)],
                 ..Snapshot::default()
             }),
         })
         .unwrap();
     harness.run_steps(3);
 
-    assert!(
-        fully_painted_text(harness.output(), viewport_anchor),
-        "an unchanged periodic refresh must retain the user's visible paragraph"
-    );
-    assert!(
-        !fully_painted_text(harness.output(), "3 Formatting examples"),
-        "an unchanged periodic refresh must not jump back to the clause header"
-    );
+    if revised {
+        assert!(
+            fully_painted_text(harness.output(), "3 Formatting examples"),
+            "a genuinely revised same-address draft retains its visible clause context"
+        );
+        assert!(
+            !fully_painted_text(harness.output(), viewport_anchor),
+            "the existing changed-content behavior aligns the visible clause, not its old offset"
+        );
+    } else {
+        assert!(
+            fully_painted_text(harness.output(), viewport_anchor),
+            "an unchanged periodic refresh must retain the user's visible paragraph"
+        );
+        assert!(
+            !fully_painted_text(harness.output(), "3 Formatting examples"),
+            "an unchanged periodic refresh must not jump back to the clause header"
+        );
+    }
 }
 
 #[test]

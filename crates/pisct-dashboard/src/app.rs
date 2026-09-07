@@ -139,11 +139,9 @@ impl Dashboard {
         if let Some(snapshot) = &self.view.current
             && let Some(visible) = visible
             && (snapshot.documents.len() != previous.len()
-                || snapshot
-                    .documents
-                    .iter()
-                    .zip(&previous)
-                    .any(|(new, old)| !std::sync::Arc::ptr_eq(new, old)))
+                || snapshot.documents.iter().zip(&previous).any(|(new, old)| {
+                    !std::sync::Arc::ptr_eq(new, old) && !new.same_scroll_content(old)
+                }))
             && snapshot
                 .documents
                 .iter()
