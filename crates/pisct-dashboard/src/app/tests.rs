@@ -419,6 +419,98 @@ fn pointer_selection_periodic_reply_remains_deferred_during_genuine_text_selecti
 }
 
 #[test]
+fn unchanged_periodic_document_refresh_preserves_visible_text_inside_long_clause() {
+    unchanged_periodic_refresh_preserves_visible_text(Source::Accepted, "alpha/P01/I03/V01");
+}
+
+#[test]
+fn unchanged_periodic_draft_refresh_preserves_visible_text_inside_long_clause() {
+    unchanged_periodic_refresh_preserves_visible_text(Source::Draft, "alpha/P01/I03");
+}
+
+fn unchanged_periodic_refresh_preserves_visible_text(source: Source, address: &str) {
+    let (mut app, events, _) = fixture();
+    app.view.connection = 1;
+    let location = Location::Planning {
+        workspace: "alpha".into(),
+        path: "P01/I03".into(),
+        source,
+    };
+    app.location = location.clone();
+    app.displayed_location = location;
+    let viewport_anchor =
+        "Long-clause observation 40: this exact paragraph remains in the viewport.";
+    let body = (1..=48)
+        .map(|index| {
+            if index == 40 {
+                viewport_anchor.into()
+            } else {
+                format!(
+                    "Long-clause observation {index:02}: preserve the reader's exact position during periodic refresh."
+                )
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    let document = std::sync::Arc::new(crate::model::Document {
+        address: address.into(),
+        title: "Long document".into(),
+        sections: vec![crate::model::Section {
+            clause: "3".into(),
+            heading: "Formatting examples".into(),
+            body,
+            depth: 1,
+        }],
+        links: vec![],
+        notes: vec![],
+        source_lease: None,
+    });
+    app.view.current = Some(Snapshot {
+        title: "Accepted initiative".into(),
+        documents: vec![std::sync::Arc::clone(&document)],
+        ..Snapshot::default()
+    });
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(1100.0, 640.0))
+        .build_ui_state(|ui, app| app.show(ui), app);
+    harness.run_steps(3);
+    harness.get_by_label(viewport_anchor).scroll_to_me();
+    harness.run_steps(3);
+    assert!(
+        fully_painted_text(harness.output(), viewport_anchor),
+        "the scroll stimulus must place the deep paragraph inside the actual clipped viewport"
+    );
+    assert!(
+        !fully_painted_text(harness.output(), "3 Formatting examples"),
+        "the clause header must be outside the viewport before refresh"
+    );
+
+    events
+        .try_send(Event::Loaded {
+            id: crate::refresh::LoadId {
+                navigation: harness.state().view.navigation,
+                connection: 1,
+            },
+            snapshot: Box::new(Snapshot {
+                title: "Accepted initiative".into(),
+                documents: vec![std::sync::Arc::new((*document).clone())],
+                ..Snapshot::default()
+            }),
+        })
+        .unwrap();
+    harness.run_steps(3);
+
+    assert!(
+        fully_painted_text(harness.output(), viewport_anchor),
+        "an unchanged periodic refresh must retain the user's visible paragraph"
+    );
+    assert!(
+        !fully_painted_text(harness.output(), "3 Formatting examples"),
+        "an unchanged periodic refresh must not jump back to the clause header"
+    );
+}
+
+#[test]
 fn exact_row_transition_keeps_workspace_roots_painted_inside_sidebar() {
     sidebar_transition();
 }
@@ -600,6 +692,12 @@ fn painted_text(output: &egui::FullOutput, label: &str) -> Vec<(egui::Rect, egui
         visit(&shape.shape, shape.clip_rect, label, &mut found);
     }
     found
+}
+
+fn fully_painted_text(output: &egui::FullOutput, label: &str) -> bool {
+    painted_text(output, label)
+        .iter()
+        .any(|(bounds, clip)| clip.contains_rect(*bounds))
 }
 
 fn sidebar_transition() {
