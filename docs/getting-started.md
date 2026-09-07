@@ -27,6 +27,15 @@ and installs `pisct@pisct` through Codex. It does not initialize, delete, or mig
 planning data. Restart Codex or start a new task to load the source-bundled skills
 and startup hook. The package has no MCP registration.
 
+Before installing, remove any existing PISCT plugin with the exact plugin ID
+reported by `codex plugin list`, then remove an existing PISCT marketplace with
+`codex plugin marketplace remove pisct`. The installer recognizes PISCT identity
+without validating an older payload against the incoming release. It stops on
+remaining registration, package, staging, or transaction residue and names the
+manual cleanup required; it never removes an old installation automatically.
+Only an unchanged retry of its own current transaction with the same archive is
+recovered automatically.
+
 Explicitly trust the bundled SessionStart hook to let it install both
 `~/.local/bin/pisct` and `~/.local/bin/pisct-dashboard`. Installation grants no hook
 trust. On a subsequent trusted startup, `pisct --version` reports component
@@ -56,11 +65,13 @@ Mutations remain explicit and noninteractive; current guards come from reads.
 pisct dashboard
 ```
 
-This launches the validated sibling dashboard in the foreground. Direct
-`pisct-dashboard` execution through PATH also works. Both read registered
-workspace databases without starting a service or owning mutations. For an
-isolated registry, pass the same absolute `--registry` to each command, or set
-the same absolute `PISCT_REGISTRY` for those invocations. There is no `--state`
-interface. Closing the window ends only its own read work.
+This launches the validated sibling dashboard in an independent session and
+returns after the child validates configuration and acknowledges session
+readiness. The acknowledgement does not prove that the window rendered. Direct
+`pisct-dashboard` execution through PATH remains attached to its terminal. Both
+read registered workspace databases without starting a service or owning
+mutations. For an isolated registry, pass the same absolute `--registry` to each
+command, or set the same absolute `PISCT_REGISTRY` for those invocations. There is
+no `--state` interface. Closing the window ends only its own read work.
 
 Next: [procedures](how-to.md) and [authority boundaries](explanation.md).

@@ -58,6 +58,13 @@ different workspaces remain independent. Refresh builds a complete replacement
 view while preserving selection and navigation state. An unavailable workspace
 does not prevent reading another, and stale data remains visibly labelled.
 
+The CLI validates one launcher-protocol revision independently of either
+component's display version. It returns after the dashboard validates its
+registry, creates an independent session, detaches terminal streams, and closes a
+bounded readiness acknowledgement. That boundary proves process readiness only;
+window rendering and later application failures belong to the dashboard. Direct
+`pisct-dashboard` invocation remains attached to its terminal.
+
 A retry is a new command with original arguments and unchanged input files.
 Contention and snapshot conflicts discard preparation. Stale domain authority
 requires the relevant read; it is never silently upgraded. Uncertain commits
@@ -70,10 +77,13 @@ skills. Custom Codex role profiles are unnecessary.
 
 ## Distribution Is Separate From State
 
-A release bundles prebuilt executables and skills. An installer registers a local
+A release bundles prebuilt executables and skills. After manual removal of any
+existing PISCT plugin and registration, the installer registers a fresh local
 catalog through Codex; a separately trusted startup hook manages the CLI and
-dashboard on PATH. Neither update rebuilds dependencies or silently resets
-planning. Databases live outside the plugin and its cache.
+dashboard on PATH. The installer recognizes existing PISCT identity without
+validating its historical payload and automatically recovers only an unchanged
+retry of its own current transaction. Installation never rebuilds dependencies
+or silently resets planning. Databases live outside the plugin and its cache.
 
 The CLI-first baseline does not migrate prior databases or keep the retired
 transport as an alternate authority. Existing state is preserved unless the user

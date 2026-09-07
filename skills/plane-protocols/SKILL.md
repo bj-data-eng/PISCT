@@ -8,7 +8,8 @@ description: Execute one checked-out PISCT-plane role identified by workspace an
 Enter only with `{workspace, attempt}` for an existing checked-out role. Use
 the installed `pisct` CLI's progressive help and exact returned commands.
 Never infer workspace from cwd, action from the address, or authority from a
-profile installed in Codex. Preflight PATH/version under `$pisct:process` and
+profile installed in Codex. Preflight PATH/version under `$pisct:process`, invoke
+ordinary reads and actions directly as that skill requires, and
 retain the selected registry (`--registry`, `PISCT_REGISTRY`, or the default).
 If the coordinator's nondefault selection is unavailable, ask for that context;
 never search for a database. Missing capabilities block use; do not inspect
@@ -87,7 +88,8 @@ worker completion is not task acceptance, and task acceptance is not cycle closu
 ## Submit, Return, And Recover
 
 Terminate and await every process/session you started before either result. Use
-`$pisct:process` for authorized noninteractive commands. Incomplete cleanup blocks
+`$pisct:process` for authorized tests, builds, and other subprocess-producing
+tools; do not wrap ordinary role reads, submission, or return. Incomplete cleanup blocks
 handoff without changing established correctness evidence; unknown processes are
 not kill targets. While any owned process remains unclosed, do not call either
 `pisct action submit` or `pisct action return`: a blocker reason does not make

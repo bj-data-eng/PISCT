@@ -19,6 +19,12 @@ Expected result: command families and focused-help guidance, without opening a
 database. See [getting started](docs/getting-started.md) for installation and a
 first workspace read. No service or MCP connection is required.
 
+Pre-stable updates require manually removing any existing PISCT plugin and
+marketplace registration before a fresh install. Ordinary coordination commands
+run directly through `pisct`; `pisct run` supervises finite tests and builds.
+`pisct dashboard` returns after its validated companion creates an independent
+session, while the application continues until its window closes.
+
 | Documentation | Purpose |
 | --- | --- |
 | [Getting started](docs/getting-started.md) | Install and discover registered workspaces |

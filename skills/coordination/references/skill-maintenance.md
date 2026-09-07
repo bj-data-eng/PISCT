@@ -36,7 +36,8 @@ the authorized scope.
 | Focused worker/reviewer skills | Standalone execution discipline and role rubrics, without transport or lifecycle prerequisites. |
 | `review-protocol.md` | Shared independent review evidence, findings, and neutral conclusions. |
 | `$pisct:rust-modeling`, `$pisct:testing`, `$pisct:debugging` | Self-contained technical discipline; callers retain execution authority. |
-| `$pisct:process`, `$pisct:git-commits` | Native execution/cleanup and commit syntax/validation, respectively. |
+| `$pisct:process` | Sole direct-versus-supervised invocation policy and bounded subprocess cleanup. |
+| `$pisct:git-commits` | Commit syntax, semantic message checks, and validation workflow. |
 | `$pisct:versioning`, `$pisct:clippy` | Version and lint-policy discipline; caller selects timing and report destination. |
 | `$pisct:agents-template`, `$pisct:readme-template` | Repository authority discovery versus human adoption/documentation navigation. |
 | `$pisct:attribution` | Source-backed NOTICE.md and licenses/ material within the caller's inventory and acquisition scope. |

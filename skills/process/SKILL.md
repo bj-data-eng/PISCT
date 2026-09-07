@@ -17,6 +17,28 @@ to an unwrapped command merely to unblock execution. If CLI setup is already
 explicitly approved, including in a plan, complete that separate setup without
 asking again, then repeat discovery before using this skill.
 
+## Select Direct Or Supervised Invocation
+
+Invoke ordinary `pisct` commands directly after preflight. This includes help,
+version, commit validation, and the `workspace`, `status`, `read`, `plan`,
+`action`, `ledger`, `repository`, and `purge` families. These commands perform
+their coordination work in-process and await their own owner cleanup. Preserve
+their exact registry, workspace, guard, input, and documented retry semantics;
+an outer process supervisor adds no authority or recovery guarantee.
+
+Use `pisct run` for an already-authorized finite test, build, or other external
+tool that may create subprocesses and needs bounded process-group cleanup. Never
+wrap `pisct run` around itself. Wrapping an ordinary `pisct` command is reserved
+for an explicit diagnostic timeout; it is not the default invocation, does not
+change the inner command's recovery contract, and must preserve any input needed
+for an unchanged retry.
+
+`pisct dashboard` is an ordinary direct command whose successful launcher returns
+after its native companion creates an independent session. That acknowledgement
+does not prove the window rendered. Do not supervise an intentionally independent
+desktop application as a finite helper. Direct `pisct-dashboard` invocation stays
+attached to its terminal and follows the application's own lifetime policy.
+
 ## Run
 
 1. Resolve the authorized command, repository working directory, and a realistic

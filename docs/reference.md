@@ -11,10 +11,13 @@ and `purge`. `dashboard` launches the companion; `run`, `commit validate`, and
 Workspace-scoped commands require `--workspace NAME`. Ordinary identities and
 choices use arguments and flags; Markdown and genuinely structured content use
 focused files, not complete internal command envelopes. Explicit `-` uses stdin;
-at most one file input may consume it. `pisct run` closes child stdin, so wrapped
-invocations use files. Default output is concise text; `--json` retains exact
-typed values and continuation data. Responses supply addresses and guards;
-copy-ready commands do not reserve work or grant authority.
+at most one file input may consume it. Use a real file when an input must survive
+for unchanged retry. Invoke ordinary coordination commands, help/version, and
+commit validation directly. `pisct run` owns bounded process-group cleanup for
+finite tests, builds, and other subprocess-producing tools and closes child
+stdin; never nest it. Default output is concise text; `--json` retains exact typed
+values and continuation data. Responses supply addresses and guards; copy-ready
+commands do not reserve work or grant authority.
 
 | Coordination exit | Meaning |
 | --- | --- |
@@ -63,6 +66,11 @@ Codex owns its installed cache. The trusted hook copies two fixed executables,
 `~/.local/bin/pisct` and `~/.local/bin/pisct-dashboard`. Ownership records and the
 stable installer lock use `${XDG_STATE_HOME:-~/.local/state}/pisct`. No shell-profile
 editing, automatic downloads, hook-trust grant, or plugin-uninstall event is added.
+Before a fresh pre-stable install, every existing PISCT plugin and marketplace
+registration must be removed manually. The installer retains automatic recovery
+only for an unchanged retry of its own current transaction with the same archive
+and exact owned artifacts; all legacy, mismatched, or ambiguous residue requires
+manual cleanup.
 
 Distribution version is plain SemVer in the plugin manifest; tags use
 `v<version>`. Components use their member-manifest versions. The CLI-first source

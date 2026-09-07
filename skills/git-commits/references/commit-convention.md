@@ -114,14 +114,15 @@ replacement merely to unblock a commit. Explicitly pre-approved CLI setup needs
 no renewed approval; complete it separately, then repeat discovery and validation.
 
 Before creation, write the exact full proposal to an invocation-owned temporary
-message file. Run the following through `$pisct:process` and correct every error:
+message file. Following `$pisct:process`'s direct-command policy, invoke the
+validator directly and correct every error:
 
 ```text
-pisct run --timeout-seconds 900 -- pisct commit validate --file /absolute/message-file
+pisct commit validate --file /absolute/message-file
 ```
 
-Both commands must resolve to the preflighted executable. File input is explicit
-because the process wrapper closes child stdin. The validator
+The command must resolve to the preflighted executable. File input preserves the
+exact proposal for validation and possible retry. The validator
 reads only that bounded regular file, never Git or coordination state. Exit 0
 means valid, 1 means syntax-invalid, and 2 means invocation, I/O, encoding, or
 output failure. It neither normalizes the file nor creates a commit.

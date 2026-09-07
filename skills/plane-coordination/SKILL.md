@@ -74,15 +74,16 @@ the available event wait. A wait does not release an assignment or end its gate.
 
 ## Discover And Select
 
-Preflight PATH and the supported CLI version under `$pisct:process`, then use
+Preflight PATH and the supported CLI version under `$pisct:process`, then invoke
+ordinary plane commands directly as that skill requires. Use
 `pisct --help`, the selected family's `--help`, and its leaf `--help`. Do not
 preload an operation catalog or reconstruct internal command envelopes. Ordinary
 identities and choices use arguments/flags; Markdown and genuinely structured
 evidence use the focused files described by leaf help. Use `--json` when exact
-values or continuations are needed. File input `-` means stdin; at most one input
-may consume it, and `pisct run` closes child stdin, so use real files under the
-wrapper. Missing or incompatible commands are blockers, not permission to build,
-install, inspect storage, or invent a replacement interface.
+values or continuations are needed. File input `-` means stdin and at most one
+input may consume it. Use a real invocation-owned file whenever an input must
+survive for unchanged retry. Missing or incompatible commands are blockers, not
+permission to build, install, inspect storage, or invent a replacement interface.
 
 Use an explicit `--workspace NAME` for every workspace-scoped command. Choose the
 registry from an explicit absolute `--registry`, then absolute `PISCT_REGISTRY`,
@@ -127,11 +128,15 @@ means accepted planning; select draft explicitly. If the current candidate is
 gone, read fresh project status and follow the accepted review-attempt link for
 its historical frozen package instead of repeating the impossible candidate read.
 
-For an explicitly requested dashboard, run `pisct dashboard` or
-`pisct-dashboard` through PATH with the same registry selection and retain the
-owned foreground session. It reads workspace snapshots directly and starts no
-service. Close its window and await the process. Missing/incompatible companion
-binaries are blockers, not permission to install, build, or search plugin caches.
+For an explicitly requested dashboard, run `pisct dashboard` directly through
+PATH with the same registry selection. The command returns after the validated
+companion creates its independent session; that acknowledgement is not evidence
+that the window rendered. The native application then owns its lifetime and ends
+when its window closes. Direct `pisct-dashboard` remains available as an attached
+foreground invocation whose exact session must be retained and awaited. Do not
+put an intentionally independent desktop application under the finite-command
+wrapper. Missing or incompatible companion binaries are blockers, not permission
+to install, build, or search plugin caches.
 
 ## Planning Lifecycle
 
@@ -225,8 +230,9 @@ yes/no prompt and its logical guidance; the host maps that guidance to
 `$pisct:plane-coordination` or `$pisct:versioning`.
 
 The coordinator loads the relevant phase gate and performs authorized work under
-the matching shared skill, using `pisct plan generate` for the planning file and
-`$pisct:process` for external commands. Only after evidence supports the entire
+the matching shared skill, invoking `pisct plan generate` directly for the
+planning file and using `$pisct:process` for tests, builds, and other external
+commands. Only after evidence supports the entire
 proposition may it call `pisct action attest` with `--answer yes`. `--answer no`
 persists nothing and returns the pending prompt. Answering is not a request to
 execute the work.

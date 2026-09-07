@@ -27,16 +27,22 @@ The script verifies remote `main`, creates or checks `v<version>`, uploads into 
 draft, verifies assets, then publishes. It does not commit versions, push main,
 move tags, or clobber conflicting assets. Retry interrupted publication unchanged.
 
-## Install Or Update Codex
+## Install Codex
 
 Use `checks/install-codex --archive <package-path>` with its adjacent checksum or
 `checks/install-codex --version <exact-version>`. No implicit latest is selected.
-The owned local catalog is `pisct@pisct`.
+The owned local catalog is `pisct@pisct`. A pre-stable update is a manual removal
+followed by a fresh install: remove every existing PISCT plugin using its exact ID
+from `codex plugin list`, then run `codex plugin marketplace remove pisct` when
+that marketplace is registered. The installer stops on remaining PISCT identity
+or unowned package, registration, staging, or transaction residue and provides a
+manual-cleanup diagnostic. It never validates an old payload as current or
+removes it automatically. Do not edit Codex's cache or any database directly.
 
-For the one-time legacy replacement, explicitly add `--replace pisct@personal`.
-Ordinary updates remove no unrelated plugin and never delete database state.
-Do not edit Codex's cache manually. An uncertain installation requires unchanged
-retry/readback, not an assumed rollback.
+Only retry an interrupted current-protocol transaction unchanged with the exact
+same archive. Its recorded archive identity and owned artifacts bound recovery;
+legacy, mismatched, unmarked, or ambiguous residue requires manual inspection and
+cleanup. No unrelated plugin, configuration, or database is removed.
 
 ## Use An Isolated Workspace
 
@@ -54,9 +60,12 @@ reference resolution, dependency cycles, and aggregate scopes are checked at
 publication; intrinsic validity and issued-prefix restrictions apply during
 editing. Publication freezes a review candidate, not accepted planning.
 
-Launch `pisct-dashboard --registry PATH` only when a native view is wanted.
-It reads snapshots directly; no host, port, election, or server lifetime exists.
-Close the window and await its owned process before cleaning the isolated fixture.
+Launch `pisct --registry PATH dashboard` when a native view should outlive the
+invoking terminal. The command returns after independent-session readiness, not
+after the window renders; close the window before cleaning an isolated registry.
+Use `pisct-dashboard --registry PATH` only when an attached foreground invocation
+is wanted, and retain and await that exact process. Both read snapshots directly;
+no host, port, election, or server lifetime exists.
 
 ## Reconcile A Repository
 
@@ -104,13 +113,17 @@ hook. Neither operation deletes planning data or source repositories.
 
 ## Verify A Source Change
 
-In a source checkout, use its committed AGENTS.md and the applicable focused skill. Run
-noninteractive commands through an already-present `pisct run`. Retain exact
-owned handles and await cleanup; similarly named processes are not kill targets.
-Use locked/offline tooling and reclaim owned build storage after validation.
+In a source checkout, use its committed AGENTS.md and the applicable focused
+skill. Invoke ordinary `pisct` plane commands, help/version, and commit validation
+directly. Use the already-present `pisct run` for finite tests, builds, and other
+subprocess-producing tools; do not nest it. Retain exact owned handles and await
+cleanup; similarly named processes are not kill targets. Use locked/offline
+tooling and reclaim owned build storage after validation.
 
 After PATH/version preflight, invoke `pisct` by name; an absolute-path command is
-not required. The [testing skill](../skills/testing/SKILL.md) owns applicable
+not required. An explicitly needed diagnostic timeout may supervise an ordinary
+command, but it does not change that command's recovery contract or make wrapping
+the normal invocation. The [testing skill](../skills/testing/SKILL.md) owns applicable
 test-only RED commits, GREEN descendants, review reproduction, and mechanical
 exceptions. Include changed test targets and relevant feature configurations in
 verification rather than treating a library-only lint run as their coverage.

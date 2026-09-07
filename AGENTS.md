@@ -84,13 +84,17 @@ default. Never infer a workspace from cwd or open existing user databases merely
 to validate source changes. Help, version, process supervision, and commit
 validation do not open coordination storage.
 
-Publication and installation commands require explicit task authority. Validate
-proposed and exact committed messages with `pisct commit validate`; independently
-inspect semantic truth and logical grouping.
+Publication and installation commands require explicit task authority. Invoke
+ordinary plane commands, help/version, and `pisct commit validate` directly after
+PATH/version preflight. Use `pisct run` for finite tests, builds, and other
+subprocess-producing tools; never nest the wrapper. Validate proposed and exact
+committed messages and independently inspect semantic truth and logical grouping.
 
-`pisct dashboard` launches its validated companion in the foreground;
-`pisct-dashboard` also runs directly through PATH. Both use the registry, not a
-host port or `--state`. Retain exact owned session handles, close the window or
-use the documented cancellation path, and await closure. Never sweep processes
-by name or kill an unknown owner. Reclaim owned Cargo storage after authorized
-validation when requested.
+`pisct dashboard` launches its validated companion into an independent session
+and returns after session readiness, before rendered-window readiness is known.
+Direct `pisct-dashboard` stays attached to its terminal. Both use the registry,
+not a host port or `--state`. Do not supervise an intentionally independent app
+as a finite helper. Retain exact handles for attached invocations, close the
+window or use the documented cancellation path, and await closure. Never sweep
+processes by name or kill an unknown owner. Reclaim owned Cargo storage after
+authorized validation when requested.
