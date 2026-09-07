@@ -9,11 +9,11 @@ import stat
 import tarfile
 
 TARGET = "aarch64-apple-darwin"
-BINARY_NAMES = ("pisct", "pisct-host", "pisct-dashboard")
+BINARY_NAMES = ("pisct", "pisct-dashboard")
 COMPONENT_NAMES = tuple(sorted(("pisct-cli", "pisct-commit", "pisct-core", "pisct-dashboard",
-    "pisct-db", "pisct-generation", "pisct-git", "pisct-host", "pisct-ledger", "pisct-mcp",
-    "pisct-process", "pisct-runtime", "pisct-state-machine", "pisct-state-machine-macros")))
-REQUIRED_FILES = frozenset((".codex-plugin/plugin.json", ".mcp.json", "hooks/hooks.json",
+    "pisct-db", "pisct-generation", "pisct-git", "pisct-host", "pisct-ledger",
+    "pisct-process", "pisct-state-machine", "pisct-state-machine-macros")))
+REQUIRED_FILES = frozenset((".codex-plugin/plugin.json", "hooks/hooks.json",
     "README.md", "LICENSE", "NOTICE.md", "licenses/lemmalog/LICENSE-LEMMALOG",
     "licenses/lemmalog/NOTICE.md",
     *(f"bin/{name}" for name in BINARY_NAMES),
@@ -125,7 +125,7 @@ def _check_manifest(data, metadata):
     manifest = read_json(data)
     require(isinstance(manifest, dict) and manifest.get("name") == "pisct" and
             manifest.get("version") == metadata["bundle"]["version"] and
-            manifest.get("skills") == "./skills/" and manifest.get("mcpServers") == "./.mcp.json",
+            manifest.get("skills") == "./skills/" and "mcpServers" not in manifest,
             "plugin manifest does not match release identity")
 
 

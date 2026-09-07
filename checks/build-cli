@@ -1,80 +1,81 @@
-#!/bin/sh
-# Package only the unified native CLI, never its Cargo build cache.
-set -eu
+#!/usr/bin/env python3
+"""Build the native CLI/dashboard pair into source bin/, never the user's PATH."""
 
-if [ "$#" -ne 0 ]; then
-    echo "usage: checks/build-cli" >&2
-    exit 2
-fi
-case "$(uname -s)" in
-    Darwin|Linux) ;;
-    *) echo "pisct CLI packaging supports macOS/Linux only" >&2; exit 1 ;;
-esac
+import argparse
+import os
+from pathlib import Path
+import shutil
+import stat
+import tempfile
+import tomllib
 
-repository=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
-destination="$repository/bin"
-artifact="$destination/pisct"
-validate_destination() {
-    if [ -L "$destination" ] ||
-       { [ -e "$destination" ] && [ ! -d "$destination" ]; }; then
-        echo "refusing non-regular CLI directory: $destination" >&2
-        exit 1
-    fi
-    if [ -L "$artifact" ] ||
-       { [ -e "$artifact" ] && [ ! -f "$artifact" ]; }; then
-        echo "refusing non-regular CLI artifact: $artifact" >&2
-        exit 1
-    fi
-}
-validate_version() {
-    # Keep a sentinel so command substitution cannot hide extra trailing lines.
-    version=$("$1" --version && printf '.') || {
-        echo "packaged pisct version check failed" >&2
-        exit 1
-    }
-    expected_version=$(printf 'pisct 0.1.0\n.')
-    if [ "$version" != "$expected_version" ]; then
-        echo "packaged pisct version must be pisct 0.1.0" >&2
-        exit 1
-    fi
-}
-validate_destination
-build_dir=$(mktemp -d "${TMPDIR:-/tmp}/pisct-cli-build.XXXXXX")
-target_dir="$build_dir/target"
-staged=
-cleanup() {
-    status=$?
-    trap - 0 INT TERM HUP
-    if [ -n "$staged" ]; then rm -f -- "$staged" || status=1; fi
-    # Cargo creates this initially absent child and its cleanup safety marker.
-    # The parent is invocation-owned; no inherited cache is a cleanup target.
-    if [ -d "$target_dir" ]; then
-        cargo clean --offline --locked --manifest-path "$repository/Cargo.toml" \
-            --target-dir "$target_dir" || status=1
-    fi
-    rmdir -- "$build_dir" || status=1
-    exit "$status"
-}
-trap cleanup 0
-trap 'exit 130' INT
-trap 'exit 143' TERM
-trap 'exit 129' HUP
+from release_lib.common import ReleaseError, command, install_signal_handlers, restore_signal_handlers, SignalExit
+from release_lib.package import build_binaries
+from release_lib.smoke import _probe
+from release_lib.source import require_target
+from lib.release_contract import BINARY_NAMES, TARGET
 
-rustc_version=$(rustc -vV)
-native_target=$(printf '%s\n' "$rustc_version" | sed -n 's/^host: //p')
-test -n "$native_target"
-CARGO_INCREMENTAL=0 cargo build --offline --locked \
-    --manifest-path "$repository/Cargo.toml" --target-dir "$target_dir" \
-    --target "$native_target" --profile native-cli -p pisct-cli --bin pisct
 
-validate_destination
-mkdir -p -- "$destination"
-staged=$(mktemp "$destination/.pisct.XXXXXX")
-install -m 755 "$target_dir/$native_target/native-cli/pisct" "$staged"
-validate_version "$staged"
-validate_destination
-mv -f -- "$staged" "$artifact"
-staged=
-test -f "$artifact" && test -x "$artifact"
-validate_version "$artifact"
-echo "Packaged native CLI: $artifact"
+def main():
+    argparse.ArgumentParser(description=__doc__, allow_abbrev=False).parse_args()
+    repository = Path(__file__).resolve().parents[1]
+    destination = repository / "bin"
+    require_target(repository)
+    if destination.is_symlink() or (destination.exists() and not destination.is_dir()):
+        raise ReleaseError("bin must be a real directory")
+    work = Path(tempfile.mkdtemp(prefix="pisct-native-build-"))
+    target = work / "target"
+    staged = work / "bundle"
+    environment = os.environ.copy()
+    environment.pop("CARGO_TARGET_DIR", None)
+    environment["CARGO_INCREMENTAL"] = "0"
+    previous = install_signal_handlers()
+    status = 0
+    try:
+        build_binaries(repository, target, environment)
+        (staged / "bin").mkdir(parents=True)
+        for name, package in (("pisct", "pisct-cli"), ("pisct-dashboard", "pisct-dashboard")):
+            version = tomllib.loads((repository / "crates" / package / "Cargo.toml").read_text())["package"]["version"]
+            artifact = staged / "bin" / name
+            shutil.copyfile(target / TARGET / "native-release" / name, artifact)
+            artifact.chmod(0o755)
+            _probe(staged, name, version)
+        destination.mkdir(exist_ok=True)
+        for name in BINARY_NAMES:
+            path = destination / name
+            if path.is_symlink() or (path.exists() and (not path.is_file() or path.stat().st_nlink != 1)):
+                raise ReleaseError(f"refusing redirected or nonregular artifact: {path}")
+        # Two names are deliberately not claimed pair-atomic. Source bin/ is a
+        # generated artifact directory; real installation uses its pair journal.
+        for name in BINARY_NAMES:
+            with tempfile.NamedTemporaryFile(prefix=f".{name}.", dir=destination, delete=False) as output:
+                temporary = Path(output.name)
+                try:
+                    with (staged / "bin" / name).open("rb") as source:
+                        shutil.copyfileobj(source, output)
+                    os.fchmod(output.fileno(), stat.S_IRUSR | stat.S_IWUSR | stat.S_IXUSR | stat.S_IRGRP | stat.S_IXGRP | stat.S_IROTH | stat.S_IXOTH)
+                    output.flush()
+                    os.fsync(output.fileno())
+                    os.replace(temporary, destination / name)
+                finally:
+                    temporary.unlink(missing_ok=True)
+        print(f"Packaged native pair: {destination / 'pisct'} and {destination / 'pisct-dashboard'}")
+    except SignalExit as error:
+        status = 128 + error.number
+    finally:
+        restore_signal_handlers(previous)
+        try:
+            if target.exists():
+                command(["cargo", "clean", "--offline", "--locked", "--manifest-path", repository / "Cargo.toml", "--target-dir", target], cwd=repository)
+        finally:
+            shutil.rmtree(work)
+    return status
+
+
+if __name__ == "__main__":
+    try:
+        raise SystemExit(main())
+    except (ReleaseError, OSError, ValueError) as error:
+        import sys
+        print(f"build-cli: {error}", file=sys.stderr)
+        raise SystemExit(1)

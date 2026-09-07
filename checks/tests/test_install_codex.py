@@ -17,15 +17,15 @@ sys.path.insert(0, str(LIB))
 import install_codex
 
 COMPONENTS = ["pisct-cli", "pisct-commit", "pisct-core", "pisct-dashboard", "pisct-db",
-              "pisct-generation", "pisct-git", "pisct-host", "pisct-ledger", "pisct-mcp",
-              "pisct-process", "pisct-runtime", "pisct-state-machine", "pisct-state-machine-macros"]
+              "pisct-generation", "pisct-git", "pisct-host", "pisct-ledger",
+              "pisct-process", "pisct-state-machine", "pisct-state-machine-macros"]
 
 
 def package(directory, version="0.10.0", extra=None, change_metadata=None):
     files = {
         ".codex-plugin/plugin.json": json.dumps({"name": "pisct", "version": version,
-                "skills": "./skills/", "mcpServers": "./.mcp.json"}).encode(),
-        ".mcp.json": b'{"mcpServers":{}}', "hooks/hooks.json": b'{"hooks":{}}',
+                "skills": "./skills/"}).encode(),
+        "hooks/hooks.json": b'{"hooks":{}}',
         "README.md": b"PISCT", "LICENSE": b"MIT", "skills/testing/SKILL.md": b"# Test",
         "NOTICE.md": b"PISCT\n=====\n\nDependencies\n============\n\n* License: https://example.invalid/project/LICENSE\n",
         "licenses/upstream/LICENSE.txt": b"upstream license bytes\n",
@@ -33,7 +33,7 @@ def package(directory, version="0.10.0", extra=None, change_metadata=None):
         "licenses/lemmalog/LICENSE-LEMMALOG": b"MIT",
         "licenses/lemmalog/NOTICE.md": b"Notice",
     }
-    for name in ["pisct", "pisct-host", "pisct-dashboard"]:
+    for name in ["pisct", "pisct-dashboard"]:
         files[f"bin/{name}"] = b"#!/bin/sh\nexit 99\n"
     for name in ["getting-started", "how-to", "reference", "explanation"]:
         files[f"docs/{name}.md"] = b"Documentation"

@@ -15,6 +15,11 @@ distribution, plus the adapted/vendored material identified below. It is not a
 complete inventory of transitive dependencies. Versions identify the selected
 packages; license links resolve to accompanying files and homepages lead upstream.
 
+This product depends on clap 4.6.6, copyright its individual contributors:
+
+* License: [MIT](licenses/clap/LICENSE-MIT) OR [Apache-2.0](licenses/clap/LICENSE-APACHE)
+* Homepage: [Clap](https://github.com/clap-rs/clap)
+
 This product depends on eframe 0.36.1 and egui 0.36.1 by Emil Ernerfeldt, and egui_extras 0.36.1 by Dominik Rössler, Emil Ernerfeldt, and René Rössler:
 
 * License: [MIT](licenses/egui/LICENSE-MIT) OR [Apache-2.0](licenses/egui/LICENSE-APACHE)
@@ -65,22 +70,11 @@ This product depends on quote 1.0.47 by David Tolnay:
 * License: [MIT](licenses/quote/LICENSE-MIT) OR [Apache-2.0](licenses/quote/LICENSE-APACHE)
 * Homepage: [quote](https://github.com/dtolnay/quote)
 
-This product depends on RMCP 3.1.2, the Rust Model Context Protocol SDK:
-
-* License: [Upstream license and transition notice](licenses/rmcp/LICENSE)
-* Declaration: the crate declares Apache-2.0; the included upstream file also preserves its MIT licensing-transition terms.
-* Homepage: [Rust MCP SDK](https://github.com/modelcontextprotocol/rust-sdk)
-
 This product depends on rustix 1.1.4 by Dan Gohman and Jakub Konka:
 
 * License: [Apache-2.0 WITH LLVM-exception](licenses/rustix/LICENSE-Apache-2.0_WITH_LLVM-exception) OR [Apache-2.0](licenses/rustix/LICENSE-APACHE) OR [MIT](licenses/rustix/LICENSE-MIT)
 * Attribution: [COPYRIGHT](licenses/rustix/COPYRIGHT)
 * Homepage: [rustix](https://github.com/bytecodealliance/rustix)
-
-This product depends on schemars 1.2.1 by Graham Esau:
-
-* License: [MIT](licenses/schemars/LICENSE)
-* Homepage: [schemars](https://github.com/GREsau/schemars)
 
 This product depends on serde 1.0.229 by Erick Tryzelaar and David Tolnay:
 

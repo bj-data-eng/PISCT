@@ -31,7 +31,7 @@ def structured(root, packaged):
     manifest = json.loads((root / ".codex-plugin/plugin.json").read_text())
     if manifest.get("name") != "pisct":
         raise ValueError("unexpected plugin identity")
-    if manifest.get("skills") != "./skills/" or manifest.get("mcpServers") != "./.mcp.json":
+    if manifest.get("skills") != "./skills/" or "mcpServers" in manifest:
         raise ValueError("distribution paths do not resolve to the owned bundle")
     if any(key in manifest for key in ("agents", "agentProfiles", "hooks")):
         raise ValueError("use default hook discovery and no custom profiles")
@@ -41,7 +41,8 @@ def structured(root, packaged):
             raise ValueError(f"plugin must not distribute custom profiles: {path}")
     require_directory(root / "skills")
     require_directory(root / "hooks")
-    require_file(root / ".mcp.json")
+    if (root / ".mcp.json").exists() or (root / ".mcp.json").is_symlink():
+        raise ValueError("CLI-only distribution must not register an MCP server")
     require_file(root / "hooks/hooks.json")
     expected_hook = {"hooks": {"SessionStart": [{
         "matcher": "^(startup|resume|clear)$",
@@ -51,17 +52,11 @@ def structured(root, packaged):
     }]}}
     if json.loads((root / "hooks/hooks.json").read_text()) != expected_hook:
         raise ValueError("unexpected hook events, command, matcher, or timeout")
-    expected_mcp = {"mcpServers": {"pisct-coordination": {
-        "command": "./bin/pisct-host", "args": ["serve"], "cwd": ".",
-        "env": {"CODEX_MCP_PROTOCOL_VERSION": "2026-07-28"},
-        "env_vars": ["PISCT_STATE", "XDG_DATA_HOME"],
-        "startup_timeout_sec": 30, "tool_timeout_sec": 120,
-    }}}
-    if json.loads((root / ".mcp.json").read_text()) != expected_mcp:
-        raise ValueError("MCP registration must launch the packaged modern host")
     require_directory(root / "bin", optional=not packaged)
-    for name in ("pisct", "pisct-host", "pisct-dashboard"):
+    for name in ("pisct", "pisct-dashboard"):
         require_file(root / "bin" / name, optional=not packaged, executable=True)
+    if packaged and (root / "bin/pisct-host").exists():
+        raise ValueError("CLI-only distribution must not contain the retired host executable")
     if not packaged:
         require_file(root / "checks/build-cli", executable=True)
 

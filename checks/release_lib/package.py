@@ -20,7 +20,7 @@ from .source import Source, require_target
 
 
 DATA_FILES = (
-    ".codex-plugin/plugin.json", ".mcp.json", "hooks/hooks.json", "README.md", "LICENSE", "NOTICE.md",
+    ".codex-plugin/plugin.json", "hooks/hooks.json", "README.md", "LICENSE", "NOTICE.md",
     "docs/getting-started.md", "docs/how-to.md", "docs/reference.md", "docs/explanation.md",
 )
 
@@ -117,26 +117,20 @@ def _snapshot(source: Source, work: Path) -> Path:
     return root
 
 
-def _build(source: Source, repository: Path, target_dir: Path, environment: dict[str, str]) -> None:
+def build_binaries(repository: Path, target_dir: Path, environment: dict[str, str]) -> None:
     common = [
         "--offline", "--locked", "--manifest-path", repository / "Cargo.toml",
         "--target-dir", target_dir, "--target", TARGET,
     ]
     command(
-        ["cargo", "build", *common, "--profile", "native-cli", "-p", "pisct-cli", "--bin", "pisct"],
-        cwd=repository,
-        environment=environment,
-        failure="native CLI build failed",
-    )
-    command(
         [
             "cargo", "build", *common, "--profile", "native-release",
-            "-p", "pisct-host", "--bin", "pisct-host",
+            "-p", "pisct-cli", "--bin", "pisct",
             "-p", "pisct-dashboard", "--bin", "pisct-dashboard",
         ],
         cwd=repository,
         environment=environment,
-        failure="native host/dashboard build failed",
+        failure="native CLI/dashboard build failed",
     )
 
 
@@ -145,9 +139,8 @@ def _stage(source: Source, repository: Path, root: Path, target_dir: Path) -> No
         _copy(repository / relative, root / relative, 0o644)
     _copy_licenses(repository / "licenses", root / "licenses")
     _skills(repository / "skills", root / "skills")
-    profiles = {"pisct": "native-cli", "pisct-host": "native-release", "pisct-dashboard": "native-release"}
     for name in BINARY_NAMES:
-        _copy(target_dir / TARGET / profiles[name] / name, root / "bin" / name, 0o755)
+        _copy(target_dir / TARGET / "native-release" / name, root / "bin" / name, 0o755)
     rows = []
     for path in sorted(root.rglob("*")):
         if path.is_dir():
@@ -229,12 +222,11 @@ def create(source: Source) -> tuple[Path, Path]:
     repository = None
     try:
         repository = _snapshot(source, work)
-        _build(source, repository, target_dir, environment)
+        build_binaries(repository, target_dir, environment)
         stage.mkdir(mode=0o755)
         _stage(source, repository, stage, target_dir)
         smoke(stage, {
             "pisct": source.components["pisct-cli"],
-            "pisct-host": source.components["pisct-host"],
             "pisct-dashboard": source.components["pisct-dashboard"],
         })
         command(

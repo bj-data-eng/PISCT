@@ -1,6 +1,6 @@
 {
   "name": "pisct",
-  "version": "0.10.0",
+  "version": "0.11.0",
   "description": "Standalone repository coordination, optional PISCT plane delivery, source-focused engineering skills, and local command hygiene.",
   "author": {
     "name": "bj-data-eng",
@@ -16,11 +16,10 @@
     "code-review"
   ],
   "skills": "./skills/",
-  "mcpServers": "./.mcp.json",
   "interface": {
     "displayName": "PISCT",
     "shortDescription": "Coordinate standalone or plane delivery",
-    "longDescription": "Standalone coordination is the default for ordinary repository work. Focused engineering skills operate without a plane dependency. Explicit plane-coordination uses six typed tools: inspect, plan, action, ledger, repository, and purge. Plane-protocols adapts exact workspace-qualified role attempts to focused skills. The packaged host records planning, attestations, and passive Git observations; the native dashboard attaches read-only. The pisct CLI supplies process cleanup and commit validation. After explicit hook trust, SessionStart installs the CLI at ~/.local/bin/pisct without shell-profile edits or dependency downloads. This developer distribution targets Apple Silicon macOS and is not Developer ID signed or notarized.",
+    "longDescription": "Standalone coordination remains the default. Explicit plane-coordination uses short-lived pisct commands with progressive help, exact workspace-qualified addresses, and guarded planning. Each registered workspace owns its database. The native dashboard reads consistent workspace snapshots directly without a server. The same CLI supplies process cleanup and commit validation. After explicit hook trust, SessionStart manages pisct and pisct-dashboard in ~/.local/bin without shell-profile edits or dependency downloads. This developer distribution targets Apple Silicon macOS and is not Developer ID signed or notarized.",
     "developerName": "bj-data-eng",
     "category": "Developer Tools",
     "capabilities": [
@@ -32,7 +31,7 @@
     ],
     "defaultPrompt": [
       "Use $pisct:coordination to coordinate this authorized repository outcome as standalone work.",
-      "Use $pisct:plane-coordination to coordinate this outcome through the PISCT MCP plane.",
+      "Use $pisct:plane-coordination to coordinate this outcome through the PISCT CLI.",
       "Use $pisct:plane-protocols for this workspace-qualified role attempt."
     ]
   }

@@ -17,9 +17,8 @@ class PluginValidation(unittest.TestCase):
         self.package.mkdir()
         for name in (".codex-plugin", "hooks", "skills"):
             shutil.copytree(ROOT / name, self.package / name)
-        shutil.copyfile(ROOT / ".mcp.json", self.package / ".mcp.json")
         (self.package / "bin").mkdir()
-        for name in ("pisct", "pisct-host", "pisct-dashboard"):
+        for name in ("pisct", "pisct-dashboard"):
             path = self.package / "bin" / name
             path.write_text("#!/bin/sh\nexit 0\n")
             path.chmod(0o755)
@@ -33,15 +32,13 @@ class PluginValidation(unittest.TestCase):
         result = self.validate()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
-    def test_registration_cannot_switch_back_to_cargo(self):
+    def test_server_registration_is_rejected(self):
         path = self.package / ".mcp.json"
-        data = json.loads(path.read_text())
-        data["mcpServers"]["pisct-coordination"]["command"] = "cargo"
-        path.write_text(json.dumps(data))
+        path.write_text(json.dumps({"mcpServers": {"unexpected": {"command": "cargo"}}}))
         self.assertNotEqual(self.validate().returncode, 0)
 
-    def test_packaged_host_must_exist_and_be_executable(self):
-        (self.package / "bin/pisct-host").chmod(0o644)
+    def test_packaged_dashboard_must_exist_and_be_executable(self):
+        (self.package / "bin/pisct-dashboard").chmod(0o644)
         self.assertNotEqual(self.validate().returncode, 0)
 
 

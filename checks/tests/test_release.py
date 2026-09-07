@@ -29,9 +29,7 @@ COMPONENTS = {
     "pisct-git": "crates/pisct-git",
     "pisct-host": "crates/pisct-host",
     "pisct-ledger": "crates/pisct-ledger",
-    "pisct-mcp": "crates/pisct-mcp",
     "pisct-process": "crates/pisct-process",
-    "pisct-runtime": "crates/pisct-runtime",
     "pisct-state-machine": "crates/pisct-state-machine",
     "pisct-state-machine-macros": "crates/pisct-state-machine-macros",
 }
@@ -98,7 +96,9 @@ class Fixture:
             [ "$#" -eq 2 ] && [ "$1" = --package ] && [ -d "$2" ]
             if [ "${PISCT_TEST_PLUGIN_FAIL:-}" = yes ]; then exit 29; fi
             test -f "$2/.codex-plugin/plugin.json"
-            test -x "$2/bin/pisct-host"
+            test -x "$2/bin/pisct"
+            test -x "$2/bin/pisct-dashboard"
+            test ! -e "$2/.mcp.json"
             printf '%s\n' "$2" >> "$PISCT_TEST_ROOT/plugin-log"
             """,
         )
@@ -107,9 +107,7 @@ class Fixture:
                 "name": "pisct",
                 "version": self.bundle_version,
                 "skills": "./skills/",
-                "mcpServers": "./.mcp.json",
             }),
-            ".mcp.json": '{"mcpServers":{"pisct-coordination":{"command":"./bin/pisct-host"}}}\n',
             "hooks/hooks.json": '{"hooks":{}}\n',
             "skills/example/SKILL.md": "---\nname: example\n---\n# Example\n",
             "skills/example/agents/openai.yaml": "interface:\n  display_name: Example\n",
@@ -160,24 +158,14 @@ class Fixture:
             if sys.argv[1:] in (["--help"], ["-h"]):
                 print(f"{name} help")
                 raise SystemExit(0)
-            if name == "pisct-host" and sys.argv[1:2] == ["serve"]:
-                for line in sys.stdin:
-                    request = json.loads(line)
-                    if request["method"] == "tools/list":
-                        result = {"tools": [{"name": value} for value in
-                                  ["action", "inspect", "ledger", "plan", "purge", "repository"]]}
-                    else:
-                        result = {"resultType": "complete", "isError": False,
-                                  "structuredContent": {"op": "status", "value":
-                                  {"kind": "workspaces", "value": {"entries": []}}}}
-                    print(json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": result}), flush=True)
+            if name == "pisct" and sys.argv[1:2] == ["--registry"] and sys.argv[3:] == ["--json", "workspace", "list"]:
+                print(json.dumps({"revision": None, "workspaces": []}))
                 raise SystemExit(0)
             print(f"unexpected {name} invocation: {sys.argv[1:]}", file=sys.stderr)
             raise SystemExit(2)
         """
         binary_versions = {
             "pisct": self.component_versions["pisct-cli"],
-            "pisct-host": self.component_versions["pisct-host"],
             "pisct-dashboard": self.component_versions["pisct-dashboard"],
         }
         for name, version in binary_versions.items():
@@ -365,7 +353,7 @@ class ReleaseTests(unittest.TestCase):
     def tearDown(self) -> None:
         self.fixture.close()
 
-    def test_clean_checkout_builds_valid_minimal_archive_and_smokes_modern_host(self) -> None:
+    def test_clean_checkout_builds_valid_pair_and_smokes_direct_cli(self) -> None:
         result = self.fixture.release()
         self.assertEqual(result.returncode, 0, result.stderr)
         archive = self.fixture.root / "release/pisct-0.10.0-aarch64-apple-darwin.tar.gz"
@@ -409,12 +397,14 @@ class ReleaseTests(unittest.TestCase):
             self.assertNotIn("RELEASE-METADATA.json", paths)
             self.assertEqual(set(entry["mode"] for entry in metadata["files"]), {420, 493})
         cargo = [json.loads(line) for line in (self.fixture.root / "cargo-log").read_text().splitlines()]
-        self.assertEqual([args[0] for args in cargo], ["build", "build", "clean"])
+        self.assertEqual([args[0] for args in cargo], ["build", "clean"])
         builds = [args for args in cargo if args[0] == "build"]
-        self.assertEqual(len(builds), 2)
+        self.assertEqual(len(builds), 1)
         self.assertTrue(all("--offline" in args and "--locked" in args for args in builds))
-        self.assertIn("native-cli", builds[0] + builds[1])
-        self.assertIn("native-release", builds[0] + builds[1])
+        self.assertIn("native-release", builds[0])
+        self.assertIn("pisct-cli", builds[0])
+        self.assertIn("pisct-dashboard", builds[0])
+        self.assertNotIn("pisct-host", builds[0])
         target_dirs = {args[args.index("--target-dir") + 1] for args in builds}
         self.assertEqual(len(target_dirs), 1)
         self.assertTrue(all(not Path(path).exists() for path in target_dirs))
