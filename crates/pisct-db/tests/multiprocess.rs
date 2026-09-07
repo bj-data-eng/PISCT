@@ -5,7 +5,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use pisct_db::{Database, EntityAddress, EntityCreate, WriteBatch};
+use pisct_db::{Database, EntityAddress, EntityCreate};
 
 static NEXT_DIRECTORY: AtomicU64 = AtomicU64::new(1);
 const CHILD_PATH: &str = "PISCT_DB_TEST_CHILD_PATH";
@@ -40,7 +40,12 @@ fn independently_opened_process_commits_while_another_connection_is_retained() {
         .expect("initialize retained database owner");
 
     let mut child = Command::new(std::env::current_exe().expect("current test executable"))
-        .args(["--exact", "child_commits_entity", "--ignored", "--nocapture"])
+        .args([
+            "--exact",
+            "child_commits_entity",
+            "--ignored",
+            "--nocapture",
+        ])
         .env(CHILD_PATH, &path)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -53,7 +58,9 @@ fn independently_opened_process_commits_while_another_connection_is_retained() {
             break;
         }
         if Instant::now() >= deadline {
-            child.kill().expect("terminate only the timed-out test child");
+            child
+                .kill()
+                .expect("terminate only the timed-out test child");
             let output = child.wait_with_output().expect("reap timed-out test child");
             panic!("child did not finish within 15 seconds: {output:?}");
         }
@@ -69,7 +76,10 @@ fn independently_opened_process_commits_while_another_connection_is_retained() {
     let observed = runtime
         .block_on(retained.entity_by_address(&EntityAddress::new(b"child-written".as_slice())))
         .expect("read newly committed entity through retained connection");
-    assert!(observed.is_some(), "retained readers observe the child's commit");
+    assert!(
+        observed.is_some(),
+        "retained readers observe the child's commit"
+    );
     drop(retained);
 }
 
@@ -83,9 +93,15 @@ fn child_commits_entity() {
             let database = Database::open(PathBuf::from(path))
                 .await
                 .expect("independent writer opens existing database");
-            let mut batch = WriteBatch::new();
+            let mut batch = database
+                .prepare()
+                .await
+                .expect("capture writer snapshot")
+                .write_batch();
             batch
-                .create_entity(EntityCreate::new(EntityAddress::new(b"child-written".as_slice())))
+                .create_entity(EntityCreate::new(EntityAddress::new(
+                    b"child-written".as_slice(),
+                )))
                 .expect("valid child write");
             database.apply(&batch).await.expect("commit child entity");
         });

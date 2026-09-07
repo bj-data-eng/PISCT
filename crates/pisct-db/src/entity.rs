@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use turso::Row;
 
 use crate::{
@@ -6,6 +8,23 @@ use crate::{
 };
 
 const ENTITIES: &str = "pisct_db_entities";
+
+pub(crate) async fn load_all(
+    transaction: &Deferred<'_>,
+) -> Result<BTreeMap<EntityId, EntityRecord>> {
+    transaction
+        .query_map(
+            "SELECT id, address FROM pisct_db_entities ORDER BY id",
+            (),
+            decode_entity_record,
+        )
+        .await
+        .map(|rows| {
+            rows.into_iter()
+                .map(|record| (record.entity_id(), record))
+                .collect()
+        })
+}
 
 pub(crate) async fn create(
     transaction: &Immediate<'_>,

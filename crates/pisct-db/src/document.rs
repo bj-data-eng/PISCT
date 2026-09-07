@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use turso::Row;
 
 use crate::{
@@ -8,6 +10,25 @@ use crate::{
 
 const DOCUMENTS: &str = "pisct_db_documents";
 const DOCUMENT_REVISIONS: &str = "pisct_db_document_revisions";
+
+pub(crate) async fn load_current_pointers(
+    transaction: &Deferred<'_>,
+) -> Result<BTreeMap<DocumentId, Revision>> {
+    transaction
+        .query_map(
+            "SELECT id, current_revision FROM pisct_db_documents ORDER BY id",
+            (),
+            decode_document_identity,
+        )
+        .await
+        .map(|rows| rows.into_iter().collect())
+}
+
+pub(crate) async fn load_all_revisions(
+    transaction: &Deferred<'_>,
+) -> Result<BTreeMap<(DocumentId, Revision), DocumentRecord>> {
+    transaction.query_map("SELECT document_id, revision, body FROM pisct_db_document_revisions ORDER BY document_id, revision", (), decode_document_record).await.map(|rows| rows.into_iter().map(|record| ((record.document_id(), record.revision()), record)).collect())
+}
 
 pub(crate) async fn create(
     transaction: &Immediate<'_>,
@@ -322,6 +343,9 @@ mod tests {
     async fn revision_compare_and_swap_preserves_immutable_history() {
         let database = Database::in_memory().await.expect("database should open");
         let prepared = database
+            .prepare()
+            .await
+            .expect("capture test preparation")
             .prepare_document(body(b"initial"))
             .expect("document identity should be available");
         let created = database
@@ -364,6 +388,9 @@ mod tests {
     async fn exact_create_retry_reads_initial_history_but_changed_body_conflicts() {
         let database = Database::in_memory().await.expect("database should open");
         let prepared = database
+            .prepare()
+            .await
+            .expect("capture test preparation")
             .prepare_document(body(b"initial"))
             .expect("document identity should be available");
         let created = database
@@ -401,7 +428,8 @@ mod tests {
             b"current"
         );
 
-        let conflicting = DocumentCreate::new(prepared.document_id(), body(b"different"));
+        let mut conflicting = prepared.clone();
+        conflicting.replace_fixture_body(body(b"different"));
         let error = database
             .write(async |transaction| create(transaction, &conflicting).await)
             .await
@@ -426,6 +454,9 @@ mod tests {
         assert_eq!(missing.kind(), ErrorKind::NotFound);
 
         let prepared = database
+            .prepare()
+            .await
+            .expect("capture test preparation")
             .prepare_document(body(b"one"))
             .expect("document identity should be available");
         let created = database

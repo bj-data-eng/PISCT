@@ -5,7 +5,7 @@ use std::{
 
 use crate::{
     Database, DocumentBody, DocumentId, DocumentRevision, EntityAddress, EntityCreate, ErrorKind,
-    FactKey, FactProvenance, FactTuple, InputFact, RelationName, Revision, WriteBatch,
+    FactKey, FactProvenance, FactTuple, InputFact, RelationName, Revision,
 };
 
 static NEXT_STORE_DATABASE: AtomicU64 = AtomicU64::new(1);
@@ -29,7 +29,7 @@ impl TestDatabaseFile {
 impl Drop for TestDatabaseFile {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.0);
-        for suffix in ["-shm", "-wal"] {
+        for suffix in ["-shm", "-wal", "-tshm"] {
             let _ = std::fs::remove_file(format!("{}{suffix}", self.0.display()));
         }
     }
@@ -48,13 +48,14 @@ fn fact(relation: &str, tuple: &[u8], provenance: Option<&[u8]>) -> InputFact {
 #[tokio::test]
 async fn one_batch_round_trips_all_store_shapes() {
     let database = Database::in_memory().await.expect("database should open");
-    let mut batch = WriteBatch::new();
+    let preparation = database.prepare().await.expect("capture exact test basis");
+    let mut batch = preparation.write_batch();
     batch
         .assert_fact(fact("member", &[1, 2], Some(&[3])))
         .expect("fact should enter batch");
     batch
         .create_document(
-            database
+            preparation
                 .prepare_document(DocumentBody::new(b"first".as_slice()))
                 .expect("document identity should be available"),
         )
@@ -128,13 +129,14 @@ async fn typed_state_survives_file_reopen() {
     let database = Database::open(file.path())
         .await
         .expect("database should open");
-    let mut batch = WriteBatch::new();
+    let preparation = database.prepare().await.expect("capture exact test basis");
+    let mut batch = preparation.write_batch();
     batch
         .assert_fact(fact("member", &[1], Some(&[2])))
         .expect("fact should enter batch");
     batch
         .create_document(
-            database
+            preparation
                 .prepare_document(DocumentBody::new(b"body".as_slice()))
                 .expect("document identity should be available"),
         )
@@ -181,10 +183,11 @@ async fn typed_state_survives_file_reopen() {
 #[tokio::test]
 async fn document_revision_compare_and_swap_preserves_history() {
     let database = Database::in_memory().await.expect("database should open");
-    let mut create = WriteBatch::new();
+    let preparation = database.prepare().await.expect("capture exact test basis");
+    let mut create = preparation.write_batch();
     create
         .create_document(
-            database
+            preparation
                 .prepare_document(DocumentBody::new(b"one".as_slice()))
                 .expect("document identity should be available"),
         )
@@ -196,7 +199,8 @@ async fn document_revision_compare_and_swap_preserves_history() {
         .created_documents()[0]
         .document_id();
 
-    let mut revise = WriteBatch::new();
+    let preparation = database.prepare().await.expect("capture exact test basis");
+    let mut revise = preparation.write_batch();
     revise
         .revise_document(DocumentRevision::new(
             document_id,
@@ -240,7 +244,8 @@ async fn document_revision_compare_and_swap_preserves_history() {
 async fn missing_document_revision_target_is_typed_and_atomic() {
     let database = Database::in_memory().await.expect("database should open");
     let missing = DocumentId::new(7).expect("positive test identity");
-    let mut batch = WriteBatch::new();
+    let preparation = database.prepare().await.expect("capture exact test basis");
+    let mut batch = preparation.write_batch();
     batch
         .revise_document(DocumentRevision::new(
             missing,
@@ -267,7 +272,8 @@ async fn missing_document_revision_target_is_typed_and_atomic() {
 async fn late_entity_conflict_rolls_back_prior_fact_and_document_changes() {
     let database = Database::in_memory().await.expect("database should open");
     let address = EntityAddress::new(b"taken".as_slice());
-    let mut seed = WriteBatch::new();
+    let preparation = database.prepare().await.expect("capture exact test basis");
+    let mut seed = preparation.write_batch();
     seed.create_entity(EntityCreate::new(address.clone()))
         .expect("seed entity should enter batch");
     let existing = database
@@ -277,13 +283,14 @@ async fn late_entity_conflict_rolls_back_prior_fact_and_document_changes() {
         .created_entities()[0]
         .clone();
 
-    let mut rejected = WriteBatch::new();
+    let preparation = database.prepare().await.expect("capture exact test basis");
+    let mut rejected = preparation.write_batch();
     rejected
         .assert_fact(fact("edge", &[9], None))
         .expect("fact should enter batch");
     rejected
         .create_document(
-            database
+            preparation
                 .prepare_document(DocumentBody::new(b"rollback".as_slice()))
                 .expect("document identity should be available"),
         )
@@ -315,10 +322,16 @@ async fn late_entity_conflict_rolls_back_prior_fact_and_document_changes() {
 }
 
 #[tokio::test]
-async fn empty_batch_is_a_transaction_free_no_op() {
+async fn empty_batch_preserves_the_commit_revision() {
     let database = Database::in_memory().await.expect("database should open");
     let result = database
-        .apply(&WriteBatch::new())
+        .apply(
+            &database
+                .prepare()
+                .await
+                .expect("capture empty basis")
+                .write_batch(),
+        )
         .await
         .expect("empty batch should succeed");
 

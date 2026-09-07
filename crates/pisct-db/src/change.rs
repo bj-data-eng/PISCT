@@ -7,20 +7,26 @@ use crate::model::{
     DocumentBody, DocumentId, DocumentRecord, EntityAddress, EntityRecord, FactKey, InputFact,
     Revision,
 };
+use crate::snapshot::Binding;
 
-/// A prepared initial document write with an owner-session-bound identity.
+/// A prepared initial document write with a snapshot-bound identity.
 ///
-/// Obtain this command from [`crate::Database::prepare_document`].
+/// Obtain this command from [`crate::Preparation::prepare_document`].
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DocumentCreate {
     document_id: DocumentId,
     body: DocumentBody,
+    binding: Binding,
 }
 
 impl DocumentCreate {
     #[must_use]
-    pub(crate) const fn new(document_id: DocumentId, body: DocumentBody) -> Self {
-        Self { document_id, body }
+    pub(crate) const fn new(document_id: DocumentId, body: DocumentBody, binding: Binding) -> Self {
+        Self {
+            document_id,
+            body,
+            binding,
+        }
     }
 
     /// Returns the preallocated database-local identity.
@@ -33,6 +39,11 @@ impl DocumentCreate {
     #[must_use]
     pub const fn body(&self) -> &DocumentBody {
         &self.body
+    }
+
+    #[cfg(test)]
+    pub(crate) fn replace_fixture_body(&mut self, body: DocumentBody) {
+        self.body = body;
     }
 }
 
@@ -101,6 +112,8 @@ impl EntityCreate {
 /// A conflict detected while normalizing a write batch.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum BatchError {
+    /// A document was allocated from a different preparation.
+    MixedPreparation,
     /// One fact key was both asserted and retracted.
     FactChangeConflict { key: FactKey },
     /// Duplicate assertions supplied different provenance.
@@ -118,6 +131,9 @@ pub enum BatchError {
 impl fmt::Display for BatchError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::MixedPreparation => {
+                formatter.write_str("document and batch belong to different preparations")
+            }
             Self::FactChangeConflict { key } => write!(
                 formatter,
                 "fact in relation `{}` with a {}-byte tuple cannot be asserted and retracted in one batch",
@@ -156,6 +172,7 @@ impl std::error::Error for BatchError {}
 /// A normalized deterministic set of changes committed atomically.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct WriteBatch {
+    binding: Binding,
     assertions: BTreeMap<FactKey, InputFact>,
     retractions: BTreeSet<FactKey>,
     document_creates: BTreeMap<DocumentId, DocumentCreate>,
@@ -164,10 +181,11 @@ pub struct WriteBatch {
 }
 
 impl WriteBatch {
-    /// Constructs an empty neutral batch.
+    /// Constructs an empty batch tied to an existing preparation.
     #[must_use]
-    pub const fn new() -> Self {
+    pub(crate) const fn new(binding: Binding) -> Self {
         Self {
+            binding,
             assertions: BTreeMap::new(),
             retractions: BTreeSet::new(),
             document_creates: BTreeMap::new(),
@@ -205,6 +223,9 @@ impl WriteBatch {
 
     /// Adds or coalesces one prepared document creation.
     pub fn create_document(&mut self, create: DocumentCreate) -> Result<(), BatchError> {
+        if create.binding != self.binding {
+            return Err(BatchError::MixedPreparation);
+        }
         let document_id = create.document_id();
         if self.document_revisions.contains_key(&document_id) {
             return Err(BatchError::CreateAndReviseDocument { document_id });
@@ -290,11 +311,9 @@ impl WriteBatch {
     pub fn entity_creates(&self) -> impl ExactSizeIterator<Item = &EntityCreate> {
         self.entity_creates.values()
     }
-}
 
-impl Default for WriteBatch {
-    fn default() -> Self {
-        Self::new()
+    pub(crate) const fn binding(&self) -> &Binding {
+        &self.binding
     }
 }
 
@@ -362,6 +381,19 @@ mod tests {
     use super::*;
     use crate::model::{EntityId, FactProvenance, FactTuple, RelationName};
 
+    fn test_preparation() -> crate::Preparation {
+        tokio::runtime::Runtime::new()
+            .expect("normalization-test runtime")
+            .block_on(async {
+                crate::Database::in_memory()
+                    .await
+                    .expect("real fixture database")
+                    .prepare()
+                    .await
+                    .expect("real preparation")
+            })
+    }
+
     fn document_id(value: i64) -> DocumentId {
         DocumentId::new(value).expect("test document identity is positive")
     }
@@ -382,8 +414,8 @@ mod tests {
     }
 
     #[test]
-    fn default_is_the_empty_neutral_batch() {
-        let batch = WriteBatch::default();
+    fn preparation_creates_an_empty_neutral_batch() {
+        let batch = test_preparation().write_batch();
         assert!(batch.is_empty());
         assert_eq!(batch.operation_count(), 0);
         assert_eq!(batch.asserted_facts().len(), 0);
@@ -395,7 +427,7 @@ mod tests {
 
     #[test]
     fn duplicate_identical_assertions_coalesce() {
-        let mut batch = WriteBatch::new();
+        let mut batch = test_preparation().write_batch();
         let fact = fact("edge", &[1], Some(&[2]));
         batch.assert_fact(fact.clone()).expect("first assertion");
         batch.assert_fact(fact).expect("identical assertion");
@@ -406,7 +438,7 @@ mod tests {
 
     #[test]
     fn assertion_provenance_conflict_is_rejected_without_replacing_the_first_fact() {
-        let mut batch = WriteBatch::new();
+        let mut batch = test_preparation().write_batch();
         batch
             .assert_fact(fact("edge", &[1], Some(&[2])))
             .expect("first assertion");
@@ -434,7 +466,7 @@ mod tests {
 
     #[test]
     fn absent_and_present_provenance_are_different() {
-        let mut batch = WriteBatch::new();
+        let mut batch = test_preparation().write_batch();
         batch
             .assert_fact(fact("edge", &[1], None))
             .expect("first assertion");
@@ -446,7 +478,7 @@ mod tests {
 
     #[test]
     fn duplicate_retractions_coalesce() {
-        let mut batch = WriteBatch::new();
+        let mut batch = test_preparation().write_batch();
         batch
             .retract_fact(fact_key("edge", &[1]))
             .expect("first retraction");
@@ -460,7 +492,7 @@ mod tests {
 
     #[test]
     fn assertion_then_retraction_is_rejected_without_losing_the_assertion() {
-        let mut batch = WriteBatch::new();
+        let mut batch = test_preparation().write_batch();
         batch
             .assert_fact(fact("edge", &[1], None))
             .expect("assertion");
@@ -477,7 +509,7 @@ mod tests {
 
     #[test]
     fn retraction_then_assertion_is_rejected_without_losing_the_retraction() {
-        let mut batch = WriteBatch::new();
+        let mut batch = test_preparation().write_batch();
         batch
             .retract_fact(fact_key("edge", &[1]))
             .expect("retraction");
@@ -492,17 +524,19 @@ mod tests {
 
     #[test]
     fn document_creates_preserve_distinct_operations_even_for_equal_bodies() {
-        let mut batch = WriteBatch::new();
+        let mut batch = test_preparation().write_batch();
         batch
             .create_document(DocumentCreate::new(
                 document_id(1),
                 DocumentBody::new(vec![1]),
+                batch.binding.clone(),
             ))
             .expect("first create");
         batch
             .create_document(DocumentCreate::new(
                 document_id(2),
                 DocumentBody::new(vec![1]),
+                batch.binding.clone(),
             ))
             .expect("second create");
 
@@ -512,8 +546,12 @@ mod tests {
 
     #[test]
     fn exact_document_create_duplicates_coalesce_but_conflicting_bodies_fail() {
-        let mut batch = WriteBatch::new();
-        let first = DocumentCreate::new(document_id(1), DocumentBody::new(vec![1]));
+        let mut batch = test_preparation().write_batch();
+        let first = DocumentCreate::new(
+            document_id(1),
+            DocumentBody::new(vec![1]),
+            batch.binding.clone(),
+        );
         batch.create_document(first.clone()).expect("first create");
         batch
             .create_document(first.clone())
@@ -524,6 +562,7 @@ mod tests {
             batch.create_document(DocumentCreate::new(
                 document_id(1),
                 DocumentBody::new(vec![2]),
+                batch.binding.clone(),
             )),
             Err(BatchError::DocumentCreateConflict {
                 document_id: document_id(1)
@@ -533,11 +572,12 @@ mod tests {
 
     #[test]
     fn document_cannot_be_created_and_revised_in_one_batch() {
-        let mut create_first = WriteBatch::new();
+        let mut create_first = test_preparation().write_batch();
         create_first
             .create_document(DocumentCreate::new(
                 document_id(1),
                 DocumentBody::new(vec![1]),
+                create_first.binding.clone(),
             ))
             .expect("create");
         assert_eq!(
@@ -551,7 +591,7 @@ mod tests {
             })
         );
 
-        let mut revise_first = WriteBatch::new();
+        let mut revise_first = test_preparation().write_batch();
         revise_first
             .revise_document(DocumentRevision::new(
                 document_id(1),
@@ -563,6 +603,7 @@ mod tests {
             revise_first.create_document(DocumentCreate::new(
                 document_id(1),
                 DocumentBody::new(vec![1]),
+                revise_first.binding.clone(),
             )),
             Err(BatchError::CreateAndReviseDocument {
                 document_id: document_id(1)
@@ -572,7 +613,7 @@ mod tests {
 
     #[test]
     fn only_one_revision_per_document_is_accepted() {
-        let mut batch = WriteBatch::new();
+        let mut batch = test_preparation().write_batch();
         let first = DocumentRevision::new(
             document_id(1),
             Revision::INITIAL,
@@ -601,7 +642,7 @@ mod tests {
 
     #[test]
     fn revisions_for_different_documents_are_accepted() {
-        let mut batch = WriteBatch::new();
+        let mut batch = test_preparation().write_batch();
         for id in [1, 2] {
             batch
                 .revise_document(DocumentRevision::new(
@@ -617,7 +658,7 @@ mod tests {
 
     #[test]
     fn duplicate_entity_address_is_rejected_without_replacing_the_first_create() {
-        let mut batch = WriteBatch::new();
+        let mut batch = test_preparation().write_batch();
         let first = EntityCreate::new(EntityAddress::new(vec![1]));
         batch.create_entity(first.clone()).expect("first entity");
 
@@ -632,13 +673,14 @@ mod tests {
 
     #[test]
     fn mixed_batch_reports_its_normalized_operation_count() {
-        let mut batch = WriteBatch::new();
+        let mut batch = test_preparation().write_batch();
         batch.assert_fact(fact("a", &[1], None)).expect("assertion");
         batch.retract_fact(fact_key("b", &[2])).expect("retraction");
         batch
             .create_document(DocumentCreate::new(
                 document_id(3),
                 DocumentBody::new(vec![3]),
+                batch.binding.clone(),
             ))
             .expect("document");
         batch

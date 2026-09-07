@@ -1,39 +1,34 @@
-use std::{
-    fmt,
-    path::Path,
-    sync::{
-        Arc,
-        atomic::{AtomicI64, Ordering},
-    },
-};
+use std::{fmt, path::Path, sync::Arc};
 
 use tokio::sync::Mutex;
 use turso::{Builder, Connection, Database as TursoDatabase};
 
 use crate::{
-    DocumentBody, DocumentCreate, DocumentId, DocumentRecord, EntityAddress, EntityId,
-    EntityRecord, Error, InputFact, Result, Revision, WriteBatch, WriteResult, document, entity,
-    fact,
-    schema::{enable_foreign_keys, initialize, probe},
+    DocumentId, DocumentRecord, EntityAddress, EntityId, EntityRecord, Error, InputFact,
+    Preparation, Result, Revision, Snapshot, WriteBatch, WriteResult, document, entity, fact,
+    schema::{advance_commit_revision, enable_foreign_keys, initialize, probe},
     transaction::{Deferred, Immediate},
 };
 
-/// A cloneable handle to one retained local database connection.
-///
-/// One external leader must open a file once and distribute clones. Multiple
-/// independently opened owners for the same file are outside this contract.
+/// A cloneable local write capability. Independent processes may open the same
+/// file; only short SQL write transactions acquire the native writer lock.
 #[derive(Clone)]
 pub struct Database {
     inner: Arc<Inner>,
 }
 
 struct Inner {
-    // Retain the database owner as well as its one connection. V1 retries
-    // Turso's lazy rollback on that connection; the owner also leaves a
-    // reconnect boundary available without reopening the file.
     _backend: TursoDatabase,
     connection: Mutex<Connection>,
-    next_document_id: AtomicI64,
+    identity: Arc<()>,
+}
+
+/// An existing database's query-only capability, with no initialization,
+/// allocation, or write entry point. Native WAL sidecars may still be managed
+/// by Turso while reading.
+#[derive(Clone)]
+pub struct ReadDatabase {
+    inner: Arc<Inner>,
 }
 
 impl Database {
@@ -55,29 +50,28 @@ impl Database {
                 source,
             })?;
         }
-        Self::open_backend(path).await
+        Self::open_backend(path, true).await
     }
 
-    /// Allocates a compact identity and prepares a document creation command.
-    ///
-    /// The returned command is bound to this database owner's lifetime. Its
-    /// identity makes the borrowed command independently reconcilable if an
-    /// apply future is cancelled or its commit acknowledgement is lost.
-    pub fn prepare_document(&self, body: DocumentBody) -> Result<DocumentCreate> {
-        let document_id = self
-            .inner
-            .next_document_id
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
-                if current <= 0 {
-                    None
-                } else {
-                    Some(current.checked_add(1).unwrap_or(0))
-                }
-            })
-            .map_err(|_| Error::document_identity_exhausted())?;
-        let document_id = DocumentId::new(document_id)
-            .expect("the allocator stores only positive document identities");
-        Ok(DocumentCreate::new(document_id, body))
+    /// Opens an existing regular database without creating directories or
+    /// initializing an absent storage schema.
+    pub async fn open_existing(path: impl AsRef<Path>) -> Result<Self> {
+        let path = existing_path(path.as_ref())?;
+        Self::open_backend(path, false).await
+    }
+
+    /// Captures coherent authority and a shared document allocator, releasing
+    /// the read transaction before returning to domain preparation.
+    pub async fn prepare(&self) -> Result<Preparation> {
+        let snapshot = self.snapshot().await?;
+        Ok(Preparation::new(snapshot, self.inner.identity.clone()))
+    }
+
+    /// Captures facts, all immutable documents/current pointers, and entities
+    /// in one read transaction. No backend cursor escapes.
+    pub async fn snapshot(&self) -> Result<Snapshot> {
+        self.read(async |transaction| Snapshot::capture(transaction).await)
+            .await
     }
 
     /// Applies one normalized cross-store change atomically.
@@ -85,11 +79,13 @@ impl Database {
     /// The borrowed batch remains available to the caller if commit outcome is
     /// unknown and domain-specific reconciliation is required.
     pub async fn apply(&self, batch: &WriteBatch) -> Result<WriteResult> {
-        if batch.is_empty() {
-            return Ok(WriteResult::new(0, 0, Vec::new(), Vec::new(), Vec::new()));
+        if !batch.binding().belongs_to(&self.inner.identity) {
+            return Err(Error::ForeignPreparation);
         }
 
         self.write(async |transaction| {
+            advance_commit_revision(transaction, batch.binding().revision(), !batch.is_empty())
+                .await?;
             let inserted_fact_count =
                 fact::apply_assertions(transaction, batch.asserted_facts()).await?;
             let retracted_fact_count =
@@ -157,8 +153,9 @@ impl Database {
             .await
     }
 
-    async fn open_backend(path: &str) -> Result<Self> {
+    async fn open_backend(path: &str, create: bool) -> Result<Self> {
         let backend = Builder::new_local(path)
+            .experimental_multiprocess_wal(path != ":memory:")
             .build()
             .await
             .map_err(|error| Error::backend("open local database", error))?;
@@ -170,29 +167,26 @@ impl Database {
             inner: Arc::new(Inner {
                 _backend: backend,
                 connection: Mutex::new(connection),
-                next_document_id: AtomicI64::new(0),
+                identity: Arc::new(()),
             }),
         };
-        database
-            .write(async |transaction| initialize(transaction).await)
-            .await?;
+        if create {
+            database
+                .write(async |transaction| initialize(transaction).await)
+                .await?;
+        }
         database
             .read(async |transaction| probe(transaction).await)
             .await?;
-        let next_document_id = database
-            .read(async |transaction| document::next_identity(transaction).await)
-            .await?
-            .map_or(0, DocumentId::get);
         database
-            .inner
-            .next_document_id
-            .store(next_document_id, Ordering::Relaxed);
+            .read(async |transaction| document::next_identity(transaction).await)
+            .await?;
         Ok(database)
     }
 
     #[cfg(test)]
     pub(crate) async fn in_memory() -> Result<Self> {
-        Self::open_backend(":memory:").await
+        Self::open_backend(":memory:", true).await
     }
 
     pub(crate) async fn read<T, F>(&self, operation: F) -> Result<T>
@@ -226,6 +220,52 @@ impl Database {
     }
 }
 
+impl ReadDatabase {
+    /// Opens only an already-present regular database, validating its storage
+    /// family without initialization. Missing files are never created.
+    pub async fn open(path: impl AsRef<Path>) -> Result<Self> {
+        let database = Database::open_existing(path).await?;
+        Ok(Self {
+            inner: database.inner,
+        })
+    }
+
+    /// Captures one immutable, fully coherent storage view.
+    pub async fn snapshot(&self) -> Result<Snapshot> {
+        let mut connection = self.inner.connection.lock().await;
+        let transaction = Deferred::begin(&mut connection).await?;
+        match Snapshot::capture(&transaction).await {
+            Ok(snapshot) => {
+                transaction.commit().await?;
+                Ok(snapshot)
+            }
+            Err(error) => Err(transaction.rollback(error).await),
+        }
+    }
+}
+
+impl fmt::Debug for ReadDatabase {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("ReadDatabase")
+            .field("backend", &"local")
+            .finish_non_exhaustive()
+    }
+}
+
+fn existing_path(path: &Path) -> Result<&str> {
+    let metadata = std::fs::symlink_metadata(path).map_err(|source| Error::OpenFile {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    if !metadata.file_type().is_file() {
+        return Err(Error::InvalidPath(path.to_path_buf()));
+    }
+    path.to_str()
+        .filter(|path| !path.is_empty() && *path != ":memory:")
+        .ok_or_else(|| Error::InvalidPath(path.to_path_buf()))
+}
+
 impl fmt::Debug for Database {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
@@ -251,7 +291,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        EntityCreate, ErrorKind,
+        DocumentBody, EntityCreate, ErrorKind,
         schema::{APPLICATION_ID, SCHEMA_VERSION},
     };
 
@@ -278,7 +318,7 @@ mod tests {
     impl Drop for TestDatabaseFile {
         fn drop(&mut self) {
             let _ = std::fs::remove_file(&self.0);
-            for suffix in ["-shm", "-wal"] {
+            for suffix in ["-shm", "-wal", "-tshm"] {
                 let _ = std::fs::remove_file(format!("{}{suffix}", self.0.display()));
             }
         }
@@ -330,6 +370,113 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn native_write_contention_does_not_block_readers_and_allows_unchanged_retry() {
+        use std::time::Duration;
+
+        let file = TestDatabaseFile::new("native-contention");
+        let owner = Database::open(file.path()).await.expect("initialize");
+        let contender = Database::open_existing(file.path())
+            .await
+            .expect("contender");
+        let reader = ReadDatabase::open(file.path())
+            .await
+            .expect("read capability");
+        let preparation = contender.prepare().await.expect("capture contender state");
+        let mut batch = preparation.write_batch();
+        batch
+            .create_entity(EntityCreate::new(EntityAddress::new(
+                b"after-contention".as_slice(),
+            )))
+            .expect("batch");
+        let entered = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+        let owned_entered = entered.clone();
+        let owned_release = release.clone();
+        let holder = tokio::spawn(async move {
+            owner
+                .write(async |_transaction| {
+                    owned_entered.notify_one();
+                    owned_release.notified().await;
+                    Ok(())
+                })
+                .await
+        });
+        tokio::time::timeout(Duration::from_secs(5), entered.notified())
+            .await
+            .expect("writer entered native transaction");
+        let read = tokio::time::timeout(Duration::from_secs(5), reader.snapshot())
+            .await
+            .expect("reader completes while writer lock remains held")
+            .expect("read succeeds");
+        assert_eq!(read.revision(), preparation.snapshot().revision());
+        let outcome = tokio::time::timeout(Duration::from_secs(5), contender.apply(&batch))
+            .await
+            .expect("native contention returns without indefinite waiting");
+        release.notify_one();
+        tokio::time::timeout(Duration::from_secs(5), holder)
+            .await
+            .expect("release exact holder task")
+            .expect("join holder")
+            .expect("holder commit");
+        assert_eq!(
+            outcome
+                .expect_err("another writer owns the short transaction")
+                .kind(),
+            ErrorKind::Contention
+        );
+        contender
+            .apply(&batch)
+            .await
+            .expect("unchanged request succeeds after proven no-commit contention");
+    }
+
+    #[tokio::test]
+    async fn maximum_commit_revision_rejects_writes_without_wrapping_or_partial_effects() {
+        let database = Database::in_memory().await.expect("initialize");
+        database
+            .write(async |transaction| {
+                transaction
+                    .execute(
+                        "UPDATE pisct_db_metadata SET commit_revision = ?1",
+                        (i64::MAX,),
+                    )
+                    .await?;
+                Ok(())
+            })
+            .await
+            .expect("maximum-revision fixture");
+        let preparation = database
+            .prepare()
+            .await
+            .expect("maximum is a valid captured revision");
+        let mut batch = preparation.write_batch();
+        batch
+            .create_entity(EntityCreate::new(EntityAddress::new(
+                b"must-not-exist".as_slice(),
+            )))
+            .expect("batch");
+        assert_eq!(
+            database
+                .apply(&batch)
+                .await
+                .expect_err("revision cannot wrap")
+                .kind(),
+            ErrorKind::Exhausted
+        );
+        let after = database.snapshot().await.expect("read retained state");
+        assert_eq!(after.revision(), preparation.snapshot().revision());
+        assert!(
+            after
+                .entity_by_address(&EntityAddress::new(b"must-not-exist".as_slice()))
+                .is_none()
+        );
+        database
+            .apply(&preparation.write_batch())
+            .await
+            .expect("empty guarded write does not need a next revision");
+    }
+
+    #[tokio::test]
     async fn deferred_capability_rejects_mutation_and_the_next_write_recovers() {
         let database = Database::in_memory().await.expect("database should open");
         let error = database
@@ -350,7 +497,11 @@ mod tests {
             .expect_err("query-only enforcement must reject mutation through the query API");
         assert_eq!(error.kind(), ErrorKind::Backend);
 
-        let mut batch = WriteBatch::new();
+        let mut batch = database
+            .prepare()
+            .await
+            .expect("capture write basis")
+            .write_batch();
         batch
             .create_entity(EntityCreate::new(EntityAddress::new(b"allowed".as_slice())))
             .expect("entity should enter batch");
@@ -385,9 +536,13 @@ mod tests {
     #[tokio::test]
     async fn clones_allocate_unique_monotonic_document_identities() {
         let database = Database::in_memory().await.expect("database should open");
+        let preparation = database
+            .prepare()
+            .await
+            .expect("capture shared preparation");
         let mut tasks = Vec::new();
         for _ in 0..4 {
-            let clone = database.clone();
+            let clone = preparation.clone();
             tasks.push(tokio::spawn(async move {
                 (0..64)
                     .map(|_| {
@@ -416,10 +571,11 @@ mod tests {
         let database = Database::open(file.path())
             .await
             .expect("database should open");
-        let committed = database
+        let preparation = database.prepare().await.expect("capture allocation basis");
+        let committed = preparation
             .prepare_document(DocumentBody::new(b"committed".as_slice()))
             .expect("first identity should be available");
-        let mut batch = WriteBatch::new();
+        let mut batch = preparation.write_batch();
         batch
             .create_document(committed.clone())
             .expect("document should enter batch");
@@ -427,7 +583,7 @@ mod tests {
             .apply(&batch)
             .await
             .expect("document should commit");
-        let abandoned = database
+        let abandoned = preparation
             .prepare_document(DocumentBody::new(b"abandoned".as_slice()))
             .expect("second identity should be available");
         assert_eq!(abandoned.document_id().get(), 2);
@@ -437,6 +593,9 @@ mod tests {
             .await
             .expect("database should reopen");
         let next = reopened
+            .prepare()
+            .await
+            .expect("capture reopened basis")
             .prepare_document(DocumentBody::new(b"next".as_slice()))
             .expect("abandoned identity may be reused by the new owner session");
         assert_eq!(committed.document_id().get(), 1);
@@ -472,6 +631,9 @@ mod tests {
             .await
             .expect("maximum identity is structurally valid");
         let error = database
+            .prepare()
+            .await
+            .expect("capture exhausted basis")
             .prepare_document(DocumentBody::new(b"impossible".as_slice()))
             .expect_err("allocator must not wrap past the maximum identity");
         assert_eq!(error.kind(), ErrorKind::Exhausted);
@@ -569,7 +731,7 @@ mod tests {
         );
         with_raw_database(file.path(), async |connection| {
             connection
-                .execute("PRAGMA user_version = 2", ())
+                .execute("PRAGMA user_version = 999", ())
                 .await
                 .expect("fixture version should change");
         })

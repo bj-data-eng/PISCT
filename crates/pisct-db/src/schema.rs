@@ -3,12 +3,12 @@ use std::collections::BTreeSet;
 use turso::Connection;
 
 use crate::{
-    Error, Result,
+    DatabaseRevision, Error, Result,
     transaction::{Deferred, Immediate},
 };
 
 pub(crate) const APPLICATION_ID: i64 = 1_346_650_691; // ASCII "PDBC".
-pub(crate) const SCHEMA_VERSION: u32 = 1;
+pub(crate) const SCHEMA_VERSION: u32 = 2;
 
 const TABLE_NAMES: &[&str] = &[
     "pisct_db_metadata",
@@ -22,9 +22,10 @@ const TABLE_NAMES: &[&str] = &[
 const SCHEMA: &str = "
 CREATE TABLE pisct_db_metadata (
     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
-    schema_version INTEGER NOT NULL CHECK (schema_version = 1)
+    schema_version INTEGER NOT NULL CHECK (schema_version = 2),
+    commit_revision INTEGER NOT NULL CHECK (commit_revision >= 0)
 ) STRICT;
-INSERT INTO pisct_db_metadata (singleton, schema_version) VALUES (1, 1);
+INSERT INTO pisct_db_metadata (singleton, schema_version, commit_revision) VALUES (1, 2, 0);
 
 CREATE TABLE pisct_db_relations (
     id INTEGER PRIMARY KEY,
@@ -81,6 +82,7 @@ const EXPECTED_COLUMNS: &[(&str, &[ExpectedColumn])] = &[
         &[
             ExpectedColumn::new("singleton", "INTEGER", false, true),
             ExpectedColumn::new("schema_version", "INTEGER", true, false),
+            ExpectedColumn::new("commit_revision", "INTEGER", true, false),
         ],
     ),
     (
@@ -541,6 +543,55 @@ async fn probe_metadata(transaction: &Deferred<'_>) -> Result<()> {
             "pisct_db_metadata",
             format!("expected row (1, {SCHEMA_VERSION}), found ({singleton}, {version})"),
         ));
+    }
+    commit_revision(transaction).await?;
+    Ok(())
+}
+
+pub(crate) async fn commit_revision(transaction: &Deferred<'_>) -> Result<DatabaseRevision> {
+    let revisions = transaction
+        .query_map(
+            "SELECT commit_revision FROM pisct_db_metadata WHERE singleton = 1",
+            (),
+            |row| {
+                row.get::<i64>(0)
+                    .map_err(|error| Error::backend("decode database commit revision", error))
+            },
+        )
+        .await?;
+    DatabaseRevision::decode(one_integer(revisions, "commit_revision")?)
+}
+
+/// Called before any batch effects while the immediate writer transaction is
+/// held. The revision update rolls back together with every later batch error.
+pub(crate) async fn advance_commit_revision(
+    transaction: &Immediate<'_>,
+    expected: DatabaseRevision,
+    advance: bool,
+) -> Result<()> {
+    let revisions = transaction
+        .query_map(
+            "SELECT commit_revision FROM pisct_db_metadata WHERE singleton = 1",
+            (),
+            |row| {
+                row.get::<i64>(0)
+                    .map_err(|error| Error::backend("decode write commit revision", error))
+            },
+        )
+        .await?;
+    let actual = DatabaseRevision::decode(one_integer(revisions, "commit_revision")?)?;
+    if actual != expected {
+        return Err(Error::StaleSnapshot { expected, actual });
+    }
+    if advance {
+        let next = expected.next()?;
+        let changed = transaction.execute("UPDATE pisct_db_metadata SET commit_revision = ?1 WHERE singleton = 1 AND commit_revision = ?2", (next.get(), expected.get())).await?;
+        if changed != 1 {
+            return Err(Error::invalid_schema(
+                "commit_revision",
+                "guarded revision update did not affect exactly one row",
+            ));
+        }
     }
     Ok(())
 }

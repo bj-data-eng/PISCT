@@ -1,6 +1,6 @@
 use std::{error::Error as StdError, fmt, path::PathBuf};
 
-use crate::{DocumentId, EntityAddress, EntityId, FactKey, Revision};
+use crate::{DatabaseRevision, DocumentId, EntityAddress, EntityId, FactKey, Revision};
 
 /// The crate-owned result type.
 pub type Result<T> = std::result::Result<T, Error>;
@@ -29,6 +29,8 @@ pub enum ErrorKind {
     Exhausted,
     /// Turso rejected or could not complete an operation.
     Backend,
+    /// Native write contention; no successful commit is reported.
+    Contention,
     /// Both an operation and its explicit rollback failed.
     Cleanup,
     /// A write commit returned without a knowable outcome.
@@ -80,6 +82,16 @@ pub enum Error {
         path: PathBuf,
         source: std::io::Error,
     },
+    OpenFile {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+    ForeignPreparation,
+    StaleSnapshot {
+        expected: DatabaseRevision,
+        actual: DatabaseRevision,
+    },
+    CommitRevisionExhausted,
     ForeignDatabase {
         found_application_id: i64,
     },
@@ -114,6 +126,7 @@ pub enum Error {
         document_id: DocumentId,
     },
     Backend(BackendError),
+    Contention(BackendError),
     Cleanup {
         operation: Box<Error>,
         rollback: BackendError,
@@ -126,26 +139,35 @@ impl Error {
     pub const fn kind(&self) -> ErrorKind {
         match self {
             Self::InvalidPath(_) => ErrorKind::InvalidPath,
-            Self::CreateDirectory { .. } => ErrorKind::Filesystem,
+            Self::CreateDirectory { .. } | Self::OpenFile { .. } => ErrorKind::Filesystem,
             Self::ForeignDatabase { .. } => ErrorKind::ForeignDatabase,
             Self::UnsupportedVersion { .. } => ErrorKind::UnsupportedVersion,
             Self::InvalidSchema { .. } => ErrorKind::InvalidSchema,
             Self::DocumentNotFound { .. } => ErrorKind::NotFound,
-            Self::StaleDocumentRevision { .. } => ErrorKind::Stale,
+            Self::StaleDocumentRevision { .. } | Self::StaleSnapshot { .. } => ErrorKind::Stale,
             Self::StoredFactProvenanceConflict { .. }
             | Self::DocumentIdentityExists { .. }
-            | Self::EntityAddressExists { .. } => ErrorKind::Conflict,
-            Self::DocumentIdentityExhausted | Self::RevisionExhausted { .. } => {
-                ErrorKind::Exhausted
-            }
+            | Self::EntityAddressExists { .. }
+            | Self::ForeignPreparation => ErrorKind::Conflict,
+            Self::DocumentIdentityExhausted
+            | Self::RevisionExhausted { .. }
+            | Self::CommitRevisionExhausted => ErrorKind::Exhausted,
             Self::Backend(_) => ErrorKind::Backend,
+            Self::Contention(_) => ErrorKind::Contention,
             Self::Cleanup { .. } => ErrorKind::Cleanup,
             Self::CommitOutcomeUnknown(_) => ErrorKind::CommitOutcomeUnknown,
         }
     }
 
     pub(crate) fn backend(operation: &'static str, source: turso::Error) -> Self {
-        Self::Backend(BackendError::new(operation, source))
+        if matches!(
+            source,
+            turso::Error::Busy(_) | turso::Error::BusySnapshot(_)
+        ) {
+            Self::Contention(BackendError::new(operation, source))
+        } else {
+            Self::Backend(BackendError::new(operation, source))
+        }
     }
 
     pub(crate) fn invalid_schema(object: impl Into<String>, reason: impl Into<String>) -> Self {
@@ -218,6 +240,23 @@ impl fmt::Display for Error {
             Self::CreateDirectory { path, source } => {
                 write!(formatter, "cannot create {}: {source}", path.display())
             }
+            Self::OpenFile { path, source } => write!(
+                formatter,
+                "cannot open existing database {}: {source}",
+                path.display()
+            ),
+            Self::ForeignPreparation => {
+                formatter.write_str("write preparation belongs to another database owner")
+            }
+            Self::StaleSnapshot { expected, actual } => write!(
+                formatter,
+                "database commit revision is {}, not captured {}",
+                actual.get(),
+                expected.get()
+            ),
+            Self::CommitRevisionExhausted => {
+                formatter.write_str("database exhausted its commit revision range")
+            }
             Self::ForeignDatabase {
                 found_application_id,
             } => write!(
@@ -270,6 +309,7 @@ impl fmt::Display for Error {
                 formatter.write_str("database exhausted its document identity range")
             }
             Self::Backend(error) => error.fmt(formatter),
+            Self::Contention(error) => write!(formatter, "database contention: {error}"),
             Self::Cleanup {
                 operation,
                 rollback,
@@ -287,9 +327,11 @@ impl fmt::Display for Error {
 impl StdError for Error {
     fn source(&self) -> Option<&(dyn StdError + 'static)> {
         match self {
-            Self::Backend(error) | Self::CommitOutcomeUnknown(error) => Some(error),
+            Self::Backend(error) | Self::Contention(error) | Self::CommitOutcomeUnknown(error) => {
+                Some(error)
+            }
             Self::Cleanup { operation, .. } => Some(operation.as_ref()),
-            Self::CreateDirectory { source, .. } => Some(source),
+            Self::CreateDirectory { source, .. } | Self::OpenFile { source, .. } => Some(source),
             Self::InvalidPath(_)
             | Self::ForeignDatabase { .. }
             | Self::UnsupportedVersion { .. }
@@ -300,7 +342,10 @@ impl StdError for Error {
             | Self::DocumentIdentityExists { .. }
             | Self::EntityAddressExists { .. }
             | Self::DocumentIdentityExhausted
-            | Self::RevisionExhausted { .. } => None,
+            | Self::RevisionExhausted { .. }
+            | Self::ForeignPreparation
+            | Self::StaleSnapshot { .. }
+            | Self::CommitRevisionExhausted => None,
         }
     }
 }
