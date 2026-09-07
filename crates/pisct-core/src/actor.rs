@@ -268,13 +268,42 @@ pub struct CoreOwner {
 impl CoreOwner {
     /// Loads authoritative state and constructs one bounded owner.
     pub async fn open(database: Database, git: GitRuntime, config: CoreConfig) -> Result<Self> {
-        let capacity = config.limits().mailbox_capacity();
         let (persistence, domain) = Persistence::open(
             database,
             config.limits().clone(),
             config.storage_record_limit(),
         )
         .await?;
+        Self::from_persistence(persistence, domain, git, config)
+    }
+
+    /// Constructs an existing-only owner from a shared database preparation.
+    ///
+    /// Every cross-domain precondition must be read from this same preparation.
+    /// This constructor never initializes an absent domain family or refreshes
+    /// the caller's snapshot behind its back.
+    pub fn open_prepared(
+        database: Database,
+        preparation: pisct_db::Preparation,
+        git: GitRuntime,
+        config: CoreConfig,
+    ) -> Result<Self> {
+        let (persistence, domain) = Persistence::open_prepared(
+            database,
+            preparation,
+            config.limits().clone(),
+            config.storage_record_limit(),
+        )?;
+        Self::from_persistence(persistence, domain, git, config)
+    }
+
+    fn from_persistence(
+        persistence: Persistence,
+        domain: DomainState,
+        git: GitRuntime,
+        config: CoreConfig,
+    ) -> Result<Self> {
+        let capacity = config.limits().mailbox_capacity();
         let projects = projection::rebuild(&domain)?;
         let lifecycles = projection::rebuild_lifecycle(&domain, &projects)?;
         if lifecycles
@@ -403,22 +432,7 @@ impl CoreOwner {
                     let _ = response.send(Err(error));
                     return None;
                 }
-                let retry = (*command).clone();
-                let mut result = self.execute(*command).await;
-                if matches!(
-                    result.as_ref().err(),
-                    Some(error)
-                        if error.phase() == Phase::Persist
-                            && matches!(error.kind(), ErrorKind::Stale | ErrorKind::Conflict)
-                ) {
-                    // A divergent CAS readback has already installed the
-                    // winner's complete authority. Replay this one admitted
-                    // command through the ordinary natural-identity guards:
-                    // exact history recovers, changed meaning conflicts, and
-                    // an overtaken operation stays stale. The replay is
-                    // deliberately bounded to one pass.
-                    result = self.execute(retry).await;
-                }
+                let result = self.execute(*command).await;
                 match result {
                     Err(error) if is_fatal(error.kind()) => {
                         let _ = response.send(Err(error.clone()));

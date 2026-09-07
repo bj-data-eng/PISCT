@@ -148,7 +148,7 @@ async fn lost_commit_acknowledgement_reloads_the_exact_natural_post_state() {
         .reconcile_commit_after_kind(
             &initial,
             proposed.clone(),
-            &WriteBatch::new(),
+            &persistence.preparation().write_batch(),
             DatabaseErrorKind::CommitOutcomeUnknown,
         )
         .await
@@ -197,7 +197,7 @@ async fn workspace_epoch_can_guard_workspace_scoped_mutations() {
 #[tokio::test]
 async fn unknown_owned_relation_fails_closed_without_harming_foreign_facts() {
     let (_directory, persistence, _initial) = persistence().await;
-    let mut foreign = WriteBatch::new();
+    let mut foreign = persistence.preparation().write_batch();
     foreign
         .assert_fact(InputFact::new(
             FactKey::new(
@@ -214,7 +214,7 @@ async fn unknown_owned_relation_fails_closed_without_harming_foreign_facts() {
         .expect("foreign fact commits");
     persistence.load().await.expect("foreign namespace ignored");
 
-    let mut unknown = WriteBatch::new();
+    let mut unknown = persistence.preparation().write_batch();
     unknown
         .assert_fact(InputFact::new(
             FactKey::new(
@@ -327,11 +327,11 @@ async fn encoded_storage_record_bound_is_exact_and_operational_on_reopen() {
 async fn oversized_stored_record_is_rejected_before_value_decoding() {
     let (_directory, persistence, _initial) = persistence().await;
     let raw = persistence
-        .database
+        .preparation()
         .prepare_document(DocumentBody::new(vec![0xff; 4_097]))
         .expect("opaque database body");
     let reference = DocumentReference::new(raw.document_id(), Revision::INITIAL);
-    let mut batch = WriteBatch::new();
+    let mut batch = persistence.preparation().write_batch();
     batch.create_document(raw).expect("raw document");
     batch
         .assert_fact(planning_fact(reference).to_input_fact())
@@ -367,11 +367,11 @@ async fn oversized_stored_record_is_rejected_before_value_decoding() {
 async fn commit_checks_newly_referenced_historical_record_before_publishing_facts() {
     let (_directory, persistence, initial) = persistence().await;
     let raw = persistence
-        .database
+        .preparation()
         .prepare_document(DocumentBody::new(Value::Text("a".repeat(4_096)).encode()))
         .expect("historical body");
     let reference = DocumentReference::new(raw.document_id(), Revision::INITIAL);
-    let mut batch = WriteBatch::new();
+    let mut batch = persistence.preparation().write_batch();
     batch.create_document(raw).expect("historical document");
     persistence
         .database

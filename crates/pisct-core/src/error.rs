@@ -30,6 +30,8 @@ pub enum ErrorKind {
     Unsupported,
     /// A required owned resource is temporarily unavailable.
     Unavailable,
+    /// A short native database write transaction is owned by another caller.
+    Contention,
     /// Persisted authoritative state is malformed or contradictory.
     CorruptState,
     /// The persistence boundary failed before a commit could succeed.

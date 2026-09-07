@@ -421,10 +421,15 @@ async fn distinct_project_race(
         .command(first_command)
         .await
         .expect("first creation");
+    let stale = second_handle
+        .command(second_command.clone())
+        .await
+        .expect_err("snapshot conflict never silently reexecutes the command");
+    assert_eq!(stale.kind(), ErrorKind::Stale);
     second_handle
         .command(second_command)
         .await
-        .expect("second creation reconciles and replays once");
+        .expect("an explicit unchanged invocation uses the reloaded snapshot");
     for project in [first_project, second_project] {
         second_handle
             .query(Query::Project(crate::ProjectQuery::new(project)))

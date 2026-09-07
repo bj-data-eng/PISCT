@@ -3,7 +3,6 @@ use std::time::Duration;
 use pisct_core::{CoreConfig, CoreLimits, CoreOwner, ErrorKind, Phase, ServeExit};
 use pisct_db::{
     Database, DocumentBody, DocumentId, FactKey, FactTuple, InputFact, RelationName, Revision,
-    WriteBatch,
 };
 use pisct_git::{GitLimits, GitRuntime};
 use pisct_state_machine::Value;
@@ -33,7 +32,11 @@ async fn database() -> (tempfile::TempDir, Database) {
 }
 
 async fn seed_v3_contract(database: &Database, capacity: u64) -> DocumentId {
-    let document = database
+    let preparation = database
+        .prepare()
+        .await
+        .expect("capture exact fixture basis");
+    let document = preparation
         .prepare_document(v3_contract(capacity))
         .expect("historical document");
     let id = document.document_id();
@@ -50,7 +53,7 @@ async fn seed_v3_contract(database: &Database, capacity: u64) -> DocumentId {
         ),
         None,
     );
-    let mut batch = WriteBatch::new();
+    let mut batch = preparation.write_batch();
     batch.create_document(document).expect("contract document");
     batch.assert_fact(fact).expect("contract fact");
     database

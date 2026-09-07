@@ -1,10 +1,13 @@
 //! Atomic persistence of authoritative core facts and immutable documents.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Mutex,
+};
 
 use pisct_db::{
     BatchError, Database, DocumentBody, DocumentCreate, DocumentRevision, Error as DatabaseError,
-    ErrorKind as DatabaseErrorKind, Revision, WriteBatch,
+    ErrorKind as DatabaseErrorKind, Preparation, Revision, Snapshot, WriteBatch,
 };
 use pisct_state_machine::Value;
 
@@ -26,18 +29,30 @@ use crate::{
 /// Database adapter owned by the core actor.
 pub(crate) struct Persistence {
     database: Database,
+    preparation: Mutex<Preparation>,
     limits: CoreLimits,
     storage_record_limit: StorageRecordLimit,
 }
 
 /// An immutable document whose database identity has been reserved by this
 /// owner session but whose bytes have not necessarily committed yet.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug)]
 pub(crate) struct PreparedDocument {
     create: DocumentCreate,
     reference: DocumentReference,
     value: Value,
+    preparation: Preparation,
 }
+
+impl PartialEq for PreparedDocument {
+    fn eq(&self, other: &Self) -> bool {
+        self.create == other.create
+            && self.reference == other.reference
+            && self.value == other.value
+    }
+}
+
+impl Eq for PreparedDocument {}
 
 impl PreparedDocument {
     pub(crate) const fn reference(&self) -> DocumentReference {
@@ -278,14 +293,19 @@ impl Persistence {
                 error,
             )
         })?;
+        let preparation = database.prepare().await.map_err(map_database_error)?;
         let persistence = Self {
             database,
+            preparation: Mutex::new(preparation),
             limits,
             storage_record_limit,
         };
         let state = match persistence.load_optional().await? {
             Some(state) => state,
-            None => persistence.initialize().await?,
+            None => {
+                persistence.initialize().await?;
+                persistence.load().await?
+            }
         };
         Ok((persistence, state))
     }
@@ -295,6 +315,13 @@ impl Persistence {
         self.load_optional()
             .await?
             .ok_or_else(|| corrupt("core storage contract disappeared"))
+    }
+
+    fn preparation(&self) -> Preparation {
+        self.preparation
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone()
     }
 
     fn check_record_size(&self, body: &DocumentBody, phase: Phase) -> Result<()> {
@@ -321,9 +348,16 @@ impl Persistence {
 
     /// Reserves an immutable document identity without committing it.
     pub(crate) fn prepare_document(&self, value: Value) -> Result<PreparedDocument> {
+        self.prepare_document_in(&self.preparation(), value)
+    }
+
+    fn prepare_document_in(
+        &self,
+        preparation: &Preparation,
+        value: Value,
+    ) -> Result<PreparedDocument> {
         let body = self.encode_record(value.clone())?;
-        let create = self
-            .database
+        let create = preparation
             .prepare_document(body)
             .map_err(map_database_error)?;
         let reference = DocumentReference::new(create.document_id(), Revision::INITIAL);
@@ -331,6 +365,7 @@ impl Persistence {
             create,
             reference,
             value,
+            preparation: preparation.clone(),
         })
     }
 
@@ -390,7 +425,26 @@ impl Persistence {
             ));
         }
 
-        let mut batch = WriteBatch::new();
+        // A retry may retain documents prepared before this owner reloaded.
+        // Never relabel them with the newer snapshot or allocator.
+        let preparation = mutation.documents.values().next().map_or_else(
+            || self.preparation(),
+            |document| document.preparation.clone(),
+        );
+        if decode_snapshot(
+            preparation.snapshot(),
+            &self.limits,
+            self.storage_record_limit,
+        )?
+        .as_ref()
+            != Some(current)
+        {
+            return Ok(CommitResult {
+                state: self.load().await?,
+                disposition: CommitDisposition::Diverged(ErrorKind::Stale),
+            });
+        }
+        let mut batch = preparation.write_batch();
         let mut facts = current.cloned_facts();
         let mut documents = current.cloned_documents();
 
@@ -504,7 +558,10 @@ impl Persistence {
                 }
                 None => {
                     let epoch = 1;
-                    let prepared = self.prepare_document(workspace_epoch_body(workspace, epoch))?;
+                    let prepared = self.prepare_document_in(
+                        &preparation,
+                        workspace_epoch_body(workspace, epoch),
+                    )?;
                     let fact = workspace_epoch_fact(workspace, epoch, prepared.reference());
                     add_guard_fact(&mut batch, &mut facts, fact)?;
                     documents.insert(prepared.reference(), prepared.value().clone());
@@ -571,7 +628,8 @@ impl Persistence {
                 }
                 None => {
                     let epoch = 1;
-                    let prepared = self.prepare_document(project_epoch_body(project, epoch))?;
+                    let prepared =
+                        self.prepare_document_in(&preparation, project_epoch_body(project, epoch))?;
                     let fact = project_epoch_fact(project, epoch, prepared.reference());
                     add_guard_fact(&mut batch, &mut facts, fact)?;
                     documents.insert(prepared.reference(), prepared.value().clone());
@@ -592,11 +650,9 @@ impl Persistence {
         }
         for reference in &references {
             if !documents.contains_key(reference) {
-                let record = self
-                    .database
+                let record = preparation
+                    .snapshot()
                     .document_revision(reference.document_id(), reference.revision())
-                    .await
-                    .map_err(map_database_error)?
                     .ok_or_else(|| {
                         corrupt(format!(
                             "transition references missing document {} revision {}",
@@ -614,10 +670,25 @@ impl Persistence {
         let proposed = DomainState::from_parts(self.limits.clone(), facts, documents)?;
 
         match self.database.apply(&batch).await {
-            Ok(_) => Ok(CommitResult {
-                state: proposed,
-                disposition: CommitDisposition::Applied,
-            }),
+            Ok(_) => {
+                let observed = self.load().await.map_err(|error| {
+                    CoreError::with_source(
+                        ErrorKind::CommitOutcomeUnknown,
+                        Phase::Reconcile,
+                        "commit succeeded but subsequent authority could not be captured",
+                        error,
+                    )
+                })?;
+                let disposition = if observed == proposed {
+                    CommitDisposition::Applied
+                } else {
+                    CommitDisposition::Diverged(ErrorKind::CommitOutcomeUnknown)
+                };
+                Ok(CommitResult {
+                    state: observed,
+                    disposition,
+                })
+            }
             Err(error) => {
                 self.reconcile_commit(current, proposed, &batch, error)
                     .await
@@ -631,7 +702,7 @@ impl Persistence {
         let facts = BTreeSet::from([fact.clone()]);
         let documents = BTreeMap::from([(prepared.reference(), prepared.value().clone())]);
         let expected = DomainState::from_parts(self.limits.clone(), facts, documents)?;
-        let mut batch = WriteBatch::new();
+        let mut batch = self.preparation().write_batch();
         batch
             .assert_fact(fact.to_input_fact())
             .map_err(map_batch_error)?;
@@ -648,61 +719,114 @@ impl Persistence {
     }
 
     async fn load_optional(&self) -> Result<Option<DomainState>> {
-        let loaded = self
+        let preparation = self
             .database
-            .input_facts()
+            .prepare()
             .await
             .map_err(|error| map_database_error_at(error, Phase::Load))?;
-        let mut facts = BTreeSet::new();
-        for fact in &loaded {
-            if let Some((relation, value)) = codec::decode_fact(fact)? {
-                facts.insert(AuthoritativeFact::decode(relation, value)?);
-            }
+        let state = decode_snapshot(
+            preparation.snapshot(),
+            &self.limits,
+            self.storage_record_limit,
+        )?;
+        let mut current = self
+            .preparation
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if current.snapshot().revision() != preparation.snapshot().revision() {
+            *current = preparation;
         }
-        if facts.is_empty() {
-            return Ok(None);
-        }
-
-        let references = referenced_documents_in_facts(&facts)?;
-        let mut documents = BTreeMap::new();
-        for reference in references {
-            let record = self
-                .database
-                .document_revision(reference.document_id(), reference.revision())
-                .await
-                .map_err(|error| map_database_error_at(error, Phase::Load))?
-                .ok_or_else(|| {
-                    corrupt(format!(
-                        "core fact references missing document {} revision {}",
-                        reference.document_id(),
-                        reference.revision()
-                    ))
-                })?;
-            documents.insert(
-                reference,
-                self.decode_record(record.body(), "immutable core document")?,
-            );
-        }
-        let state = DomainState::from_parts(self.limits.clone(), facts, documents)?;
-        for reference in state.guard_documents() {
-            let current = self
-                .database
-                .document(reference.document_id())
-                .await
-                .map_err(|error| map_database_error_at(error, Phase::Load))?
-                .ok_or_else(|| corrupt("guard document disappeared"))?;
-            if current.revision() != reference.revision() {
-                return Err(corrupt(format!(
-                    "guard document {} points to revision {}, but revision {} is current",
-                    reference.document_id(),
-                    reference.revision(),
-                    current.revision()
-                )));
-            }
-        }
-        Ok(Some(state))
+        Ok(state)
     }
 
+    pub(crate) fn open_prepared(
+        database: Database,
+        preparation: Preparation,
+        limits: CoreLimits,
+        storage_record_limit: StorageRecordLimit,
+    ) -> Result<(Self, DomainState)> {
+        let state = decode_snapshot(preparation.snapshot(), &limits, storage_record_limit)?
+            .ok_or_else(|| {
+                corrupt("core storage contract is absent; initialize the workspace first")
+            })?;
+        Ok((
+            Self {
+                database,
+                preparation: Mutex::new(preparation),
+                limits,
+                storage_record_limit,
+            },
+            state,
+        ))
+    }
+}
+
+/// Reconstructs the core family without database or mutation capabilities.
+pub(crate) fn decode_snapshot(
+    snapshot: &Snapshot,
+    limits: &CoreLimits,
+    storage_record_limit: StorageRecordLimit,
+) -> Result<Option<DomainState>> {
+    limits.validate().map_err(|error| {
+        CoreError::with_source(
+            ErrorKind::InvalidConfiguration,
+            Phase::Load,
+            "core limits are invalid",
+            error,
+        )
+    })?;
+    let loaded = snapshot.input_facts();
+    let mut facts = BTreeSet::new();
+    for fact in loaded {
+        if let Some((relation, value)) = codec::decode_fact(fact)? {
+            facts.insert(AuthoritativeFact::decode(relation, value)?);
+        }
+    }
+    if facts.is_empty() {
+        return Ok(None);
+    }
+
+    let references = referenced_documents_in_facts(&facts)?;
+    let mut documents = BTreeMap::new();
+    for reference in references {
+        let record = snapshot
+            .document_revision(reference.document_id(), reference.revision())
+            .ok_or_else(|| {
+                corrupt(format!(
+                    "core fact references missing document {} revision {}",
+                    reference.document_id(),
+                    reference.revision()
+                ))
+            })?;
+        documents.insert(reference, {
+            if record.body().as_bytes().len() > storage_record_limit.get() {
+                return Err(CoreError::message(
+                    ErrorKind::ResourceLimit,
+                    Phase::Load,
+                    "encoded core record exceeds the operational storage record byte limit",
+                ));
+            }
+            codec::decode_document(record.body(), "immutable core document")?
+        });
+    }
+    let state = DomainState::from_parts(limits.clone(), facts, documents)?;
+    for reference in state.guard_documents() {
+        let current = snapshot
+            .document(reference.document_id())
+            .ok_or_else(|| corrupt("guard document disappeared"))?;
+        if current.revision() != reference.revision() {
+            return Err(corrupt(format!(
+                "guard document {} points to revision {}, but revision {} is current",
+                reference.document_id(),
+                reference.revision(),
+                current.revision()
+            )));
+        }
+    }
+    Ok(Some(state))
+}
+
+impl Persistence {
     async fn reconcile_commit(
         &self,
         current: &DomainState,
@@ -751,9 +875,15 @@ impl Persistence {
         if kind == DatabaseErrorKind::CommitOutcomeUnknown && stored == *current {
             match self.database.apply(batch).await {
                 Ok(_) => {
+                    let observed = self.reload_after_commit_error().await?;
+                    let disposition = if observed == proposed {
+                        CommitDisposition::Reconciled
+                    } else {
+                        CommitDisposition::Diverged(ErrorKind::CommitOutcomeUnknown)
+                    };
                     return Ok(CommitResult {
-                        state: proposed,
-                        disposition: CommitDisposition::Reconciled,
+                        state: observed,
+                        disposition,
                     });
                 }
                 Err(retry_error)
@@ -887,6 +1017,7 @@ fn map_database_error_at(error: DatabaseError, phase: Phase) -> CoreError {
         DatabaseErrorKind::Conflict => ErrorKind::Conflict,
         DatabaseErrorKind::Exhausted => ErrorKind::ResourceLimit,
         DatabaseErrorKind::CommitOutcomeUnknown => ErrorKind::CommitOutcomeUnknown,
+        DatabaseErrorKind::Contention => ErrorKind::Contention,
         DatabaseErrorKind::Backend | DatabaseErrorKind::Cleanup => ErrorKind::Persistence,
         _ => ErrorKind::Persistence,
     };
