@@ -69,6 +69,19 @@ fn row(name: &str, status: &str, verified: Option<bool>) -> DefectRow {
     DefectRow::new(cells).expect("sorted row")
 }
 
+#[test]
+fn multiline_evidence_preserves_line_breaks_and_rejects_other_controls() {
+    let evidence = row("First observation\nSecond observation", "open", None);
+    evidence.validate_against(&schema()).expect("LF text is valid");
+    assert_eq!(evidence.cells()[0].value(), &CellValue::Text("First observation\nSecond observation".into()));
+    for text in ["carriage\rreturn", "escape\u{1b}", "tab\there", "nul\0here"] {
+        let error = row(text, "open", None).validate_against(&schema()).unwrap_err();
+        assert!(error.to_string().contains("control character"), "{error}");
+    }
+    let error = row("plain", "unknown", None).validate_against(&schema()).unwrap_err();
+    assert!(error.to_string().contains("choice"), "{error}");
+}
+
 fn row_with_scalar_values() -> DefectRow {
     DefectRow::new(vec![
         Cell::new(key("count"), CellValue::Integer(17)),
