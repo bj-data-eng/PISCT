@@ -1,7 +1,6 @@
 use std::fs;
 
 use pisct_host::{Application, ErrorKind, Registry};
-use pisct_ledger::WorkspaceName;
 
 #[tokio::test]
 async fn an_unbound_creator_in_progress_returns_contention_without_mutation() {
@@ -24,7 +23,7 @@ async fn an_unbound_creator_in_progress_returns_contention_without_mutation() {
 
     let error = application
         .create_workspace(
-            WorkspaceName::new("alpha").unwrap(),
+            serde_json::from_str("\"alpha\"").unwrap(),
             Some(path.clone()),
             None,
         )
