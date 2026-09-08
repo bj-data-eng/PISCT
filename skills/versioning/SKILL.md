@@ -5,8 +5,7 @@ description: Classify the semantic version impact of an evidenced change, apply 
 
 # PISCT Versioning
 
-Classify and apply one source-backed version transition without requiring a
-specific delivery workflow or lifecycle stage. The caller owns repository and
+Classify and apply one source-backed version transition. The caller owns repository and
 change scope, mutation authority, review cadence, commit permission, and any
 release or publication workflow. This skill owns only semantic classification,
 authorized version edits, their mechanically coupled metadata, verification,

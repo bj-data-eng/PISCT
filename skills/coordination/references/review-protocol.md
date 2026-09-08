@@ -3,7 +3,7 @@
 Use this protocol for every planning, implementation, holistic, architectural,
 or finding-adjudication review. The focused review skill owns its substantive
 rubric. This protocol owns the shared judgment, evidence, finding, result, and
-cleanup discipline without requiring a coordination system or transport.
+cleanup discipline.
 
 ## Brief, Scope, And Independence
 
@@ -11,8 +11,7 @@ The caller supplies the review objective, exact scope and basis, applicable
 criteria, available evidence, and any authorized commands. Review that material
 as one read-only assignment. Do not infer a repository, revision, document
 hierarchy, review cadence, prerequisite review, or lifecycle from the current
-directory or from conventions not present in the brief. If the caller uses an
-external workflow, its wrapper owns transport and status mapping separately.
+directory or from conventions not present in the brief.
 
 Remain independent from authorship, implementation, coordination, or a prior
 judgment of the same result. Do not delegate the judgment. Holistic review has

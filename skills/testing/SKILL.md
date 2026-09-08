@@ -5,9 +5,8 @@ description: Design, implement, and evaluate behavior-revealing tests with indep
 
 # Testing Evidence
 
-Use this skill in any language without a PISCT assignment or coordination context.
-It defines test quality and evidence; the caller retains authority over mutations,
-command scope, lifecycle gates, reviews, commits, and publication.
+Use this skill in any language. It defines test quality and evidence; the caller
+retains authority over mutations, command scope, reviews, commits, and publication.
 
 Tests assert product contracts, never plan, task, review, or publication state.
 Their results may support delivery decisions; test code does not encode completion.

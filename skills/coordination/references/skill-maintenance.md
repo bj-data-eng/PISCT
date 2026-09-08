@@ -27,10 +27,10 @@ the authorized scope.
 
 | Owner | Responsibility |
 | --- | --- |
-| `$pisct:coordination` | Standalone coordination and adaptive delegation. |
+| `$pisct:coordination` | Coordination and adaptive delegation. |
 | `$pisct:invariants` | Shared engineering constraints. |
 | `$pisct:design-and-writing` | Material design resolution and authoritative writing. |
-| Focused worker/reviewer skills | Standalone execution discipline and role rubrics, without transport or lifecycle prerequisites. |
+| Focused worker/reviewer skills | Execution discipline and review rubrics. |
 | `review-protocol.md` | Shared independent review evidence, findings, and neutral conclusions. |
 | `$pisct:rust-modeling`, `$pisct:testing`, `$pisct:debugging` | Self-contained technical discipline; callers retain execution authority. |
 | `$pisct:process` | Sole direct-versus-supervised invocation policy and bounded subprocess cleanup. |
@@ -46,9 +46,9 @@ guidance.
 
 ## Edit, Validate, And Trace
 
-1. Edit canonical owners and current callers together. Keep historical audit
-   records historical. Preserve interface metadata consistent with the actual
-   invocation; a standalone example starts at its discipline.
+1. Edit canonical owners and current callers together. Keep skills focused on
+   current instructions; omit change histories and explanations of superseded
+   behavior. Keep interface metadata and examples consistent with invocation.
 2. Run platform skill validation and structured plugin/configuration checks.
    Verify direct skill/reference resolution, conditional loading, and absence of
    duplicate decision owners or forwarding-only routes. Do not recreate a source-
@@ -67,9 +67,8 @@ guidance.
    or report words/bytes as exact tokens.
 
 Test selected CLI routes against isolated registries and workspaces or explicit
-fixtures, not live user data. Never substitute retired commands or repair a
-frozen legacy prose parser to match new wording. Missing required validation
-tools remain reported limitations, not installation authority.
+fixtures, not live user data. Validate against current command behavior. Missing
+required validation tools remain reported limitations, not installation authority.
 
 Run authorized commands through `$pisct:process`; close owned sessions. Use
 `$pisct:git-commits` for proposed/readback validation of authorized logical

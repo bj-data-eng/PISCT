@@ -5,9 +5,8 @@ description: Apply shared PISCT engineering invariants for ownership, safe Rust,
 
 # PISCT Engineering Invariants
 
-Apply these constraints to engineering work without requiring a PISCT assignment
-or coordination context. The caller owns authorization, repository and file
-scope, deliverables, lifecycle state, review cadence, commits, and publication.
+Apply these constraints to engineering work. The caller owns authorization,
+repository and file scope, deliverables, review cadence, commits, and publication.
 Committed repository policy may be stricter and owns mutable product facts; it
 never weakens these boundaries.
 

@@ -1,14 +1,13 @@
 ---
 name: rust-modeling
-description: Design or review Rust domain models, public APIs, state transitions, ownership, conversions, and typed errors. Use for focused modeling decisions within the caller's task; it does not coordinate PISCT assignments.
+description: Design or review Rust domain models, public APIs, state transitions, ownership, conversions, and typed errors. Use for focused modeling decisions within the caller's task.
 ---
 
 # PISCT Rust Modeling
 
 Apply this discipline within the caller's Rust modeling task. The caller owns
-edit, review, verification, commit, and publication authority; this skill grants
-no PISCT assignment, coordination service, installation, or wider repository
-authority. Do not create repository copies unless authorized.
+edit, review, verification, commit, and publication authority. Stay within the
+authorized scope. Do not create repository copies unless authorized.
 
 Ground decisions in current source, public contracts, callers, manifests,
 committed architecture, feature boundaries, and MSRV. Repository policy may be

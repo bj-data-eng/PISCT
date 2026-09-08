@@ -3,19 +3,17 @@ name: coordination
 description: Coordinate a repository outcome from user-approved planning through proportionate implementation, verification, and review, with adaptive subagent use.
 ---
 
-# Standalone Coordination
+# Coordination
 
-Use the user's selected workflow or applicable committed repository policy.
-When neither selects a mode, coordinate here without requiring a service,
-hierarchy, registration, or delivery ledger. Unavailable required capabilities
-are blockers, not permission to substitute another workflow.
+Coordinate the authorized repository outcome using the user's instructions and
+applicable repository policy.
 
 ## Establish And Refine The Work
 
 Resolve the objective, owning repositories, permitted mutations, deliverables,
-non-goals, verification, publication authority, and stop condition from the
-request and current repository evidence. Read applicable AGENTS.md and source
-authorities; preserve unrelated work. Use `$pisct:invariants` for engineering work.
+non-goals, verification, commit and publication authority, and stop condition
+from the request and current repository evidence. Read applicable AGENTS.md and
+source authorities; preserve unrelated work. Use `$pisct:invariants` for engineering work.
 An investigation or diagnosis request is not permission to implement.
 
 State this user-derived delivery envelope once and keep it current. Necessary
@@ -33,6 +31,10 @@ review context, not arbitrary task counts or line budgets. Refine the plan as
 evidence changes; ask about material product choices or additional authority,
 not routine implementation details. Do not create an unrequested planning store,
 mandatory hierarchy, or duplicate durable plan.
+
+Use a ledger at your discretion when durable issue or observation tracking helps
+the task. Read [Ledger use](references/ledger.md) when using one. Honor any
+user-specified ledger or tracking constraint.
 
 ## Delegate Deliberately
 
@@ -109,7 +111,7 @@ and actual-message validation under `$pisct:git-commits`. Do not batch unrelated
 changes into one commit or infer publication authority. Close every owned process
 and account for delegated cleanup before handoff. Apply Cargo/artifact cleanup
 when requested or required by repository policy; do not impose cycle cleanup on
-a standalone investigation or unrelated command.
+an investigation or unrelated command.
 
 Return the outcome, exact artifacts/commits, observed verification and review
 results, preserved unrelated work, cleanup state, and any remaining blocker or

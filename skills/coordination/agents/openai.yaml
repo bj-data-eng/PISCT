@@ -1,4 +1,4 @@
 interface:
   display_name: "PISCT Coordination"
-  short_description: "Coordinate standalone repository outcomes"
+  short_description: "Coordinate repository outcomes"
   default_prompt: "Use $pisct:coordination to plan and complete this authorized repository outcome with proportionate verification and adaptive delegation."

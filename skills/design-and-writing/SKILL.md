@@ -5,11 +5,9 @@ description: Resolve material software-design decisions and create authoritative
 
 # PISCT Design Resolution And Authoritative Writing
 
-Use this skill without requiring a PISCT assignment, frozen planning package, or
-coordination document. The caller owns authorization, scope, the artifact
-to create or edit, lifecycle state, review cadence, commits, and publication.
-This skill supplies design and writing discipline without creating another
-planning layer.
+The caller owns authorization, scope, the artifact to create or edit, review
+cadence, commits, and publication. Resolve design decisions and write guidance
+within that scope.
 
 ## Resolve Material Decisions
 

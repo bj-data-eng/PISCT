@@ -27,9 +27,8 @@ syntax. Omit an inapplicable field. Report a source conflict instead of guessing
 ````markdown
 # [[repository-name]] Repository Guide
 
-Preserve any workflow explicitly selected by the user, higher instructions, or
-committed repository policy. Otherwise use `$pisct:coordination` for standalone
-delivery and the smallest focused `$pisct:<skill>` for focused work.
+Use `$pisct:coordination` for delivery coordination and the smallest focused
+`$pisct:<skill>` for focused work. Follow user instructions and repository policy.
 This guide supplies current repository facts; it does not grant mutation,
 installation, commit, publication, or cross-repository authority.
 
@@ -37,8 +36,8 @@ installation, commit, publication, or cross-repository authority.
 
 This file is the repository's committed discovery entry point. It owns the
 mapping from mutable repository facts to their authoritative sources, the
-evidence-backed product boundary, configured command inventory, and any explicit
-repository workflow selection. PISCT skills supply reusable coordination and
+evidence-backed product boundary, configured command inventory, and
+repository-specific requirements. PISCT skills supply reusable coordination and
 engineering guidance. Higher-priority user and system instructions still apply.
 
 ## Repository Identity And Ownership
@@ -108,8 +107,8 @@ applicable command inventory are established from current source.
   ownership boundary; do not copy its mutable inventory.
 - Preserve stricter local rules and configured checks without paraphrasing them
   into a competing workflow.
-- Preserve an explicit repository workflow selection. Without one, use
-  standalone `$pisct:coordination`; never invent delivery machinery.
+- Route delivery coordination to `$pisct:coordination`; preserve repository
+  requirements without inventing delivery machinery.
 - Keep commands copyable and exact. Explain platform or feature constraints next
   to the command that requires them.
 - Optional source-backed long-running commands must document start, stop, and

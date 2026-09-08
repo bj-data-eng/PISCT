@@ -23,7 +23,7 @@ coverage is an evidence limitation, not a clean result.
 Use bounded read-only helpers when needed to cover a large scope. Give each an
 exact source basis, responsibility partition, questions, and evidence-return
 boundary. Helpers inspect evidence only: no implementation, planning-state
-mutation, assignment checkout/submission, or delegated verdict authority.
+mutation or delegated verdict authority.
 The assigned reviewer owns coverage accounting across all partitions and their
 interfaces, verifies critical source evidence itself, reconciles disagreements,
 deduplicates findings, and issues the sole verdict. Helper summaries and file

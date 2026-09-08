@@ -76,7 +76,3 @@ Return a self-contained implementation result containing:
 - process and temporary-residue cleanup status; and
 - commits and validated messages when commit authority was granted, otherwise
   an explicit `not committed` statement.
-
-An external workflow wrapper may translate this result into its own transport,
-but must preserve the objective, source and test evidence, changed-artifact
-inventory, limitations, cleanup status, and commit identities.

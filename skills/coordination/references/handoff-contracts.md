@@ -21,10 +21,9 @@ and named checks. Resolve physical paths only when the recipient can use them.
 Do not transmit credentials, secrets, transient unresolvable paths, unbounded
 logs, or copied source trees. Summaries do not replace original review evidence.
 
-Git owns source provenance. The caller's selected planning authority owns work
-status; the transfer is evidence, not a second lifecycle ledger. Required reviews,
-checks, and publication are those of the authorized transfer, not a new mandatory
-protocol introduced by its formatting. Advice creates no implementation scope.
+Use Git for source provenance. Include the work's current status and unresolved
+items in the handoff. Apply the reviews, checks, and publication requirements of
+the authorized transfer. Advice creates no implementation scope.
 
 Validate contradictions and stale bases before work. A source owner never edits
 another owner's pins, adapters, generated output, or implementation by inference.
