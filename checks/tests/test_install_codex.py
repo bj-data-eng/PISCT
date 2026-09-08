@@ -16,9 +16,8 @@ LIB = Path(__file__).resolve().parents[1] / "lib"
 sys.path.insert(0, str(LIB))
 import install_codex
 
-COMPONENTS = ["pisct-cli", "pisct-commit", "pisct-core", "pisct-dashboard", "pisct-db",
-              "pisct-generation", "pisct-git", "pisct-host", "pisct-ledger",
-              "pisct-process", "pisct-state-machine", "pisct-state-machine-macros"]
+COMPONENTS = ["pisct-cli", "pisct-commit", "pisct-dashboard", "pisct-db", "pisct-host",
+              "pisct-ledger", "pisct-process"]
 
 
 def package(directory, version="0.10.0", extra=None, change_metadata=None):
@@ -30,8 +29,6 @@ def package(directory, version="0.10.0", extra=None, change_metadata=None):
         "NOTICE.md": b"PISCT\n=====\n\nDependencies\n============\n\n* License: https://example.invalid/project/LICENSE\n",
         "licenses/upstream/LICENSE.txt": b"upstream license bytes\n",
         "licenses/upstream/legal/NOTICE": b"upstream notice bytes\n",
-        "licenses/lemmalog/LICENSE-LEMMALOG": b"MIT",
-        "licenses/lemmalog/NOTICE.md": b"Notice",
     }
     for name in ["pisct", "pisct-dashboard"]:
         files[f"bin/{name}"] = b"#!/bin/sh\nexit 99\n"

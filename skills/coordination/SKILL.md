@@ -1,16 +1,14 @@
 ---
 name: coordination
-description: Coordinate a repository outcome from user-approved planning through proportionate implementation, verification, and review, with adaptive subagent use. Default for standalone delivery; explicit plane work belongs to plane-coordination.
+description: Coordinate a repository outcome from user-approved planning through proportionate implementation, verification, and review, with adaptive subagent use.
 ---
 
 # Standalone Coordination
 
 Use the user's selected workflow or applicable committed repository policy.
 When neither selects a mode, coordinate here without requiring a service,
-hierarchy, registration, or delivery ledger. For explicitly selected PISCT-plane
-work use `$pisct:plane-coordination` instead; unavailable required capabilities
-are blockers, not permission to switch modes. Do not load plane instructions for
-standalone work.
+hierarchy, registration, or delivery ledger. Unavailable required capabilities
+are blockers, not permission to substitute another workflow.
 
 ## Establish And Refine The Work
 

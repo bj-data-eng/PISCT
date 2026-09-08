@@ -14,10 +14,8 @@ from lib.release_contract import validate_tree
 class CliBundleContract(unittest.TestCase):
     def test_two_executables_and_no_server_registration_form_a_valid_package(self):
         components = (
-            "pisct-cli", "pisct-commit", "pisct-core", "pisct-dashboard",
-            "pisct-db", "pisct-generation", "pisct-git", "pisct-host",
-            "pisct-ledger", "pisct-process", "pisct-state-machine",
-            "pisct-state-machine-macros",
+            "pisct-cli", "pisct-commit", "pisct-dashboard", "pisct-db",
+            "pisct-host", "pisct-ledger", "pisct-process",
         )
         manifest = {
             "name": "pisct", "version": "0.11.0", "skills": "./skills/",
@@ -28,8 +26,7 @@ class CliBundleContract(unittest.TestCase):
             "bin/pisct": b"CLI executable fixture",
             "bin/pisct-dashboard": b"dashboard executable fixture",
             "skills/example/SKILL.md": b"---\nname: example\ndescription: Example\n---\n",
-            "licenses/lemmalog/LICENSE-LEMMALOG": b"upstream fixture license",
-            "licenses/lemmalog/NOTICE.md": b"upstream fixture notice",
+            "licenses/upstream/LICENSE": b"upstream fixture license",
             **{name: b"fixture documentation" for name in (
                 "README.md", "LICENSE", "NOTICE.md", "docs/getting-started.md",
                 "docs/how-to.md", "docs/reference.md", "docs/explanation.md",

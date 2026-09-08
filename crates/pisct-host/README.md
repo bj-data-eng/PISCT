@@ -1,95 +1,68 @@
 # pisct-host
 
-Library-only application composition for short-lived `pisct` commands and the
-native read-only dashboard. There is no server, transport, leader election, or
-host executable. CLI syntax and presentation belong to `pisct-cli`; domain
-authority belongs to core and ledger.
+Library-only composition for short-lived ledger commands and the native read-only
+dashboard. The host resolves registered workspace storage and calls the ledger
+owner. It does not execute agents, tests, process cleanup, Git mutations, or remote
+publication.
 
-## Registration and invocation
+## Registration and storage
 
-`Application` resolves a `Registry` from an explicit absolute path, then
-`PISCT_REGISTRY`, then the XDG-first/platform data location. The registry stores
-workspace names, absolute database locations, and one guarded directory revision.
-It contains no planning or lifecycle state. Listing an absent registry is an
-empty read and creates nothing.
+`Application` selects a `Registry` from an explicit absolute path, then
+`PISCT_REGISTRY`, then the XDG-first/platform data location beneath
+`pisct/ledger/registry.db`. Selection itself creates nothing. The registry contains
+workspace names, absolute database locations, and a guarded directory revision.
+Listing an absent registry returns an empty directory without creating storage.
 
-Workspace creation initializes a database and binds it to exactly one logical
-workspace before registration. An unchanged creation retry can finish an
-initialized-but-unregistered database. Registering an existing database validates
-that binding and both domain namespaces. Missing registered databases are
-unavailable, never implicitly recreated. Relocation changes registration only;
-unregistration preserves the database. A command keeps its resolved location
-through completion even if another invocation changes registration.
+`create_workspace` initializes fresh ledger storage, binds it to one logical
+workspace, and registers it. An unchanged retry can register an initialized but
+unregistered workspace without resetting its history. `register_workspace`
+validates an existing binding and ledger namespace; it does not initialize the
+database. Missing registered databases remain unavailable. Relocation changes the
+registered path without moving files, and unregistration preserves the workspace
+database. Registry mutations use the caller's exact expected revision.
 
-`command_core` and `command_ledger` translate application access into existing
-typed owner operations. They share one database preparation snapshot, including
-cross-domain conditions. Ledger purge checks core live-owner quiescence from
-that same snapshot. The database's internal commit revision rejects a preparation
-invalidated by any intervening write, including a role checkout. There is no
-whole-command lock, host mutation gate, authority-changing retry, or durable
-command receipt.
+An existing empty database whose creator has not committed its binding returns
+contention without initializing over it. Retry the unchanged request after the
+creator completes; abandoned unbound storage is not silently adopted or repaired.
+
+Registry and workspace bindings use the v2 storage contract. Old plane storage is
+rejected by reads, registration, and creation attempts. It is not migrated,
+repaired, or reset; retain those databases as archives and select fresh storage.
+
+## Ledger invocations
+
+`command_ledger` accepts a selected workspace and a typed ledger command. The
+command guard must name that workspace. The host resolves its registration once,
+prepares one database snapshot, validates the binding and ledger namespaces, then
+runs and shuts down the ledger owner. Ledger guards and the database revision
+reject stale work. The host never refreshes a rejected guard or silently retries
+a command with different authority.
 
 Every database open, including a query-only open, first takes the database
-kernel's nonblocking startup admission lock. It releases that lock after Turso
-connection/schema startup, before snapshots or domain preparation. Admission
-contention is a retryable error; it neither elects a leader nor serializes normal
-application reads and writes.
+kernel's nonblocking startup admission lock. Admission is explicitly released
+after connection/schema startup, before ordinary snapshots and domain work. The
+stable lock file remains in place. Admission contention is an explicit retryable
+outcome; there is no whole-command lock.
 
-The application owns and awaits domain shutdown and passive Git work. Core and
-ledger preserve their command guards, natural retry identities, immutable
-history, and atomic transition funnels. Typed application errors distinguish
-invalid input, stale/domain authority, contention, unavailable storage, and
-uncertain outcomes. A new invocation retries the original arguments; it never
-silently substitutes a current epoch.
+## Captured reads
 
-## Query-only composition
+`read_workspace` captures one database snapshot through `ReadDatabase` and builds
+a `WorkspaceRead` backed only by `LedgerReader`. `query_ledger` and
+`navigate_ledger` expose ledger-owned queries and bounded navigation. A captured
+read stays coherent when another invocation commits, while a fresh read observes
+the new state. Each registered workspace has independent storage and history.
 
-`read_workspace` captures one database snapshot through `ReadDatabase`, releases
-the read transaction, and constructs `WorkspaceRead` from `CoreReader` and
-`LedgerReader`. These readers have no database mutation or allocation capability.
-They reuse owner-produced navigation, document, role/evidence, repository, and
-ledger projections rather than received-response mirrors.
+`WorkspaceRead` has no writable database, allocation capability, command sender,
+or initialization path. Its consuming `shutdown` completes the read lifecycle.
+Engine-managed WAL sidecars may exist or change during reads; query-only access is
+not a filesystem immutability guarantee.
 
-All reads made through that `WorkspaceRead` belong to its captured workspace
-snapshot. The dashboard can assemble a complete view, then replace its displayed
-view atomically. Separate workspaces remain independent snapshots. Engine-managed
-WAL sidecars are allowed; query-only is not a claim of filesystem immutability.
+## Evidence
 
-Exact evidence reads preserve frozen assignments, findings, scopes, originating
-outcomes, and historical documents. Navigation pages remain bounded and guarded;
-they are not substitutes for complete exact review evidence. `WorkspaceRead` is
-explicitly shut down after use to drain passive Git observation.
-
-## Repository confirmation and generation
-
-Repository previews are bounded typed files containing their exact intent,
-observation, and optional span evidence. A separate confirmation invocation reads
-the file, reobserves the repository, and checks the original guards and blockers.
-The file grants no authority and needs no owner-local preview cache.
-
-`generate` captures accepted planning and an explicitly named attachment, checks
-the supplied project/attachment guards and conflicting owners, and writes only
-`plans/<workspace>/Pnn.md` beneath that attachment. Rendering and filesystem work
-use one awaited blocking job. Symlink/administrative/nested-repository traversal,
-hard-linked destinations, and unsafe replacements are rejected. Same-directory
-temporary files are owned and cleaned; pre-replacement failure preserves the old
-document. Post-replacement uncertainty is reported honestly.
-
-The generator-owned file overwrites local edits; identical bytes are a no-op.
-The result reports the captured revision even if planning changes after capture.
-There is no final revision fence, export reservation, persisted receipt, arbitrary
-output destination, source adoption, commit, publication, or lifecycle mutation.
-Snapshot and rendered-output bounds are each 64 MiB, separate from review and
-navigation limits. The caller inspects and, when authorized, checks/commits the
-result. Any lifecycle attestation remains separate external-work confirmation.
-
-## Boundaries and evidence
-
-`skill_name(GuidanceId)` retains the single application mapping from stable
-logical guidance to source skill names. It invokes nothing. The host never
-executes agents, tests, process cleanup, Git mutations, or remote publication.
-
-Direct workspace and real multiprocess tests cover registration, retry,
-read-only access, namespace isolation, and cross-domain commit conflicts. CLI
-acceptance covers response-driven public workflows; core, ledger, generation,
-and Git retain their domain tests. No MCP compatibility contract is maintained.
+Host acceptance tests cover fresh creation, workspace isolation, persistent
+ledger commands, captured reads, namespace rejection, missing-storage reads,
+registration guards, relocation, unregistration, and explicit creation retries.
+Real child processes exercise concurrent registration with one shared expected
+revision. Old-format tests compare database bytes before and after rejected reads
+and creation attempts. The database and ledger crates retain storage and domain
+behavior tests.

@@ -677,19 +677,36 @@ impl DefectRow {
             let column = columns
                 .get(&cell.key)
                 .ok_or_else(|| invalid(format!("unknown column `{}`", cell.key)))?;
-            let valid = match (&column.column_type, &cell.value) {
-                (ColumnType::Text, CellValue::Text(value)) => !value.chars().any(char::is_control),
+            match (&column.column_type, &cell.value) {
+                (ColumnType::Text, CellValue::Text(value)) => {
+                    if let Some((offset, character)) = value
+                        .char_indices()
+                        .find(|(_, ch)| ch.is_control() && *ch != '\n')
+                    {
+                        return Err(invalid(format!(
+                            "cell `{}` contains control character U+{:04X} at byte {offset}; only LF line breaks are allowed",
+                            cell.key,
+                            u32::from(character)
+                        )));
+                    }
+                }
+                (ColumnType::Choice(options), CellValue::Choice(value)) => {
+                    if !options.contains(value) {
+                        return Err(invalid(format!(
+                            "cell `{}` contains an invalid choice",
+                            cell.key
+                        )));
+                    }
+                }
                 (ColumnType::Integer, CellValue::Integer(_))
-                | (ColumnType::Boolean, CellValue::Boolean(_)) => true,
-                (ColumnType::Choice(options), CellValue::Choice(value)) => options.contains(value),
-                (ColumnType::Reference, CellValue::Reference(_)) => true,
-                _ => false,
-            };
-            if !valid {
-                return Err(invalid(format!(
-                    "cell `{}` does not match its column type",
-                    cell.key
-                )));
+                | (ColumnType::Boolean, CellValue::Boolean(_))
+                | (ColumnType::Reference, CellValue::Reference(_)) => {}
+                _ => {
+                    return Err(invalid(format!(
+                        "cell `{}` has the wrong type for its column",
+                        cell.key
+                    )));
+                }
             }
         }
         for column in schema.columns().iter().filter(|column| column.required) {

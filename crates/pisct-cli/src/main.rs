@@ -1,8 +1,8 @@
 #![forbid(unsafe_code)]
 
 mod commit;
-mod coordination;
 mod install;
+mod ledger_cli;
 
 use std::{io::Write, process::ExitCode};
 
@@ -38,7 +38,7 @@ fn main() -> ExitCode {
         Some("--version") if args.next().is_none() => {
             output(concat!("pisct ", env!("CARGO_PKG_VERSION")))
         }
-        _ => coordination::execute(arguments),
+        _ => ledger_cli::execute(arguments),
     }
 }
 

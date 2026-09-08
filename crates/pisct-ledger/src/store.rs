@@ -10,7 +10,6 @@ use pisct_db::{
     Error as DatabaseError, ErrorKind as DatabaseErrorKind, FactKey, FactTuple, InputFact,
     Preparation, RelationName, Revision, Snapshot, WriteBatch,
 };
-use pisct_state_machine::{SourceBasis, Value};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::{
@@ -23,10 +22,9 @@ use crate::{
         defect_view, ledger_view, progress_count, purge_preview, table_page, workspace_page,
         workspace_view,
     },
-    program::ledger_projection,
 };
 
-const RELATION_PREFIX: &str = "pisct.ledger.v1.";
+const RELATION_PREFIX: &str = "pisct.ledger.v2.";
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 enum Relation {
@@ -67,7 +65,9 @@ impl Relation {
     fn parse(value: &str) -> Result<Option<Self>> {
         let Some(suffix) = value.strip_prefix(RELATION_PREFIX) else {
             return if value.starts_with("pisct.ledger.") {
-                Err(corrupt(format!("unsupported ledger relation `{value}`")))
+                Err(corrupt(format!(
+                    "unsupported ledger storage contract `{value}`; use fresh ledger storage and retain old databases as archives"
+                )))
             } else {
                 Ok(None)
             };
@@ -94,51 +94,83 @@ impl DocumentReference {
         }
     }
 
-    fn encode(self) -> Value {
-        Value::Tuple(vec![
-            Value::U64(u64::try_from(self.document_id.get()).expect("document IDs are positive")),
-            Value::U64(
-                u64::try_from(self.revision.get()).expect("document revisions are positive"),
-            ),
-        ])
+    fn wire(self) -> DocumentRecord {
+        DocumentRecord {
+            document_id: self.document_id.get(),
+            revision: self.revision.get(),
+        }
     }
-
-    fn decode(value: &Value, label: &str) -> Result<Self> {
-        let Value::Tuple(fields) = value else {
-            return Err(corrupt(format!(
-                "{label} document reference is not a tuple"
-            )));
-        };
-        let [Value::U64(document), Value::U64(revision)] = fields.as_slice() else {
-            return Err(corrupt(format!(
-                "{label} document reference has the wrong shape"
-            )));
-        };
-        let document = i64::try_from(*document)
-            .ok()
-            .and_then(DocumentId::new)
+    fn decode(value: &DocumentRecord, label: &str) -> Result<Self> {
+        let document = DocumentId::new(value.document_id)
             .ok_or_else(|| corrupt(format!("{label} document identity is invalid")))?;
-        let revision = i64::try_from(*revision)
-            .ok()
-            .and_then(Revision::new)
+        let revision = Revision::new(value.revision)
             .ok_or_else(|| corrupt(format!("{label} document revision is invalid")))?;
         Ok(Self::new(document, revision))
     }
 }
 
-#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
-struct StoredFact {
-    relation: Relation,
-    value: Value,
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DocumentRecord {
+    document_id: i64,
+    revision: i64,
 }
 
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
+#[serde(tag = "record", deny_unknown_fields)]
+enum StoredFact {
+    StorageContract {
+        document: DocumentRecord,
+    },
+    Workspace {
+        workspace: WorkspaceName,
+        revision: WorkspaceRevision,
+        document: DocumentRecord,
+    },
+    LedgerCurrent {
+        workspace: WorkspaceName,
+        ledger: LedgerCode,
+        revision: LogicalRevision,
+    },
+    LedgerRevision {
+        workspace: WorkspaceName,
+        ledger: LedgerCode,
+        revision: LogicalRevision,
+        document: DocumentRecord,
+    },
+    DefectCurrent {
+        workspace: WorkspaceName,
+        ledger: LedgerCode,
+        defect: DefectCode,
+        revision: LogicalRevision,
+    },
+    DefectRevision {
+        workspace: WorkspaceName,
+        ledger: LedgerCode,
+        defect: DefectCode,
+        revision: LogicalRevision,
+        document: DocumentRecord,
+    },
+}
 impl StoredFact {
-    const fn new(relation: Relation, value: Value) -> Self {
-        Self { relation, value }
+    const fn relation(&self) -> Relation {
+        match self {
+            Self::StorageContract { .. } => Relation::StorageContract,
+            Self::Workspace { .. } => Relation::Workspace,
+            Self::LedgerCurrent { .. } => Relation::LedgerCurrent,
+            Self::LedgerRevision { .. } => Relation::LedgerRevision,
+            Self::DefectCurrent { .. } => Relation::DefectCurrent,
+            Self::DefectRevision { .. } => Relation::DefectRevision,
+        }
     }
     fn input(&self) -> InputFact {
         InputFact::new(
-            FactKey::new(self.relation.name(), FactTuple::new(self.value.encode())),
+            FactKey::new(
+                self.relation().name(),
+                FactTuple::new(
+                    serde_json::to_vec(self).expect("typed ledger record is serializable"),
+                ),
+            ),
             None,
         )
     }
@@ -526,61 +558,47 @@ impl Authority {
     }
 
     fn facts(&self) -> BTreeSet<StoredFact> {
-        let mut facts = BTreeSet::from([StoredFact::new(
-            Relation::StorageContract,
-            Value::Tuple(vec![self.contract.encode()]),
-        )]);
-        for (workspace_name, workspace) in &self.workspaces {
-            let anchor = workspace.anchor.expect("validated workspace has an anchor");
-            facts.insert(StoredFact::new(
-                Relation::Workspace,
-                Value::Tuple(vec![
-                    Value::Text(workspace_name.as_str().to_owned()),
-                    Value::U64(workspace.revision.get()),
-                    anchor.encode(),
-                ]),
-            ));
-            for (ledger_code, ledger) in &workspace.ledgers {
-                facts.insert(StoredFact::new(
-                    Relation::LedgerCurrent,
-                    Value::Tuple(vec![
-                        Value::Text(workspace_name.as_str().to_owned()),
-                        Value::U64(u64::from(ledger_code.get())),
-                        Value::U64(ledger.current.get()),
-                    ]),
-                ));
-                for (revision, stored) in &ledger.revisions {
-                    facts.insert(StoredFact::new(
-                        Relation::LedgerRevision,
-                        Value::Tuple(vec![
-                            Value::Text(workspace_name.as_str().to_owned()),
-                            Value::U64(u64::from(ledger_code.get())),
-                            Value::U64(revision.get()),
-                            stored.document.encode(),
-                        ]),
-                    ));
+        let mut facts = BTreeSet::from([StoredFact::StorageContract {
+            document: self.contract.wire(),
+        }]);
+        for (workspace, state) in &self.workspaces {
+            facts.insert(StoredFact::Workspace {
+                workspace: workspace.clone(),
+                revision: state.revision,
+                document: state
+                    .anchor
+                    .expect("validated workspace has an anchor")
+                    .wire(),
+            });
+            for (ledger, history) in &state.ledgers {
+                facts.insert(StoredFact::LedgerCurrent {
+                    workspace: workspace.clone(),
+                    ledger: *ledger,
+                    revision: history.current,
+                });
+                for (revision, stored) in &history.revisions {
+                    facts.insert(StoredFact::LedgerRevision {
+                        workspace: workspace.clone(),
+                        ledger: *ledger,
+                        revision: *revision,
+                        document: stored.document.wire(),
+                    });
                 }
-                for (defect_code, defect) in &ledger.defects {
-                    facts.insert(StoredFact::new(
-                        Relation::DefectCurrent,
-                        Value::Tuple(vec![
-                            Value::Text(workspace_name.as_str().to_owned()),
-                            Value::U64(u64::from(ledger_code.get())),
-                            Value::U64(u64::from(defect_code.get())),
-                            Value::U64(defect.current.get()),
-                        ]),
-                    ));
-                    for (revision, stored) in &defect.revisions {
-                        facts.insert(StoredFact::new(
-                            Relation::DefectRevision,
-                            Value::Tuple(vec![
-                                Value::Text(workspace_name.as_str().to_owned()),
-                                Value::U64(u64::from(ledger_code.get())),
-                                Value::U64(u64::from(defect_code.get())),
-                                Value::U64(revision.get()),
-                                stored.document.encode(),
-                            ]),
-                        ));
+                for (defect, rows) in &history.defects {
+                    facts.insert(StoredFact::DefectCurrent {
+                        workspace: workspace.clone(),
+                        ledger: *ledger,
+                        defect: *defect,
+                        revision: rows.current,
+                    });
+                    for (revision, stored) in &rows.revisions {
+                        facts.insert(StoredFact::DefectRevision {
+                            workspace: workspace.clone(),
+                            ledger: *ledger,
+                            defect: *defect,
+                            revision: *revision,
+                            document: stored.document.wire(),
+                        });
                     }
                 }
             }
@@ -628,73 +646,6 @@ impl Authority {
                 }
                 let _ = LedgerPath::new(workspace_name.clone(), *ledger_code);
             }
-        }
-        self.validate_machine()
-    }
-
-    fn validate_machine(&self) -> Result<()> {
-        let mut snapshot =
-            ledger_projection::Snapshot::new(SourceBasis::from_bytes(b"pisct-ledger-authority"));
-        let mut expected_ledgers = BTreeSet::new();
-        let mut expected_defects = BTreeSet::new();
-        for (workspace, state) in &self.workspaces {
-            for (ledger, history) in &state.ledgers {
-                let row = ledger_projection::selected_ledger::Row {
-                    workspace: workspace.as_str().to_owned(),
-                    ledger: u64::from(ledger.get()),
-                    revision: history.current.get(),
-                };
-                snapshot.insert::<ledger_projection::selected_ledger::Relation>(row.clone());
-                expected_ledgers.insert(ledger_projection::active_ledger::Row {
-                    workspace: row.workspace,
-                    ledger: row.ledger,
-                    revision: row.revision,
-                });
-                for (defect, defect_history) in &history.defects {
-                    let row = ledger_projection::selected_defect::Row {
-                        workspace: workspace.as_str().to_owned(),
-                        ledger: u64::from(ledger.get()),
-                        defect: u64::from(defect.get()),
-                        revision: defect_history.current.get(),
-                    };
-                    snapshot.insert::<ledger_projection::selected_defect::Relation>(row.clone());
-                    expected_defects.insert(ledger_projection::active_defect::Row {
-                        workspace: row.workspace,
-                        ledger: row.ledger,
-                        defect: row.defect,
-                        revision: row.revision,
-                    });
-                }
-            }
-        }
-        let machine = ledger_projection::Machine::from_snapshot(snapshot).map_err(machine_error)?;
-        let ledgers = machine
-            .query::<ledger_projection::active_ledger::Relation>(
-                &ledger_projection::active_ledger::Pattern {
-                    workspace: None,
-                    ledger: None,
-                    revision: None,
-                },
-            )
-            .map_err(machine_query_error)?
-            .into_iter()
-            .collect::<BTreeSet<_>>();
-        let defects = machine
-            .query::<ledger_projection::active_defect::Relation>(
-                &ledger_projection::active_defect::Pattern {
-                    workspace: None,
-                    ledger: None,
-                    defect: None,
-                    revision: None,
-                },
-            )
-            .map_err(machine_query_error)?
-            .into_iter()
-            .collect::<BTreeSet<_>>();
-        if ledgers != expected_ledgers || defects != expected_defects {
-            return Err(corrupt(
-                "compiled ledger projection disagrees with authoritative selections",
-            ));
         }
         Ok(())
     }
@@ -1187,7 +1138,7 @@ impl Persistence {
     }
 
     async fn initialize(&mut self) -> Result<Authority> {
-        let prepared = self.prepare_payload("pisct.ledger.storage-contract.v1", &self.limits)?;
+        let prepared = self.prepare_payload("pisct.ledger.storage-contract.v2", &self.limits)?;
         let authority = Authority {
             contract: prepared.reference,
             workspaces: BTreeMap::new(),
@@ -1283,15 +1234,21 @@ impl SnapshotDecoder<'_> {
             if input.provenance().is_some() {
                 return Err(corrupt("ledger facts cannot carry provenance"));
             }
-            let value = Value::decode(input.key().tuple().as_bytes()).map_err(|error| {
-                LedgerError::with_source(
-                    ErrorKind::CorruptState,
-                    Phase::Load,
-                    "ledger fact tuple is malformed",
-                    error,
-                )
-            })?;
-            facts.insert(StoredFact::new(relation, value));
+            let fact: StoredFact =
+                serde_json::from_slice(input.key().tuple().as_bytes()).map_err(|error| {
+                    LedgerError::with_source(
+                        ErrorKind::CorruptState,
+                        Phase::Load,
+                        "ledger fact tuple is malformed",
+                        error,
+                    )
+                })?;
+            if fact.relation() != relation || fact.input() != *input {
+                return Err(corrupt(
+                    "ledger record relation or canonical encoding disagrees",
+                ));
+            }
+            facts.insert(fact);
         }
         if facts.is_empty() {
             return Ok(None);
@@ -1307,19 +1264,19 @@ impl SnapshotDecoder<'_> {
     fn decode_authority(&self, facts: &BTreeSet<StoredFact>) -> Result<Authority> {
         let contract_facts = facts
             .iter()
-            .filter(|fact| fact.relation == Relation::StorageContract)
+            .filter(|fact| fact.relation() == Relation::StorageContract)
             .collect::<Vec<_>>();
         let [contract_fact] = contract_facts.as_slice() else {
             return Err(corrupt(
                 "ledger family requires exactly one storage contract",
             ));
         };
-        let [contract_value] = tuple_fields(&contract_fact.value, "storage contract", 1)? else {
+        let StoredFact::StorageContract { document } = contract_fact else {
             unreachable!()
         };
-        let contract = DocumentReference::decode(contract_value, "storage contract")?;
+        let contract = DocumentReference::decode(document, "storage contract")?;
         let stored_limits: LedgerLimits =
-            self.load_document(contract, "pisct.ledger.storage-contract.v1")?;
+            self.load_document(contract, "pisct.ledger.storage-contract.v2")?;
         if &stored_limits != self.limits {
             return Err(LedgerError::message(
                 ErrorKind::InvalidConfiguration,
@@ -1331,15 +1288,22 @@ impl SnapshotDecoder<'_> {
         let mut workspaces = BTreeMap::new();
         for fact in facts
             .iter()
-            .filter(|fact| fact.relation == Relation::Workspace)
+            .filter(|fact| fact.relation() == Relation::Workspace)
         {
-            let fields = tuple_fields(&fact.value, "workspace", 3)?;
-            let workspace = decode_workspace(&fields[0])?;
-            let revision = WorkspaceRevision::new(expect_u64(&fields[1], "workspace revision")?);
+            let StoredFact::Workspace {
+                workspace,
+                revision,
+                document,
+            } = fact
+            else {
+                unreachable!()
+            };
+            let workspace = workspace.clone();
+            let revision = *revision;
             if revision == WorkspaceRevision::ABSENT {
                 return Err(corrupt("stored workspace revision cannot be zero"));
             }
-            let anchor = DocumentReference::decode(&fields[2], "workspace")?;
+            let anchor = DocumentReference::decode(document, "workspace")?;
             let payload: AnchorPayload = self.load_document(anchor, "pisct.ledger.workspace.v1")?;
             if payload.workspace != workspace || payload.revision != revision {
                 return Err(corrupt("workspace fact and anchor document disagree"));
@@ -1369,13 +1333,21 @@ impl SnapshotDecoder<'_> {
 
         for fact in facts
             .iter()
-            .filter(|fact| fact.relation == Relation::LedgerRevision)
+            .filter(|fact| fact.relation() == Relation::LedgerRevision)
         {
-            let fields = tuple_fields(&fact.value, "ledger revision", 4)?;
-            let workspace = decode_workspace(&fields[0])?;
-            let ledger = decode_ledger_code(&fields[1])?;
-            let revision = decode_logical_revision(&fields[2])?;
-            let reference = DocumentReference::decode(&fields[3], "ledger revision")?;
+            let StoredFact::LedgerRevision {
+                workspace,
+                ledger,
+                revision,
+                document,
+            } = fact
+            else {
+                unreachable!()
+            };
+            let workspace = workspace.clone();
+            let ledger = *ledger;
+            let revision = *revision;
+            let reference = DocumentReference::decode(document, "ledger revision")?;
             let definition: LedgerDefinition =
                 self.load_document(reference, "pisct.ledger.definition.v1")?;
             let workspace = workspaces
@@ -1405,12 +1377,19 @@ impl SnapshotDecoder<'_> {
         }
         for fact in facts
             .iter()
-            .filter(|fact| fact.relation == Relation::LedgerCurrent)
+            .filter(|fact| fact.relation() == Relation::LedgerCurrent)
         {
-            let fields = tuple_fields(&fact.value, "ledger current", 3)?;
-            let workspace = decode_workspace(&fields[0])?;
-            let ledger = decode_ledger_code(&fields[1])?;
-            let revision = decode_logical_revision(&fields[2])?;
+            let StoredFact::LedgerCurrent {
+                workspace,
+                ledger,
+                revision,
+            } = fact
+            else {
+                unreachable!()
+            };
+            let workspace = workspace.clone();
+            let ledger = *ledger;
+            let revision = *revision;
             let history = workspaces
                 .get_mut(&workspace)
                 .and_then(|value| value.ledgers.get_mut(&ledger))
@@ -1422,14 +1401,23 @@ impl SnapshotDecoder<'_> {
         }
         for fact in facts
             .iter()
-            .filter(|fact| fact.relation == Relation::DefectRevision)
+            .filter(|fact| fact.relation() == Relation::DefectRevision)
         {
-            let fields = tuple_fields(&fact.value, "defect revision", 5)?;
-            let workspace_name = decode_workspace(&fields[0])?;
-            let ledger_code = decode_ledger_code(&fields[1])?;
-            let defect_code = decode_defect_code(&fields[2])?;
-            let revision = decode_logical_revision(&fields[3])?;
-            let reference = DocumentReference::decode(&fields[4], "defect revision")?;
+            let StoredFact::DefectRevision {
+                workspace,
+                ledger,
+                defect,
+                revision,
+                document,
+            } = fact
+            else {
+                unreachable!()
+            };
+            let workspace_name = workspace.clone();
+            let ledger_code = *ledger;
+            let defect_code = *defect;
+            let revision = *revision;
+            let reference = DocumentReference::decode(document, "defect revision")?;
             let row: DefectRow = self.load_document(reference, "pisct.ledger.defect.v1")?;
             let ledger = workspaces
                 .get_mut(&workspace_name)
@@ -1458,13 +1446,21 @@ impl SnapshotDecoder<'_> {
         }
         for fact in facts
             .iter()
-            .filter(|fact| fact.relation == Relation::DefectCurrent)
+            .filter(|fact| fact.relation() == Relation::DefectCurrent)
         {
-            let fields = tuple_fields(&fact.value, "defect current", 4)?;
-            let workspace = decode_workspace(&fields[0])?;
-            let ledger = decode_ledger_code(&fields[1])?;
-            let defect = decode_defect_code(&fields[2])?;
-            let revision = decode_logical_revision(&fields[3])?;
+            let StoredFact::DefectCurrent {
+                workspace,
+                ledger,
+                defect,
+                revision,
+            } = fact
+            else {
+                unreachable!()
+            };
+            let workspace = workspace.clone();
+            let ledger = *ledger;
+            let defect = *defect;
+            let revision = *revision;
             let history = workspaces
                 .get_mut(&workspace)
                 .and_then(|value| value.ledgers.get_mut(&ledger))
@@ -1573,142 +1569,50 @@ fn reconciliation_readback_error(kind: ErrorKind, load_error: LedgerError) -> Le
     }
 }
 
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DocumentEnvelope<T> {
+    kind: String,
+    payload: T,
+}
+
 fn canonical_body<T: Serialize>(type_name: &'static str, value: &T) -> Result<DocumentBody> {
-    let bytes = serde_json::to_vec(value).map_err(|error| {
+    serde_json::to_vec(&DocumentEnvelope {
+        kind: type_name.to_owned(),
+        payload: value,
+    })
+    .map(DocumentBody::new)
+    .map_err(|error| {
         LedgerError::with_source(
             ErrorKind::InvalidInput,
             Phase::Normalize,
-            format!("cannot encode {type_name}"),
+            "cannot encode ledger document",
             error,
         )
-    })?;
-    Ok(DocumentBody::new(
-        Value::Record {
-            type_name: type_name.to_owned(),
-            fields: vec![Value::Bytes(bytes)],
-        }
-        .encode(),
-    ))
+    })
 }
-
 fn decode_body<T: DeserializeOwned + Serialize>(
     body: &DocumentBody,
     type_name: &'static str,
 ) -> Result<T> {
-    let value = Value::decode(body.as_bytes()).map_err(|error| {
-        LedgerError::with_source(
-            ErrorKind::CorruptState,
-            Phase::Load,
-            format!("{type_name} document is malformed"),
-            error,
-        )
-    })?;
-    let Value::Record {
-        type_name: actual,
-        fields,
-    } = value
-    else {
-        return Err(corrupt(format!("document is not {type_name}")));
-    };
-    let [Value::Bytes(bytes)] = fields.as_slice() else {
-        return Err(corrupt(format!("{type_name} document has the wrong shape")));
-    };
-    if actual != type_name {
-        return Err(corrupt(format!(
-            "document type `{actual}` is not `{type_name}`"
-        )));
-    }
-    let decoded = serde_json::from_slice::<T>(bytes).map_err(|error| {
-        LedgerError::with_source(
-            ErrorKind::CorruptState,
-            Phase::Load,
-            format!("{type_name} JSON is invalid"),
-            error,
-        )
-    })?;
-    let canonical = serde_json::to_vec(&decoded).map_err(|error| {
-        LedgerError::with_source(
-            ErrorKind::CorruptState,
-            Phase::Load,
-            format!("{type_name} cannot be re-encoded"),
-            error,
-        )
-    })?;
-    if canonical != *bytes {
-        return Err(corrupt(format!("{type_name} JSON is noncanonical")));
-    }
-    Ok(decoded)
-}
-
-fn tuple_fields<'a>(value: &'a Value, label: &str, expected: usize) -> Result<&'a [Value]> {
-    let Value::Tuple(fields) = value else {
-        return Err(corrupt(format!("{label} fact is not a tuple")));
-    };
-    if fields.len() != expected {
-        return Err(corrupt(format!(
-            "{label} fact has {} fields, expected {expected}",
-            fields.len()
-        )));
-    }
-    Ok(fields)
-}
-
-fn expect_u64(value: &Value, label: &str) -> Result<u64> {
-    if let Value::U64(value) = value {
-        Ok(*value)
-    } else {
-        Err(corrupt(format!("{label} is not an unsigned integer")))
-    }
-}
-fn decode_workspace(value: &Value) -> Result<WorkspaceName> {
-    if let Value::Text(value) = value {
-        WorkspaceName::new(value.clone()).map_err(|error| {
+    let envelope: DocumentEnvelope<T> =
+        serde_json::from_slice(body.as_bytes()).map_err(|error| {
             LedgerError::with_source(
                 ErrorKind::CorruptState,
                 Phase::Load,
-                "stored workspace name is invalid",
+                "invalid ledger document",
                 error,
             )
-        })
-    } else {
-        Err(corrupt("workspace is not text"))
+        })?;
+    if envelope.kind != type_name {
+        return Err(corrupt(format!("document is not {type_name}")));
     }
-}
-fn decode_ledger_code(value: &Value) -> Result<LedgerCode> {
-    u16::try_from(expect_u64(value, "ledger code")?)
-        .ok()
-        .and_then(LedgerCode::new)
-        .ok_or_else(|| corrupt("stored ledger code is invalid"))
-}
-fn decode_defect_code(value: &Value) -> Result<DefectCode> {
-    u16::try_from(expect_u64(value, "defect code")?)
-        .ok()
-        .and_then(DefectCode::new)
-        .ok_or_else(|| corrupt("stored defect code is invalid"))
-}
-fn decode_logical_revision(value: &Value) -> Result<LogicalRevision> {
-    expect_u64(value, "logical revision")
-        .ok()
-        .and_then(LogicalRevision::new)
-        .ok_or_else(|| corrupt("stored logical revision is invalid"))
+    if canonical_body(type_name, &envelope.payload)?.as_bytes() != body.as_bytes() {
+        return Err(corrupt("ledger document encoding is noncanonical"));
+    }
+    Ok(envelope.payload)
 }
 
-fn machine_error(error: pisct_state_machine::StateError) -> LedgerError {
-    LedgerError::with_source(
-        ErrorKind::CorruptState,
-        Phase::Validate,
-        "compiled ledger projection rejected authority",
-        error,
-    )
-}
-fn machine_query_error(error: pisct_state_machine::QueryError) -> LedgerError {
-    LedgerError::with_source(
-        ErrorKind::CorruptState,
-        Phase::Validate,
-        "compiled ledger projection query failed",
-        error,
-    )
-}
 fn map_batch_error(error: BatchError) -> LedgerError {
     LedgerError::with_source(
         ErrorKind::InvalidTransition,

@@ -1,7 +1,6 @@
 use std::path::PathBuf;
 
 use pisct_db::{Database, DocumentId, Revision};
-use pisct_state_machine::Value;
 
 use crate::*;
 
@@ -72,13 +71,22 @@ fn row(name: &str, status: &str, verified: Option<bool>) -> DefectRow {
 #[test]
 fn multiline_evidence_preserves_line_breaks_and_rejects_other_controls() {
     let evidence = row("First observation\nSecond observation", "open", None);
-    evidence.validate_against(&schema()).expect("LF text is valid");
-    assert_eq!(evidence.cells()[0].value(), &CellValue::Text("First observation\nSecond observation".into()));
+    evidence
+        .validate_against(&schema())
+        .expect("LF text is valid");
+    assert_eq!(
+        evidence.cells()[0].value(),
+        &CellValue::Text("First observation\nSecond observation".into())
+    );
     for text in ["carriage\rreturn", "escape\u{1b}", "tab\there", "nul\0here"] {
-        let error = row(text, "open", None).validate_against(&schema()).unwrap_err();
+        let error = row(text, "open", None)
+            .validate_against(&schema())
+            .unwrap_err();
         assert!(error.to_string().contains("control character"), "{error}");
     }
-    let error = row("plain", "unknown", None).validate_against(&schema()).unwrap_err();
+    let error = row("plain", "unknown", None)
+        .validate_against(&schema())
+        .unwrap_err();
     assert!(error.to_string().contains("choice"), "{error}");
 }
 
@@ -99,22 +107,11 @@ async fn workspace_anchor_bytes(database: &Database) -> usize {
         .await
         .expect("facts load")
         .into_iter()
-        .find(|fact| fact.key().relation().as_str() == "pisct.ledger.v1.workspace")
+        .find(|fact| fact.key().relation().as_str() == "pisct.ledger.v2.workspace")
         .expect("workspace fact");
-    let value = Value::decode(fact.key().tuple().as_bytes()).expect("workspace tuple decodes");
-    let Value::Tuple(fields) = value else {
-        panic!("workspace tuple")
-    };
-    let Value::Tuple(reference) = &fields[2] else {
-        panic!("document reference")
-    };
-    let [Value::U64(document), Value::U64(revision)] = reference.as_slice() else {
-        panic!("document reference fields")
-    };
-    let document =
-        DocumentId::new(i64::try_from(*document).expect("document fits")).expect("document ID");
-    let revision =
-        Revision::new(i64::try_from(*revision).expect("revision fits")).expect("revision");
+    let value: serde_json::Value = serde_json::from_slice(fact.key().tuple().as_bytes()).unwrap();
+    let document = DocumentId::new(value["document"]["document_id"].as_i64().unwrap()).unwrap();
+    let revision = Revision::new(value["document"]["revision"].as_i64().unwrap()).unwrap();
     database
         .document_revision(document, revision)
         .await
@@ -546,7 +543,7 @@ async fn purge_reuses_codes_and_versions_and_recovers_exact_retry() {
         .filter(|fact| {
             matches!(
                 fact.key().relation().as_str(),
-                "pisct.ledger.v1.defect_current" | "pisct.ledger.v1.defect_revision"
+                "pisct.ledger.v2.defect_current" | "pisct.ledger.v2.defect_revision"
             )
         })
         .count();

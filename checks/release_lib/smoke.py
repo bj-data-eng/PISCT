@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
-import tempfile
 
 from .common import ReleaseError, command
 
@@ -22,16 +20,12 @@ def _probe(root: Path, name: str, version: str) -> None:
 def run(root: Path, versions: dict[str, str]) -> None:
     for name in ("pisct", "pisct-dashboard"):
         _probe(root, name, versions[name])
-    with tempfile.TemporaryDirectory(prefix="pisct-package-smoke-") as temporary:
-        directory = Path(temporary)
-        registry = directory / "registry.db"
-        result = command([root / "bin/pisct", "--registry", registry, "--json", "workspace", "list"],
-                         cwd=root, timeout=30, failure="packaged workspace directory read failed")
-        try:
-            listed = json.loads(result.stdout)
-            if listed != {"revision": None, "workspaces": []}:
-                raise ValueError("unexpected empty workspace directory")
-            if any(directory.iterdir()):
-                raise ValueError("listing absent registry created storage")
-        except (ValueError, TypeError) as error:
-            raise ReleaseError(f"packaged CLI returned invalid directory output: {error}") from error
+    expected = {
+        "workspace": ("create", "list"),
+        "ledger": ("create", "status", "apply-batch", "definition", "table", "row", "purge"),
+    }
+    for family, operations in expected.items():
+        result = command([root / "bin/pisct", family, "--help"], cwd=root, timeout=30,
+                         failure=f"packaged {family} help failed")
+        if any(operation not in result.stdout for operation in operations):
+            raise ReleaseError(f"packaged {family} help omitted a retained operation")

@@ -1,69 +1,40 @@
 # PISCT Repository Guide
 
-Use `$pisct:coordination` for standalone delivery by default. Use
-`$pisct:plane-coordination` only when explicitly selected, and the smallest
-focused skill for technical work. This file maps current repository facts; it
-does not grant mutation, installation, publication, or cross-repository authority.
+Use the smallest focused `$pisct:<skill>` for an authorized task. `$pisct:coordination` supports standalone delivery when a task needs broader coordination. This guide maps repository facts and does not grant mutation, installation, commits, publication, or cross-repository authority.
 
-## Ownership And Discovery
+## Ownership and discovery
 
-PISCT is a virtual Rust workspace. There is no legacy root package or alternate
-plane. Repository placement does not transfer another repository's ownership.
+PISCT is a Rust workspace for named local ledgers, a native read-only dashboard, process supervision, commit-message validation, and reusable engineering skills.
 
 | Fact | Authoritative source |
 | --- | --- |
-| Members, versions, features, MSRV, dependencies, profiles | `Cargo.toml`, member manifests, `Cargo.lock` |
-| Public APIs and component boundaries | Each `crates/*/src/lib.rs` and crate README |
-| Coordination authority and compiled rules | `crates/pisct-core/`, `crates/pisct-state-machine/` |
-| Ledger and storage authority | `crates/pisct-ledger/`, `crates/pisct-db/` |
-| Workspace registration and direct application composition | `crates/pisct-host/` |
-| Native read-only presentation | `crates/pisct-dashboard/` |
-| Passive Git and generated Markdown | `crates/pisct-git/`, `crates/pisct-generation/` |
-| Unified CLI, process lifetime, commit grammar | `crates/pisct-cli/`, `crates/pisct-process/`, `crates/pisct-commit/` |
-| Distribution and startup-hook registration | `.codex-plugin/plugin.json`, `hooks/hooks.json` |
-| Engineering and plane guidance | `skills/coordination/`, `skills/plane-coordination/`, `skills/plane-protocols/` |
-| Packaging, publication, installation | `checks/build-cli`, `checks/release`, `checks/install-codex` |
-| Verification and shared lint policy | Crate-local tests, `checks/tests/`, `checks/plugin-validation`, `clippy.toml` |
+| Workspace members, versions, features, MSRV, and dependencies | `Cargo.toml`, member manifests, `Cargo.lock` |
+| Public library boundaries | each retained crate's `src/lib.rs` and README |
+| Ledger records and storage | `crates/pisct-ledger/`, `crates/pisct-db/` |
+| Application composition and named-workspace administration | `crates/pisct-host/`, `crates/pisct-cli/` |
+| Native presentation | `crates/pisct-dashboard/` |
+| Process lifetime and commit grammar | `crates/pisct-process/`, `crates/pisct-commit/` |
+| Plugin distribution, installation, and startup hook | `.codex-plugin/plugin.json`, `hooks/hooks.json`, `checks/install-codex` |
+| Package contract and verification | `checks/lib/release_lib/`, `checks/tests/`, `checks/plugin-validation` |
+| Reusable engineering guidance | `skills/` |
 
-Read current source when these facts matter. Report conflicts rather than guessing.
+Read current source when a fact matters. Report conflicts instead of guessing.
 
-## Product Boundary
+## Product boundary
 
-The host composes domain owners; it never executes agents, tests, cleanup, Git
-mutations, or remote publication. Its constrained generation operation writes
-only the accepted project's fixed document. The dashboard owns presentation,
-not readiness or persistence. Skills perform externally authorized work;
-Boolean completion is attested, not independently verified by the plane.
+The CLI administers explicitly named workspaces and their ledgers. Its registry defaults to `<platform-data>/pisct/ledger/registry.db`; a workspace gets fresh storage through its declared administration command. Existing data from earlier product shapes is left untouched and rejected rather than migrated.
 
-Core and ledger own facts and immutable documents. Derived state is rebuilt,
-not separately persisted. Do not directly edit database bytes or treat generated
-Markdown as planning authority. The registration database owns workspace names
-and locations; each bound workspace has its own database. CLI commands are
-short-lived, and dashboard reads use query-only owner projections. There is no
-MCP transport, leader election, or service to start.
+The dashboard presents ledger data read-only. The host composes its retained owners and does not perform repository mutations, testing, publication, or hidden background work. The startup admission guard covers only Turso startup; preserve its stable lock file and nonblocking contention behavior.
 
-One snapshot supplies facts, immutable documents, guards, and allocation basis.
-Domain preparation happens outside transactions; a short revision-checked write
-commits atomically. The nonblocking `<database>.open.lock` covers only Turso
-startup, including readers; it is released before snapshots or domain work.
-Preserve that stable file. Contention is an explicit unchanged-retry outcome,
-not permission to serialize whole commands or silently refresh domain guards.
+There is no server, MCP transport, execution engine, automatic migration, or hidden lifecycle service. Installation recognizes an existing PISCT plugin and requires manual removal before a fresh install; it never deletes unrelated plugins, configuration, or data.
 
-## Generated Artifacts
+## Generated artifacts
 
-`pisct plan generate` owns `plans/<workspace>/Pnn.md` beneath an explicitly attached
-repository. It overwrites local edits; identical bytes are a no-op. Never
-hand-edit the output. Generation does not commit, publish, or attest completion.
+Native `bin/` executables and `release/` archives are generated and Git-ignored. Build and package them through the owning `checks/` scripts; never hand-edit generated package output. Installation validates the incoming package and copies it only after its manual-removal and collision checks pass.
 
-Native `bin/` executables and `release/` archives are generated and Git-ignored.
-Release version comes from the plugin manifest, not a timestamp. Installation
-copies a validated package; it never builds dependencies or resets a database.
+## Command inventory
 
-## Command Inventory
-
-Select focused evidence for the authorized change. A complete cutover may use
-the surviving workspace gate; prose-only work does not require Rust retesting.
-Use `$pisct:process` with already-present tooling for noninteractive commands.
+Choose verification that fits the authorized scope. Use `$pisct:process` for noninteractive tests, builds, and subprocess-producing commands.
 
 ```sh
 cargo fmt --all --check
@@ -74,27 +45,4 @@ checks/plugin-validation
 python3 -m unittest discover -s checks/tests
 ```
 
-Keep dependencies locked/offline; a cached archive is not proof that its unpacked
-build inputs are present. Apple Silicon is the validated dashboard/release target.
-
-Use `pisct --help`, family help, and leaf help for current command syntax.
-Workspace-scoped operations require `--workspace`; registry selection is an
-absolute `--registry`, then absolute `PISCT_REGISTRY`, then the XDG-first/platform
-default. Never infer a workspace from cwd or open existing user databases merely
-to validate source changes. Help, version, process supervision, and commit
-validation do not open coordination storage.
-
-Publication and installation commands require explicit task authority. Invoke
-ordinary plane commands, help/version, and `pisct commit validate` directly after
-PATH/version preflight. Use `pisct run` for finite tests, builds, and other
-subprocess-producing tools; never nest the wrapper. Validate proposed and exact
-committed messages and independently inspect semantic truth and logical grouping.
-
-`pisct dashboard` launches its validated companion into an independent session
-and returns after session readiness, before rendered-window readiness is known.
-Direct `pisct-dashboard` stays attached to its terminal. Both use the registry,
-not a host port or `--state`. Do not supervise an intentionally independent app
-as a finite helper. Retain exact handles for attached invocations, close the
-window or use the documented cancellation path, and await closure. Never sweep
-processes by name or kill an unknown owner. Reclaim owned Cargo storage after
-authorized validation when requested.
+Keep dependencies locked and offline. Run `pisct --help` and family help for current CLI syntax. `pisct run` supervises finite external commands; help, version, workspace administration, ledger commands, dashboard launch, commit validation, and self-management run directly. `pisct dashboard` returns after its companion establishes an independent session; successful launch does not prove that a window rendered.

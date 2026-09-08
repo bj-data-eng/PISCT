@@ -1,0 +1,152 @@
+use serde::Serialize;
+use std::io::Write;
+
+pub(super) type Result<T> = std::result::Result<T, Failure>;
+
+#[derive(Debug, Serialize)]
+pub(super) struct Failure {
+    pub(super) kind: &'static str,
+    pub(super) message: String,
+    pub(super) retryable: bool,
+    #[serde(skip)]
+    pub(super) exit: u8,
+}
+
+impl Failure {
+    pub(super) fn input(message: impl Into<String>) -> Self {
+        Self {
+            kind: "invalid_input",
+            message: message.into(),
+            retryable: false,
+            exit: 2,
+        }
+    }
+    pub(super) fn operational(message: impl Into<String>) -> Self {
+        Self {
+            kind: "operational",
+            message: message.into(),
+            retryable: false,
+            exit: 1,
+        }
+    }
+    pub(super) fn uncertain(message: impl Into<String>) -> Self {
+        Self {
+            kind: "outcome_unknown",
+            message: message.into(),
+            retryable: true,
+            exit: 5,
+        }
+    }
+}
+
+impl From<pisct_host::HostError> for Failure {
+    fn from(error: pisct_host::HostError) -> Self {
+        use pisct_host::ErrorKind;
+        let (kind, exit, retryable, recovery) = match error.kind() {
+            ErrorKind::InvalidInput if error.phase() == pisct_host::Phase::Invocation => (
+                "domain_rejection",
+                3,
+                false,
+                " Inspect the current ledger before changing the request.",
+            ),
+            ErrorKind::InvalidInput | ErrorKind::InvalidConfiguration => {
+                ("invalid_input", 2, false, "")
+            }
+            ErrorKind::Stale => (
+                "stale_authority",
+                3,
+                false,
+                " Reread the exact ledger status; never replace a guard silently.",
+            ),
+            ErrorKind::Conflict | ErrorKind::Ledger => (
+                "domain_rejection",
+                3,
+                false,
+                " Inspect the relevant ledger status or purge preview before choosing a new request.",
+            ),
+            ErrorKind::Contention => (
+                "contention",
+                4,
+                true,
+                " Retry the original command with unchanged arguments and input files.",
+            ),
+            ErrorKind::OutcomeUnknown => (
+                "outcome_unknown",
+                5,
+                true,
+                " Retry the original command unchanged; success has not been established.",
+            ),
+            _ => ("operational", 1, false, ""),
+        };
+        Self {
+            kind,
+            exit,
+            retryable,
+            message: format!("{error}{recovery}"),
+        }
+    }
+}
+
+impl From<pisct_ledger::LedgerError> for Failure {
+    fn from(error: pisct_ledger::LedgerError) -> Self {
+        Self::input(error.to_string())
+    }
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+pub(super) enum Response {
+    Registry(pisct_host::RegistryDirectory),
+    Workspace(pisct_host::RegisteredWorkspace),
+    LedgerNavigation(pisct_ledger::NavigationResult),
+    LedgerMutation(pisct_ledger::CommandResult),
+    LedgerPurgePreview(pisct_ledger::PurgePreview),
+    Message { message: String },
+}
+
+pub(super) fn write(response: &Response, json: bool) -> std::io::Result<()> {
+    let mut output = std::io::stdout().lock();
+    if json {
+        serde_json::to_writer(&mut output, response)?;
+        writeln!(output)?;
+    } else {
+        match response {
+            Response::Registry(directory) => {
+                writeln!(
+                    output,
+                    "Registry revision: {}",
+                    directory.revision().map_or_else(
+                        || "absent".to_owned(),
+                        |revision| revision.get().to_string()
+                    )
+                )?;
+                for workspace in directory.workspaces() {
+                    writeln!(
+                        output,
+                        "{}  {}",
+                        workspace.name(),
+                        workspace.database().display()
+                    )?;
+                }
+                if directory.workspaces().is_empty() {
+                    writeln!(
+                        output,
+                        "No registered workspaces. Use 'pisct workspace create --help'."
+                    )?;
+                }
+            }
+            Response::Workspace(workspace) => writeln!(
+                output,
+                "{}  {}",
+                workspace.name(),
+                workspace.database().display()
+            )?,
+            Response::Message { message } => writeln!(output, "{message}")?,
+            _ => {
+                serde_json::to_writer_pretty(&mut output, response)?;
+                writeln!(output)?;
+            }
+        }
+    }
+    output.flush()
+}

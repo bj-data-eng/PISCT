@@ -4,10 +4,9 @@ use pisct_db::{
     Database, DocumentBody, DocumentId, FactKey, FactTuple, InputFact, RelationName, Revision,
 };
 use pisct_ledger::{ErrorKind, LedgerConfig, LedgerLimits, LedgerOwner, Phase, ServeExit};
-use pisct_state_machine::Value;
 
-// The v1 storage contract uses these exact field names, order, and scalar values.
-const DEFAULT_V1_LIMITS: &str = concat!(
+// The v2 storage contract uses these exact field names, order, and scalar values.
+const DEFAULT_V2_LIMITS: &str = concat!(
     r#"{"max_ledgers_per_workspace":4096,"max_defects_per_ledger":1000000,"#,
     r#""max_columns_per_ledger":256,"max_batch_mutations":1024,"#,
     r#""max_document_bytes":4194304,"max_page_size":1024,"mailbox_capacity":64}"#,
@@ -18,7 +17,7 @@ fn limits_with_capacity(capacity: usize) -> Result<LedgerLimits, pisct_ledger::B
 }
 
 fn limits_json_with_capacity(capacity: usize) -> String {
-    DEFAULT_V1_LIMITS.replace(
+    DEFAULT_V2_LIMITS.replace(
         "\"mailbox_capacity\":64",
         &format!("\"mailbox_capacity\":{capacity}"),
     )
@@ -32,13 +31,10 @@ async fn database() -> (tempfile::TempDir, Database) {
     (directory, database)
 }
 
-async fn seed_v1_contract(database: &Database, json: &str) -> DocumentId {
+async fn seed_v2_contract(database: &Database, json: &str) -> DocumentId {
     let body = DocumentBody::new(
-        Value::Record {
-            type_name: "pisct.ledger.storage-contract.v1".to_owned(),
-            fields: vec![Value::Bytes(json.as_bytes().to_vec())],
-        }
-        .encode(),
+        format!("{{\"kind\":\"pisct.ledger.storage-contract.v2\",\"payload\":{json}}}")
+            .into_bytes(),
     );
     let preparation = database.prepare().await.expect("preparation");
     let document = preparation
@@ -47,14 +43,8 @@ async fn seed_v1_contract(database: &Database, json: &str) -> DocumentId {
     let id = document.document_id();
     let fact = InputFact::new(
         FactKey::new(
-            RelationName::new("pisct.ledger.v1.storage_contract").expect("contract relation"),
-            FactTuple::new(
-                Value::Tuple(vec![Value::Tuple(vec![
-                    Value::U64(u64::try_from(id.get()).expect("positive document ID")),
-                    Value::U64(1),
-                ])])
-                .encode(),
-            ),
+            RelationName::new("pisct.ledger.v2.storage_contract").expect("contract relation"),
+            FactTuple::new(format!("{{\"record\":\"StorageContract\",\"document\":{{\"document_id\":{},\"revision\":1}}}}", id.get()).into_bytes()),
         ),
         None,
     );
@@ -104,7 +94,7 @@ fn zero_semantic_limits_are_rejected_during_deserialization() {
         "max_page_size",
     ] {
         let mut json: serde_json::Value =
-            serde_json::from_str(DEFAULT_V1_LIMITS).expect("historical JSON");
+            serde_json::from_str(DEFAULT_V2_LIMITS).expect("historical JSON");
         json[field] = serde_json::json!(0);
         assert!(
             serde_json::from_value::<LedgerLimits>(json).is_err(),
@@ -116,7 +106,7 @@ fn zero_semantic_limits_are_rejected_during_deserialization() {
 #[test]
 fn missing_duplicate_and_unknown_limit_fields_are_rejected() {
     let mut missing: serde_json::Value =
-        serde_json::from_str(DEFAULT_V1_LIMITS).expect("historical JSON");
+        serde_json::from_str(DEFAULT_V2_LIMITS).expect("historical JSON");
     missing
         .as_object_mut()
         .expect("limits object")
@@ -126,19 +116,19 @@ fn missing_duplicate_and_unknown_limit_fields_are_rejected() {
     for extra in ["\"mailbox_capacity\":64", "\"unrecognized_limit\":1"] {
         let json = format!(
             "{},{extra}}}",
-            &DEFAULT_V1_LIMITS[..DEFAULT_V1_LIMITS.len() - 1]
+            &DEFAULT_V2_LIMITS[..DEFAULT_V2_LIMITS.len() - 1]
         );
         assert!(serde_json::from_str::<LedgerLimits>(&json).is_err());
     }
 }
 
 #[test]
-fn valid_v1_limits_keep_exact_canonical_json_bytes() {
-    let decoded: LedgerLimits = serde_json::from_str(DEFAULT_V1_LIMITS).expect("valid v1 limits");
+fn valid_v2_limits_keep_exact_canonical_json_bytes() {
+    let decoded: LedgerLimits = serde_json::from_str(DEFAULT_V2_LIMITS).expect("valid v2 limits");
     assert_eq!(decoded, LedgerLimits::default());
     assert_eq!(
         serde_json::to_string(&decoded).expect("canonical JSON"),
-        DEFAULT_V1_LIMITS
+        DEFAULT_V2_LIMITS
     );
 }
 
@@ -187,14 +177,14 @@ async fn maximum_mailbox_capacity_opens_and_shuts_down_without_panicking() {
 }
 
 #[tokio::test]
-async fn valid_historical_v1_contract_opens_without_rewriting_storage() {
+async fn valid_historical_v2_contract_opens_without_rewriting_storage() {
     let (_directory, database) = database().await;
-    let id = seed_v1_contract(&database, DEFAULT_V1_LIMITS).await;
+    let id = seed_v2_contract(&database, DEFAULT_V2_LIMITS).await;
     let facts = database.input_facts().await.expect("initial facts");
     let document = database.document(id).await.expect("initial document");
     let owner = LedgerOwner::open(database.clone(), LedgerConfig::default())
         .await
-        .expect("historical v1 contract opens");
+        .expect("historical v2 contract opens");
     owner.shutdown().request();
     assert_eq!(
         tokio::time::timeout(Duration::from_secs(5), owner.run())
@@ -224,7 +214,7 @@ async fn valid_historical_v1_contract_opens_without_rewriting_storage() {
 async fn invalid_historical_mailbox_contract_is_corrupt_without_rewriting_storage() {
     for capacity in [0, tokio::sync::Semaphore::MAX_PERMITS + 1, usize::MAX] {
         let (_directory, database) = database().await;
-        let id = seed_v1_contract(&database, &limits_json_with_capacity(capacity)).await;
+        let id = seed_v2_contract(&database, &limits_json_with_capacity(capacity)).await;
         let facts = database.input_facts().await.expect("initial facts");
         let document = database.document(id).await.expect("initial document");
         let error = match LedgerOwner::open(database.clone(), LedgerConfig::default()).await {

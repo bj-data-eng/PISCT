@@ -5,7 +5,6 @@ mod app;
 mod assembly;
 mod config;
 mod connection;
-mod layout;
 mod model;
 mod refresh;
 mod widgets;

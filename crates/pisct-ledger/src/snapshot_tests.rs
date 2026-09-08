@@ -117,3 +117,30 @@ async fn prepared_owner_rejects_another_domains_commit_without_rebinding_its_old
     assert!(matches!(result, CommandResult::LedgerCreated { .. }));
     stop(shutdown, task).await;
 }
+
+#[tokio::test]
+async fn engine_format_is_rejected_without_initializing_a_new_contract() {
+    let (_file, database) = TestDatabase::open().await;
+    let preparation = database.prepare().await.unwrap();
+    let mut batch = preparation.write_batch();
+    batch
+        .assert_fact(pisct_db::InputFact::new(
+            pisct_db::FactKey::new(
+                pisct_db::RelationName::new("pisct.ledger.v1.storage_contract").unwrap(),
+                pisct_db::FactTuple::new(b"historical engine bytes".as_slice()),
+            ),
+            None,
+        ))
+        .unwrap();
+    database.apply(&batch).await.unwrap();
+    let before = database.snapshot().await.unwrap();
+    assert!(
+        matches!(LedgerReader::from_snapshot(&before, LedgerConfig::default()), Err(error) if error.kind() == ErrorKind::CorruptState)
+    );
+    assert!(
+        matches!(LedgerOwner::open(database.clone(), LedgerConfig::default()).await, Err(error) if error.kind() == ErrorKind::CorruptState)
+    );
+    let after = database.snapshot().await.unwrap();
+    assert_eq!(before.revision(), after.revision());
+    assert_eq!(before.input_facts(), after.input_facts());
+}

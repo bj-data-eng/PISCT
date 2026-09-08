@@ -14,9 +14,8 @@ pub(super) async fn status(
         ledger::NavigationPageSize::default(),
     )
     .map_err(input_error)?;
-    let Response::Ledger(ledger::NavigationResult::Table(page)) = session
-        .ask(&Request::Ledger(ledger::NavigationQuery::Table(query)))
-        .await?
+    let ledger::NavigationResult::Table(page) =
+        session.ask(&ledger::NavigationQuery::Table(query)).await?
     else {
         return Err(protocol("ledger query returned another result"));
     };
@@ -47,10 +46,10 @@ pub(super) async fn table(
         last_code = Some(value.revision().path().code());
         let address = format!("{workspace}/{}", value.revision());
         let cells = row_cells(value.row(), definition.schema())?;
-        let request = Request::Ledger(ledger::NavigationQuery::Defect(ledger::DefectQuery::new(
+        let request = ledger::NavigationQuery::Defect(ledger::DefectQuery::new(
             value.revision().path().clone(),
             Some(value.revision().revision()),
-        )));
+        ));
         rows.push(Row {
             address: address.clone(),
             cells,
@@ -74,7 +73,7 @@ pub(super) async fn table(
                 location: address::read_location(
                     workspace,
                     &format!("{} next page", page.ledger()),
-                    Request::Ledger(ledger::NavigationQuery::Table(query)),
+                    ledger::NavigationQuery::Table(query),
                 ),
             })
         })
@@ -102,11 +101,9 @@ pub(super) async fn table(
         location: address::read_location(
             workspace,
             &page.ledger().to_string(),
-            Request::Ledger(ledger::NavigationQuery::Definition(
-                ledger::LedgerQuery::new(
-                    page.ledger().path().clone(),
-                    Some(page.ledger().revision()),
-                ),
+            ledger::NavigationQuery::Definition(ledger::LedgerQuery::new(
+                page.ledger().path().clone(),
+                Some(page.ledger().revision()),
             )),
         ),
     })?;
@@ -140,9 +137,7 @@ pub(super) fn definition(
         location: address::read_location(
             workspace,
             &value.revision().path().to_string(),
-            Request::Ledger(ledger::NavigationQuery::Status(
-                value.revision().path().clone(),
-            )),
+            ledger::NavigationQuery::Status(value.revision().path().clone()),
         ),
     })
 }
@@ -321,10 +316,13 @@ mod row_validation_tests {
     }
 
     #[test]
-    fn received_control_character_text_fails_before_rendering() {
+    fn received_lf_multiline_text_renders_unchanged() {
         let mut value = valid_row();
         value[2]["value"]["value"] = json!("line one\nline two");
-        assert_protocol_rejection(value);
+        assert_eq!(
+            row_cells(&received_row(value), &schema()).unwrap()[2],
+            "line one\nline two"
+        );
     }
 
     #[test]

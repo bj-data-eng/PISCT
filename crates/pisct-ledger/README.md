@@ -9,8 +9,11 @@ The crate owns canonical paths, typed schemas, row validation, atomic batches,
 derived progress projections, semantic purge, persistence recovery, and one
 bounded FIFO actor. It stores authoritative facts and immutable documents in a
 caller-owned `pisct-db::Database`; table pages and progress counts are derived.
-`pisct-state-machine` independently validates the selected ledger/row
-projection after loading and before every commit.
+Direct Rust validation checks selections and revision histories after loading
+and before every commit. Typed JSON records use the explicit v2 ledger storage
+contract; old engine-encoded records are rejected without migration. Text cells
+permit LF line breaks and reject other control characters with their code point
+and byte offset.
 
 `LedgerReader::from_snapshot` provides synchronous query and navigation over one
 captured `pisct_db::Snapshot`. It retains no database or mutation capability and
@@ -41,8 +44,7 @@ ordinary typed batch, but receives no alternate storage or authority path.
 
 Purge is semantic rather than secure erasure: it retracts the selected current
 and historical facts, leaves immutable document bytes unreachable, and makes
-the vacated codes available again at `V01`. The composing host is responsible
-for establishing workspace-wide quiescence before invoking purge.
+the vacated codes available again at `V01`. Purge uses the same exact workspace revision guard as other mutations.
 
 ## Bounded navigation
 
@@ -72,5 +74,4 @@ Direct callers use the owner-produced projections; this crate does not maintain
 transport schemas or received-response mirrors. Navigation inputs retain
 constructor-backed deserialization through their private wire types. Produced
 navigation views remain serialize-only and cannot be decoded or submitted as
-authored authority. Their JSON field names and storage representations are
-unchanged by the direct-call boundary.
+authored authority. Their JSON field names are owned by this crate.

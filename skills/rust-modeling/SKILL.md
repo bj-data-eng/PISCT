@@ -7,7 +7,7 @@ description: Design or review Rust domain models, public APIs, state transitions
 
 Apply this discipline within the caller's Rust modeling task. The caller owns
 edit, review, verification, commit, and publication authority; this skill grants
-no PISCT assignment, coordination-plane, installation, or wider repository
+no PISCT assignment, coordination service, installation, or wider repository
 authority. Do not create repository copies unless authorized.
 
 Ground decisions in current source, public contracts, callers, manifests,
@@ -117,7 +117,7 @@ defines identity/order, normalization, atomicity, replay, cancellation/resource
 ownership, events/revisions, and capability rejection or fallback. Never
 reinterpret it independently at each backend.
 
-Make mutable-state and execution-plane ownership explicit. Prefer messages,
+Make mutable-state and execution-boundary ownership explicit. Prefer messages,
 immutable snapshots, or safe typed synchronization; never use `unsafe` to force
 `Send`, `Sync`, pinning, aliasing, callbacks, or foreign handles. Results identify
 their request/generation so stale work is rejected. Cancellation and shutdown

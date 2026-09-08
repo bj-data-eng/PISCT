@@ -1,110 +1,55 @@
-use pisct_core as core;
-
-use pisct_ledger as ledger;
 use std::sync::Arc;
 
-use super::{Request, input_error, protocol};
-use crate::{
-    DashboardError,
-    model::{Location, Source},
-};
+use pisct_ledger as ledger;
 
+use super::{input_error, protocol};
+use crate::{DashboardError, model::Location};
+
+/// Parses only explicit ledger identities. A workspace is never inferred from a
+/// planning path or filesystem location.
 pub(crate) fn address(input: &str, current_workspace: &str) -> Result<Location, DashboardError> {
     let input = input.trim();
     if input.is_empty() || input == "workspaces" {
         return Ok(Location::Workspaces);
     }
     let first = input.split('/').next().unwrap_or_default();
-    let starts_path = first.strip_prefix(['P', 'L']).is_some_and(|digits| {
+    let starts_ledger = first.strip_prefix('L').is_some_and(|digits| {
         !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit())
     });
-    let (workspace, target) = if starts_path {
+    let (workspace, target) = if starts_ledger {
         (current_workspace, input)
     } else if let Some((workspace, target)) = input.split_once('/') {
         (workspace, target)
     } else {
         return Ok(Location::Workspace(
-            core::WorkspaceName::new(input)
+            ledger::WorkspaceName::new(input)
                 .map_err(input_error)?
                 .to_string(),
         ));
     };
-    let workspace_name = core::WorkspaceName::new(workspace).map_err(input_error)?;
+    ledger::WorkspaceName::new(workspace).map_err(input_error)?;
     if target.is_empty() {
         return Ok(Location::Workspace(workspace.to_owned()));
     }
-    if let Some(name) = target.strip_prefix("repository/") {
-        core::RepositoryName::new(name).map_err(input_error)?;
-        return Ok(Location::Repository {
-            workspace: workspace.into(),
-            name: name.into(),
-        });
-    }
-    if target.starts_with('L') {
-        return ledger_address(workspace, target);
-    }
-    if let Ok(attempt) = target.parse::<core::RoleAttemptPath>() {
-        return Ok(read_location(
-            workspace,
-            target,
-            Request::Core(core::NavigationQuery::Role(core::RoleContextQuery::new(
-                workspace_name,
-                attempt,
-            ))),
-        ));
-    }
-    let (revision, clause) = match target.split_once('@') {
-        Some((revision, clause)) => (
-            revision,
-            Some(clause.parse::<core::ClauseNumber>().map_err(input_error)?),
-        ),
-        None => (target, None),
-    };
-    if let Ok(revision) = revision.parse::<core::RevisionPath>() {
-        let project = core::ProjectKey::new(workspace_name, revision.path().project());
-        return Ok(read_location(
-            workspace,
-            target,
-            Request::Core(core::NavigationQuery::Document(
-                core::DocumentReadQuery::new(
-                    project,
-                    core::DocumentSelection::Published(revision),
-                    clause,
-                )
-                .map_err(input_error)?,
-            )),
-        ));
-    }
-    if clause.is_some() {
-        return Err(protocol(
-            "a clause address requires an exact published V revision",
-        ));
-    }
-    let (target, source) = match target.rsplit_once('/') {
-        Some((path, "Accepted")) => (path, Source::Accepted),
-        Some((path, "Draft")) => (path, Source::Draft),
-        Some((path, "Candidate")) => (path, Source::Candidate),
-        _ => (target, Source::Accepted),
-    };
-    let path = target.parse::<core::PlanningPath>().map_err(input_error)?;
-    Ok(Location::Planning {
-        workspace: workspace.into(),
-        path: path.to_string(),
-        source,
-    })
+    ledger_address(workspace, target)
 }
 
-pub(super) fn read_location(workspace: &str, address: &str, request: Request) -> Location {
-    Location::Read {
+pub(super) fn read_location(
+    workspace: &str,
+    address: &str,
+    request: ledger::NavigationQuery,
+) -> Location {
+    Location::Ledger {
         workspace: workspace.into(),
         address: address.into(),
         request: Arc::new(request),
     }
 }
 
-/// Refresh discards collection cursors and mutable epochs, retaining exact identities.
+/// Refresh converts a mutable page continuation to an explicit latest-status
+/// read. Exact definition and row revisions remain exact.
 pub(crate) fn fresh_location(location: &Location) -> Location {
-    let Location::Read {
+    let Location::Ledger {
         workspace,
         address,
         request,
@@ -113,53 +58,12 @@ pub(crate) fn fresh_location(location: &Location) -> Location {
         return location.clone();
     };
     let request = match request.as_ref() {
-        Request::Core(core::NavigationQuery::Document(query)) => core::DocumentReadQuery::new(
-            query.project().clone(),
-            query.selection(),
-            query.clause().cloned(),
-        )
-        .map(|q| Request::Core(core::NavigationQuery::Document(q)))
-        .ok(),
-        Request::Core(core::NavigationQuery::Role(query)) => {
-            Some(Request::Core(core::NavigationQuery::Role(
-                core::RoleContextQuery::new(query.workspace().clone(), query.attempt()),
-            )))
+        ledger::NavigationQuery::Table(query) => {
+            ledger::NavigationQuery::Status(query.ledger().clone())
         }
-        Request::Core(core::NavigationQuery::RoleEvidence(query)) => {
-            Some(Request::Core(core::NavigationQuery::RoleEvidence(
-                core::RoleContextQuery::new(query.workspace().clone(), query.attempt()),
-            )))
-        }
-        Request::Core(core::NavigationQuery::Candidate(query)) => {
-            let mut fresh = core::CandidatePackageQuery::new(query.project().clone());
-            if let Some(candidate) = query.candidate() {
-                fresh = match fresh.with_candidate(candidate) {
-                    Ok(value) => value,
-                    Err(_) => return Location::Workspace(workspace.clone()),
-                };
-            }
-            Some(Request::Core(core::NavigationQuery::Candidate(fresh)))
-        }
-        Request::Core(core::NavigationQuery::Execution(query)) => {
-            Some(Request::Core(core::NavigationQuery::Execution(
-                core::ExecutionContextQuery::new(query.reference().clone()),
-            )))
-        }
-        Request::Core(core::NavigationQuery::Status(query)) => {
-            return Location::Planning {
-                workspace: workspace.clone(),
-                path: query.scope().to_string(),
-                source: Source::Accepted,
-            };
-        }
-        Request::Ledger(ledger::NavigationQuery::Table(query)) => Some(Request::Ledger(
-            ledger::NavigationQuery::Status(query.ledger().clone()),
-        )),
-        _ => Some(request.as_ref().clone()),
+        query => query.clone(),
     };
-    request
-        .map(|request| read_location(workspace, address, request))
-        .unwrap_or_else(|| Location::Workspace(workspace.clone()))
+    read_location(workspace, address, request)
 }
 
 fn number(text: &str, prefix: char) -> Result<u16, DashboardError> {
@@ -182,12 +86,10 @@ fn ledger_address(workspace: &str, target: &str) -> Result<Location, DashboardEr
             .ok_or_else(|| protocol("invalid ledger code"))?,
     );
     let request = match parts.as_slice() {
-        [_] => Request::Ledger(ledger::NavigationQuery::Status(ledger)),
-        [_, revision] if revision.starts_with('V') => {
-            Request::Ledger(ledger::NavigationQuery::Definition(
-                ledger::LedgerQuery::new(ledger, Some(logical_revision(revision)?)),
-            ))
-        }
+        [_] => ledger::NavigationQuery::Status(ledger),
+        [_, revision] if revision.starts_with('V') => ledger::NavigationQuery::Definition(
+            ledger::LedgerQuery::new(ledger, Some(logical_revision(revision)?)),
+        ),
         [_, defect] | [_, defect, _] => {
             let defect = ledger::DefectPath::new(
                 ledger,
@@ -196,16 +98,15 @@ fn ledger_address(workspace: &str, target: &str) -> Result<Location, DashboardEr
             );
             let revision = parts
                 .get(2)
-                .map(|revision| logical_revision(revision))
+                .map(|value| logical_revision(value))
                 .transpose()?;
-            Request::Ledger(ledger::NavigationQuery::Defect(ledger::DefectQuery::new(
-                defect, revision,
-            )))
+            ledger::NavigationQuery::Defect(ledger::DefectQuery::new(defect, revision))
         }
         _ => return Err(protocol("expected Lnn, Lnn/Vnn, Lnn/Dnn, or Lnn/Dnn/Vnn")),
     };
     Ok(read_location(workspace, target, request))
 }
+
 fn logical_revision(text: &str) -> Result<ledger::LogicalRevision, DashboardError> {
     let value = text
         .strip_prefix('V')
@@ -220,27 +121,20 @@ fn logical_revision(text: &str) -> Result<ledger::LogicalRevision, DashboardErro
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
-    fn addresses_never_infer_a_workspace_or_substitute_drafts() {
+    fn accepts_only_explicit_ledger_addresses() {
         assert!(address("P01/I01", "").is_err());
-        assert!(
-            matches!(address("alpha/P01/I01", "beta").unwrap(), Location::Planning { workspace, source: Source::Accepted, .. } if workspace == "alpha")
-        );
-        assert!(
-            matches!(address("P01/V01@1.2", "alpha").unwrap(), Location::Read { workspace, .. } if workspace == "alpha")
-        );
-        assert!(address("alpha/P01@1", "").is_err());
+        assert!(address("alpha/P01", "").is_err());
         assert!(address("alpha/L1", "").is_err());
         assert!(matches!(
             address("alpha/L01/D02/V03", "").unwrap(),
-            Location::Read { .. }
+            Location::Ledger { workspace, .. } if workspace == "alpha"
         ));
-        assert!(address("alpha/L01/D02/V65536", "").is_ok());
     }
+
     #[test]
-    fn reconnect_keeps_exact_documents_but_drops_paged_ledger_guards() {
-        let exact = address("alpha/P01/V01@2.1", "").unwrap();
-        assert_eq!(fresh_location(&exact).key(), exact.key());
+    fn refreshes_a_table_page_as_latest_status_but_preserves_exact_rows() {
         let path = ledger::LedgerPath::new(
             ledger::WorkspaceName::new("alpha").unwrap(),
             ledger::LedgerCode::new(1).unwrap(),
@@ -251,16 +145,15 @@ mod tests {
             ledger::NavigationPageSize::default(),
         )
         .unwrap();
-        let page = read_location(
-            "alpha",
-            "L01 rows",
-            Request::Ledger(ledger::NavigationQuery::Table(query)),
-        );
-        let Location::Read { request, .. } = fresh_location(&page) else {
+        let paged = read_location("alpha", "L01 rows", ledger::NavigationQuery::Table(query));
+        let Location::Ledger { request, .. } = fresh_location(&paged) else {
             panic!("ledger status location")
         };
         assert!(
-            matches!(request.as_ref(), Request::Ledger(ledger::NavigationQuery::Status(value)) if value == &path)
+            matches!(request.as_ref(), ledger::NavigationQuery::Status(value) if value == &path)
         );
+
+        let exact = address("alpha/L01/D02/V03", "").unwrap();
+        assert_eq!(fresh_location(&exact).key(), exact.key());
     }
 }

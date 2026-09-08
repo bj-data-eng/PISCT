@@ -12,11 +12,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let registry = PathBuf::from(path);
     let application = pisct_host::Application::from_environment(Some(&registry))?;
-    let workspace = pisct_core::WorkspaceName::new("dashboard-smoke")?;
-    let ledger = pisct_ledger::LedgerPath::new(
-        pisct_ledger::WorkspaceName::new(workspace.as_str())?,
-        pisct_ledger::LedgerCode::new(1).unwrap(),
-    );
+    let workspace = pisct_ledger::WorkspaceName::new("dashboard-smoke")?;
+    let ledger =
+        pisct_ledger::LedgerPath::new(workspace.clone(), pisct_ledger::LedgerCode::new(1).unwrap());
     for sample in 1..=10 {
         let start = Instant::now();
         let reader = application.read_workspace(&workspace).await?;

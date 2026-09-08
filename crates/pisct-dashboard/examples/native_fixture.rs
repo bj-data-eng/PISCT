@@ -1,6 +1,7 @@
-//! Explicit development-only seed of isolated registry/workspace databases.
+//! Explicit development-only seed of an isolated registry and ledger workspace.
 #[path = "../tests/support/mod.rs"]
 mod support;
+
 use std::path::PathBuf;
 
 #[tokio::main(flavor = "multi_thread", worker_threads = 4)]
@@ -16,31 +17,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if !registry.is_absolute() {
         return Err("fixture registry path must be absolute".into());
     }
-    let application = pisct_host::Application::from_environment(Some(&registry))?;
-    let outputs = [
-        registry.clone(),
-        application
-            .registry()
-            .default_workspace_path(&pisct_core::WorkspaceName::new(support::WORKSPACE)?),
-        application
-            .registry()
-            .default_workspace_path(&pisct_core::WorkspaceName::new(support::OTHER_WORKSPACE)?),
-    ];
-    if outputs
-        .iter()
-        .any(|output| match std::fs::symlink_metadata(output) {
-            Err(error) => error.kind() != std::io::ErrorKind::NotFound,
-            Ok(_) => true,
-        })
-    {
-        return Err("fixture requires fresh registry and workspace database paths".into());
+    if std::fs::symlink_metadata(&registry).is_ok() {
+        return Err("fixture requires a fresh registry path".into());
     }
     let fixture = support::Fixture::start(&registry).await;
-    fixture.seed().await;
+    let seed = fixture.seed_ledger().await;
     println!(
-        "READY {} workspace={}",
+        "READY {} workspace={} ledger={} revision={}",
         registry.display(),
-        support::WORKSPACE
+        support::WORKSPACE,
+        seed.ledger.path(),
+        seed.guard.revision().get(),
     );
     Ok(())
 }

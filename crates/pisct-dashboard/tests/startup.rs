@@ -60,7 +60,7 @@ fn retired_state_flag_is_rejected_and_help_describes_registry_selection() {
 fn display_version_and_launcher_protocol_are_distinct_contracts() {
     let version = dashboard().arg("--version").output().unwrap();
     assert!(version.status.success());
-    assert_eq!(version.stdout, b"pisct-dashboard 0.2.0\n");
+    assert_eq!(version.stdout, b"pisct-dashboard 0.3.0\n");
 
     let protocol = dashboard().arg("--launcher-protocol").output().unwrap();
     assert!(protocol.status.success());

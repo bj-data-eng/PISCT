@@ -1,90 +1,41 @@
-//! Typed, bounded read assembly. This module cannot access mutation clients.
+//! Typed, bounded ledger read assembly. This module cannot access mutation clients.
 
 mod address;
 mod budget;
-mod documents;
-mod ledger;
+#[path = "assembly/ledger.rs"]
+mod ledger_view;
 mod navigation;
-mod planning;
-mod reads;
 #[cfg(test)]
 mod tests;
 
-use std::{collections::BTreeMap, sync::Arc};
-
 use pisct_host::{Application, WorkspaceRead};
+use pisct_ledger as ledger;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
     DashboardError, ErrorKind,
-    model::{Document, Location, Snapshot},
+    model::{Link, Location, Snapshot},
 };
 
-pub(crate) use address::address;
-pub(crate) use address::fresh_location;
+pub(crate) use address::{address, fresh_location};
 pub(crate) use budget::SourceLease;
-
-/// Dashboard navigation carries the domain's own query, never a transport request.
-#[derive(Clone, Debug)]
-#[expect(
-    clippy::large_enum_variant,
-    reason = "retained requests already live behind Arc<Request>; boxing core navigation would add a second allocation to every core read only to shrink short-lived stack values"
-)]
-pub(crate) enum Request {
-    Core(pisct_core::NavigationQuery),
-    Query(pisct_core::Query),
-    Ledger(pisct_ledger::NavigationQuery),
-}
-
-enum Response {
-    Core(pisct_core::NavigationResult),
-    Query(pisct_core::QueryResult),
-    Ledger(pisct_ledger::NavigationResult),
-}
 
 pub(crate) struct Cache {
     pool: budget::Pool,
-    documents: BTreeMap<String, Arc<Document>>,
-    epochs: BTreeMap<String, pisct_core::ProjectEpoch>,
 }
 
 impl Cache {
     pub(crate) fn new(content_bytes: usize) -> Self {
         Self {
             pool: budget::Pool::new(content_bytes),
-            documents: BTreeMap::new(),
-            epochs: BTreeMap::new(),
         }
     }
 
-    /// Each refresh may observe a relocated or replaced database.
-    pub(crate) fn begin_snapshot(&mut self) {
-        self.documents.clear();
-        self.epochs.clear();
-    }
-
-    fn epoch(&mut self, project: &pisct_core::ProjectKey, epoch: pisct_core::ProjectEpoch) {
-        let key = format!("{}/{}", project.workspace(), project.project());
-        if self
-            .epochs
-            .insert(key.clone(), epoch)
-            .is_some_and(|old| old != epoch)
-        {
-            self.documents
-                .retain(|address, _| !address.starts_with(&format!("{key}/")) && address != &key);
-        }
-    }
+    /// A refresh gets a new bounded source lease and never reuses domain content.
+    pub(crate) fn begin_snapshot(&mut self) {}
 
     fn reserve(&mut self, bytes: usize) -> Result<SourceLease, DashboardError> {
-        loop {
-            match self.pool.reserve(bytes) {
-                Ok(lease) => return Ok(lease),
-                Err(error) if self.documents.is_empty() => return Err(error),
-                Err(_) => {
-                    self.documents.pop_first();
-                }
-            }
-        }
+        self.pool.reserve(bytes)
     }
 }
 
@@ -97,7 +48,10 @@ struct Session<'a> {
 }
 
 impl Session<'_> {
-    async fn ask(&mut self, request: &Request) -> Result<Response, DashboardError> {
+    async fn ask(
+        &mut self,
+        request: &ledger::NavigationQuery,
+    ) -> Result<ledger::NavigationResult, DashboardError> {
         if self.cancellation.is_cancelled() {
             return Err(DashboardError::message(
                 ErrorKind::Inspection,
@@ -105,16 +59,11 @@ impl Session<'_> {
             ));
         }
         self.fresh(64)?;
-        let reader = self
-            .reader
+        self.reader
             .as_mut()
-            .ok_or_else(|| protocol("workspace read is absent"))?;
-        match request {
-            Request::Core(query) => reader.navigate_core(query.clone()).map(Response::Core),
-            Request::Query(query) => reader.query_core(query.clone()).await.map(Response::Query),
-            Request::Ledger(query) => reader.navigate_ledger(query.clone()).map(Response::Ledger),
-        }
-        .map_err(|error| DashboardError::with_source(ErrorKind::Inspection, error))
+            .ok_or_else(|| protocol("workspace read is absent"))?
+            .navigate_ledger(request.clone())
+            .map_err(|error| DashboardError::with_source(ErrorKind::Inspection, error))
     }
 
     fn fresh(&mut self, bytes: usize) -> Result<(), DashboardError> {
@@ -147,33 +96,10 @@ impl Session<'_> {
         Ok(())
     }
 
-    fn link(&mut self, link: crate::model::Link) -> Result<(), DashboardError> {
+    fn link(&mut self, link: Link) -> Result<(), DashboardError> {
         self.text(link.label.len() + link.location.key().len())?;
         self.snapshot.links.push(link);
         Ok(())
-    }
-
-    fn document(
-        &mut self,
-        key: Option<String>,
-        mut document: Document,
-    ) -> Result<Arc<Document>, DashboardError> {
-        let bytes = documents::bytes(&document);
-        self.fresh(bytes)?;
-        if let Some(key) = &key
-            && let Some(document) = self.cache.documents.get(key)
-        {
-            let document = Arc::clone(document);
-            self.snapshot.documents.push(Arc::clone(&document));
-            return Ok(document);
-        }
-        document.source_lease = Some(self.cache.reserve(bytes)?);
-        let document = Arc::new(document);
-        if let Some(key) = key {
-            self.cache.documents.insert(key, Arc::clone(&document));
-        }
-        self.snapshot.documents.push(Arc::clone(&document));
-        Ok(document)
     }
 }
 
@@ -184,17 +110,17 @@ pub(crate) async fn load(
     cache: &mut Cache,
 ) -> Result<Snapshot, DashboardError> {
     cache.begin_snapshot();
-    let reader = if matches!(location, Location::Workspaces) {
-        None
-    } else {
-        let workspace =
-            pisct_core::WorkspaceName::new(location.workspace()).map_err(input_error)?;
-        Some(
-            application
-                .read_workspace(&workspace)
-                .await
-                .map_err(input_error)?,
-        )
+    let reader = match location {
+        Location::Workspaces => None,
+        Location::Workspace(workspace) | Location::Ledger { workspace, .. } => {
+            let workspace = ledger::WorkspaceName::new(workspace).map_err(input_error)?;
+            Some(
+                application
+                    .read_workspace(&workspace)
+                    .await
+                    .map_err(input_error)?,
+            )
+        }
     };
     let mut session = Session {
         reader,
@@ -205,30 +131,31 @@ pub(crate) async fn load(
     };
     let result = async {
         match location {
-            Location::Workspaces => navigation::workspaces(&mut session, application).await?,
-            Location::Workspace(workspace) => {
-                navigation::workspace(&mut session, workspace).await?
-            }
-            Location::Planning {
-                workspace,
-                path,
-                source,
-            } => planning::load(&mut session, workspace, path, *source).await?,
-            Location::Read {
+            Location::Workspaces => navigation::workspaces(&mut session, application).await,
+            Location::Workspace(workspace) => navigation::workspace(&mut session, workspace).await,
+            Location::Ledger {
                 workspace, request, ..
-            } => reads::load(&mut session, workspace, request).await?,
-            Location::Repository { workspace, name } => {
-                let key = pisct_core::RepositoryKey::new(
-                    pisct_core::WorkspaceName::new(workspace.as_str()).map_err(input_error)?,
-                    pisct_core::RepositoryName::new(name.as_str()).map_err(input_error)?,
-                );
-                let request = Request::Query(pisct_core::Query::Repository(
-                    pisct_core::RepositoryQuery::new(key),
-                ));
-                reads::load(&mut session, workspace, &request).await?;
-            }
+            } => match session.ask(request).await? {
+                ledger::NavigationResult::Status(value) => {
+                    ledger_view::status(&mut session, workspace, value).await
+                }
+                ledger::NavigationResult::Table(value) => {
+                    ledger_view::table(&mut session, workspace, value).await
+                }
+                ledger::NavigationResult::Definition(value) => {
+                    ledger_view::definition(&mut session, workspace, &value)
+                }
+                ledger::NavigationResult::Defect(value) => {
+                    ledger_view::defect(&mut session, workspace, &value)
+                }
+                ledger::NavigationResult::Directory(_) => Err(protocol(
+                    "ledger directory is only valid for workspace navigation",
+                )),
+                ledger::NavigationResult::Workspaces(_) => Err(protocol(
+                    "workspace names are only valid for registry navigation",
+                )),
+            },
         }
-        Ok::<(), DashboardError>(())
     }
     .await;
     if let Some(reader) = session.reader.take() {
@@ -245,6 +172,7 @@ pub(crate) async fn load(
 fn protocol(message: impl Into<String>) -> DashboardError {
     DashboardError::message(ErrorKind::Inspection, message)
 }
+
 fn input_error(error: impl std::error::Error + Send + Sync + 'static) -> DashboardError {
     DashboardError::with_source(ErrorKind::Inspection, error)
 }

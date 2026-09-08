@@ -1,13 +1,13 @@
 ---
 name: process
-description: Run an already-authorized noninteractive local command with bounded lifetime and cleanup of its owned process group. Use for tests, builds, and subprocess-producing tools on macOS/Linux. Does not choose verification gates, authorize commands, operate the coordination plane, or clean up unrelated processes.
+description: Run an already-authorized noninteractive local command with bounded lifetime and cleanup of its owned process group. Use for tests, builds, and subprocess-producing tools on macOS/Linux. Does not choose verification gates, authorize commands, operate product workflows, or clean up unrelated processes.
 ---
 
 # Owned Command Execution
 
 Preflight `pisct` through PATH: confirm the selected executable is not shadowed
 by an alias, function, or earlier unrelated command. Check `pisct --version`
-once; the supported output is `pisct 0.2.x`, where `x` is a nonnegative patch
+once; the supported output is `pisct 0.2.x` or `pisct 0.3.x`, where `x` is a nonnegative patch
 number. Reuse that discovery/version evidence while PATH and shell resolution
 remain unchanged; otherwise repeat preflight. Invoke the checked command as
 `pisct`, without requiring an absolute-path spelling. If it is

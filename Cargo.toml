@@ -2,30 +2,20 @@
 members = [
     "crates/pisct-cli",
     "crates/pisct-commit",
-    "crates/pisct-core",
     "crates/pisct-dashboard",
     "crates/pisct-db",
-    "crates/pisct-generation",
-    "crates/pisct-git",
     "crates/pisct-host",
     "crates/pisct-ledger",
     "crates/pisct-process",
-    "crates/pisct-state-machine",
-    "crates/pisct-state-machine-macros",
 ]
 default-members = [
     "crates/pisct-cli",
     "crates/pisct-commit",
-    "crates/pisct-core",
     "crates/pisct-dashboard",
     "crates/pisct-db",
-    "crates/pisct-generation",
-    "crates/pisct-git",
     "crates/pisct-host",
     "crates/pisct-ledger",
     "crates/pisct-process",
-    "crates/pisct-state-machine",
-    "crates/pisct-state-machine-macros",
 ]
 resolver = "3"
 

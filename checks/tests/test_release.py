@@ -22,16 +22,11 @@ from release_lib.common import ReleaseError
 COMPONENTS = {
     "pisct-cli": "crates/pisct-cli",
     "pisct-commit": "crates/pisct-commit",
-    "pisct-core": "crates/pisct-core",
     "pisct-dashboard": "crates/pisct-dashboard",
     "pisct-db": "crates/pisct-db",
-    "pisct-generation": "crates/pisct-generation",
-    "pisct-git": "crates/pisct-git",
     "pisct-host": "crates/pisct-host",
     "pisct-ledger": "crates/pisct-ledger",
     "pisct-process": "crates/pisct-process",
-    "pisct-state-machine": "crates/pisct-state-machine",
-    "pisct-state-machine-macros": "crates/pisct-state-machine-macros",
 }
 
 
@@ -123,10 +118,6 @@ class Fixture:
             ),
             "licenses/acme/LICENSE.txt": "Acme license bytes\n",
             "licenses/acme/legal/NOTICE": "Acme upstream notice bytes\n",
-            "licenses/lemmalog/LICENSE-LEMMALOG": "Lemmalog fixture license\n",
-            "licenses/lemmalog/NOTICE.md": "Lemmalog fixture notice\n",
-            "crates/pisct-state-machine/LICENSE-LEMMALOG": "Lemmalog fixture license\n",
-            "crates/pisct-state-machine/NOTICE.md": "Lemmalog fixture notice\n",
             ".gitignore": "release/\ncargo-log\nplugin-log\n",
         }
         for relative, contents in files.items():
@@ -156,7 +147,13 @@ class Fixture:
                 print(f"{name} __VERSION__")
                 raise SystemExit(0)
             if sys.argv[1:] in (["--help"], ["-h"]):
-                print(f"{name} help")
+                print(f"{name} workspace ledger dashboard run commit self")
+                raise SystemExit(0)
+            if name == "pisct" and sys.argv[1:] == ["workspace", "--help"]:
+                print("workspace create list")
+                raise SystemExit(0)
+            if name == "pisct" and sys.argv[1:] == ["ledger", "--help"]:
+                print("ledger create status apply-batch definition table row purge")
                 raise SystemExit(0)
             if name == "pisct" and sys.argv[1:2] == ["--registry"] and sys.argv[3:] == ["--json", "workspace", "list"]:
                 print(json.dumps({"revision": None, "workspaces": []}))
@@ -377,12 +374,6 @@ class ReleaseTests(unittest.TestCase):
             self.assertEqual(
                 package.extractfile(f"{root}/licenses/acme/legal/NOTICE").read(),
                 b"Acme upstream notice bytes\n")
-            self.assertEqual(
-                package.extractfile(f"{root}/licenses/lemmalog/LICENSE-LEMMALOG").read(),
-                b"Lemmalog fixture license\n")
-            self.assertEqual(
-                package.extractfile(f"{root}/licenses/lemmalog/NOTICE.md").read(),
-                b"Lemmalog fixture notice\n")
             self.assertFalse(any(name.startswith(f"{root}/notices/") for name in names))
             self.assertFalse(any(name.startswith(f"{root}/distribution/") for name in names))
             self.assertNotIn(f"{root}/Cargo.toml", names)
@@ -478,7 +469,7 @@ class ReleaseTests(unittest.TestCase):
             "pisct-cli": "0.2.1",
             "pisct-host": "1.3.0",
             "pisct-dashboard": "2.0.4",
-            "pisct-core": "0.8.7",
+            "pisct-ledger": "0.8.7",
         }
         self.fixture = Fixture(bundle_version="0.11.0", component_versions=versions)
         result = self.fixture.release()

@@ -29,8 +29,7 @@ syntax. Omit an inapplicable field. Report a source conflict instead of guessing
 
 Preserve any workflow explicitly selected by the user, higher instructions, or
 committed repository policy. Otherwise use `$pisct:coordination` for standalone
-delivery and the smallest focused `$pisct:<skill>` for focused work. Use
-`$pisct:plane-coordination` only when plane coordination is explicitly selected.
+delivery and the smallest focused `$pisct:<skill>` for focused work.
 This guide supplies current repository facts; it does not grant mutation,
 installation, commit, publication, or cross-repository authority.
 
@@ -110,7 +109,7 @@ applicable command inventory are established from current source.
 - Preserve stricter local rules and configured checks without paraphrasing them
   into a competing workflow.
 - Preserve an explicit repository workflow selection. Without one, use
-  standalone `$pisct:coordination`; never silently adopt plane coordination.
+  standalone `$pisct:coordination`; never invent delivery machinery.
 - Keep commands copyable and exact. Explain platform or feature constraints next
   to the command that requires them.
 - Optional source-backed long-running commands must document start, stop, and

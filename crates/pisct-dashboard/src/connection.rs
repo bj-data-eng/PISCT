@@ -248,6 +248,3 @@ fn drain_read(result: Result<Snapshot, DashboardError>) -> Result<(), DashboardE
     }
     Ok(())
 }
-
-#[cfg(test)]
-mod tests;

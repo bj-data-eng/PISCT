@@ -8,7 +8,6 @@ type BoxError = Box<dyn Error + Send + Sync + 'static>;
 pub enum ErrorKind {
     InvalidConfiguration,
     Persistence,
-    Core,
     Ledger,
     Shutdown,
     Internal,

@@ -7,13 +7,13 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use pisct_core::WorkspaceName;
 use pisct_db::{Database, FactKey, FactTuple, InputFact, ReadDatabase, RelationName, Snapshot};
+use pisct_ledger::WorkspaceName;
 use serde::{Deserialize, Serialize};
 
 use crate::{ErrorKind, HostError, Phase, Result};
 
-const RELATION: &str = "pisct.registry.v1.directory";
+const RELATION: &str = "pisct.registry.v2.directory";
 const MAX_ENTRIES: usize = 4096;
 const MAX_DIRECTORY_BYTES: usize = 4 * 1024 * 1024;
 
@@ -228,6 +228,9 @@ impl Registry {
             }
             _ => {}
         }
+        if self.path.try_exists().map_err(filesystem)? {
+            self.list().await?;
+        }
         // Only an explicit mutation may create the registry and its directory.
         if expected.is_none() && !self.path.try_exists().map_err(filesystem)? {
             fs::create_dir_all(self.path.parent().expect("validated parent"))
@@ -262,7 +265,7 @@ fn decode(snapshot: &Snapshot) -> Result<RegistryDirectory> {
         || fact.provenance().is_some()
     {
         return Err(invalid(
-            "registry contains unknown or contradictory records",
+            "unsupported registry storage contract; use fresh ledger storage and retain old plane databases as archives",
         ));
     }
     let bytes = fact.key().tuple().as_bytes();

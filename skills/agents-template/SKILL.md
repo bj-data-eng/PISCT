@@ -1,6 +1,6 @@
 ---
 name: agents-template
-description: Create, normalize, or check a repository AGENTS.md against the project-agnostic PISCT repository-guide template while preserving an explicitly selected workflow and defaulting otherwise to standalone coordination. Does not invent mutable repository facts or silently opt into plane coordination.
+description: Create, normalize, or check a repository AGENTS.md against the project-agnostic PISCT repository-guide template while preserving an explicitly selected workflow and defaulting otherwise to standalone coordination. Does not invent mutable repository facts or delivery machinery.
 ---
 
 # PISCT AGENTS.md Template
@@ -17,7 +17,7 @@ workspace topology, or integration model.
   or another repository unless separately authorized.
 - Preserve a workflow explicitly selected by the user, higher instructions, or
   committed repository policy. When none is selected, route complete delivery
-  to `$pisct:coordination`. Never infer `$pisct:plane-coordination` from the
+  to `$pisct:coordination`. Do not infer additional workflow machinery from the
   presence of PISCT, a registered workspace, planning artifacts, or prior history.
 - When the caller authorizes a commit, use `$pisct:git-commits` and follow its
   complete proposal and readback gate.

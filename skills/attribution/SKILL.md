@@ -7,7 +7,7 @@ description: Create, normalize, or check NOTICE.md and accompanying licenses/ ma
 
 Maintain a readable notice and the license material it links to as one artifact
 set. The caller owns the repository, inventory scope, acquisition permissions,
-and release decision. No plane or other skill is a prerequisite.
+and release decision. No other skill is a prerequisite.
 
 ## Scope And Sources
 

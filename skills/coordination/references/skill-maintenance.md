@@ -28,9 +28,6 @@ the authorized scope.
 | Owner | Responsibility |
 | --- | --- |
 | `$pisct:coordination` | Standalone coordination and adaptive delegation. |
-| `$pisct:plane-coordination` | Explicit plane operations and coordinator phase gates. |
-| `$pisct:plane-protocols` | Exact assigned-role retrieval, authority, evidence, typed submission/return, and recovery. |
-| `../../plane-protocols/references/role-bindings.md` | Single plane role/discipline/model/effort mapping. |
 | `$pisct:invariants` | Shared engineering constraints. |
 | `$pisct:design-and-writing` | Material design resolution and authoritative writing. |
 | Focused worker/reviewer skills | Standalone execution discipline and role rubrics, without transport or lifecycle prerequisites. |
@@ -43,17 +40,15 @@ the authorized scope.
 | `$pisct:attribution` | Source-backed NOTICE.md and licenses/ material within the caller's inventory and acquisition scope. |
 
 The table identifies ownership, not a preload list. Load only the owner being
-changed and its affected consumers. Plane-only requirements must not become
-conditional transport branches inside standalone disciplines. Shared resources
-are loaded directly without invoking their containing coordinator. No forwarding
-aliases or copies of a removed owner's guidance.
+changed and its affected consumers. Shared resources are loaded directly without
+invoking their containing coordinator. No forwarding aliases or copies of removed
+guidance.
 
 ## Edit, Validate, And Trace
 
 1. Edit canonical owners and current callers together. Keep historical audit
    records historical. Preserve interface metadata consistent with the actual
-   invocation; an assigned-role example starts at the adapter, a standalone
-   example at its discipline.
+   invocation; a standalone example starts at its discipline.
 2. Run platform skill validation and structured plugin/configuration checks.
    Verify direct skill/reference resolution, conditional loading, and absence of
    duplicate decision owners or forwarding-only routes. Do not recreate a source-
@@ -71,11 +66,10 @@ aliases or copies of a removed owner's guidance.
    dynamic evidence. Do not count a parent coordinator's context in a clean child
    or report words/bytes as exact tokens.
 
-Testing selected plane routes requires the source CLI against isolated registries
-and workspaces or explicit fixtures, not a live production assignment. Never substitute retired commands,
-claim plane-enforced command/toolchain freshness, or repair a frozen legacy
-prose parser to match new wording. Missing required validation tools remain
-reported limitations, not installation authority.
+Test selected CLI routes against isolated registries and workspaces or explicit
+fixtures, not live user data. Never substitute retired commands or repair a
+frozen legacy prose parser to match new wording. Missing required validation
+tools remain reported limitations, not installation authority.
 
 Run authorized commands through `$pisct:process`; close owned sessions. Use
 `$pisct:git-commits` for proposed/readback validation of authorized logical

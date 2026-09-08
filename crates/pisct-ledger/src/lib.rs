@@ -6,7 +6,6 @@ mod config;
 mod error;
 mod model;
 mod navigation;
-mod program;
 mod reader;
 mod store;
 

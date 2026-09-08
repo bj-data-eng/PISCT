@@ -10,12 +10,10 @@ import tarfile
 
 TARGET = "aarch64-apple-darwin"
 BINARY_NAMES = ("pisct", "pisct-dashboard")
-COMPONENT_NAMES = tuple(sorted(("pisct-cli", "pisct-commit", "pisct-core", "pisct-dashboard",
-    "pisct-db", "pisct-generation", "pisct-git", "pisct-host", "pisct-ledger",
-    "pisct-process", "pisct-state-machine", "pisct-state-machine-macros")))
+COMPONENT_NAMES = tuple(sorted(("pisct-cli", "pisct-commit", "pisct-dashboard", "pisct-db",
+    "pisct-host", "pisct-ledger", "pisct-process")))
 REQUIRED_FILES = frozenset((".codex-plugin/plugin.json", "hooks/hooks.json",
-    "README.md", "LICENSE", "NOTICE.md", "licenses/lemmalog/LICENSE-LEMMALOG",
-    "licenses/lemmalog/NOTICE.md",
+    "README.md", "LICENSE", "NOTICE.md",
     *(f"bin/{name}" for name in BINARY_NAMES),
     *(f"docs/{name}.md" for name in ("getting-started", "how-to", "reference", "explanation"))))
 METADATA = "RELEASE-METADATA.json"
