@@ -126,3 +126,53 @@ fn file_error(path: &Path, source: io::Error) -> Error {
         source,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+
+    struct Fixture(PathBuf);
+
+    impl Fixture {
+        fn new() -> Self {
+            let directory = std::env::temp_dir().join(format!(
+                "pisct-db-opening-guard-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            fs::create_dir(&directory).unwrap();
+            Self(directory)
+        }
+
+        fn database(&self) -> PathBuf {
+            self.0.join("state.db")
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            fs::remove_dir_all(&self.0).unwrap();
+        }
+    }
+
+    #[test]
+    fn dropping_admission_releases_lock_with_a_retained_duplicate() {
+        let fixture = Fixture::new();
+        let guard = OpeningGuard::acquire(&fixture.database()).unwrap();
+        // A concurrent process spawn can retain the same OS lock description.
+        // Keep that reference alive deterministically instead of racing spawn.
+        let duplicate = guard._file.try_clone().unwrap();
+        assert!(matches!(
+            OpeningGuard::acquire(&fixture.database()),
+            Err(Error::Contention(_))
+        ));
+        drop(guard);
+        let next = OpeningGuard::acquire(&fixture.database())
+            .expect("startup completion releases admission before every duplicate closes");
+        drop(next);
+        drop(duplicate);
+    }
+}
