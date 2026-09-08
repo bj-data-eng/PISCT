@@ -70,6 +70,13 @@ fn hold_existing_lock(path: &Path) -> File {
     lock
 }
 
+fn release_lock(lock: File) {
+    // Concurrent helpers can briefly inherit this descriptor before exec.
+    lock.unlock()
+        .expect("release the fixture admission explicitly");
+    drop(lock);
+}
+
 fn fact() -> InputFact {
     InputFact::new(
         FactKey::new(
@@ -188,7 +195,7 @@ async fn held_opening_lock_rejects_creation_before_database_mutation() {
         "no database or WAL sidecars created"
     );
     assert_eq!(lock.metadata().unwrap().len(), 0);
-    drop(lock);
+    release_lock(lock);
 }
 
 #[tokio::test]
@@ -219,7 +226,7 @@ async fn admission_excludes_startup_only_and_unchanged_requests_can_retry() {
         .unwrap();
     assert_eq!(other.snapshot().await.unwrap().revision().get(), 0);
     drop(other);
-    drop(lock);
+    release_lock(lock);
 
     let retried_writer = Database::open_existing(fixture.database()).await.unwrap();
     let retried_reader = ReadDatabase::open(fixture.database()).await.unwrap();
@@ -237,7 +244,7 @@ async fn admission_excludes_startup_only_and_unchanged_requests_can_retry() {
         0,
         "the empty lock file remains stable"
     );
-    drop(again);
+    release_lock(again);
 }
 
 #[tokio::test]
@@ -262,13 +269,13 @@ async fn schema_probe_failure_releases_the_same_persistent_opening_lock() {
         let after = admitted.metadata().unwrap();
         assert_eq!((after.dev(), after.ino()), (before.dev(), before.ino()));
     }
-    drop(admitted);
+    release_lock(admitted);
 
     let error = ReadDatabase::open(fixture.database()).await.unwrap_err();
     assert_eq!(error.kind(), ErrorKind::ForeignDatabase);
     let admitted = hold_existing_lock(&fixture.lock());
     assert_eq!(admitted.metadata().unwrap().len(), 0);
-    drop(admitted);
+    release_lock(admitted);
     drop(original);
 }
 
@@ -292,7 +299,7 @@ fn kernel_releases_admission_after_abrupt_process_exit() {
     // No lock-file deletion, stale PID cleanup, or persisted recovery marker.
     assert!(fixture.lock().is_file());
     let admitted = hold_existing_lock(&fixture.lock());
-    drop(admitted);
+    release_lock(admitted);
     let database = runtime
         .block_on(Database::open_existing(fixture.database()))
         .unwrap();
@@ -392,7 +399,7 @@ async fn redirected_linked_and_insecure_lock_targets_are_preserved_and_rejected(
         assert_eq!(original_metadata.nlink(), 1);
         let unrelated = fixture.0.join("unrelated-file");
         let file = hold_new_lock(&unrelated);
-        drop(file);
+        release_lock(file);
         match attack {
             "symlink" => {
                 fs::remove_file(fixture.lock()).unwrap();
@@ -453,7 +460,7 @@ async fn parent_aliases_share_admission_and_main_file_hardlinks_cannot_bypass_it
     symlink(&fixture.0, &alias_parent).unwrap();
     let lock = hold_existing_lock(&fixture.lock());
     rejected_startups(&alias_parent.join("state.db"), ErrorKind::Contention).await;
-    drop(lock);
+    release_lock(lock);
     let alias_read = ReadDatabase::open(alias_parent.join("state.db"))
         .await
         .unwrap();
@@ -485,7 +492,7 @@ fn opening_child() {
         let lock = hold_existing_lock(&directory.join("state.db.open.lock"));
         publish_barrier(&directory.join("owner.ready"), b"OS admission is held");
         await_barrier(&directory.join("owner.release"));
-        drop(lock);
+        release_lock(lock);
         return;
     }
     let runtime = tokio::runtime::Runtime::new().unwrap();

@@ -7,10 +7,13 @@ use std::{
 
 use crate::{BackendError, Error, Result};
 
-/// Dropping the descriptor releases admission, including on error/cancellation.
+/// Explicitly unlock before closing: a concurrent spawn can retain a duplicate
+/// of the descriptor, delaying close-only release. Drop covers error/cancellation.
 /// The empty pathname stays in place: unlinking it could create two lock owners.
 pub(crate) struct OpeningGuard {
     _file: File,
+    path: PathBuf,
+    released: bool,
 }
 
 impl OpeningGuard {
@@ -70,8 +73,33 @@ impl OpeningGuard {
             }
             Err(TryLockError::Error(error)) => return Err(file_error(&path, error)),
         }
-        validate_descriptor(&path, &file)?;
-        Ok(Self { _file: file })
+        let guard = Self {
+            _file: file,
+            path,
+            released: false,
+        };
+        validate_descriptor(&guard.path, &guard._file)?;
+        Ok(guard)
+    }
+
+    /// Normal completion reports unlock failure instead of returning a handle
+    /// while admission may still be held. Drop still attempts cleanup on error.
+    pub(crate) fn release(mut self) -> Result<()> {
+        self._file
+            .unlock()
+            .map_err(|source| file_error(&self.path, source))?;
+        self.released = true;
+        Ok(())
+    }
+}
+
+impl Drop for OpeningGuard {
+    fn drop(&mut self) {
+        if !self.released {
+            // Error propagation or cancellation cannot report a second failure.
+            // Keep the original result; descriptor close remains the fallback.
+            let _ = self._file.unlock();
+        }
     }
 }
 
@@ -172,6 +200,46 @@ mod tests {
         drop(guard);
         let next = OpeningGuard::acquire(&fixture.database())
             .expect("startup completion releases admission before every duplicate closes");
+        drop(next);
+        drop(duplicate);
+    }
+
+    #[test]
+    fn completing_admission_releases_lock_with_a_retained_duplicate() {
+        let fixture = Fixture::new();
+        let guard = OpeningGuard::acquire(&fixture.database()).unwrap();
+        let duplicate = guard._file.try_clone().unwrap();
+        guard.release().unwrap();
+        let next = OpeningGuard::acquire(&fixture.database())
+            .expect("explicit completion releases admission despite a duplicate");
+        drop(next);
+        drop(duplicate);
+    }
+
+    #[test]
+    fn cancelling_startup_releases_admission_with_a_retained_duplicate() {
+        use std::{
+            future::{Future, pending},
+            task::{Context, Waker},
+        };
+
+        let fixture = Fixture::new();
+        let guard = OpeningGuard::acquire(&fixture.database()).unwrap();
+        let duplicate = guard._file.try_clone().unwrap();
+        let mut startup = Box::pin(async move {
+            let guard = guard;
+            pending::<()>().await;
+            guard.release()
+        });
+        assert!(
+            startup
+                .as_mut()
+                .poll(&mut Context::from_waker(Waker::noop()))
+                .is_pending()
+        );
+        drop(startup);
+        let next = OpeningGuard::acquire(&fixture.database())
+            .expect("cancelling the pending owner releases admission despite a duplicate");
         drop(next);
         drop(duplicate);
     }

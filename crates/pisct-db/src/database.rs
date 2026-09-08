@@ -188,7 +188,9 @@ impl Database {
         database
             .read(async |transaction| probe(transaction).await)
             .await?;
-        drop(opening_guard);
+        if let Some(opening_guard) = opening_guard {
+            opening_guard.release()?;
+        }
         database
             .read(async |transaction| document::next_identity(transaction).await)
             .await?;
