@@ -18,8 +18,8 @@ class PackagedApplication(unittest.TestCase):
         self.assertTrue(self.cli.is_file(), self.cli)
         self.assertTrue(os.access(self.cli, os.X_OK), self.cli)
 
-    def invoke(self, *arguments):
-        result = subprocess.run(
+    def call(self, *arguments):
+        return subprocess.run(
             [self.cli, *arguments],
             cwd=self.package,
             stdin=subprocess.DEVNULL,
@@ -29,16 +29,21 @@ class PackagedApplication(unittest.TestCase):
             timeout=30,
             check=False,
         )
+
+    def invoke(self, *arguments):
+        result = self.call(*arguments)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue(result.stdout.strip(), arguments)
         return result.stdout
 
-    def test_help_exposes_only_retained_cli_families(self):
-        help_text = self.invoke("--help")
-        for family in ("workspace", "ledger", "dashboard", "run", "commit", "self"):
-            self.assertIn(family, help_text)
-        for removed in ("plan", "action", "repository"):
-            self.assertNotIn(removed, help_text)
+    def test_retained_families_are_available_and_retired_families_are_rejected(self):
+        self.invoke("--help")
+        for family in ("workspace", "ledger", "dashboard", "host", "run", "commit", "self"):
+            self.invoke(family, "--help")
+        for removed in ("plan", "action", "repository", "read", "purge", "status"):
+            result = self.call(removed, "--help")
+            self.assertEqual(result.returncode, 2, (removed, result.stdout, result.stderr))
+            self.assertFalse(result.stdout)
 
     def test_workspace_and_ledger_help_expose_retained_operations(self):
         workspace_help = self.invoke("workspace", "--help")
