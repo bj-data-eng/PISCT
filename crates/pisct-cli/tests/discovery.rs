@@ -28,7 +28,7 @@ fn the_one_binary_reports_its_version() {
         .output()
         .unwrap();
     assert!(output.status.success());
-    assert_eq!(output.stdout, b"pisct 0.3.0\n");
+    assert_eq!(output.stdout, b"pisct 0.4.0\n");
 }
 
 #[test]

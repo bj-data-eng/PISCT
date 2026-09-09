@@ -8,7 +8,7 @@ disposition; they do not authorize work or establish review acceptance.
 ## Select And Read
 
 Use `$pisct:process` for CLI preflight and direct-versus-supervised invocation.
-Ledger operations require `pisct 0.3.x`.
+Ledger operations require `pisct 0.3.x` or `pisct 0.4.x`.
 Use family and leaf help for the selected executable's exact input formats.
 
 Select the registry and named workspace explicitly. Registry precedence

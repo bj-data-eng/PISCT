@@ -7,9 +7,10 @@ description: Run an already-authorized noninteractive local command with bounded
 
 Preflight `pisct` through PATH: confirm the selected executable is not shadowed
 by an alias, function, or earlier unrelated command. Check `pisct --version`
-once; the supported output is `pisct 0.2.x` or `pisct 0.3.x`, where `x` is a nonnegative patch
-number. Reuse that discovery/version evidence while PATH and shell resolution
-remain unchanged; otherwise repeat preflight. Invoke the checked command as
+once; supported versions are `pisct 0.2.x`, `pisct 0.3.x`, and `pisct 0.4.x`,
+where `x` is a nonnegative patch number. Reuse that discovery/version evidence
+while PATH and shell resolution remain unchanged; otherwise repeat preflight.
+Invoke the checked command as
 `pisct`, without requiring an absolute-path spelling. If it is
 missing, incompatible, or not executable, report a CLI availability blocker
 with the observed PATH/version problem. Do not acquire a replacement or fall back
