@@ -63,7 +63,9 @@ fn retired_state_flag_is_rejected_and_help_describes_registry_selection() {
 fn retired_companion_protocol_flags_are_rejected() {
     for flag in ["--launcher-protocol", "--private-launch"] {
         let output = Command::new(env!("CARGO_BIN_EXE_pisct"))
-            .arg(flag).output().unwrap();
+            .arg(flag)
+            .output()
+            .unwrap();
         assert_eq!(output.status.code(), Some(2), "{output:?}");
         assert!(output.stdout.is_empty());
     }
