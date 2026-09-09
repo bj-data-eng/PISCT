@@ -73,6 +73,7 @@ class Fixture:
     def _write_repository(self) -> None:
         for source in [
             SOURCE_ROOT / "checks/release",
+            SOURCE_ROOT / "checks/build-cli",
             SOURCE_ROOT / "checks/release_lib",
             SOURCE_ROOT / "checks/lib",
         ]:
@@ -92,7 +93,6 @@ class Fixture:
             if [ "${PISCT_TEST_PLUGIN_FAIL:-}" = yes ]; then exit 29; fi
             test -f "$2/.codex-plugin/plugin.json"
             test -x "$2/bin/pisct"
-            test -x "$2/bin/pisct-dashboard"
             test ! -e "$2/.mcp.json"
             printf '%s\n' "$2" >> "$PISCT_TEST_ROOT/plugin-log"
             """,
@@ -350,7 +350,7 @@ class ReleaseTests(unittest.TestCase):
     def tearDown(self) -> None:
         self.fixture.close()
 
-    def test_clean_checkout_builds_valid_pair_and_smokes_direct_cli(self) -> None:
+    def test_clean_checkout_builds_one_executable_and_smokes_direct_cli(self) -> None:
         result = self.fixture.release()
         self.assertEqual(result.returncode, 0, result.stderr)
         archive = self.fixture.root / "release/pisct-0.10.0-aarch64-apple-darwin.tar.gz"
@@ -384,6 +384,7 @@ class ReleaseTests(unittest.TestCase):
             self.assertEqual(metadata["bundle"], {"name": "pisct", "version": "0.10.0"})
             self.assertEqual(metadata["components"], {name: "0.1.0" for name in COMPONENTS})
             paths = [entry["path"] for entry in metadata["files"]]
+            self.assertEqual([path for path in paths if path.startswith("bin/")], ["bin/pisct"])
             self.assertEqual(paths, sorted(paths))
             self.assertNotIn("RELEASE-METADATA.json", paths)
             self.assertEqual(set(entry["mode"] for entry in metadata["files"]), {420, 493})
@@ -394,12 +395,26 @@ class ReleaseTests(unittest.TestCase):
         self.assertTrue(all("--offline" in args and "--locked" in args for args in builds))
         self.assertIn("native-release", builds[0])
         self.assertIn("pisct-cli", builds[0])
-        self.assertIn("pisct-dashboard", builds[0])
+        self.assertNotIn("pisct-dashboard", builds[0])
         self.assertNotIn("pisct-host", builds[0])
         target_dirs = {args[args.index("--target-dir") + 1] for args in builds}
         self.assertEqual(len(target_dirs), 1)
         self.assertTrue(all(not Path(path).exists() for path in target_dirs))
         self.fixture.assert_owned_temporaries_cleaned()
+
+    def test_native_builder_writes_only_the_cli_executable(self) -> None:
+        result = run(str(self.fixture.root / "checks/build-cli"), cwd=self.fixture.root,
+                     env=self.fixture.environment())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(sorted(path.name for path in (self.fixture.root / "bin").iterdir()), ["pisct"])
+        cargo = [json.loads(line) for line in (self.fixture.root / "cargo-log").read_text().splitlines()]
+        self.assertEqual([args[0] for args in cargo], ["build", "clean"])
+        build = cargo[0]
+        binaries = [build[index + 1] for index, argument in enumerate(build) if argument == "--bin"]
+        self.assertEqual(binaries, ["pisct"])
+        self.assertNotIn("pisct-dashboard", build)
+        self.assertFalse(Path(build[build.index("--target-dir") + 1]).exists())
+        self.assertEqual(list(self.fixture.tmp.iterdir()), [])
 
     def test_prefix_sibling_licenses_are_packaged_in_serialized_path_order(self) -> None:
         licenses = {

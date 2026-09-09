@@ -14,10 +14,9 @@ class PackagedApplication(unittest.TestCase):
     def setUp(self):
         self.package = Path(PACKAGE).resolve(strict=True)
         self.cli = self.package / "bin/pisct"
-        self.dashboard = self.package / "bin/pisct-dashboard"
-        for executable in (self.cli, self.dashboard):
-            self.assertTrue(executable.is_file(), executable)
-            self.assertTrue(os.access(executable, os.X_OK), executable)
+        self.assertEqual(sorted(path.name for path in (self.package / "bin").iterdir()), ["pisct"])
+        self.assertTrue(self.cli.is_file(), self.cli)
+        self.assertTrue(os.access(self.cli, os.X_OK), self.cli)
 
     def invoke(self, *arguments):
         result = subprocess.run(
@@ -49,6 +48,9 @@ class PackagedApplication(unittest.TestCase):
         ledger_help = self.invoke("ledger", "--help")
         for operation in ("create", "status", "apply-batch", "definition", "table", "row", "purge"):
             self.assertIn(operation, ledger_help)
+
+    def test_dashboard_help_exposes_foreground_mode(self):
+        self.assertIn("--foreground", self.invoke("dashboard", "--help"))
 
 
 if __name__ == "__main__":

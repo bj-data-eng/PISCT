@@ -18,10 +18,9 @@ class PluginValidation(unittest.TestCase):
         for name in (".codex-plugin", "hooks", "skills"):
             shutil.copytree(ROOT / name, self.package / name)
         (self.package / "bin").mkdir()
-        for name in ("pisct", "pisct-dashboard"):
-            path = self.package / "bin" / name
-            path.write_text("#!/bin/sh\nexit 0\n")
-            path.chmod(0o755)
+        path = self.package / "bin/pisct"
+        path.write_text("#!/bin/sh\nexit 0\n")
+        path.chmod(0o755)
 
     def validate(self):
         return subprocess.run([str(ROOT / "checks/plugin-validation"), "--package",
@@ -37,9 +36,17 @@ class PluginValidation(unittest.TestCase):
         path.write_text(json.dumps({"mcpServers": {"unexpected": {"command": "cargo"}}}))
         self.assertNotEqual(self.validate().returncode, 0)
 
-    def test_packaged_dashboard_must_exist_and_be_executable(self):
-        (self.package / "bin/pisct-dashboard").chmod(0o644)
+    def test_packaged_cli_must_exist_and_be_executable(self):
+        (self.package / "bin/pisct").chmod(0o644)
         self.assertNotEqual(self.validate().returncode, 0)
+
+    def test_packaged_dashboard_executable_is_rejected(self):
+        path = self.package / "bin/pisct-dashboard"
+        path.write_text("#!/bin/sh\nexit 0\n")
+        path.chmod(0o755)
+        result = self.validate()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("pisct-dashboard", result.stderr)
 
 
 if __name__ == "__main__":

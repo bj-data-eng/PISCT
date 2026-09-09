@@ -27,10 +27,10 @@ if operation == 'build':
     assert not target.exists()
     assert value('--target') == 'aarch64-apple-darwin'
     assert value('--profile') == 'native-release'
-    assert [args[i+1] for i,x in enumerate(args) if x == '-p'] == ['pisct-cli','pisct-dashboard']
-    assert [args[i+1] for i,x in enumerate(args) if x == '--bin'] == ['pisct','pisct-dashboard']
+    assert [args[i+1] for i,x in enumerate(args) if x == '-p'] == ['pisct-cli']
+    assert [args[i+1] for i,x in enumerate(args) if x == '--bin'] == ['pisct']
     assert os.environ['CARGO_INCREMENTAL'] == '0'
-    for name in ['pisct','pisct-dashboard']:
+    for name in ['pisct']:
         artifact = target / 'aarch64-apple-darwin/native-release' / name
         artifact.parent.mkdir(parents=True,exist_ok=True)
         shutil.copyfile(root / 'mock-artifact', artifact)
@@ -108,15 +108,13 @@ impl Fixture {
             copy_support(&checks.join(name), &root.join("checks").join(name));
         }
         fs::write(root.join("Cargo.toml"), "[workspace]\n").unwrap();
-        for name in ["pisct-cli", "pisct-dashboard"] {
-            let directory = root.join("crates").join(name);
-            fs::create_dir_all(&directory).unwrap();
-            fs::write(
-                directory.join("Cargo.toml"),
-                format!("[package]\nname = '{name}'\nversion = '0.2.0'\n"),
-            )
-            .unwrap();
-        }
+        let directory = root.join("crates/pisct-cli");
+        fs::create_dir_all(&directory).unwrap();
+        fs::write(
+            directory.join("Cargo.toml"),
+            "[package]\nname = 'pisct-cli'\nversion = '0.2.0'\n",
+        )
+        .unwrap();
         fs::write(root.join("mock-artifact"), ARTIFACT).unwrap();
         for (name, source) in [("cargo", CARGO), ("rustc", RUSTC)] {
             let path = root.join("mock-bin").join(name);
@@ -160,11 +158,7 @@ impl Fixture {
             assert_eq!(fs::read(root.join(path)).unwrap(), b"preserve this");
         }
         for entry in fs::read_dir(self.bin()).unwrap() {
-            assert!(
-                ["pisct", "pisct-dashboard"]
-                    .iter()
-                    .any(|name| entry.as_ref().unwrap().file_name() == *name)
-            );
+            assert_eq!(entry.unwrap().file_name(), "pisct");
         }
     }
     fn assert_build_and_clean(&self) {
@@ -186,34 +180,30 @@ fn assert_status(output: &Output, code: i32) {
 }
 
 #[test]
-fn packaging_builds_and_probes_both_native_artifacts_before_publication() {
+fn packaging_builds_and_probes_the_native_cli_before_publication() {
     for replacing in [false, true] {
         let fixture = Fixture::new();
         if replacing {
-            for name in ["pisct", "pisct-dashboard"] {
-                fs::write(fixture.bin().join(name), b"old artifact").unwrap();
-            }
+            fs::write(fixture.bin().join("pisct"), b"old artifact").unwrap();
         } else {
             fs::remove_dir(fixture.bin()).unwrap();
         }
         assert_status(&fixture.command("success").output().unwrap(), 0);
-        for name in ["pisct", "pisct-dashboard"] {
-            assert_eq!(
-                fs::read_to_string(fixture.bin().join(name)).unwrap(),
-                ARTIFACT
-            );
-            assert_eq!(
-                fs::metadata(fixture.bin().join(name))
-                    .unwrap()
-                    .permissions()
-                    .mode()
-                    & 0o777,
-                0o755
-            );
-        }
+        assert_eq!(
+            fs::read_to_string(fixture.bin().join("pisct")).unwrap(),
+            ARTIFACT
+        );
+        assert_eq!(
+            fs::metadata(fixture.bin().join("pisct"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o755
+        );
         assert_eq!(
             fs::read_to_string(fixture.root.path().join("probe-log")).unwrap(),
-            "pisct --help\npisct --version\npisct-dashboard --help\npisct-dashboard --version\n"
+            "pisct --help\npisct --version\n"
         );
         fixture.assert_build_and_clean();
         fixture.assert_cleanup();
@@ -230,7 +220,7 @@ fn packaging_preserves_unsafe_destinations_and_unrelated_contents() {
         "bin-symlink",
     ] {
         let fixture = Fixture::new();
-        let artifact = fixture.bin().join("pisct-dashboard");
+        let artifact = fixture.bin().join("pisct");
         let sentinel = fixture.root.path().join("shared-target/sentinel");
         match invalid {
             "artifact-directory" => fs::create_dir(&artifact).unwrap(),
@@ -259,7 +249,7 @@ fn packaging_preserves_unsafe_destinations_and_unrelated_contents() {
 }
 
 #[test]
-fn packaging_preserves_the_pair_and_cleans_owned_build_storage_on_failure_or_signal() {
+fn packaging_preserves_the_cli_and_cleans_owned_build_storage_on_failure_or_signal() {
     for (mode, code) in [
         ("build-failure", 1),
         ("probe-failure", 1),
@@ -270,13 +260,12 @@ fn packaging_preserves_the_pair_and_cleans_owned_build_storage_on_failure_or_sig
         ("hangup", 129),
     ] {
         let fixture = Fixture::new();
-        for name in ["pisct", "pisct-dashboard"] {
-            fs::write(fixture.bin().join(name), b"old artifact").unwrap();
-        }
+        fs::write(fixture.bin().join("pisct"), b"old artifact").unwrap();
         assert_status(&fixture.command(mode).output().unwrap(), code);
-        for name in ["pisct", "pisct-dashboard"] {
-            assert_eq!(fs::read(fixture.bin().join(name)).unwrap(), b"old artifact");
-        }
+        assert_eq!(
+            fs::read(fixture.bin().join("pisct")).unwrap(),
+            b"old artifact"
+        );
         fixture.assert_build_and_clean();
         fixture.assert_cleanup();
     }

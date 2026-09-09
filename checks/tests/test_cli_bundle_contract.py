@@ -8,11 +8,11 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from lib.release_contract import validate_tree
+from lib.release_contract import ContractError, validate_tree
 
 
 class CliBundleContract(unittest.TestCase):
-    def test_two_executables_and_no_server_registration_form_a_valid_package(self):
+    def package(self, root, *, dashboard=False):
         components = (
             "pisct-cli", "pisct-commit", "pisct-dashboard", "pisct-db",
             "pisct-host", "pisct-ledger", "pisct-process",
@@ -24,7 +24,6 @@ class CliBundleContract(unittest.TestCase):
             ".codex-plugin/plugin.json": json.dumps(manifest).encode(),
             "hooks/hooks.json": b'{"hooks":{}}',
             "bin/pisct": b"CLI executable fixture",
-            "bin/pisct-dashboard": b"dashboard executable fixture",
             "skills/example/SKILL.md": b"---\nname: example\ndescription: Example\n---\n",
             "licenses/upstream/LICENSE": b"upstream fixture license",
             **{name: b"fixture documentation" for name in (
@@ -32,6 +31,8 @@ class CliBundleContract(unittest.TestCase):
                 "docs/how-to.md", "docs/reference.md", "docs/explanation.md",
             )},
         }
+        if dashboard:
+            files["bin/pisct-dashboard"] = b"historical dashboard executable fixture"
         rows = [
             {"path": name, "size": len(content), "sha256": hashlib.sha256(content).hexdigest(),
              "mode": 0o755 if name.startswith("bin/") else 0o644}
@@ -43,21 +44,40 @@ class CliBundleContract(unittest.TestCase):
             "bundle": {"name": "pisct", "version": "0.11.0"},
             "components": dict.fromkeys(components, "0.2.0"), "files": rows,
         }
+        for row in rows:
+            path = root / row["path"]
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(files[row["path"]])
+            path.chmod(row["mode"])
+        (root / "RELEASE-METADATA.json").write_text(json.dumps(metadata))
+        (root / "RELEASE-METADATA.json").chmod(0o644)
+        return metadata
+
+    def test_one_executable_retains_all_seven_component_versions(self):
         with tempfile.TemporaryDirectory(prefix="pisct-cli-contract-") as temporary:
             root = Path(temporary)
-            for row in rows:
-                path = root / row["path"]
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_bytes(files[row["path"]])
-                path.chmod(row["mode"])
-            (root / "RELEASE-METADATA.json").write_text(json.dumps(metadata))
-            (root / "RELEASE-METADATA.json").chmod(0o644)
+            metadata = self.package(root)
             result = validate_tree(root, "0.11.0")
             self.assertEqual(result["components"], metadata["components"])
             self.assertEqual(
                 sorted(row["path"] for row in result["files"] if row["path"].startswith("bin/")),
-                ["bin/pisct", "bin/pisct-dashboard"],
+                ["bin/pisct"],
             )
+
+    def test_historical_two_executable_package_is_rejected(self):
+        with tempfile.TemporaryDirectory(prefix="pisct-cli-contract-") as temporary:
+            root = Path(temporary)
+            self.package(root, dashboard=True)
+            with self.assertRaisesRegex(ContractError, "unexpected payload file: bin/pisct-dashboard"):
+                validate_tree(root, "0.11.0")
+
+    def test_unlisted_dashboard_executable_is_rejected(self):
+        with tempfile.TemporaryDirectory(prefix="pisct-cli-contract-") as temporary:
+            root = Path(temporary)
+            self.package(root)
+            (root / "bin/pisct-dashboard").write_bytes(b"unlisted executable fixture")
+            with self.assertRaisesRegex(ContractError, "unexpected payload file: bin/pisct-dashboard"):
+                validate_tree(root, "0.11.0")
 
 
 if __name__ == "__main__":

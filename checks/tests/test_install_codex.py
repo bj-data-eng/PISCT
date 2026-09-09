@@ -20,7 +20,7 @@ COMPONENTS = ["pisct-cli", "pisct-commit", "pisct-dashboard", "pisct-db", "pisct
               "pisct-ledger", "pisct-process"]
 
 
-def package(directory, version="0.10.0", extra=None, change_metadata=None):
+def package(directory, version="0.10.0", extra=None, change_metadata=None, *, dashboard=False):
     files = {
         ".codex-plugin/plugin.json": json.dumps({"name": "pisct", "version": version,
                 "skills": "./skills/"}).encode(),
@@ -30,8 +30,9 @@ def package(directory, version="0.10.0", extra=None, change_metadata=None):
         "licenses/upstream/LICENSE.txt": b"upstream license bytes\n",
         "licenses/upstream/legal/NOTICE": b"upstream notice bytes\n",
     }
-    for name in ["pisct", "pisct-dashboard"]:
-        files[f"bin/{name}"] = b"#!/bin/sh\nexit 99\n"
+    files["bin/pisct"] = b"#!/bin/sh\nexit 99\n"
+    if dashboard:
+        files["bin/pisct-dashboard"] = b"#!/bin/sh\nexit 99\n"
     for name in ["getting-started", "how-to", "reference", "explanation"]:
         files[f"docs/{name}.md"] = b"Documentation"
     metadata = {"schemaVersion": 1, "sourceCommit": "a" * 40,
@@ -161,13 +162,24 @@ class Installation(unittest.TestCase):
                          {"installation": "AVAILABLE", "authentication": "ON_INSTALL"})
         self.assertEqual(document["plugins"][0]["category"], "Developer Tools")
         self.assertIn("0.10.0", output)
-        self.assertIn("pisct-dashboard", output)
+        self.assertIn("pisct dashboard", output)
+        self.assertNotIn("pisct-dashboard", output)
         plugin = marketplace / "plugins/pisct"
+        self.assertEqual(sorted(path.name for path in (plugin / "bin").iterdir()), ["pisct"])
         self.assertEqual((plugin / "licenses/upstream/LICENSE.txt").read_bytes(),
                          b"upstream license bytes\n")
         self.assertEqual((plugin / "licenses/upstream/legal/NOTICE").read_bytes(),
                          b"upstream notice bytes\n")
         self.assertFalse((self.home / ".codex").exists())
+
+    def test_historical_two_executable_release_is_rejected_without_plugin_changes(self):
+        self.archive = package(self.root, dashboard=True)
+        before = self.state.read_bytes()
+        code, output = self.run_installer()
+        self.assertEqual(code, 1, output)
+        self.assertIn("unexpected payload file: bin/pisct-dashboard", output)
+        self.assertEqual(self.state.read_bytes(), before)
+        self.assertFalse((self.home / "data/pisct/marketplace").exists())
 
     def state_change(self, **changes):
         state = json.loads(self.state.read_text())
