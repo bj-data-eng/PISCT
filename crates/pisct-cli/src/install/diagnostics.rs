@@ -58,17 +58,11 @@ pub(super) fn message(
     })?;
     let target = home.join(".local/bin/pisct");
     let mut message = match change {
-        Change::Installed => format!(
-            "Installed pisct and pisct-dashboard in {}.",
-            quoted(&home.join(".local/bin"))
-        ),
-        Change::Updated => format!(
-            "Updated pisct and pisct-dashboard in {}.",
-            quoted(&home.join(".local/bin"))
-        ),
+        Change::Installed => format!("Installed pisct in {}.", quoted(&home.join(".local/bin"))),
+        Change::Updated => format!("Updated pisct in {}.", quoted(&home.join(".local/bin"))),
         Change::Uninstalled => format!(
-            "Uninstalled owned pisct and pisct-dashboard from {}. The stable installation lock remains.",
-            quoted(&target)
+            "Uninstalled owned PISCT executables from {}. The stable installation lock remains.",
+            quoted(&home.join(".local/bin"))
         ),
         Change::Unchanged if uninstall => format!(
             "No owned pisct installation remains at {}.",
@@ -77,22 +71,15 @@ pub(super) fn message(
         Change::Unchanged => format!("pisct is already current at {}.", quoted(&target)),
     };
     if !uninstall {
-        let mut healthy = true;
-        for target in [&target, &home.join(".local/bin/pisct-dashboard")] {
-            match path_status(target, config.path.as_deref()) {
-                PathStatus::Healthy => {}
-                PathStatus::Missing => {
-                    healthy = false;
-                    message.push_str(&format!(" PATH does not resolve this installation. Add {} to PATH, or invoke {} directly.", quoted(&home.join(".local/bin")), quoted(target)));
-                }
-                PathStatus::Shadowed(candidate) => {
-                    healthy = false;
-                    message.push_str(&format!(" PATH resolves {} first. Move {} before that directory in PATH, or invoke {} directly.", quoted(&candidate), quoted(&home.join(".local/bin")), quoted(target)));
-                }
+        match path_status(&target, config.path.as_deref()) {
+            PathStatus::Healthy if hook && change == Change::Unchanged => return Ok(None),
+            PathStatus::Healthy => {}
+            PathStatus::Missing => {
+                message.push_str(&format!(" PATH does not resolve this installation. Add {} to PATH, or invoke {} directly.", quoted(&home.join(".local/bin")), quoted(&target)));
             }
-        }
-        if healthy && hook && change == Change::Unchanged {
-            return Ok(None);
+            PathStatus::Shadowed(candidate) => {
+                message.push_str(&format!(" PATH resolves {} first. Move {} before that directory in PATH, or invoke {} directly.", quoted(&candidate), quoted(&home.join(".local/bin")), quoted(&target)));
+            }
         }
     }
     Ok(Some(message))

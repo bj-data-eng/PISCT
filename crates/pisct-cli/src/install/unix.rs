@@ -7,7 +7,7 @@ mod filesystem;
 #[path = "receipt.rs"]
 mod receipt;
 
-use artifacts::{CLI, Current, DASHBOARD, Sources, observed_owned};
+use artifacts::{CLI, Current, DASHBOARD, Source, observed_owned};
 use filesystem::Directory;
 use receipt::{Identity, StoredReceipt, remove_exact, require_identity};
 use std::fmt;
@@ -90,7 +90,6 @@ enum Checkpoint {
     RecoverySync,
     BeforePending,
     BeforeRename,
-    AfterDashboardRename,
     AfterRename,
     AfterUnlink,
     #[cfg(test)]
@@ -190,7 +189,6 @@ fn reconcile(
     bin: &Directory,
     state: &Directory,
     stored: &mut StoredReceipt,
-    uninstall: bool,
 ) -> Result<(Current, bool)> {
     let receipt = stored.receipt.clone();
     let cli = receipt.as_ref().and_then(|receipt| receipt.current.clone());
@@ -203,8 +201,8 @@ fn reconcile(
         .and_then(|receipt| receipt.pending_dashboard.clone());
     // Validate both destinations and journalled stages before cleaning either.
     let current = Current {
-        cli: observed_owned(bin, CLI, &cli, &pending, uninstall)?,
-        dashboard: observed_owned(bin, DASHBOARD, &dashboard, &pending_dashboard, uninstall)?,
+        cli: observed_owned(bin, CLI, &cli, &pending)?,
+        dashboard: observed_owned(bin, DASHBOARD, &dashboard, &pending_dashboard)?,
     };
     let recovered = pending
         .as_ref()
@@ -217,9 +215,9 @@ fn reconcile(
         || current.cli != cli
         || current.dashboard != dashboard
     {
-        // A pair is not rename-atomic. Preserve an already-published slot and
-        // discard only identified unpublished stages; the bundle repairs the
-        // remaining slot on this unchanged retry. Never pretend to roll back.
+        // Historical pairs were not rename-atomic. Preserve published slots and
+        // discard only identified unpublished stages. Installation then updates
+        // the CLI and retires the owned companion; uninstall removes both.
         for pending in [pending, pending_dashboard].into_iter().flatten() {
             remove_exact(bin, &pending.temporary, &pending.identity)?;
         }
@@ -270,7 +268,7 @@ fn run(config: &Config, uninstall: bool) -> Result<Change> {
     if config.interruption == Some(Checkpoint::RecoverySync) {
         bin.fail_next_sync();
     }
-    let (mut current, recovered) = reconcile(&bin, &state, &mut stored, uninstall)?;
+    let (mut current, recovered) = reconcile(&bin, &state, &mut stored)?;
     if uninstall {
         if current.any() {
             for (name, identity) in [(DASHBOARD, &current.dashboard), (CLI, &current.cli)] {
@@ -284,12 +282,16 @@ fn run(config: &Config, uninstall: bool) -> Result<Change> {
         }
         return Ok(Change::Unchanged);
     }
-    let mut sources = Sources::open(config)?;
+    let mut source = Source::open(config)?;
     let was_installed = current.any();
-    let mut staged = sources.stage(config, &bin, &current)?;
+    let mut staged = source.stage(config, &bin, &current)?;
     if !staged.any() {
         current.require(&bin)?;
-        return Ok(if recovered {
+        let retired = current.retire_dashboard(config, &bin)?;
+        if retired {
+            stored.store(&state, current.receipt())?;
+        }
+        return Ok(if recovered || retired {
             Change::Updated
         } else {
             Change::Unchanged
@@ -310,6 +312,7 @@ fn run(config: &Config, uninstall: bool) -> Result<Change> {
     }
     config.checkpoint(Checkpoint::BeforeRename)?;
     staged.publish(config, &bin, &mut current)?;
+    current.retire_dashboard(config, &bin)?;
     stored.store(&state, current.receipt())?;
     Ok(if was_installed {
         Change::Updated
