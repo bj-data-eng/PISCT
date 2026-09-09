@@ -53,10 +53,11 @@ def structured(root, packaged):
     if json.loads((root / "hooks/hooks.json").read_text()) != expected_hook:
         raise ValueError("unexpected hook events, command, matcher, or timeout")
     require_directory(root / "bin", optional=not packaged)
-    for name in ("pisct", "pisct-dashboard"):
-        require_file(root / "bin" / name, optional=not packaged, executable=True)
-    if packaged and (root / "bin/pisct-host").exists():
-        raise ValueError("CLI-only distribution must not contain the retired host executable")
+    require_file(root / "bin/pisct", optional=not packaged, executable=True)
+    if packaged:
+        for path in (root / "bin").iterdir():
+            if path.name != "pisct":
+                raise ValueError(f"single-executable distribution contains an unexpected artifact: {path}")
     if not packaged:
         require_file(root / "checks/build-cli", executable=True)
 

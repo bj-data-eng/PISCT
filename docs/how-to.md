@@ -8,7 +8,9 @@ Use `pisct ledger --help` for the `create`, `status`, and `apply-batch` operatio
 
 ## Open the dashboard
 
-Run `pisct dashboard --help` to inspect dashboard options, then launch it with the selected workspace. The launcher returns after the native companion establishes its independent session. A returned command means the companion launched, not that its window has rendered. Close the dashboard normally to end its work.
+Run `pisct dashboard --help` to inspect dashboard options, then launch it with the selected registry. Choose a workspace inside the window. The launcher starts another instance of `pisct` and returns after that instance establishes its independent session. Successful launch confirms session readiness; it does not prove that the window has rendered. Close the dashboard normally to end its work.
+
+Use `pisct dashboard --foreground` to keep the native application attached to the terminal until it closes. Both forms run directly and select the same registry. Foreground mode cannot be combined with `--json`.
 
 ## Supervise a finite command
 
@@ -20,4 +22,6 @@ Run `pisct commit --help` for the supported validation form. It validates a prop
 
 ## Install a package
 
-The startup hook installs validated packaged binaries without shell-profile edits. Before a fresh pre-stable install, manually remove any existing PISCT plugin and marketplace registration. The installer leaves old data, unrelated plugins, and configuration intact; malformed incoming packages remain rejected.
+The startup hook installs the validated packaged `pisct` executable without shell-profile edits. Before a fresh pre-stable install, manually remove any existing PISCT plugin and marketplace registration. The installer leaves old data, unrelated plugins, and configuration intact; malformed incoming packages remain rejected.
+
+The current package validator accepts the single-executable package shape. To install a historical archive containing a separate dashboard executable, use the installer from that archive's corresponding release.

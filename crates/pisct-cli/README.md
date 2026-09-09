@@ -38,8 +38,8 @@ arguments and unchanged inputs. Never silently replace a stale guard.
 Ledger purge removes semantic row or table history under an exact revision guard.
 Immutable orphan bytes remain; this is not secure erasure. Codes can be reused.
 
-The dashboard launcher validates its installed companion and returns after
-independent-session readiness. Direct `pisct-dashboard` stays terminal-attached.
+The dashboard launcher starts another instance of `pisct` and returns after
+independent-session readiness. `pisct dashboard --foreground` stays terminal-attached.
 Both select the same registry and use read-only ledger snapshots.
 
 ## Engineering utilities and installation
@@ -58,18 +58,20 @@ without creating commits or establishing semantic truth. Their existing exit
 statuses remain independent of ledger statuses. Process hygiene is not a
 sandbox against deliberate process-group escapes, SIGKILL or kernel-stuck work.
 
-The private installer copies the complete bundled pair directly to
-`~/.local/bin/pisct` and `~/.local/bin/pisct-dashboard`. A stable lock and bounded
-ownership journal live beneath `${XDG_STATE_HOME:-~/.local/state}/pisct`.
-Existing single-CLI ownership records remain recognizable. Unknown, modified,
-linked or externally replaced files are preserved as collisions.
+The private installer copies the bundled executable directly to
+`~/.local/bin/pisct`. A stable lock and bounded ownership journal live beneath
+`${XDG_STATE_HOME:-~/.local/state}/pisct`. Existing CLI-only and historical paired
+ownership records remain recognizable. Unknown CLI destinations and modified,
+linked or externally replaced tracked files are preserved as collisions.
 
-Both sources are validated and staged before publication. Each replacement is
-atomic, but two renames are **not pair-atomic**; interrupted partial publication
-is recovered through exact owned identities on an unchanged retry. Identical
-bytes are a no-op. The trusted session-start hook manages the pair; installation
-does not grant trust, edit shell profiles or download software. Missing/shadowed
-PATH entries produce actionable notices.
+The source is validated and staged before atomic replacement. Interrupted updates
+are recovered through exact owned identities on an unchanged retry. After the
+current CLI is published, a historical dashboard executable is retired only when
+its exact tracked identity still matches. Untracked dashboard paths are preserved.
+Retirement also completes when the CLI bytes were already current; repeated
+healthy installation is a no-op. The trusted session-start hook manages `pisct`;
+installation does not grant trust, edit shell profiles or download software.
+Missing/shadowed PATH entries produce actionable notices.
 
 Uninstall removes only managed executables and ownership metadata, preserving
 databases and the tiny stable lock. Disable/remove the plugin first to prevent

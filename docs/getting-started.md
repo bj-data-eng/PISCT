@@ -2,6 +2,8 @@
 
 PISCT stores work in explicitly named local workspaces. A new workspace receives fresh ledger storage; existing data from earlier product formats remains untouched and is rejected rather than migrated.
 
+The commands below assume `pisct` is on PATH. From an extracted package, use `./bin/pisct` instead. This one executable provides both the CLI and the native dashboard.
+
 ## Inspect the workspace command
 
 ```sh

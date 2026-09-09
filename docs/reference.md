@@ -8,7 +8,8 @@
 | --- | --- |
 | `workspace` | Explicitly named workspace administration |
 | `ledger` | `create`, `status`, `apply-batch`, `definition`, `table`, `row`, and `purge` |
-| `dashboard` | Launch the native read-only dashboard |
+| `dashboard` | Launch the native read-only dashboard; `--foreground` keeps it attached |
+| `host status` | Report thermal, memory, and disk pressure with recommended actions; optional `--json` |
 | `run` | Supervise finite external commands and their cleanup |
 | `commit` | Validate commit-message grammar |
 | `self` | Manage PISCT's local executable and trusted startup-hook behavior |
@@ -23,8 +24,10 @@ The database startup guard uses a stable `<database>.open.lock` file. It covers 
 
 ## Components
 
-The distributable workspace has seven components: `pisct-cli`, `pisct-commit`, `pisct-dashboard`, `pisct-db`, `pisct-host`, `pisct-ledger`, and `pisct-process`. The package contains `pisct` and `pisct-dashboard`, plugin metadata, startup-hook configuration, skills, documentation, the project license, NOTICE, and bundled third-party license material.
+The distributable workspace has seven components: `pisct-cli`, `pisct-commit`, `pisct-dashboard`, `pisct-db`, `pisct-host`, `pisct-ledger`, and `pisct-process`. The dashboard remains a presentation library linked into the sole `pisct` executable. The package contains that executable, plugin metadata, startup-hook configuration, skills, documentation, the project license, NOTICE, and bundled third-party license material. Release metadata records all seven component versions.
 
 ## Package contract
 
 `checks/lib/release_contract.py` owns the strict package shape. Incoming packages require the exact PISCT identity, version, Apple Silicon target, component inventory, checksums, safe regular archive members, and required documentation and license files. Existing PISCT identities or ambiguous installation residue require manual cleanup; the installer never treats legacy package contents as a valid current package.
+
+The executable inventory is exactly `bin/pisct`. Historical two-executable archives are rejected by the current validator and require their corresponding historical installer.

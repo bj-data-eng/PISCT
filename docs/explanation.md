@@ -2,7 +2,7 @@
 
 PISCT has a deliberately small local boundary. A named workspace identifies one fresh ledger store; the registry only records that mapping. Ledger and database crates own durable records and safe startup admission. The host composes those owners, while the CLI provides explicit administration and focused tools.
 
-The dashboard owns presentation only. It reads ledger data and launches as one independent desktop application; the launcher acknowledges session readiness, not window rendering. Process supervision is separate: `pisct run` owns finite command groups, while ordinary commands and the dashboard are not wrapped by it.
+The dashboard library owns presentation only and is linked into `pisct`. The public dashboard command starts another instance of that same executable as an independent desktop application; the launcher acknowledges session readiness, not window rendering. The foreground form runs the same viewer attached to its caller. Process supervision is separate: `pisct run` owns finite command groups, while ordinary commands and both dashboard forms run directly.
 
 The product retains no engine or lifecycle executor. It does not run agents, create plans, track repository state, generate project artifacts, inspect Git, or coordinate multi-step delivery. Reusable skills guide externally authorized engineering work without becoming application data or commands.
 

@@ -20,7 +20,7 @@ asking again, then repeat discovery before using this skill.
 ## Select Direct Or Supervised Invocation
 
 Invoke ordinary `pisct` commands directly after preflight. This includes help,
-version, commit validation, and the `workspace`, `ledger`, and `self` families.
+version, commit validation, and the `workspace`, `ledger`, `host`, and `self` families.
 These commands perform their work in-process and await their own cleanup. Preserve
 their exact registry, workspace, guard, input, and documented retry semantics;
 an outer process supervisor adds no authority or recovery guarantee.
@@ -32,11 +32,11 @@ for an explicit diagnostic timeout; it is not the default invocation, does not
 change the inner command's recovery contract, and must preserve any input needed
 for an unchanged retry.
 
-`pisct dashboard` is an ordinary direct command whose successful launcher returns
-after its native companion creates an independent session. That acknowledgement
-does not prove the window rendered. Do not supervise an intentionally independent
-desktop application as a finite helper. Direct `pisct-dashboard` invocation stays
-attached to its terminal and follows the application's own lifetime policy.
+`pisct dashboard` is an ordinary direct command that launches another instance of
+the same executable and returns after it creates an independent session. That
+acknowledgement does not prove the window rendered. Do not supervise a native
+desktop application as a finite helper. `pisct dashboard --foreground` also runs
+directly; it stays attached to its terminal until the native application closes.
 
 ## Run
 

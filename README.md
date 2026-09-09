@@ -2,7 +2,7 @@
 
 PISCT is a local Rust toolkit for named ledger workspaces, a native read-only dashboard, safe finite-command supervision, commit-message validation, and reusable engineering skills. It is an Apple Silicon macOS developer distribution and is not Developer ID signed or notarized. It has no cloud service, execution engine, automatic migration, or updater.
 
-From an extracted package, inspect the available local commands:
+The package provides one `pisct` executable, including the native dashboard. From an extracted package, inspect the available local commands:
 
 ```sh
 ./bin/pisct --help

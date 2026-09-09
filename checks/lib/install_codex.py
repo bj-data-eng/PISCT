@@ -365,8 +365,8 @@ def _install(package):
             _json_write(base / "transaction.json", journal)
             _finish_transaction(base)
     print(f"Installed pisct@pisct {package.metadata['bundle']['version']}")
-    print("Dashboard after hook installation: pisct dashboard (or pisct-dashboard).")
-    print("Trust the PISCT SessionStart hook explicitly to install pisct and pisct-dashboard in ~/.local/bin.")
+    print("Dashboard after hook installation: pisct dashboard (or pisct dashboard --foreground).")
+    print("Trust the PISCT SessionStart hook explicitly to install pisct in ~/.local/bin.")
     print("Add ~/.local/bin to PATH if needed; this installer does not edit your shell profile or hook trust.")
     print("Restart Codex or start a new task to load the source skills and run the trusted startup hook. No MCP server is registered.")
 

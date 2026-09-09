@@ -1,19 +1,20 @@
 # PISCT Dashboard
 
-PISCT Dashboard is a read-only native viewer for registered ledger workspaces.
+PISCT Dashboard is the read-only native viewer library for registered ledger workspaces,
+linked into the `pisct` executable.
 It targets Apple Silicon/macOS with Wgpu/Metal, default fonts, and accessibility
 enabled.
 
 ```sh
 pisct dashboard
-pisct-dashboard --registry /absolute/path/to/registry.db
+pisct --registry /absolute/path/to/registry.db dashboard --foreground
 ```
 
-The CLI validates and launches its sibling dashboard companion. The dashboard
-then creates its own session, detaches terminal streams, and owns its lifetime.
+The CLI launches another instance of its own executable. The dashboard
+instance creates its own session, detaches terminal streams, and owns its lifetime.
 Successful launch confirms registry and process readiness, not that a native
-window has rendered. Direct `pisct-dashboard` invocation remains attached to its
-terminal.
+window has rendered. `pisct dashboard --foreground` runs the same viewer attached
+to its terminal until the application closes.
 
 ## Reading ledgers
 

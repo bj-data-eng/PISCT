@@ -15,7 +15,7 @@ PISCT is a Rust workspace for named local ledgers, a native read-only dashboard,
 | Native presentation | `crates/pisct-dashboard/` |
 | Process lifetime and commit grammar | `crates/pisct-process/`, `crates/pisct-commit/` |
 | Plugin distribution, installation, and startup hook | `.codex-plugin/plugin.json`, `hooks/hooks.json`, `checks/install-codex` |
-| Package contract and verification | `checks/lib/release_lib/`, `checks/tests/`, `checks/plugin-validation` |
+| Package contract and verification | `checks/lib/release_contract.py`, `checks/release_lib/`, `checks/tests/`, `checks/plugin-validation` |
 | Reusable engineering guidance | `skills/` |
 
 Read current source when a fact matters. Report conflicts instead of guessing.
@@ -30,7 +30,7 @@ There is no server, MCP transport, execution engine, automatic migration, or hid
 
 ## Generated artifacts
 
-Native `bin/` executables and `release/` archives are generated and Git-ignored. Build and package them through the owning `checks/` scripts; never hand-edit generated package output. Installation validates the incoming package and copies it only after its manual-removal and collision checks pass.
+The native `bin/pisct` executable and `release/` archives are generated and Git-ignored. The dashboard remains a library linked into `pisct`; current packages contain only that executable and retain all seven component versions. Build and package through the owning `checks/` scripts; never hand-edit generated package output. Installation validates the incoming package and copies it only after its manual-removal and collision checks pass.
 
 ## Command inventory
 
@@ -45,4 +45,4 @@ checks/plugin-validation
 python3 -m unittest discover -s checks/tests
 ```
 
-Keep dependencies locked and offline. Run `pisct --help` and family help for current CLI syntax. `pisct run` supervises finite external commands; help, version, workspace administration, ledger commands, dashboard launch, commit validation, and self-management run directly. `pisct dashboard` returns after its companion establishes an independent session; successful launch does not prove that a window rendered.
+Keep dependencies locked and offline. Run `pisct --help` and family help for current CLI syntax. `pisct run` supervises finite external commands; help, version, workspace administration, ledger commands, dashboard launch, commit validation, and self-management run directly. `pisct dashboard` launches another instance of the same executable and returns after it establishes an independent session; successful launch does not prove that a window rendered. `pisct dashboard --foreground` runs directly and stays attached until the native application closes.

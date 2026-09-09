@@ -1,4 +1,4 @@
-"""Black-box, short-lived probes for the staged native executables."""
+"""Black-box, short-lived probes for the staged native CLI."""
 
 from __future__ import annotations
 
@@ -17,9 +17,8 @@ def _probe(root: Path, name: str, version: str) -> None:
         raise ReleaseError(f"{name} --version did not report exact component version")
 
 
-def run(root: Path, versions: dict[str, str]) -> None:
-    for name in ("pisct", "pisct-dashboard"):
-        _probe(root, name, versions[name])
+def run(root: Path, version: str) -> None:
+    _probe(root, "pisct", version)
     expected = {
         "workspace": ("create", "list"),
         "ledger": ("create", "status", "apply-batch", "definition", "table", "row", "purge"),

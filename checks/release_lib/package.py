@@ -117,7 +117,7 @@ def _snapshot(source: Source, work: Path) -> Path:
     return root
 
 
-def build_binaries(repository: Path, target_dir: Path, environment: dict[str, str]) -> None:
+def build_cli(repository: Path, target_dir: Path, environment: dict[str, str]) -> None:
     common = [
         "--offline", "--locked", "--manifest-path", repository / "Cargo.toml",
         "--target-dir", target_dir, "--target", TARGET,
@@ -126,11 +126,10 @@ def build_binaries(repository: Path, target_dir: Path, environment: dict[str, st
         [
             "cargo", "build", *common, "--profile", "native-release",
             "-p", "pisct-cli", "--bin", "pisct",
-            "-p", "pisct-dashboard", "--bin", "pisct-dashboard",
         ],
         cwd=repository,
         environment=environment,
-        failure="native CLI/dashboard build failed",
+        failure="native CLI build failed",
     )
 
 
@@ -222,13 +221,10 @@ def create(source: Source) -> tuple[Path, Path]:
     repository = None
     try:
         repository = _snapshot(source, work)
-        build_binaries(repository, target_dir, environment)
+        build_cli(repository, target_dir, environment)
         stage.mkdir(mode=0o755)
         _stage(source, repository, stage, target_dir)
-        smoke(stage, {
-            "pisct": source.components["pisct-cli"],
-            "pisct-dashboard": source.components["pisct-dashboard"],
-        })
+        smoke(stage, source.components["pisct-cli"])
         command(
             [repository / "checks/plugin-validation", "--package", stage],
             cwd=repository,

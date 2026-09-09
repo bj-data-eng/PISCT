@@ -9,7 +9,7 @@ import stat
 import tarfile
 
 TARGET = "aarch64-apple-darwin"
-BINARY_NAMES = ("pisct", "pisct-dashboard")
+BINARY_NAMES = ("pisct",)
 COMPONENT_NAMES = tuple(sorted(("pisct-cli", "pisct-commit", "pisct-dashboard", "pisct-db",
     "pisct-host", "pisct-ledger", "pisct-process")))
 REQUIRED_FILES = frozenset((".codex-plugin/plugin.json", "hooks/hooks.json",
