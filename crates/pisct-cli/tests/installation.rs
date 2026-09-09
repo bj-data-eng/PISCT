@@ -51,9 +51,7 @@ impl Fixture {
         fs::set_permissions(&home, fs::Permissions::from_mode(0o700)).unwrap();
         let bundle = directory.path().join("bundle with spaces");
         fs::create_dir(&bundle).unwrap();
-        for name in ["pisct", "pisct-dashboard"] {
-            fs::copy(env!("CARGO_BIN_EXE_pisct"), bundle.join(name)).unwrap();
-        }
+        fs::copy(env!("CARGO_BIN_EXE_pisct"), bundle.join("pisct")).unwrap();
         Self {
             _resources: resources,
             directory,
@@ -266,41 +264,18 @@ fn assert_rejected(output: &Output) {
 }
 
 #[test]
-fn bundled_dashboard_is_installed_and_removed_with_the_cli() {
+fn lone_bundled_cli_installs_and_uninstalls_without_a_companion() {
     let fixture = Fixture::new();
-    let bundle = fixture.directory.path().join("pair bundle with spaces");
-    fs::create_dir(&bundle).unwrap();
-    // A real native executable is sufficient for the installer's passive file
-    // checks. Package validation separately establishes component identity.
-    for name in ["pisct", "pisct-dashboard"] {
-        fs::copy(env!("CARGO_BIN_EXE_pisct"), bundle.join(name)).unwrap();
-    }
-    assert_success(
-        &fixture.execute(
-            fixture
-                .command(bundle.join("pisct"))
-                .args(["self", "install"]),
-        ),
-    );
+    assert!(!fixture.bundle.join("pisct-dashboard").exists());
+    assert_success(&fixture.run(&["self", "install"]));
     fixture.assert_installed();
     let dashboard = fixture.bin().join("pisct-dashboard");
-    assert_eq!(
-        fs::read(&dashboard).expect("the companion must be installed, not ignored"),
-        fs::read(bundle.join("pisct-dashboard")).unwrap(),
-    );
-    let metadata = fs::symlink_metadata(&dashboard).unwrap();
-    assert!(metadata.is_file());
-    assert_eq!(metadata.nlink(), 1);
-    assert_eq!(metadata.mode() & 0o777, 0o755);
-    let before = FileState::read(&dashboard);
-    assert_success(
-        &fixture.execute(
-            fixture
-                .command(bundle.join("pisct"))
-                .args(["self", "install"]),
-        ),
-    );
-    assert_eq!(FileState::read(&dashboard), before);
+    assert!(!dashboard.exists());
+    let before = FileState::read(&fixture.target());
+    let repeated = fixture.run(&["self", "install", "--hook"]);
+    assert_success(&repeated);
+    assert!(repeated.stdout.is_empty(), "{repeated:?}");
+    assert_eq!(FileState::read(&fixture.target()), before);
     assert_success(
         &fixture.execute(
             fixture
@@ -641,11 +616,6 @@ impl DeclaredHook {
             .join("plugin root with spaces");
         fs::create_dir_all(plugin.join("bin")).unwrap();
         fs::copy(env!("CARGO_BIN_EXE_pisct"), plugin.join("bin/pisct")).unwrap();
-        fs::copy(
-            env!("CARGO_BIN_EXE_pisct"),
-            plugin.join("bin/pisct-dashboard"),
-        )
-        .unwrap();
         Self {
             command,
             timeout,
@@ -716,10 +686,7 @@ fn concurrent_declared_hooks_converge_on_one_usable_installation() {
         .map(|entry| entry.unwrap().file_name())
         .collect();
     files.sort();
-    assert_eq!(
-        files,
-        [OsString::from("pisct"), OsString::from("pisct-dashboard")]
-    );
+    assert_eq!(files, [OsString::from("pisct")]);
     let repeated = hook.start(&fixture).wait();
     assert_success(&repeated);
     assert!(repeated.stdout.is_empty(), "{repeated:?}");
