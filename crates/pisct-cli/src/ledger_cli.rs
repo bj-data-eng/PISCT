@@ -42,7 +42,7 @@ enum Family {
     /// Create or atomically update typed workspace ledgers.
     #[command(subcommand)]
     Ledger(ledger::Command),
-    /// Launch the installed native read-only dashboard independently.
+    /// Open the native read-only dashboard.
     Dashboard(dashboard::Command),
     /// Inspect local host signals without opening ledger storage.
     #[command(subcommand)]
@@ -59,7 +59,7 @@ enum Family {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         arguments: Vec<OsString>,
     },
-    /// Install/remove the fixed CLI and dashboard pair; use self --help.
+    /// Install/remove the combined executable; use self --help.
     #[command(name = "self", disable_help_flag = true)]
     Install {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
@@ -108,12 +108,24 @@ pub(super) fn execute(arguments: Vec<OsString>) -> ExitCode {
             return ExitCode::from(code as u8);
         }
     };
+    if matches!(&cli.command, Family::Dashboard(command) if command.foreground) && cli.json {
+        return report(
+            Failure::input("the argument '--foreground' cannot be used with '--json'"),
+            true,
+        );
+    }
     match &cli.command {
         Family::Run { arguments } => return pisct_process::run_cli(arguments.clone()),
         Family::Commit { arguments } => {
             return crate::commit::execute(arguments.clone().into_iter());
         }
         Family::Install { arguments } => return crate::self_command(arguments.clone().into_iter()),
+        Family::Dashboard(command) if command.foreground => {
+            return match dashboard::foreground(cli.registry.as_deref()) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(error) => report(error, false),
+            };
+        }
         _ => {}
     }
     let result = tokio::runtime::Builder::new_current_thread()
@@ -143,6 +155,10 @@ pub(super) fn execute(arguments: Vec<OsString>) -> ExitCode {
     }
 }
 
+pub(super) fn private_dashboard(arguments: Vec<OsString>) -> ExitCode {
+    dashboard::private_child(arguments)
+}
+
 fn report(failure: Failure, json: bool) -> ExitCode {
     if json {
         let _ = serde_json::to_writer(std::io::stderr().lock(), &failure);
@@ -162,8 +178,8 @@ async fn invoke(cli: &Cli) -> Result<Response> {
     if let Family::Host(command) = &cli.command {
         return Ok(Response::Host(host::execute(command)));
     }
-    if let Family::Dashboard(command) = &cli.command {
-        return dashboard::execute(command, cli.registry.as_deref()).await;
+    if let Family::Dashboard(_) = &cli.command {
+        return dashboard::execute(cli.registry.as_deref()).await;
     }
     let application = Application::from_environment(cli.registry.as_deref())?;
     let mut input = input::Inputs::default();

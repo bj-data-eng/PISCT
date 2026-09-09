@@ -11,10 +11,6 @@ publish = false
 name = "pisct_dashboard"
 path = "src/lib.rs"
 
-[[bin]]
-name = "pisct-dashboard"
-path = "src/main.rs"
-
 [dependencies]
 eframe = { version = "=0.36.1", default-features = false, features = ["wgpu", "default_fonts", "accesskit"] }
 egui = "=0.36.1"
@@ -25,9 +21,6 @@ pisct-ledger = { path = "../pisct-ledger", version = "=0.3.0" }
 serde_json = "1.0"
 tokio = { version = "1.48", features = ["rt-multi-thread", "sync", "time", "io-util", "macros"] }
 tokio-util = { version = "0.7", features = ["rt"] }
-
-[target.'cfg(unix)'.dependencies]
-rustix = { version = "=1.1.4", default-features = false, features = ["std", "fs", "process", "stdio"] }
 
 [dev-dependencies]
 egui_kittest = { version = "=0.36.1", default-features = false, features = ["wgpu", "snapshot"] }

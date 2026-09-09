@@ -11,9 +11,10 @@ const SELF_HELP: &str = "Usage:
   pisct self uninstall
   pisct self --help
 
-Install the bundled pisct and pisct-dashboard at ~/.local/bin, or remove their
-managed installation. Each file is atomically replaced; the pair is not atomic.
-No symlinks or version history. Missing companions require the complete package.
+Install the bundled pisct at ~/.local/bin, or remove its managed installation.
+The executable is atomically replaced. An exact owned legacy dashboard companion
+is retired after publication, with ownership retained for interruption recovery.
+No symlinks or version history. Unowned legacy companions are left untouched.
 Ownership metadata and a stable lock live under ${XDG_STATE_HOME:-~/.local/state}/pisct.
 An unrelated or externally replaced executable is never adopted or overwritten.
 PATH configuration is reported, never edited. Hook mode is quiet when healthy
@@ -28,6 +29,7 @@ fn main() -> ExitCode {
         Some("run") => pisct_process::run_cli(args),
         Some("commit") => commit::execute(args),
         Some("self") => self_command(args),
+        Some("--private-dashboard") => ledger_cli::private_dashboard(args.collect()),
         Some("--help" | "--version") if arguments.len() != 1 => {
             let _ = writeln!(
                 std::io::stderr().lock(),

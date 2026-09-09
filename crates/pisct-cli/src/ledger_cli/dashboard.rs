@@ -1,95 +1,99 @@
-use super::output::{Failure, Response, Result};
+use super::output::{Failure, Result};
 use clap::Args;
-use pisct_host::dashboard_launch::{FRAME_LIMIT, PROTOCOL_FRAME, PROTOCOL_REVISION, READY_FRAME};
-use std::{
-    path::{Path, PathBuf},
-    process::Stdio,
-    time::Duration,
-};
+use std::path::Path;
+
+#[cfg(target_os = "macos")]
+use std::{io::Write, process::Stdio, time::Duration};
+#[cfg(target_os = "macos")]
 use tokio::io::AsyncReadExt;
+
+#[cfg(target_os = "macos")]
+const READY_FRAME: &[u8] = b"PISCT-DASHBOARD-READY 1\n";
+#[cfg(target_os = "macos")]
+const FRAME_LIMIT: u64 = 64;
 
 #[derive(Debug, Args)]
 #[command(
-    after_help = "Example: pisct --registry /absolute/registry.db dashboard\nLaunches only the validated sibling pisct-dashboard beside this pisct executable, with the same registry selection. The command returns after the dashboard creates its independent session; this does not prove the window has rendered. Missing or incompatible companions require repair through the complete packaged installer; no cache search or download occurs. Related: workspace list."
+    after_help = "Example: pisct --registry /absolute/registry.db dashboard\nLaunches another instance of the same executable with the same registry selection. The command returns after the dashboard creates its independent session; this does not prove the window has rendered. Use --foreground for terminal-attached operation until the window closes. Related: workspace list."
 )]
-pub(super) struct Command {}
+pub(super) struct Command {
+    /// Run the dashboard attached to this terminal until its window closes.
+    #[arg(long)]
+    pub(super) foreground: bool,
+}
 
-fn sibling() -> Result<PathBuf> {
-    let current =
-        std::env::current_exe().map_err(|error| Failure::operational(error.to_string()))?;
-    let target = current.with_file_name("pisct-dashboard");
-    let metadata = std::fs::symlink_metadata(&target).map_err(|_| {
-        Failure::operational(
-            "pisct-dashboard companion is missing; repair with the complete packaged installer",
-        )
-    })?;
-    if !metadata.is_file() {
-        return Err(Failure::operational(
-            "dashboard companion is redirected or nonregular; repair the packaged installation",
-        ));
-    }
-    #[cfg(unix)]
+pub(super) fn foreground(registry: Option<&Path>) -> Result<()> {
+    #[cfg(target_os = "macos")]
     {
-        use std::os::unix::fs::MetadataExt;
-        if metadata.nlink() != 1
-            || metadata.mode() & 0o111 == 0
-            || metadata.mode() & 0o7022 != 0
-            || (metadata.uid() != rustix::process::geteuid().as_raw() && metadata.uid() != 0)
-        {
-            return Err(Failure::operational(
-                "dashboard companion has unsafe ownership/links/permissions; repair the packaged installation",
-            ));
-        }
+        let config = pisct_dashboard::DashboardConfig::from_environment(registry)
+            .map_err(|error| Failure::input(error.to_string()))?;
+        pisct_dashboard::run(config).map_err(|error| Failure::operational(error.to_string()))
     }
-    Ok(target)
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = registry;
+        Err(Failure::operational(
+            "the native dashboard is supported only on macOS",
+        ))
+    }
 }
 
-async fn validate_protocol(target: &Path) -> Result<()> {
-    let mut child = tokio::process::Command::new(target)
-        .arg("--launcher-protocol")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|error| {
-            Failure::operational(format!(
-                "cannot inspect dashboard launcher protocol: {error}; repair the complete packaged installation"
-            ))
-        })?;
-    let mut stdout = child
-        .stdout
-        .take()
-        .expect("piped stdout")
-        .take(FRAME_LIMIT + 1);
-    let mut bytes = Vec::new();
-    let result = tokio::time::timeout(Duration::from_secs(3), async {
-        stdout.read_to_end(&mut bytes).await?;
-        if bytes.len() as u64 > FRAME_LIMIT {
-            return Err(std::io::Error::other(
-                "dashboard launcher protocol response exceeds its bound",
-            ));
-        }
-        child.wait().await
-    })
-    .await;
-    match result {
-        Ok(Ok(status)) if status.success() => {}
-        _ => {
-            terminate_before_ready(&mut child).await?;
-            return Err(Failure::operational(
-                "dashboard launcher protocol check failed; repair the complete packaged installation",
-            ));
-        }
+// This closed child entry is reached on the process main thread before any CLI runtime.
+pub(super) fn private_child(arguments: Vec<std::ffi::OsString>) -> std::process::ExitCode {
+    let [flag, registry] = arguments.as_slice() else {
+        return invalid_child();
+    };
+    if flag != "--registry" {
+        return invalid_child();
     }
-    if bytes != PROTOCOL_FRAME {
-        return Err(Failure::operational(
-            "incompatible dashboard launcher protocol; repair the complete packaged installation",
-        ));
+    match independent_child(Path::new(registry)) {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(error) => super::report(error, false),
     }
-    Ok(())
 }
 
+fn invalid_child() -> std::process::ExitCode {
+    super::report(
+        Failure::input("invalid private dashboard invocation"),
+        false,
+    )
+}
+
+#[cfg(target_os = "macos")]
+fn independent_child(registry: &Path) -> Result<()> {
+    use std::fs::{File, OpenOptions};
+    let config = pisct_dashboard::DashboardConfig::new(registry)
+        .map_err(|error| Failure::input(error.to_string()))?;
+    let detach = || -> std::io::Result<()> {
+        rustix::process::setsid()?;
+        let acknowledgement = File::from(rustix::io::dup(rustix::stdio::stdout())?);
+        let null = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open("/dev/null")?;
+        rustix::stdio::dup2_stdin(&null)?;
+        rustix::stdio::dup2_stdout(&null)?;
+        rustix::stdio::dup2_stderr(&null)?;
+        write_ready(acknowledgement)
+    };
+    detach().map_err(|error| Failure::operational(format!("cannot detach dashboard: {error}")))?;
+    pisct_dashboard::run(config).map_err(|error| Failure::operational(error.to_string()))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn independent_child(_: &Path) -> Result<()> {
+    Err(Failure::operational(
+        "the native dashboard is supported only on macOS",
+    ))
+}
+
+#[cfg(target_os = "macos")]
+fn write_ready(mut acknowledgement: impl Write) -> std::io::Result<()> {
+    acknowledgement.write_all(READY_FRAME)?;
+    acknowledgement.flush()
+}
+
+#[cfg(target_os = "macos")]
 async fn terminate_before_ready(child: &mut tokio::process::Child) -> Result<()> {
     match child.kill().await {
         Ok(()) => Ok(()),
@@ -102,64 +106,97 @@ async fn terminate_before_ready(child: &mut tokio::process::Child) -> Result<()>
     }
 }
 
+#[cfg(target_os = "macos")]
 async fn await_session_ready(child: &mut tokio::process::Child) -> Result<()> {
-    let stdout = child
-        .stdout
-        .take()
-        .expect("detached launch acknowledgement pipe");
+    let stdout = child.stdout.take().expect("dashboard acknowledgement pipe");
     let mut bytes = Vec::new();
     let result = tokio::time::timeout(Duration::from_secs(3), async {
-        stdout.take(FRAME_LIMIT + 1).read_to_end(&mut bytes).await?;
-        Ok::<(), std::io::Error>(())
+        stdout.take(FRAME_LIMIT + 1).read_to_end(&mut bytes).await
     })
     .await;
-    let ready =
-        matches!(result, Ok(Ok(()))) && bytes.len() as u64 <= FRAME_LIMIT && bytes == READY_FRAME;
-    if ready {
+    if matches!(result, Ok(Ok(_))) && bytes == READY_FRAME {
         return Ok(());
     }
-    terminate_before_ready(child).await?;
     Err(Failure::operational(
-        "dashboard launch failed before session readiness; repair the complete packaged installation and retry",
+        "dashboard launch failed before session readiness; retry after checking the installation",
     ))
 }
 
-pub(super) async fn execute(_: &Command, registry: Option<&Path>) -> Result<Response> {
-    #[cfg(not(unix))]
-    return Err(Failure::operational(
-        "independent dashboard launch is unsupported on this platform",
-    ));
-
-    #[cfg(unix)]
-    {
-        let target = sibling()?;
-        validate_protocol(&target).await?;
-        let application = pisct_host::Application::from_environment(registry)?;
-        let mut child = tokio::process::Command::new(&target)
-            .arg("--private-launch")
-            .arg(PROTOCOL_REVISION.to_string())
-            .arg("--registry")
-            .arg(application.registry().path())
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|error| {
-                Failure::operational(format!(
-                    "cannot launch dashboard before session readiness: {error}"
-                ))
-            })?;
+#[cfg(target_os = "macos")]
+fn cancellation() -> std::io::Result<impl std::future::Future<Output = std::io::Result<()>>> {
+    use tokio::signal::unix::{SignalKind, signal};
+    let mut interrupt = signal(SignalKind::interrupt())?;
+    let mut terminate = signal(SignalKind::terminate())?;
+    let mut hangup = signal(SignalKind::hangup())?;
+    Ok(async move {
         tokio::select! {
-            result = await_session_ready(&mut child) => result?,
-            signal = tokio::signal::ctrl_c() => {
-                signal.map_err(|error| Failure::operational(error.to_string()))?;
-                terminate_before_ready(&mut child).await?;
-                return Err(Failure::operational("dashboard launch interrupted before session readiness"));
-            }
+            _ = interrupt.recv() => {},
+            _ = terminate.recv() => {},
+            _ = hangup.recv() => {},
         }
-        drop(child);
-        Ok(Response::Message {
+        Ok(())
+    })
+}
+
+#[cfg(target_os = "macos")]
+async fn launch(
+    command: &mut tokio::process::Command,
+    cancelled: impl std::future::Future<Output = std::io::Result<()>>,
+) -> Result<()> {
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|error| {
+            Failure::operational(format!(
+                "cannot launch dashboard before session readiness: {error}"
+            ))
+        })?;
+    let result = tokio::select! {
+        result = await_session_ready(&mut child) => result,
+        signal = cancelled => Err(Failure::operational(match signal {
+            Ok(()) => "dashboard launch interrupted before session readiness".to_owned(),
+            Err(error) => format!("cannot monitor dashboard launch cancellation: {error}"),
+        })),
+    };
+    if result.is_err() {
+        terminate_before_ready(&mut child).await?;
+    }
+    result
+}
+
+pub(super) async fn execute(registry: Option<&Path>) -> Result<super::output::Response> {
+    #[cfg(target_os = "macos")]
+    {
+        let application = pisct_host::Application::from_environment(registry)?;
+        let target =
+            std::env::current_exe().map_err(|error| Failure::operational(error.to_string()))?;
+        let mut command = tokio::process::Command::new(target);
+        command
+            .arg("--private-dashboard")
+            .arg("--registry")
+            .arg(application.registry().path());
+        // Install handlers before spawning so cancellation cannot strand a child
+        // in the interval before the receive future is first polled.
+        let cancelled = cancellation().map_err(|error| {
+            Failure::operational(format!(
+                "cannot monitor dashboard launch cancellation: {error}"
+            ))
+        })?;
+        launch(&mut command, cancelled).await?;
+        Ok(super::output::Response::Message {
             message: "Dashboard launched.".to_owned(),
         })
     }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = registry;
+        Err(Failure::operational(
+            "the native dashboard is supported only on macOS",
+        ))
+    }
 }
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests;

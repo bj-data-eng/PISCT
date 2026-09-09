@@ -1,7 +1,10 @@
+#![cfg(target_os = "macos")]
+
 use std::process::Command;
 
 fn dashboard() -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_pisct-dashboard"));
+    let mut command = Command::new(env!("CARGO_BIN_EXE_pisct"));
+    command.args(["dashboard", "--foreground"]);
     for variable in ["PISCT_REGISTRY", "XDG_DATA_HOME", "HOME", "LOCALAPPDATA"] {
         command.env_remove(variable);
     }
@@ -9,7 +12,7 @@ fn dashboard() -> Command {
 }
 
 #[test]
-fn no_argument_startup_reaches_registry_resolution() {
+fn foreground_startup_reaches_registry_resolution() {
     let output = dashboard()
         .env("XDG_DATA_HOME", "relative-xdg")
         .output()
@@ -57,13 +60,11 @@ fn retired_state_flag_is_rejected_and_help_describes_registry_selection() {
 }
 
 #[test]
-fn display_version_and_launcher_protocol_are_distinct_contracts() {
-    let version = dashboard().arg("--version").output().unwrap();
-    assert!(version.status.success());
-    assert_eq!(version.stdout, b"pisct-dashboard 0.3.0\n");
-
-    let protocol = dashboard().arg("--launcher-protocol").output().unwrap();
-    assert!(protocol.status.success());
-    assert_eq!(protocol.stdout, b"PISCT-DASHBOARD-PROTOCOL 1\n");
-    assert_ne!(protocol.stdout, version.stdout);
+fn retired_companion_protocol_flags_are_rejected() {
+    for flag in ["--launcher-protocol", "--private-launch"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_pisct"))
+            .arg(flag).output().unwrap();
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert!(output.stdout.is_empty());
+    }
 }
