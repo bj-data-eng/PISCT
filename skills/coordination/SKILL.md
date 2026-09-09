@@ -102,6 +102,13 @@ Use `$pisct:testing` for applicable Git checkpoints and target/feature coverage.
 Reuse successful evidence only while its relevant source, requirements, command
 definition, and toolchain/configuration remain current; explain reuse.
 
+Before resource-intensive builds or tests, run `pisct host status` directly. Use
+its recommendations to adjust concurrency, defer heavy work, or investigate
+resource pressure within the task's authority and verification requirements.
+Share active constraints with subagents and recheck before resuming deferred
+work. If the command or a reading is unavailable, report the limitation and use
+available host evidence to choose a conservative workload.
+
 Blocking findings prevent accepting the affected result. Advisory improvements
 grant no implementation authority. Correct in scope, recheck invalidated evidence,
 and obtain fresh independent judgment where the requested review requires it.
