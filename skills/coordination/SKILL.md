@@ -116,9 +116,8 @@ and obtain fresh independent judgment where the requested review requires it.
 Create authorized logical commits at coherent validated points, with proposed
 and actual-message validation under `$pisct:git-commits`. Do not batch unrelated
 changes into one commit or infer publication authority. Close every owned process
-and account for delegated cleanup before handoff. Apply Cargo/artifact cleanup
-when requested or required by repository policy; do not impose cycle cleanup on
-an investigation or unrelated command.
+and account for delegated cleanup before handoff. After completing a plan or goal
+in a Cargo workspace, run `cargo clean` before handoff.
 
 Return the outcome, exact artifacts/commits, observed verification and review
 results, preserved unrelated work, cleanup state, and any remaining blocker or
