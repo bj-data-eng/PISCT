@@ -1,5 +1,5 @@
 use serde_json::Value;
-use std::process::Command;
+use std::{collections::BTreeSet, process::Command};
 
 struct Fixture {
     directory: tempfile::TempDir,
@@ -26,7 +26,8 @@ impl Fixture {
 
     fn report(&self, arguments: &[&str]) -> Value {
         let output = self.call(arguments);
-        assert!(output.status.success(), "{arguments:?}: {output:?}");
+        assert_eq!(output.status.code(), Some(0), "{arguments:?}: {output:?}");
+        assert!(output.stderr.is_empty(), "{arguments:?}: {output:?}");
         serde_json::from_slice(&output.stdout).expect("host status emits JSON")
     }
 }
@@ -59,6 +60,8 @@ fn invalid_host_arguments_exit_two_without_creating_storage() {
     ] {
         let output = fixture.call(&arguments);
         assert_eq!(output.status.code(), Some(2), "{arguments:?}: {output:?}");
+        assert!(output.stdout.is_empty(), "{arguments:?}: {output:?}");
+        assert!(!output.stderr.is_empty(), "{arguments:?}: {output:?}");
     }
     assert_eq!(
         std::fs::read_dir(fixture.directory.path()).unwrap().count(),
@@ -97,14 +100,48 @@ fn explicit_registry_files_are_ignored_and_never_created_or_changed() {
     );
 }
 
-// These assertions cover the prototype's basic meaning and types, not an exact
-// schema or presentation snapshot. Either native provider may be unavailable.
+fn assert_fields(value: &Value, expected: &[&str]) {
+    let actual: BTreeSet<_> = value
+        .as_object()
+        .expect("contract field is an object")
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(actual, expected.iter().copied().collect());
+}
+
 fn available_value(reading: &Value) -> Option<&Value> {
-    match reading["status"].as_str().unwrap() {
-        "available" => Some(reading.get("value").expect("available reading has a value")),
+    match reading["status"]
+        .as_str()
+        .expect("reading status is a string")
+    {
+        "available" => {
+            assert_fields(reading, &["status", "value"]);
+            Some(&reading["value"])
+        }
         "unavailable" => {
-            assert!(!reading["error"]["code"].as_str().unwrap().is_empty());
+            assert_fields(reading, &["status", "error", "recommendation"]);
+            assert_fields(&reading["error"], &["code", "message"]);
+            let code = reading["error"]["code"].as_str().unwrap();
+            assert!(
+                [
+                    "unsupported",
+                    "not_found",
+                    "permission_denied",
+                    "invalid_data",
+                    "io"
+                ]
+                .contains(&code),
+                "unexpected error code: {code}"
+            );
+            // Native error wording and availability can change between samples.
             assert!(!reading["error"]["message"].as_str().unwrap().is_empty());
+            let recommendation = if code == "unsupported" {
+                "reading unsupported; check host status manually"
+            } else {
+                "check host status manually"
+            };
+            assert_eq!(reading["recommendation"], recommendation);
             None
         }
         other => panic!("unexpected reading status: {other}"),
@@ -112,25 +149,46 @@ fn available_value(reading: &Value) -> Option<&Value> {
 }
 
 #[test]
-fn json_reports_pressure_advice_without_native_identifiers() {
+fn live_json_has_the_complete_schema_and_types_without_fixed_measurements() {
     let fixture = Fixture::new();
     let report = fixture.report(&["host", "status", "--json"]);
-    assert!(report["schema_version"].as_u64().is_some());
-    assert_no_native_identifiers(&report);
-    for field in ["thermal", "memory_pressure"] {
+    assert_fields(
+        &report,
+        &[
+            "schema_version",
+            "thermal",
+            "memory_pressure",
+            "disk_pressure",
+        ],
+    );
+    assert_eq!(report["schema_version"].as_u64(), Some(1));
+    for (field, states) in [
+        (
+            "thermal",
+            &["nominal", "fair", "serious", "critical", "unknown"][..],
+        ),
+        (
+            "memory_pressure",
+            &["normal", "warning", "critical", "unknown"][..],
+        ),
+    ] {
         if let Some(value) = available_value(&report[field]) {
-            assert!(!value["state"].as_str().unwrap().is_empty());
+            assert_fields(value, &["state", "recommendation"]);
+            let state = value["state"].as_str().unwrap();
+            assert!(states.contains(&state), "unexpected {field} state: {state}");
             assert!(!value["recommendation"].as_str().unwrap().is_empty());
         }
     }
-    let disk = available_value(&report["disk_pressure"]);
-    if cfg!(target_os = "macos") {
-        let disk = disk.expect("root filesystem is readable");
+    if let Some(disk) = available_value(&report["disk_pressure"]) {
+        assert_fields(disk, &["available_bytes", "recommendation"]);
         assert!(disk["available_bytes"].as_u64().is_some());
         assert!(!disk["recommendation"].as_str().unwrap().is_empty());
-    } else {
-        assert!(disk.is_none());
-        assert_eq!(report["disk_pressure"]["error"]["code"], "unsupported");
+    }
+    if !cfg!(target_os = "macos") {
+        for field in ["thermal", "memory_pressure", "disk_pressure"] {
+            assert_eq!(report[field]["status"], "unavailable");
+            assert_eq!(report[field]["error"]["code"], "unsupported");
+        }
     }
     assert_eq!(
         std::fs::read_dir(fixture.directory.path()).unwrap().count(),
@@ -138,37 +196,24 @@ fn json_reports_pressure_advice_without_native_identifiers() {
     );
 }
 
-fn assert_no_native_identifiers(value: &Value) {
-    match value {
-        Value::Object(fields) => {
-            assert!(!fields.contains_key("raw"));
-            assert!(!fields.contains_key("source"));
-            for value in fields.values() {
-                assert_no_native_identifiers(value);
-            }
-        }
-        Value::Array(values) => {
-            for value in values {
-                assert_no_native_identifiers(value);
-            }
-        }
-        _ => {}
-    }
-}
-
 #[test]
 fn text_reports_three_pressure_labels_and_advice_without_native_identifiers() {
     let fixture = Fixture::new();
     let output = fixture.call(&["host", "status"]);
-    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert!(output.stderr.is_empty(), "{output:?}");
     let text = String::from_utf8(output.stdout).unwrap();
-    for label in ["Thermal:", "Memory Pressure:", "Disk Pressure:"] {
-        let line = text.lines().find(|line| line.starts_with(label)).unwrap();
-        if !line.contains("unavailable") {
-            let (_, advice) = line.split_once('(').expect("available reading has advice");
-            assert!(!advice.trim_end_matches(')').trim().is_empty());
-            assert!(line.ends_with(')'));
-        }
+    assert!(text.ends_with('\n'));
+    let lines: Vec<_> = text.lines().collect();
+    assert_eq!(lines.len(), 3, "{text:?}");
+    for (line, label) in lines
+        .iter()
+        .zip(["Thermal: ", "Memory Pressure: ", "Disk Pressure: "])
+    {
+        assert!(line.starts_with(label), "{line:?}");
+        let (_, advice) = line.split_once('(').expect("every reading has advice");
+        assert!(!advice.trim_end_matches(')').trim().is_empty());
+        assert!(line.ends_with(')'));
     }
     for identifier in ["raw:", "source:", "NSProcessInfo", "sysctl:", "statvfs"] {
         assert!(!text.contains(identifier), "native identifier in {text:?}");
@@ -194,6 +239,7 @@ fn closed_output_pipe_exits_one_without_creating_storage() {
             .output()
             .unwrap();
         assert_eq!(output.status.code(), Some(1), "{arguments:?}: {output:?}");
+        assert!(!output.stderr.is_empty(), "{arguments:?}: {output:?}");
     }
     assert_eq!(
         std::fs::read_dir(fixture.directory.path()).unwrap().count(),

@@ -271,33 +271,257 @@ mod native {
 
 #[cfg(test)]
 mod tests {
-    use super::{DiskValue, ErrorCode, StateValue};
+    use super::{DiskValue, ReadError, Reading, Report, StateValue};
+    use serde_json::{Value, json};
+    use std::io::ErrorKind;
+
+    fn assert_state(value: StateValue, state: &str, recommendation: &str, text: &str) {
+        assert_eq!(value.to_string(), text);
+        assert_eq!(
+            serde_json::to_value(Reading::new(Ok(value))).unwrap(),
+            json!({
+                "status": "available",
+                "value": {"state": state, "recommendation": recommendation}
+            })
+        );
+    }
 
     #[test]
-    fn native_states_map_known_codes_and_treat_unrecognized_codes_as_unknown() {
-        // NSProcessInfo thermal constants and the external memory-pressure flags
-        // have different numeric domains; memory pressure is not a zero-based enum.
-        for (raw, state) in [
-            (0, "nominal"),
-            (1, "fair"),
-            (2, "serious"),
-            (3, "critical"),
-            (-1, "unknown"),
-            (4, "unknown"),
+    fn thermal_codes_have_exact_states_and_recommendations() {
+        // Accepted advice is the oracle; native constants determine the inputs.
+        for (raw, state, recommendation, text) in [
+            (
+                0,
+                "nominal",
+                "no change required",
+                "nominal (no change required)",
+            ),
+            (1, "fair", "no change required", "fair (no change required)"),
+            (
+                2,
+                "serious",
+                "limit Cargo to one build job and one test thread",
+                "serious (limit Cargo to one build job and one test thread)",
+            ),
+            (
+                3,
+                "critical",
+                "pause tests; switch to low-load work and recheck before resuming",
+                "critical (pause tests; switch to low-load work and recheck before resuming)",
+            ),
         ] {
-            let value = StateValue::thermal(raw);
-            assert_eq!(value.state, state);
+            assert_state(StateValue::thermal(raw), state, recommendation, text);
         }
-        for (raw, state) in [
-            (1, "normal"),
-            (2, "warning"),
-            (4, "critical"),
-            (0, "unknown"),
-            (3, "unknown"),
-            (i64::MAX, "unknown"),
+        for raw in [i64::MIN, -1, 4, i64::MAX] {
+            assert_state(
+                StateValue::thermal(raw),
+                "unknown",
+                "check host status manually",
+                "unknown (check host status manually)",
+            );
+        }
+    }
+
+    #[test]
+    fn memory_codes_have_exact_states_and_recommendations() {
+        // Memory pressure uses native flags, not a zero-based enum.
+        for (raw, state, recommendation, text) in [
+            (
+                1,
+                "normal",
+                "no change required",
+                "normal (no change required)",
+            ),
+            (
+                2,
+                "warning",
+                "limit Cargo to one build job and one test thread; inspect processes for unexpected memory growth",
+                "warning (limit Cargo to one build job and one test thread; inspect processes for unexpected memory growth)",
+            ),
+            (
+                4,
+                "critical",
+                "pause tests; inspect memory-heavy processes and investigate unexpected repository-related growth",
+                "critical (pause tests; inspect memory-heavy processes and investigate unexpected repository-related growth)",
+            ),
         ] {
-            let value = StateValue::memory(raw);
-            assert_eq!(value.state, state);
+            assert_state(StateValue::memory(raw), state, recommendation, text);
+        }
+        for raw in [i64::MIN, -1, 0, 3, 5, i64::MAX] {
+            assert_state(
+                StateValue::memory(raw),
+                "unknown",
+                "check host status manually",
+                "unknown (check host status manually)",
+            );
+        }
+    }
+
+    fn assert_report(report: Report, expected_text: &str, expected_json: Value) {
+        let mut text = Vec::new();
+        report.write_text(&mut text).unwrap();
+        assert_eq!(String::from_utf8(text).unwrap(), expected_text);
+        assert_eq!(serde_json::to_value(report).unwrap(), expected_json);
+    }
+
+    #[test]
+    fn available_report_has_exact_labels_order_newlines_and_complete_json() {
+        assert_report(
+            Report {
+                schema_version: 1,
+                thermal: Reading::new(Ok(StateValue::thermal(0))),
+                memory_pressure: Reading::new(Ok(StateValue::memory(1))),
+                disk_pressure: Reading::new(DiskValue::from_blocks(58_720_256, 4096)),
+            },
+            concat!(
+                "Thermal: nominal (no change required)\n",
+                "Memory Pressure: normal (no change required)\n",
+                "Disk Pressure: 224.00 GiB free (no change required)\n",
+            ),
+            json!({
+                "schema_version": 1,
+                "thermal": {
+                    "status": "available",
+                    "value": {"state": "nominal", "recommendation": "no change required"}
+                },
+                "memory_pressure": {
+                    "status": "available",
+                    "value": {"state": "normal", "recommendation": "no change required"}
+                },
+                "disk_pressure": {
+                    "status": "available",
+                    "value": {"available_bytes": 240_518_168_576_u64, "recommendation": "no change required"}
+                }
+            }),
+        );
+    }
+
+    #[test]
+    fn unknown_report_omits_native_identifiers_and_retains_disk_advice() {
+        assert_report(
+            Report {
+                schema_version: 1,
+                thermal: Reading::new(Ok(StateValue::thermal(-1))),
+                memory_pressure: Reading::new(Ok(StateValue::memory(3))),
+                disk_pressure: Reading::new(DiskValue::from_blocks(31_457_280, 4096)),
+            },
+            concat!(
+                "Thermal: unknown (check host status manually)\n",
+                "Memory Pressure: unknown (check host status manually)\n",
+                "Disk Pressure: 120.00 GiB free (run cargo clean at the next opportunity, after Cargo jobs finish)\n",
+            ),
+            json!({
+                "schema_version": 1,
+                "thermal": {
+                    "status": "available",
+                    "value": {"state": "unknown", "recommendation": "check host status manually"}
+                },
+                "memory_pressure": {
+                    "status": "available",
+                    "value": {"state": "unknown", "recommendation": "check host status manually"}
+                },
+                "disk_pressure": {
+                    "status": "available",
+                    "value": {
+                        "available_bytes": 128_849_018_880_u64,
+                        "recommendation": "run cargo clean at the next opportunity, after Cargo jobs finish"
+                    }
+                }
+            }),
+        );
+    }
+
+    fn failure<T>(kind: ErrorKind, message: &str) -> Reading<T> {
+        Reading::new(Err(std::io::Error::new(kind, message).into()))
+    }
+
+    #[test]
+    fn mixed_report_keeps_available_readings_and_complete_unavailable_errors() {
+        assert_report(
+            Report {
+                schema_version: 1,
+                thermal: failure(ErrorKind::Unsupported, "fixture thermal unavailable"),
+                memory_pressure: Reading::new(Ok(StateValue::memory(2))),
+                disk_pressure: failure(ErrorKind::PermissionDenied, "fixture disk denied"),
+            },
+            concat!(
+                "Thermal: unavailable (reading unsupported; check host status manually)\n",
+                "Memory Pressure: warning (limit Cargo to one build job and one test thread; inspect processes for unexpected memory growth)\n",
+                "Disk Pressure: unavailable (check host status manually)\n",
+            ),
+            json!({
+                "schema_version": 1,
+                "thermal": {
+                    "status": "unavailable",
+                    "error": {"code": "unsupported", "message": "fixture thermal unavailable"},
+                    "recommendation": "reading unsupported; check host status manually"
+                },
+                "memory_pressure": {
+                    "status": "available",
+                    "value": {
+                        "state": "warning",
+                        "recommendation": "limit Cargo to one build job and one test thread; inspect processes for unexpected memory growth"
+                    }
+                },
+                "disk_pressure": {
+                    "status": "unavailable",
+                    "error": {"code": "permission_denied", "message": "fixture disk denied"},
+                    "recommendation": "check host status manually"
+                }
+            }),
+        );
+    }
+
+    #[test]
+    fn read_failures_have_exact_error_codes_and_manual_check_advice() {
+        for (kind, code, recommendation, text) in [
+            (
+                ErrorKind::Unsupported,
+                "unsupported",
+                "reading unsupported; check host status manually",
+                "unavailable (reading unsupported; check host status manually)",
+            ),
+            (
+                ErrorKind::NotFound,
+                "not_found",
+                "check host status manually",
+                "unavailable (check host status manually)",
+            ),
+            (
+                ErrorKind::PermissionDenied,
+                "permission_denied",
+                "check host status manually",
+                "unavailable (check host status manually)",
+            ),
+            (
+                ErrorKind::InvalidData,
+                "invalid_data",
+                "check host status manually",
+                "unavailable (check host status manually)",
+            ),
+            (
+                ErrorKind::InvalidInput,
+                "invalid_data",
+                "check host status manually",
+                "unavailable (check host status manually)",
+            ),
+            (
+                ErrorKind::Other,
+                "io",
+                "check host status manually",
+                "unavailable (check host status manually)",
+            ),
+        ] {
+            let reading: Reading<StateValue> = failure(kind, "fixed fixture failure");
+            assert_eq!(reading.to_string(), text);
+            assert_eq!(
+                serde_json::to_value(reading).unwrap(),
+                json!({
+                    "status": "unavailable",
+                    "error": {"code": code, "message": "fixed fixture failure"},
+                    "recommendation": recommendation
+                })
+            );
         }
     }
 
@@ -308,71 +532,95 @@ mod tests {
             1_572_864
         );
         assert_eq!(DiskValue::from_blocks(0, 4096).unwrap().available_bytes, 0);
-        for (blocks, fragment_size) in [(u64::MAX, 4096), (100, 0)] {
-            assert!(matches!(
-                DiskValue::from_blocks(blocks, fragment_size)
-                    .unwrap_err()
-                    .code,
-                ErrorCode::InvalidData
-            ));
-        }
-    }
-
-    #[test]
-    fn elevated_states_recommend_less_concurrency_or_pausing_and_investigation() {
-        for value in [
-            StateValue::thermal(0),
-            StateValue::thermal(1),
-            StateValue::memory(1),
-        ] {
-            assert_eq!(value.recommendation, "no change required");
-        }
-        for value in [StateValue::thermal(2), StateValue::memory(2)] {
-            assert!(
-                value
-                    .recommendation
-                    .contains("one build job and one test thread")
+        for (blocks, fragment_size) in [(u64::MAX, 4096), (100, 0), (0, 0)] {
+            let error: ReadError = DiskValue::from_blocks(blocks, fragment_size).unwrap_err();
+            assert_eq!(
+                serde_json::to_value(error).unwrap(),
+                json!({
+                    "code": "invalid_data",
+                    "message": "filesystem available-byte calculation overflowed or fragment size is zero"
+                })
             );
-        }
-        assert!(
-            StateValue::thermal(3)
-                .recommendation
-                .contains("pause tests")
-        );
-        assert!(
-            StateValue::thermal(3)
-                .recommendation
-                .contains("recheck before resuming")
-        );
-        assert!(
-            StateValue::memory(2)
-                .recommendation
-                .contains("inspect processes")
-        );
-        assert!(StateValue::memory(4).recommendation.contains("pause tests"));
-        assert!(
-            StateValue::memory(4)
-                .recommendation
-                .contains("repository-related growth")
-        );
-        for value in [StateValue::thermal(-1), StateValue::memory(3)] {
-            assert!(value.recommendation.contains("check host status manually"));
         }
     }
 
     #[test]
     fn disk_cleanup_advice_includes_120_gib_and_stops_one_byte_above_it() {
         // 120 GiB in bytes, independent of the implementation's threshold constant.
-        for bytes in [0, 128_849_018_879, 128_849_018_880] {
-            let value = DiskValue::from_blocks(bytes, 1).unwrap();
-            assert!(value.recommendation.contains("cargo clean"));
-            assert!(value.recommendation.contains("after Cargo jobs finish"));
-        }
-        for bytes in [128_849_018_881, u64::MAX] {
+        for (bytes, recommendation) in [
+            (
+                0,
+                "run cargo clean at the next opportunity, after Cargo jobs finish",
+            ),
+            (
+                128_849_018_879,
+                "run cargo clean at the next opportunity, after Cargo jobs finish",
+            ),
+            (
+                128_849_018_880,
+                "run cargo clean at the next opportunity, after Cargo jobs finish",
+            ),
+            (128_849_018_881, "no change required"),
+            (u64::MAX, "no change required"),
+        ] {
             assert_eq!(
-                DiskValue::from_blocks(bytes, 1).unwrap().recommendation,
-                "no change required"
+                serde_json::to_value(Reading::new(DiskValue::from_blocks(bytes, 1))).unwrap(),
+                json!({
+                    "status": "available",
+                    "value": {"available_bytes": bytes, "recommendation": recommendation}
+                })
             );
+        }
+    }
+
+    #[test]
+    fn disk_text_uses_binary_units_and_json_keeps_exact_integer_bytes() {
+        for (bytes, text) in [
+            (
+                0,
+                "0 B free (run cargo clean at the next opportunity, after Cargo jobs finish)",
+            ),
+            (
+                1023,
+                "1023 B free (run cargo clean at the next opportunity, after Cargo jobs finish)",
+            ),
+            (
+                1024,
+                "1.00 KiB free (run cargo clean at the next opportunity, after Cargo jobs finish)",
+            ),
+            (
+                1536,
+                "1.50 KiB free (run cargo clean at the next opportunity, after Cargo jobs finish)",
+            ),
+            (
+                1_048_576,
+                "1.00 MiB free (run cargo clean at the next opportunity, after Cargo jobs finish)",
+            ),
+            (
+                1_572_864,
+                "1.50 MiB free (run cargo clean at the next opportunity, after Cargo jobs finish)",
+            ),
+            (
+                1_073_741_824,
+                "1.00 GiB free (run cargo clean at the next opportunity, after Cargo jobs finish)",
+            ),
+            (
+                128_849_018_880,
+                "120.00 GiB free (run cargo clean at the next opportunity, after Cargo jobs finish)",
+            ),
+            (128_849_018_881, "120.00 GiB free (no change required)"),
+            (1_099_511_627_776, "1.00 TiB free (no change required)"),
+            (1_125_899_906_842_624, "1.00 PiB free (no change required)"),
+            (
+                1_152_921_504_606_846_976,
+                "1.00 EiB free (no change required)",
+            ),
+            (u64::MAX, "16.00 EiB free (no change required)"),
+        ] {
+            let value = DiskValue::from_blocks(bytes, 1).unwrap();
+            assert_eq!(value.to_string(), text);
+            let json = serde_json::to_value(value).unwrap();
+            assert_eq!(json["available_bytes"].as_u64(), Some(bytes));
         }
     }
 }
