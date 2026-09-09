@@ -30,6 +30,11 @@ This product depends on egui_ltreeview 0.9.0 by Leonard Schüngel:
 * License: [MIT](licenses/egui_ltreeview/LICENSE)
 * Homepage: [egui_ltreeview](https://github.com/LennysLounge/egui_ltreeview)
 
+This product depends on objc2-foundation 0.3.2, distributed by the objc2 project:
+
+* License: [Upstream licensing notice (MIT)](licenses/objc2/LICENSE.md)
+* Homepage: [objc2](https://github.com/madsmtm/objc2)
+
 This product depends on rustix 1.1.4 by Dan Gohman and Jakub Konka:
 
 * License: [Apache-2.0 WITH LLVM-exception](licenses/rustix/LICENSE-Apache-2.0_WITH_LLVM-exception) OR [Apache-2.0](licenses/rustix/LICENSE-APACHE) OR [MIT](licenses/rustix/LICENSE-MIT)
@@ -50,6 +55,11 @@ This product depends on sha2 0.11.0 by RustCrypto Developers:
 
 * License: [MIT](licenses/rustcrypto-hashes/LICENSE-MIT) OR [Apache-2.0](licenses/rustcrypto-hashes/LICENSE-APACHE)
 * Homepage: [RustCrypto hashes](https://github.com/RustCrypto/hashes)
+
+This product depends on sysctl 0.7.1 by Johannes Lundberg, Ivan Temchenko, and Fabian Freyer:
+
+* License: [MIT](licenses/sysctl/LICENSE-MIT)
+* Homepage: [sysctl-rs](https://github.com/johalun/sysctl-rs)
 
 This product depends on tempfile 3.27.0 by Steven Allen, The Rust Project Developers, Ashley Mannix, and Jason White:
 

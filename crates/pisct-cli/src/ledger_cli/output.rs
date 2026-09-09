@@ -96,6 +96,7 @@ impl From<pisct_ledger::LedgerError> for Failure {
 #[derive(Serialize)]
 #[serde(untagged)]
 pub(super) enum Response {
+    Host(super::host::Report),
     Registry(pisct_host::RegistryDirectory),
     Workspace(pisct_host::RegisteredWorkspace),
     LedgerNavigation(pisct_ledger::NavigationResult),
@@ -111,6 +112,7 @@ pub(super) fn write(response: &Response, json: bool) -> std::io::Result<()> {
         writeln!(output)?;
     } else {
         match response {
+            Response::Host(report) => report.write_text(&mut output)?,
             Response::Registry(directory) => {
                 writeln!(
                     output,

@@ -1,5 +1,6 @@
 //! Syntax and presentation only. Domain owners decide authority and readiness.
 mod dashboard;
+mod host;
 mod input;
 mod ledger;
 mod output;
@@ -43,6 +44,9 @@ enum Family {
     Ledger(ledger::Command),
     /// Launch the installed native read-only dashboard independently.
     Dashboard(dashboard::Command),
+    /// Inspect local host signals without opening ledger storage.
+    #[command(subcommand)]
+    Host(host::Command),
     /// Run an authorized command with owned process cleanup; use run --help.
     #[command(disable_help_flag = true)]
     Run {
@@ -70,6 +74,7 @@ impl Family {
         !matches!(
             self,
             Self::Dashboard(_)
+                | Self::Host(_)
                 | Self::Workspace(workspace::Command::List | workspace::Command::Show)
                 | Self::Ledger(
                     ledger::Command::Status { .. }
@@ -154,6 +159,9 @@ fn report(failure: Failure, json: bool) -> ExitCode {
 
 async fn invoke(cli: &Cli) -> Result<Response> {
     // Family parsing and help complete before environment resolution or DB access.
+    if let Family::Host(command) = &cli.command {
+        return Ok(Response::Host(host::execute(command)));
+    }
     if let Family::Dashboard(command) = &cli.command {
         return dashboard::execute(command, cli.registry.as_deref()).await;
     }
@@ -175,6 +183,7 @@ async fn invoke(cli: &Cli) -> Result<Response> {
         Family::Run { .. }
         | Family::Commit { .. }
         | Family::Install { .. }
+        | Family::Host(_)
         | Family::Dashboard(_) => unreachable!("handled without storage"),
     }?;
     Ok(response)
