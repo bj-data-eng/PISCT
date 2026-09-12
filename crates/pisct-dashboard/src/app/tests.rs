@@ -1,5 +1,8 @@
 use super::*;
-use egui_kittest::{Harness, kittest::Queryable};
+use egui_kittest::{
+    Harness,
+    kittest::{NodeT, Queryable},
+};
 
 fn fixture_dashboard() -> Dashboard {
     use crate::model::{Link, ProgressGroup, Row, Table};
@@ -191,7 +194,12 @@ fn accepted_snapshot_replaces_superseded_pending_pill_filters() {
     harness.run();
     harness.get_by_label("Filter state: open").click();
     harness.run();
-    assert!(harness.query_by_label("Clear filters").is_some());
+    assert!(
+        !harness
+            .get_by_label("Clear filters")
+            .accesskit_node()
+            .is_disabled()
+    );
     harness
         .state_mut()
         .navigate(assembly::address("surgeist/L02", "").unwrap());
@@ -207,7 +215,10 @@ fn accepted_snapshot_replaces_superseded_pending_pill_filters() {
         .unwrap();
     harness.run();
     assert!(
-        harness.query_by_label("Clear filters").is_none(),
+        harness
+            .get_by_label("Clear filters")
+            .accesskit_node()
+            .is_disabled(),
         "the accepted unfiltered table must clear a superseded pending selection"
     );
 }
@@ -472,8 +483,13 @@ fn navigation_selection_has_one_stable_background_when_row_details_open() {
 }
 
 #[test]
-fn pagination_stays_at_the_pane_bottom_when_details_or_row_counts_change() {
-    for size in [(1568.0, 900.0), (1568.0, 600.0), (900.0, 760.0)] {
+fn table_controls_stay_in_the_search_toolbar_and_counts_live_in_the_subtitle() {
+    for size in [
+        (1568.0, 900.0),
+        (1568.0, 600.0),
+        (900.0, 760.0),
+        (760.0, 520.0),
+    ] {
         let mut harness = Harness::builder()
             .with_size(egui::vec2(size.0, size.1))
             .build_ui_state(
@@ -481,29 +497,47 @@ fn pagination_stays_at_the_pane_bottom_when_details_or_row_counts_change() {
                 fixture_dashboard(),
             );
         harness.run();
-        let mut pagination_bottom = None;
         for action in [None, Some("surgeist/L02/D01/V07"), Some("Close details")] {
             if let Some(action) = action {
                 harness.get_by_label(action).click();
                 harness.run();
             }
-            if size.0 == 900.0 && action == Some("surgeist/L02/D01/V07") {
+            if size.0 <= 900.0 && action == Some("surgeist/L02/D01/V07") {
                 assert!(harness.query_by_label("Next  ›").is_none());
                 continue;
             }
-            let pagination = harness.get_by_label("Next  ›").rect();
-            let status = harness.get_by_label("Current snapshot · read-only").rect();
+            let search = harness.get_by_role(egui::accesskit::Role::TextInput).rect();
             assert!(
-                (8.0..=64.0).contains(&(status.top() - pagination.bottom())),
-                "pagination must sit just above app status at {size:?} after {action:?}: \
-                 pagination={pagination:?}, status={status:?}"
+                harness.query_by_label("Clear filters").is_some(),
+                "the toolbar must always include Clear filters"
             );
-            let before = *pagination_bottom.get_or_insert(pagination.bottom());
-            assert!((pagination.bottom() - before).abs() <= 1.0);
+            let mut preceding = search;
+            for label in ["Columns", "Clear filters", "‹  Previous", "Next  ›"] {
+                let button = harness.get_by_label(label).rect();
+                assert!(
+                    button.left() > preceding.right(),
+                    "toolbar order at {size:?} after {action:?}: {label}"
+                );
+                assert!(
+                    (button.center().y - search.center().y).abs() <= 1.0,
+                    "toolbar alignment: {label}"
+                );
+                preceding = button;
+            }
+            let right_boundary = harness
+                .query_by_label("Row details")
+                .map_or(size.0, |node| node.rect().left());
+            assert!(
+                preceding.right() < right_boundary,
+                "controls fit before the details pane"
+            );
+            let subtitle = harness.get_by_label("14 of 102 rows").rect();
+            let breadcrumb = harness.get_by_label("surgeist/L02").rect();
+            assert!(subtitle.top() > breadcrumb.bottom() && subtitle.bottom() < search.top());
             assert!(
                 harness
                     .query_by_label("14 shown · 102 total rows")
-                    .is_some()
+                    .is_none()
             );
             assert!(
                 harness
@@ -513,13 +547,46 @@ fn pagination_stays_at_the_pane_bottom_when_details_or_row_counts_change() {
         }
         harness.state_mut().search = "no matching fixture row".into();
         harness.run();
-        let pagination = harness.get_by_label("Next  ›").rect();
-        assert!((pagination.bottom() - pagination_bottom.unwrap()).abs() <= 1.0);
-        assert!(harness.query_by_label("0 shown · 102 total rows").is_some());
-        let empty = harness.get_by_label("No rows in this view.").rect();
-        assert!(
-            empty.bottom() + 40.0 < pagination.top(),
-            "the empty table must stay near its header, separate from pinned pagination"
+        assert!(harness.query_by_label("0 of 102 rows").is_some());
+        assert!(harness.query_by_label("0 shown · 102 total rows").is_none());
+        assert!(harness.query_by_label("No rows in this view.").is_some());
+    }
+}
+
+#[test]
+fn clear_filters_stays_in_place_when_enabled_and_disabled() {
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(1568.0, 900.0))
+        .build_ui_state(
+            |ui, dashboard: &mut Dashboard| dashboard.show(ui),
+            fixture_dashboard(),
+        );
+    harness.run();
+    let labels = ["Columns", "Clear filters", "‹  Previous", "Next  ›"];
+    assert!(
+        harness.query_by_label("Clear filters").is_some(),
+        "Clear filters must stay visible without an active selection"
+    );
+    let initial = labels.map(|label| harness.get_by_label(label).rect());
+    assert!(
+        harness
+            .get_by_label("Clear filters")
+            .accesskit_node()
+            .is_disabled()
+    );
+    for (action, disabled) in [("Filter state: open", false), ("Clear filters", true)] {
+        harness.get_by_label(action).click();
+        harness.run();
+        assert_eq!(
+            harness
+                .get_by_label("Clear filters")
+                .accesskit_node()
+                .is_disabled(),
+            disabled
+        );
+        assert_eq!(
+            labels.map(|label| harness.get_by_label(label).rect()),
+            initial
         );
     }
 }

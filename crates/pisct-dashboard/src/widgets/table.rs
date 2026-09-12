@@ -504,7 +504,10 @@ fn details(ui: &mut egui::Ui, table: &Table, row: &Row, actions: &mut Vec<Widget
 mod tests {
     use super::*;
     use crate::model::{Link, Location, Row};
-    use egui_kittest::{Harness, kittest::Queryable};
+    use egui_kittest::{
+        Harness,
+        kittest::{NodeT, Queryable},
+    };
 
     fn choice(value: &str) -> pisct_ledger::ProgressValue {
         pisct_ledger::ProgressValue::Choice(pisct_ledger::ChoiceValue::new(value).unwrap())
@@ -866,13 +869,21 @@ mod tests {
             panic!("clearing filters must request the unfiltered table");
         };
         assert!(filters.is_empty());
-        assert!(harness.query_by_label("Clear filters").is_none());
+        assert!(
+            harness
+                .get_by_label("Clear filters")
+                .accesskit_node()
+                .is_disabled()
+        );
         harness.get_by_label("open").click();
         harness.run();
         harness.state_mut().1.address = "another/L01/V01".into();
         harness.run();
         assert!(
-            harness.query_by_label("Clear filters").is_none(),
+            harness
+                .get_by_label("Clear filters")
+                .accesskit_node()
+                .is_disabled(),
             "filters must not leak to another ledger"
         );
     }
