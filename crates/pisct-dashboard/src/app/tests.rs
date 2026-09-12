@@ -90,12 +90,52 @@ fn fixture_dashboard() -> Dashboard {
     dashboard.location = assembly::address("surgeist/L02", "").unwrap();
     dashboard.view.current = Some(Snapshot {
         title: table.title.clone(),
+        links: vec![Link {
+            label: "Exact table schema L02/V01".into(),
+            location: assembly::address(&table.address, "").unwrap(),
+        }],
         table: Some(table),
         ..Snapshot::default()
     });
     dashboard.notice = "Current snapshot · read-only".into();
     dashboard.view.stale = false;
     dashboard
+}
+
+#[test]
+fn opening_and_closing_row_details_keeps_schema_footer_visible_and_clickable() {
+    for size in [(1568.0, 900.0), (1568.0, 600.0), (900.0, 760.0)] {
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(size.0, size.1))
+            .build_ui_state(
+                |ui, dashboard: &mut Dashboard| dashboard.show(ui),
+                fixture_dashboard(),
+            );
+        harness.run();
+        for action in [None, Some("surgeist/L02/D01/V07"), Some("Close details")] {
+            if let Some(action) = action {
+                harness.get_by_label(action).click();
+                harness.run();
+            }
+            let schema = harness.get_by_label("Exact table schema L02/V01").rect();
+            let status = harness.get_by_label("Current snapshot · read-only").rect();
+            assert!(
+                schema.top() >= 0.0 && schema.bottom() + 8.0 <= status.top(),
+                "schema footer must stay above app status at {size:?} after {action:?}: \
+                 schema={schema:?}, status={status:?}"
+            );
+        }
+        harness.get_by_label("surgeist/L02/D01/V07").click();
+        harness.run();
+        harness.get_by_label("Exact table schema L02/V01").click();
+        harness.run();
+        assert_eq!(harness.state().location.key(), "surgeist/L02/V01");
+        assert!(matches!(
+            &harness.state().location,
+            Location::Ledger { request, .. }
+                if matches!(request.as_ref(), pisct_ledger::NavigationQuery::Definition(_))
+        ));
+    }
 }
 
 #[test]

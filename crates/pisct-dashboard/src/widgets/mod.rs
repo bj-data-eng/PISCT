@@ -26,12 +26,18 @@ impl WidgetState {
         let mut actions = Vec::new();
         self.tables.begin_frame(snapshot.table.as_ref());
         if let Some(table) = &snapshot.table {
-            actions.extend(self.tables.show(ui, table, search, can_go_back));
-            for link in &snapshot.links {
-                if ui.link(&link.label).clicked() {
-                    actions.push(WidgetAction::Navigate(link.location.clone()));
-                }
+            if !snapshot.links.is_empty() {
+                egui::Panel::bottom("ledger-table-links")
+                    .frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(16, 8)))
+                    .show(ui, |ui| {
+                        for link in &snapshot.links {
+                            if ui.link(&link.label).clicked() {
+                                actions.push(WidgetAction::Navigate(link.location.clone()));
+                            }
+                        }
+                    });
             }
+            actions.extend(self.tables.show(ui, table, search, can_go_back));
             return actions;
         }
         egui::ScrollArea::vertical()
