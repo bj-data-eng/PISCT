@@ -1,5 +1,6 @@
 use std::collections::BTreeSet;
 
+use egui::containers::menu::{MenuButton, MenuConfig};
 use egui_extras::{Column, TableBuilder};
 
 use super::WidgetAction;
@@ -163,18 +164,22 @@ impl TableState {
                     .hint_text("Search rows…")
                     .vertical_align(egui::Align::Center),
             );
-            ui.menu_button("Columns", |ui| {
-                for (index, label) in table.columns.iter().enumerate() {
-                    let mut visible = !self.hidden.contains(&index);
-                    if ui.checkbox(&mut visible, label).changed() {
-                        if visible {
-                            self.hidden.remove(&index);
-                        } else {
-                            self.hidden.insert(index);
+            MenuButton::new("Columns")
+                .config(
+                    MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside),
+                )
+                .ui(ui, |ui| {
+                    for (index, label) in table.columns.iter().enumerate() {
+                        let mut visible = !self.hidden.contains(&index);
+                        if ui.checkbox(&mut visible, label).changed() {
+                            if visible {
+                                self.hidden.remove(&index);
+                            } else {
+                                self.hidden.insert(index);
+                            }
                         }
                     }
-                }
-            });
+                });
         });
         ui.add_space(14.0);
     }
@@ -241,10 +246,9 @@ impl TableState {
                                             .as_ref()
                                             .is_some_and(|(_, address)| address == &row.address),
                                     );
-                                    let mut clicked = false;
                                     rendered.col(|ui| {
                                         ui.add_space(8.0);
-                                        clicked |= cell(ui, &row.address, true).clicked();
+                                        cell(ui, &row.address, true);
                                     });
                                     for index in &visible {
                                         let value = row
@@ -260,14 +264,13 @@ impl TableState {
                                                 .copied()
                                                 .unwrap_or(false)
                                             {
-                                                clicked |= badge(ui, value, None).clicked();
+                                                badge(ui, value, None);
                                             } else {
-                                                clicked |= cell(ui, value, false).clicked();
+                                                cell(ui, value, false);
                                             }
                                         });
                                     }
-                                    let response = rendered.response();
-                                    if clicked || response.clicked() {
+                                    if rendered.response().clicked() {
                                         self.selected =
                                             Some((table.address.clone(), row.address.clone()));
                                     }
@@ -287,7 +290,6 @@ fn cell(ui: &mut egui::Ui, text: &str, monospace: bool) -> egui::Response {
     ui.add(
         egui::Label::new(text_style)
             .selectable(false)
-            .sense(egui::Sense::click())
             .show_tooltip_when_elided(false)
             .truncate(),
     )
