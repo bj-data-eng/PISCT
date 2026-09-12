@@ -236,6 +236,8 @@ impl Dashboard {
                     .id_salt("workspace-tree-viewport")
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
+                        ui.visuals_mut().widgets.noninteractive.bg_stroke.color =
+                            ui.visuals().weak_text_color();
                         egui_ltreeview::TreeView::<String>::new(egui::Id::new("workspace-tree"))
                             .row_layout(egui_ltreeview::RowLayout::Compact)
                             .indent_hint_style(egui_ltreeview::IndentHintStyle::Hook)
