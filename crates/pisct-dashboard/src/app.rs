@@ -230,15 +230,19 @@ impl Dashboard {
                 ui.visuals_mut().widgets.inactive.weak_bg_fill = unfocused;
                 ui.spacing_mut().interact_size.y = 24.0;
                 ui.spacing_mut().item_spacing.y = 4.0;
-                let (_, actions) =
+                let mut node_hovered = false;
+                let (response, actions) =
                     egui_ltreeview::TreeView::<String>::new(egui::Id::new("workspace-tree"))
                         .row_layout(egui_ltreeview::RowLayout::Compact)
                         .indent_hint_style(egui_ltreeview::IndentHintStyle::Hook)
                         .allow_drag_and_drop(false)
                         .allow_multi_selection(false)
                         .show_state(ui, &mut self.tree, |builder| {
-                            build_tree(builder, &self.navigation)
+                            build_tree(builder, &self.navigation, &mut node_hovered)
                         });
+                if node_hovered {
+                    response.on_hover_and_drag_cursor(egui::CursorIcon::PointingHand);
+                }
                 for action in actions {
                     if let egui_ltreeview::Action::SetSelected(ids) = action
                         && let Some(id) = ids.first()
@@ -331,19 +335,27 @@ fn is_next_page(current: &Location, next: &Location) -> bool {
         }
 }
 
-fn build_tree(builder: &mut egui_ltreeview::TreeViewBuilder<'_, String>, nodes: &[NavigationNode]) {
+fn build_tree(
+    builder: &mut egui_ltreeview::TreeViewBuilder<'_, String>,
+    nodes: &[NavigationNode],
+    hovered: &mut bool,
+) {
     for node in nodes {
         if matches!(node.location, Location::Workspace(_)) {
             builder.node(
                 egui_ltreeview::NodeBuilder::dir(node.id.clone())
-                    .label(&node.title)
+                    .label_ui(|ui| {
+                        *hovered |= navigation_row_hovered(ui);
+                        ui.add(egui::Label::new(&node.title).selectable(false));
+                    })
                     .default_open(true),
             );
-            build_tree(builder, &node.children);
+            build_tree(builder, &node.children, hovered);
             builder.close_dir();
         } else {
             builder.node(
                 egui_ltreeview::NodeBuilder::leaf(node.id.clone()).label_ui(|ui| {
+                    *hovered |= navigation_row_hovered(ui);
                     egui::Frame::new()
                         .inner_margin(egui::Margin::symmetric(4, 2))
                         .show(ui, |ui| {
@@ -366,6 +378,14 @@ fn build_tree(builder: &mut egui_ltreeview::TreeViewBuilder<'_, String>, nodes: 
             );
         }
     }
+}
+
+fn navigation_row_hovered(ui: &egui::Ui) -> bool {
+    // The tree scopes each label inside its full row UI, including the indent and padding.
+    ui.stack()
+        .parent
+        .as_ref()
+        .is_some_and(|row| ui.rect_contains_pointer(row.max_rect))
 }
 
 fn find_node<'a>(nodes: &'a [NavigationNode], id: &str) -> Option<&'a NavigationNode> {

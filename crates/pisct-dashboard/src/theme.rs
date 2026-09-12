@@ -45,6 +45,7 @@ pub(crate) fn apply(context: &egui::Context) {
             .text_styles
             .insert(TextStyle::Monospace, FontId::monospace(12.0));
         let visuals = &mut style.visuals;
+        visuals.interact_cursor = Some(egui::CursorIcon::PointingHand);
         visuals.panel_fill = background;
         visuals.window_fill = surface;
         visuals.extreme_bg_color = background;

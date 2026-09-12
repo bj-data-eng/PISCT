@@ -239,7 +239,11 @@ impl TableState {
                 .ui(ui, |ui| {
                     for (index, label) in table.columns.iter().enumerate() {
                         let mut visible = !self.hidden.contains(&index);
-                        if ui.checkbox(&mut visible, label).changed() {
+                        if ui
+                            .checkbox(&mut visible, label)
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .changed()
+                        {
                             if visible {
                                 self.hidden.remove(&index);
                             } else {
@@ -347,7 +351,11 @@ impl TableState {
                                             }
                                         });
                                     }
-                                    if rendered.response().clicked() {
+                                    if rendered
+                                        .response()
+                                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                        .clicked()
+                                    {
                                         self.selected =
                                             Some((table.address.clone(), row.address.clone()));
                                     }
@@ -420,7 +428,10 @@ fn styled_badge(
                     .corner_radius(100)
                     .inner_margin(egui::Margin::symmetric(10, 2))
                     .show(ui, |ui| {
-                        ui.label(egui::RichText::new(count.to_string()).size(12.0));
+                        ui.add(
+                            egui::Label::new(egui::RichText::new(count.to_string()).size(12.0))
+                                .selectable(false),
+                        );
                     });
             }
             response
