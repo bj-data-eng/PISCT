@@ -131,11 +131,14 @@ impl TableState {
         ui.weak(format!("{} rows · Schema {}", table.total_rows, revision));
         ui.add_space(10.0);
         for group in &table.progress {
-            ui.horizontal_wrapped(|ui| {
-                ui.label(&group.column);
-                for (value, count) in &group.values {
-                    badge(ui, value, Some(*count));
-                }
+            ui.scope(|ui| {
+                ui.spacing_mut().interact_size.y = 28.0;
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(&group.column);
+                    for (value, count) in &group.values {
+                        badge(ui, value, Some(*count));
+                    }
+                });
             });
         }
         ui.add_space(14.0);
@@ -278,6 +281,7 @@ fn badge(ui: &mut egui::Ui, value: &str, count: Option<usize>) -> egui::Response
         .corner_radius(100)
         .inner_margin(egui::Margin::symmetric(10, 3))
         .show(ui, |ui| {
+            ui.spacing_mut().interact_size.y = 20.0;
             ui.horizontal(|ui| {
                 let response = ui
                     .add(
@@ -291,7 +295,7 @@ fn badge(ui: &mut egui::Ui, value: &str, count: Option<usize>) -> egui::Response
                     egui::Frame::new()
                         .fill(ui.visuals().widgets.active.weak_bg_fill)
                         .corner_radius(100)
-                        .inner_margin(egui::Margin::symmetric(6, 1))
+                        .inner_margin(egui::Margin::symmetric(10, 2))
                         .show(ui, |ui| {
                             ui.label(egui::RichText::new(count.to_string()).size(12.0));
                         });
