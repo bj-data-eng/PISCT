@@ -373,6 +373,95 @@ mod tests {
     }
 
     #[test]
+    fn summary_badges_center_the_field_and_use_compact_horizontal_count_capsules() {
+        let mut table = detail_fixture();
+        table.progress = vec![crate::model::ProgressGroup {
+            column: "status".into(),
+            values: vec![
+                ("open".into(), 2),
+                ("review".into(), 10),
+                ("ready".into(), 1234),
+            ],
+        }];
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(1200.0, 600.0))
+            .build_ui_state(
+                |ui, state: &mut (TableState, Table)| {
+                    crate::theme::apply(ui.ctx());
+                    state.0.header(ui, &state.1, &mut String::new());
+                },
+                (TableState::default(), table),
+            );
+        harness.run();
+        fn collect(
+            shape: &egui::Shape,
+            rects: &mut Vec<egui::epaint::RectShape>,
+            texts: &mut Vec<(String, egui::Rect)>,
+        ) {
+            match shape {
+                egui::Shape::Rect(rect) => rects.push(rect.clone()),
+                egui::Shape::Text(text) => texts.push((
+                    text.galley.text().into(),
+                    text.galley.mesh_bounds.translate(text.pos.to_vec2()),
+                )),
+                egui::Shape::Vec(shapes) => {
+                    for shape in shapes {
+                        collect(shape, rects, texts);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let (mut rects, mut texts) = (Vec::new(), Vec::new());
+        for shape in &harness.output().shapes {
+            collect(&shape.shape, &mut rects, &mut texts);
+        }
+        let text_rect = |value: &str| texts.iter().find(|(text, _)| text == value).unwrap().1;
+        let capsule = |value: &str| {
+            rects
+                .iter()
+                .filter(|rect| {
+                    rect.corner_radius != egui::CornerRadius::ZERO
+                        && rect.rect.contains(text_rect(value).center())
+                })
+                .min_by(|a, b| a.rect.area().total_cmp(&b.rect.area()))
+                .unwrap()
+        };
+        let field = text_rect("status");
+        let mut widths = Vec::new();
+        for (value, count) in [("open", "2"), ("review", "10"), ("ready", "1234")] {
+            let outer = capsule(value);
+            let inner = capsule(count);
+            assert!(
+                (field.center().y - outer.rect.center().y).abs() <= 1.0,
+                "field and badge must share a vertical center: field={field:?}, badge={:?}",
+                outer.rect
+            );
+            assert!(
+                outer.rect.height() <= 28.5,
+                "badge too tall: {:?}",
+                outer.rect
+            );
+            assert!(
+                inner.rect.height() <= 20.5,
+                "count too tall: {:?}",
+                inner.rect
+            );
+            assert!(
+                inner.rect.width() >= inner.rect.height() + 4.0,
+                "count needs a horizontal capsule: {:?}",
+                inner.rect
+            );
+            assert!((inner.rect.center().y - outer.rect.center().y).abs() <= 1.0);
+            widths.push(inner.rect.width());
+        }
+        assert!(
+            widths[0] < widths[1] && widths[1] < widths[2],
+            "count capsules grow with digits: {widths:?}"
+        );
+    }
+
+    #[test]
     fn hiding_a_column_preserves_its_searchable_content_and_row_details() {
         let mut harness = Harness::new_ui_state(
             |ui, state: &mut (TableState, Table, String)| {
