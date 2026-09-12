@@ -79,6 +79,30 @@ This product depends on turso 0.8.0-pre.8 by the Turso authors:
 Adapted And Vendored Material
 ============================
 
+The dashboard embeds the unmodified InterVariable font from Inter 4.1,
+copyright (c) 2016 The Inter Project Authors:
+
+* License: [SIL Open Font License 1.1](licenses/inter/LICENSE.txt)
+* Homepage: [Inter](https://github.com/rsms/inter)
+
+The linked epaint_default_fonts 0.36.1 package includes these font assets.
+Inter replaces Ubuntu Light in the dashboard's active font families; Hack and
+the emoji fonts remain available:
+
+* Hack, copyright 2018 Source Foundry Authors, with Bitstream Vera material
+  copyright 2003 Bitstream Inc. and public-domain DejaVu contributions:
+  [MIT and Bitstream Vera licenses and notices](licenses/egui-fonts/Hack-Regular.txt).
+  Homepage: [Hack](https://github.com/source-foundry/Hack).
+* Noto Emoji, copyright 2013 Google Inc.:
+  [SIL Open Font License 1.1](licenses/egui-fonts/OFL.txt).
+  Homepage: [Noto Emoji](https://fonts.google.com/noto/specimen/Noto+Emoji).
+* Ubuntu Light, copyright 2011 Canonical Ltd.:
+  [Ubuntu Font Licence 1.0](licenses/egui-fonts/UFL.txt).
+  Homepage: [Ubuntu font](https://design.ubuntu.com/font).
+* emoji-icon-font, copyright (c) 2014 John Slegers:
+  [MIT](licenses/egui-fonts/emoji-icon-font-mit-license.txt).
+  Homepage: [emoji-icon-font](https://github.com/jslegers/emoji-icon-font).
+
 Turso includes a vendored copy of crossbeam-skiplist, distributed by the Crossbeam
 project developers:
 

@@ -20,6 +20,7 @@ pub use config::{DashboardConfig, DashboardError, ErrorKind};
 /// joins its background snapshot reader before returning.
 pub fn run(config: DashboardConfig) -> Result<(), DashboardError> {
     let context = egui::Context::default();
+    theme::apply(&context);
     let (owner, backend) = connection::BackendOwner::start(config, context.clone())?;
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()

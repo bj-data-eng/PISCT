@@ -2,6 +2,7 @@
 use egui::{Color32, CornerRadius, FontId, Stroke, TextStyle};
 
 pub(crate) fn apply(context: &egui::Context) {
+    install_fonts(context);
     context.all_styles_mut(|style| {
         let dark = style.visuals.dark_mode;
         let (background, surface, raised, border, text, muted, hover) = if dark {
@@ -92,6 +93,35 @@ pub(crate) fn apply(context: &egui::Context) {
             widget.expansion = 0.0;
         }
     });
+}
+
+fn install_fonts(context: &egui::Context) {
+    let first_use = context.data_mut(|data| {
+        let installed =
+            data.get_temp_mut_or_default::<bool>(egui::Id::new("pisct.dashboard.fonts"));
+        !std::mem::replace(installed, true)
+    });
+    if !first_use {
+        return;
+    }
+
+    // Installing once avoids comparing font bytes on every frame. Inter's
+    // variable defaults are regular weight (400) and optical size 14.
+    let mut fonts = egui::FontDefinitions::default();
+    fonts.font_data.insert(
+        "Inter".to_owned(),
+        egui::FontData::from_static(include_bytes!("../assets/InterVariable.ttf")).into(),
+    );
+    for family in fonts.families.values_mut() {
+        for name in family {
+            if name == "Ubuntu-Light" {
+                *name = "Inter".to_owned();
+            }
+        }
+    }
+    fonts.font_data.remove("Ubuntu-Light");
+    context.set_fonts(fonts);
+    context.request_repaint();
 }
 
 pub(crate) fn badge_colors(visuals: &egui::Visuals, summary: bool) -> (Color32, Color32, Color32) {

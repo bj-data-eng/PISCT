@@ -2,8 +2,9 @@
 
 PISCT Dashboard is the read-only native viewer library for registered ledger workspaces,
 linked into the `pisct` executable.
-It targets Apple Silicon/macOS with Wgpu/Metal, default fonts, and accessibility
-enabled.
+It targets Apple Silicon/macOS with Wgpu/Metal and accessibility enabled. The
+interface uses bundled Inter, with Hack for monospace text and egui's emoji
+fallbacks. See the [font asset notes](assets/README.md).
 
 ```sh
 pisct dashboard
