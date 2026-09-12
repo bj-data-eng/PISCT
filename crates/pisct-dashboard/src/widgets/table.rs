@@ -146,7 +146,9 @@ impl TableState {
             let width = (ui.available_width() - 110.0).max(60.0);
             ui.add_sized(
                 [width, 32.0],
-                egui::TextEdit::singleline(search).hint_text("Search rows…"),
+                egui::TextEdit::singleline(search)
+                    .hint_text("Search rows…")
+                    .vertical_align(egui::Align::Center),
             );
             ui.menu_button("Columns", |ui| {
                 for (index, label) in table.columns.iter().enumerate() {
@@ -177,6 +179,7 @@ impl TableState {
                     .id_salt(("ledger-columns", &table.address))
                     .auto_shrink([false, true])
                     .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 0.0;
                         let mut builder = TableBuilder::new(ui)
                             .id_salt((&table.address, &table.columns, &visible))
                             .striped(false)
@@ -326,7 +329,6 @@ fn details(ui: &mut egui::Ui, table: &Table, row: &Row, actions: &mut Vec<Widget
     egui::Panel::bottom("row-detail-footer")
         .frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(0, 12)))
         .show(ui, |ui| {
-            ui.separator();
             ui.weak(format!(
                 "Revision {}",
                 row.address.rsplit('/').next().unwrap_or("")
