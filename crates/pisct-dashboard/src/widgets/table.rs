@@ -376,6 +376,166 @@ mod tests {
         }
     }
 
+    #[derive(Default)]
+    struct PaintedGeometry {
+        rects: Vec<egui::epaint::RectShape>,
+        texts: Vec<(String, egui::Rect)>,
+        horizontal_lines: Vec<[egui::Pos2; 2]>,
+    }
+
+    impl PaintedGeometry {
+        fn from_output(output: &egui::FullOutput) -> Self {
+            let mut geometry = Self::default();
+            for shape in &output.shapes {
+                geometry.collect(&shape.shape);
+            }
+            geometry
+        }
+
+        fn collect(&mut self, shape: &egui::Shape) {
+            match shape {
+                egui::Shape::Rect(rect) => self.rects.push(rect.clone()),
+                egui::Shape::Text(text) => self.texts.push((
+                    text.galley.text().into(),
+                    text.galley.mesh_bounds.translate(text.pos.to_vec2()),
+                )),
+                egui::Shape::LineSegment { points, stroke }
+                    if points[0].y == points[1].y && stroke.width > 0.0 =>
+                {
+                    self.horizontal_lines.push(*points);
+                }
+                egui::Shape::Vec(shapes) => {
+                    for shape in shapes {
+                        self.collect(shape);
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        fn text(&self, value: &str) -> egui::Rect {
+            self.texts
+                .iter()
+                .find(|(text, _)| text == value)
+                .unwrap_or_else(|| panic!("missing painted text: {value}"))
+                .1
+        }
+    }
+
+    #[test]
+    fn ledger_geometry_centers_search_hint_and_entered_text() {
+        for search in ["", "Centered search"] {
+            let mut harness = Harness::builder()
+                .with_size(egui::vec2(900.0, 600.0))
+                .build_ui_state(
+                    |ui, state: &mut (TableState, Table, String)| {
+                        crate::theme::apply(ui.ctx());
+                        state.0.header(ui, &state.1, &mut state.2);
+                    },
+                    (TableState::default(), detail_fixture(), search.into()),
+                );
+            harness.run();
+            let geometry = PaintedGeometry::from_output(harness.output());
+            let text = geometry.text(if search.is_empty() {
+                "Search rows…"
+            } else {
+                search
+            });
+            let input = geometry
+                .rects
+                .iter()
+                .filter(|rect| {
+                    rect.corner_radius != egui::CornerRadius::ZERO
+                        && rect.rect.contains(text.center())
+                })
+                .min_by(|a, b| a.rect.area().total_cmp(&b.rect.area()))
+                .expect("painted search input");
+            assert!(
+                (text.center().y - input.rect.center().y).abs() <= 1.5,
+                "search text must be vertically centered: text={text:?}, input={:?}",
+                input.rect
+            );
+        }
+    }
+
+    #[test]
+    fn ledger_geometry_centers_row_values_between_visible_dividers() {
+        let mut table = detail_fixture();
+        table.rows[0].cells = vec!["Centered title".into(), "Centered details".into()];
+        let mut second = table.rows[0].clone();
+        second.address = "surgeist/L02/D02/V01".into();
+        second.cells = vec!["Next title".into(), "Next details".into()];
+        table.rows.push(second);
+        table.total_rows = 2;
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(1200.0, 600.0))
+            .build_ui_state(
+                |ui, state: &mut (TableState, Table)| {
+                    crate::theme::apply(ui.ctx());
+                    let rows = state.1.rows.iter().collect::<Vec<_>>();
+                    state.0.rows(ui, &state.1, &rows);
+                },
+                (TableState::default(), table),
+            );
+        harness.run();
+        let geometry = PaintedGeometry::from_output(harness.output());
+        for value in ["surgeist/L02/D01/V07", "Centered title", "Centered details"] {
+            let text = geometry.text(value);
+            let mut dividers = geometry
+                .horizontal_lines
+                .iter()
+                .filter(|points| points[0].x <= text.center().x && text.center().x <= points[1].x)
+                .map(|points| points[0].y)
+                .collect::<Vec<_>>();
+            dividers.sort_by(f32::total_cmp);
+            let top = dividers
+                .iter()
+                .rev()
+                .copied()
+                .find(|y| *y < text.center().y)
+                .expect("row divider above the text");
+            let bottom = dividers
+                .iter()
+                .copied()
+                .find(|y| *y > text.center().y)
+                .expect("next row divider below the text");
+            assert!(
+                (text.center().y - (top + bottom) / 2.0).abs() <= 1.5,
+                "row text must center between dividers: value={value}, text={text:?}, top={top}, bottom={bottom}"
+            );
+        }
+    }
+
+    #[test]
+    fn ledger_geometry_has_one_divider_above_the_detail_revision() {
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(600.0, 600.0))
+            .build_ui_state(
+                |ui, table: &mut Table| {
+                    crate::theme::apply(ui.ctx());
+                    details(ui, table, &table.rows[0], &mut Vec::new());
+                },
+                detail_fixture(),
+            );
+        harness.run();
+        let geometry = PaintedGeometry::from_output(harness.output());
+        let revision = geometry.text("Revision V07");
+        let dividers = geometry
+            .horizontal_lines
+            .iter()
+            .filter(|points| {
+                points[0].x <= revision.center().x
+                    && revision.center().x <= points[1].x
+                    && (revision.top() - 60.0..revision.top()).contains(&points[0].y)
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            dividers.len(),
+            1,
+            "the revision footer needs one boundary: revision={revision:?}, dividers={dividers:?}"
+        );
+    }
+
     #[test]
     fn summary_badges_center_the_field_and_use_compact_horizontal_count_capsules() {
         let mut table = detail_fixture();
