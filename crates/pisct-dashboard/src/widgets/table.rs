@@ -664,6 +664,98 @@ mod tests {
     }
 
     #[test]
+    fn summary_pills_toggle_filters_and_clear_them_without_selecting_a_row() {
+        use pisct_ledger::{ColumnKey, ProgressValue};
+        let state_key = ColumnKey::new("state").unwrap();
+        let active_key = ColumnKey::new("active").unwrap();
+        let mut table = detail_fixture();
+        table.first_page = Some(crate::assembly::address("surgeist/L02", "").unwrap());
+        table.progress = vec![
+            crate::model::ProgressGroup {
+                column: state_key.clone(),
+                values: vec![(choice("open"), 8), (choice("closed"), 12)],
+            },
+            crate::model::ProgressGroup {
+                column: active_key.clone(),
+                values: vec![
+                    (ProgressValue::Boolean(false), 10),
+                    (ProgressValue::Boolean(true), 10),
+                ],
+            },
+        ];
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(1200.0, 800.0))
+            .build_ui_state(
+                |ui, state: &mut (TableState, Table, Vec<WidgetAction>)| {
+                    crate::theme::apply(ui.ctx());
+                    state.0.begin_frame(Some(&state.1));
+                    state
+                        .2
+                        .extend(state.0.show(ui, &state.1, &mut String::new(), false));
+                },
+                (TableState::default(), table, Vec::new()),
+            );
+        harness.run();
+        for (label, expected) in [
+            (
+                "open",
+                [(state_key.clone(), [choice("open")].into())].into(),
+            ),
+            (
+                "closed",
+                [(state_key.clone(), [choice("open"), choice("closed")].into())].into(),
+            ),
+            (
+                "false",
+                [
+                    (state_key.clone(), [choice("open"), choice("closed")].into()),
+                    (active_key.clone(), [ProgressValue::Boolean(false)].into()),
+                ]
+                .into(),
+            ),
+            (
+                "open",
+                [
+                    (state_key.clone(), [choice("closed")].into()),
+                    (active_key.clone(), [ProgressValue::Boolean(false)].into()),
+                ]
+                .into(),
+            ),
+        ] {
+            harness.get_by_label(label).click();
+            harness.run();
+            let Some(WidgetAction::Navigate(Location::Ledger { filters, .. })) =
+                harness.state().2.last()
+            else {
+                panic!("clicking a summary pill must request a filtered table");
+            };
+            assert_eq!(filters, &expected);
+            assert!(harness.query_by_label("Close details").is_none());
+            assert!(
+                harness.query_by_label("8").is_some(),
+                "global counts stay visible"
+            );
+        }
+        harness.get_by_label("Clear filters").click();
+        harness.run();
+        let Some(WidgetAction::Navigate(Location::Ledger { filters, .. })) =
+            harness.state().2.last()
+        else {
+            panic!("clearing filters must request the unfiltered table");
+        };
+        assert!(filters.is_empty());
+        assert!(harness.query_by_label("Clear filters").is_none());
+        harness.get_by_label("open").click();
+        harness.run();
+        harness.state_mut().1.address = "another/L01/V01".into();
+        harness.run();
+        assert!(
+            harness.query_by_label("Clear filters").is_none(),
+            "filters must not leak to another ledger"
+        );
+    }
+
+    #[test]
     fn row_hover_covers_text_badges_and_blank_space_without_selecting() {
         const DETAILS: &str = "Long details that extend beyond the visible column width";
         let mut table = detail_fixture();

@@ -102,6 +102,61 @@ fn fixture_dashboard() -> Dashboard {
 }
 
 #[test]
+fn changing_summary_filters_starts_a_new_table_history() {
+    use pisct_ledger::{
+        ColumnKey, DefectCode, LedgerTableCursor, LedgerTableQuery, NavigationPageSize,
+        NavigationQuery, ProgressValue, WorkspaceGuard, WorkspaceRevision,
+    };
+    let initial = assembly::address("surgeist/L02", "").unwrap();
+    let Location::Ledger { request, .. } = &initial else {
+        unreachable!()
+    };
+    let NavigationQuery::Status(path) = request.as_ref() else {
+        unreachable!()
+    };
+    let cursor = LedgerTableCursor::new(
+        WorkspaceGuard::new(path.workspace().clone(), WorkspaceRevision::new(1)),
+        pisct_ledger::LedgerRevisionPath::new(
+            path.clone(),
+            pisct_ledger::LogicalRevision::new(1).unwrap(),
+        ),
+        DefectCode::new(32).unwrap(),
+    )
+    .unwrap();
+    let mut next = initial.clone();
+    let Location::Ledger { request, .. } = &mut next else {
+        unreachable!()
+    };
+    *request = std::sync::Arc::new(NavigationQuery::Table(
+        LedgerTableQuery::new(path.clone(), Some(cursor), NavigationPageSize::default()).unwrap(),
+    ));
+    assert!(is_next_page(&initial, &next));
+    let mut changed = next.clone();
+    let Location::Ledger { filters, .. } = &mut changed else {
+        unreachable!()
+    };
+    filters.insert(
+        ColumnKey::new("active").unwrap(),
+        [ProgressValue::Boolean(false)].into(),
+    );
+    assert!(
+        !is_next_page(&initial, &changed),
+        "different filters must not share pagination history"
+    );
+    let mut first = initial.clone();
+    let Location::Ledger { request, .. } = &mut first else {
+        unreachable!()
+    };
+    *request = std::sync::Arc::new(NavigationQuery::Table(
+        LedgerTableQuery::new(path.clone(), None, NavigationPageSize::default()).unwrap(),
+    ));
+    assert!(
+        !is_next_page(&next, &first),
+        "the first filtered page must reset history"
+    );
+}
+
+#[test]
 fn navigation_ledger_titles_and_identifiers_select_their_ledger() {
     let mut harness = Harness::builder()
         .with_size(egui::vec2(1568.0, 900.0))
