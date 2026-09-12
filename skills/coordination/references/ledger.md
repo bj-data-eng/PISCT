@@ -11,9 +11,7 @@ Use `$pisct:process` for CLI preflight and direct-versus-supervised invocation.
 Ledger operations require `pisct 0.3.x` or `pisct 0.4.x`.
 Use family and leaf help for the selected executable's exact input formats.
 
-Select the registry and named workspace explicitly. Registry precedence
-is absolute `--registry`, absolute `PISCT_REGISTRY`, then the platform data
-location `pisct/ledger/registry.db`. Inspect `pisct workspace list` and
+Select the workspace by name. Inspect `pisct workspace list` and
 `pisct --workspace NAME ledger status` before choosing or creating a ledger.
 Preserve any database rejected as an unsupported storage format; use fresh
 storage instead of overwriting it.
@@ -26,8 +24,8 @@ pisct --workspace NAME ledger table L01
 pisct --workspace NAME ledger row L01/D01/V01
 ```
 
-Retain the selected registry on every invocation. Follow returned pagination
-cursors to inspect the needed rows; a stale cursor requires a fresh read.
+Follow returned pagination cursors to inspect the needed rows; a stale cursor
+requires a fresh read.
 
 ## Record And Update
 
