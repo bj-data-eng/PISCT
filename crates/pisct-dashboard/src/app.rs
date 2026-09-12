@@ -221,8 +221,12 @@ impl Dashboard {
                 };
                 self.tree.set_selected(selected);
                 ui.visuals_mut().widgets.inactive.weak_bg_fill = ui.visuals().selection.bg_fill;
+                ui.spacing_mut().interact_size.y = 24.0;
+                ui.spacing_mut().item_spacing.y = 4.0;
                 let (_, actions) =
                     egui_ltreeview::TreeView::<String>::new(egui::Id::new("workspace-tree"))
+                        .row_layout(egui_ltreeview::RowLayout::Compact)
+                        .indent_hint_style(egui_ltreeview::IndentHintStyle::Hook)
                         .allow_drag_and_drop(false)
                         .allow_multi_selection(false)
                         .show_state(ui, &mut self.tree, |builder| {

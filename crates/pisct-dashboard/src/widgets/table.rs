@@ -321,7 +321,11 @@ fn details(ui: &mut egui::Ui, table: &Table, row: &Row, actions: &mut Vec<Widget
     ui.add_space(12.0);
     ui.horizontal_wrapped(|ui| {
         ui.monospace(&row.address);
-        if ui.small_button("Copy row address").clicked() {
+        if ui
+            .small_button("Copy")
+            .on_hover_text("Copy row address")
+            .clicked()
+        {
             ui.ctx().copy_text(row.address.clone());
         }
     });
