@@ -137,6 +137,76 @@ mod tests {
     use egui_kittest::{Harness, kittest::Queryable};
 
     #[test]
+    fn hovering_truncated_ledger_text_shows_one_full_text_tooltip() {
+        const DETAILS: &str =
+            "Details that exceed the column width must appear in exactly one hover popup.";
+        const ADDRESS: &str =
+            "workspace/issues/a-long-row-address-that-exceeds-the-address-column-width";
+
+        fn matching_text_shapes(shape: &egui::Shape, text: &str, elided: bool) -> usize {
+            match shape {
+                egui::Shape::Text(shape) => {
+                    usize::from(shape.galley.text() == text && shape.galley.elided == elided)
+                }
+                egui::Shape::Vec(shapes) => shapes
+                    .iter()
+                    .map(|shape| matching_text_shapes(shape, text, elided))
+                    .sum(),
+                _ => 0,
+            }
+        }
+
+        for text in [DETAILS, ADDRESS] {
+            let table = Table {
+                title: "Issues".into(),
+                address: "workspace/issues".into(),
+                columns: vec!["Details".into()],
+                rows: vec![Row {
+                    address: ADDRESS.into(),
+                    cells: vec![DETAILS.into()],
+                    read: Link {
+                        label: "Read issue".into(),
+                        location: Location::Workspace("issue".into()),
+                    },
+                }],
+                progress: Vec::new(),
+                next: None,
+            };
+            let mut harness = Harness::new_ui_state(
+                |ui, state: &mut (TableState, Table)| {
+                    ui.style_mut().interaction.tooltip_delay = 0.0;
+                    state.0.show(ui, &state.1, "");
+                },
+                (TableState::default(), table),
+            );
+            harness.run();
+            assert_eq!(
+                harness
+                    .output()
+                    .shapes
+                    .iter()
+                    .map(|shape| matching_text_shapes(&shape.shape, text, true))
+                    .sum::<usize>(),
+                1,
+                "the hovered table text must actually be truncated: {text}"
+            );
+
+            harness.get_by_label(text).hover();
+            harness.run();
+            assert_eq!(
+                harness
+                    .output()
+                    .shapes
+                    .iter()
+                    .map(|shape| matching_text_shapes(&shape.shape, text, false))
+                    .sum::<usize>(),
+                1,
+                "hovering truncated table text must paint its full text only once: {text}"
+            );
+        }
+    }
+
+    #[test]
     fn ledger_renders_visible_rows_and_dispatches_the_exact_row_link() {
         let table = Table {
             title: "Issues".into(),

@@ -70,3 +70,60 @@ async fn stale_table_continuation_rejects_a_later_workspace_revision() {
     .expect_err("continuation guard cannot cross a later workspace revision");
     assert_eq!(error.kind(), ErrorKind::Inspection);
 }
+
+#[tokio::test]
+async fn refreshing_ledger_views_discovers_new_empty_ledgers() {
+    let directory = tempfile::tempdir().unwrap();
+    let fixture = Fixture::start(&directory.path().join("registry.db")).await;
+    let seed = fixture.seed_ledger().await;
+    let cancellation = CancellationToken::new();
+    let mut cache = Cache::new(64 * 1024 * 1024);
+    let location = address(&format!("{}/{}", fixture.workspace, seed.ledger.path()), "").unwrap();
+    let before = load(&fixture.application, &location, &cancellation, &mut cache)
+        .await
+        .unwrap();
+    let exact_row = before.table.as_ref().unwrap().rows[0].read.location.clone();
+    let definition = serde_json::from_value(serde_json::json!({
+        "title": "New empty ledger",
+        "schema": [{"key":"title","label":"Title","column_type":{"kind":"text"},"required":true}]
+    }))
+    .unwrap();
+    fixture
+        .application
+        .command_ledger(
+            &fixture.workspace,
+            ledger::Command::CreateLedger(ledger::CreateLedger::new(seed.guard, definition)),
+        )
+        .await
+        .unwrap();
+
+    for selected in [
+        fresh_location(&location),
+        exact_row,
+        address(&format!("{}/L01/V01", fixture.workspace), "").unwrap(),
+    ] {
+        let refreshed = load(&fixture.application, &selected, &cancellation, &mut cache)
+            .await
+            .unwrap();
+        assert_eq!(
+            refreshed.navigation_parent.as_deref(),
+            Some("dashboard-ledger")
+        );
+        assert_eq!(
+            refreshed
+                .navigation
+                .iter()
+                .map(|node| node.id.as_str())
+                .collect::<Vec<_>>(),
+            ["dashboard-ledger/L01", "dashboard-ledger/L02"]
+        );
+        assert_eq!(refreshed.navigation[1].title, "L02 · New empty ledger");
+        assert!(refreshed.navigation.iter().all(|node| node.children_loaded));
+        if let Some(table) = refreshed.table {
+            assert_eq!(table.rows[0].cells[1], "first line 1\nsecond line 1");
+            assert_eq!(table.rows.len(), before.table.as_ref().unwrap().rows.len());
+        } else {
+            assert!(!refreshed.activity.is_empty());
+        }
+    }
+}
