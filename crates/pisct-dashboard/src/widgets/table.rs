@@ -650,6 +650,119 @@ mod tests {
     }
 
     #[test]
+    fn row_hover_covers_text_badges_and_blank_space_without_selecting() {
+        const DETAILS: &str = "Long details that extend beyond the visible column width";
+        let mut table = detail_fixture();
+        table.columns.push("Status".into());
+        table.choice_columns = vec![false, false, true];
+        table.rows[0].cells = vec!["Nested rules".into(), DETAILS.into(), "open".into()];
+        let mut second = table.rows[0].clone();
+        second.address = "surgeist/L02/D02/V01".into();
+        second.cells = vec![
+            "Other title".into(),
+            "Other details".into(),
+            "review".into(),
+        ];
+        table.rows.push(second);
+        table.total_rows = 2;
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(1400.0, 800.0))
+            .build_ui_state(
+                |ui, state: &mut (TableState, Table)| {
+                    crate::theme::apply(ui.ctx());
+                    state.0.show(ui, &state.1, &mut String::new(), false);
+                },
+                (TableState::default(), table),
+            );
+        harness.run();
+        let address = harness.get_by_label("surgeist/L02/D01/V07").rect();
+        let text_positions = [
+            address.center(),
+            harness.get_by_label("Nested rules").rect().center(),
+            harness.get_by_label(DETAILS).rect().center(),
+            harness.get_by_label("open").rect().center(),
+        ];
+        let blank = egui::pos2(address.right() + 12.0, address.center().y);
+        let second_row = harness.get_by_label("Other title").rect().center();
+        let highlights = |output: &egui::FullOutput| {
+            PaintedGeometry::from_output(output)
+                .rects
+                .into_iter()
+                .filter(|rect| {
+                    rect.corner_radius == egui::CornerRadius::ZERO
+                        && (39.0..=41.0).contains(&rect.rect.height())
+                        && rect.fill.a() > 0
+                })
+                .collect::<Vec<_>>()
+        };
+        harness.hover_at(blank);
+        // TableBuilder carries the hovered row into the next painted frame.
+        harness.run_steps(2);
+        harness.run();
+        let baseline = highlights(harness.output());
+        assert_eq!(baseline.len(), text_positions.len());
+        for point in text_positions {
+            harness.hover_at(point);
+            harness.run_steps(2);
+            harness.run();
+            let painted = highlights(harness.output());
+            assert_eq!(
+                painted, baseline,
+                "hovering text or a badge at {point:?} must highlight the same whole row as blank space"
+            );
+            assert!(painted.iter().all(|rect| !rect.rect.contains(second_row)));
+            assert!(harness.query_by_label("Close details").is_none());
+        }
+        harness.remove_cursor();
+        harness.run_steps(2);
+        harness.run();
+        assert!(highlights(harness.output()).is_empty());
+    }
+
+    #[test]
+    fn columns_menu_stays_open_for_multiple_changes_and_closes_on_outside_click() {
+        let mut harness = Harness::new_ui_state(
+            |ui, state: &mut (TableState, Table)| {
+                state.0.begin_frame(Some(&state.1));
+                state.0.show(ui, &state.1, &mut String::new(), false);
+            },
+            (TableState::default(), detail_fixture()),
+        );
+        harness.get_by_label("Columns").click();
+        harness.run();
+        for (column, content) in [
+            ("Details", "First line\nSecond line"),
+            ("Title", "Nested rules"),
+        ] {
+            harness
+                .get_by_role_and_label(egui::accesskit::Role::CheckBox, column)
+                .click();
+            harness.run();
+            assert!(harness.query_by_label(content).is_none());
+            assert!(
+                harness
+                    .query_by_role_and_label(egui::accesskit::Role::CheckBox, column)
+                    .is_some(),
+                "the Columns menu must remain open after changing {column}"
+            );
+        }
+        harness
+            .get_by_role_and_label(egui::accesskit::Role::CheckBox, "Details")
+            .click();
+        harness.run();
+        assert!(harness.query_by_label("First line\nSecond line").is_some());
+        harness.get_by_label("CSS conformance").click();
+        harness.run();
+        assert!(
+            harness
+                .query_by_role_and_label(egui::accesskit::Role::CheckBox, "Details")
+                .is_none()
+        );
+        assert!(harness.query_by_label("First line\nSecond line").is_some());
+        assert!(harness.query_by_label("Nested rules").is_none());
+    }
+
+    #[test]
     fn hiding_a_column_preserves_its_searchable_content_and_row_details() {
         let mut harness = Harness::new_ui_state(
             |ui, state: &mut (TableState, Table, String)| {
