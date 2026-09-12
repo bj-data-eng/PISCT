@@ -241,7 +241,11 @@ impl Dashboard {
                 }
             });
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().inner_margin(20))
+            .frame(
+                egui::Frame::new()
+                    .fill(ui.visuals().panel_fill)
+                    .inner_margin(20),
+            )
             .show(ui, |ui| {
                 if let Some(snapshot) = &self.view.current {
                     for action in
