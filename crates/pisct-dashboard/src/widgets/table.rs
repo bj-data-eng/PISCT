@@ -62,9 +62,11 @@ impl TableState {
                     return;
                 }
                 let mut close = false;
+                // Keep the search and page controls usable as the details pane grows.
+                let max_details_width = (ui.available_width() - 480.0).min(520.0);
                 egui::Panel::right("row-details")
                     .default_size(340.0)
-                    .size_range(240.0..=520.0)
+                    .size_range(240.0..=max_details_width)
                     .resizable(true)
                     .frame(egui::Frame::new().inner_margin(20))
                     .show(ui, |ui| {
@@ -76,59 +78,16 @@ impl TableState {
             }
             egui::Frame::new().inner_margin(16).show(ui, |ui| {
                 ui.set_clip_rect(ui.clip_rect().intersect(ui.max_rect()));
-                if let Some(location) = self.header(ui, table, search) {
+                if let Some(action) = self.header(ui, table, search, can_go_back) {
                     self.selected = None;
-                    actions.push(WidgetAction::Navigate(location));
+                    actions.push(action);
                 }
                 let query = search.to_lowercase();
                 let rows = table
                     .rows
                     .iter()
-                    .filter(|row| {
-                        query.is_empty()
-                            || row.address.to_lowercase().contains(&query)
-                            || row
-                                .cells
-                                .iter()
-                                .any(|cell| cell.to_lowercase().contains(&query))
-                    })
+                    .filter(|row| row_matches(row, &query))
                     .collect::<Vec<_>>();
-                egui::Panel::bottom("table-pagination")
-                    .show_separator_line(false)
-                    .frame(egui::Frame::new().inner_margin(egui::Margin {
-                        top: 12,
-                        ..egui::Margin::ZERO
-                    }))
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.weak(format!(
-                                "{} shown · {} total rows",
-                                rows.len(),
-                                table.total_rows
-                            ));
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    if ui
-                                        .add_enabled(
-                                            table.next.is_some(),
-                                            egui::Button::new("Next  ›"),
-                                        )
-                                        .clicked()
-                                        && let Some(next) = &table.next
-                                    {
-                                        actions.push(WidgetAction::Navigate(next.location.clone()));
-                                    }
-                                    if ui
-                                        .add_enabled(can_go_back, egui::Button::new("‹  Previous"))
-                                        .clicked()
-                                    {
-                                        actions.push(WidgetAction::Back);
-                                    }
-                                },
-                            );
-                        });
-                    });
                 self.rows(ui, table, &rows);
             });
         });
@@ -140,9 +99,12 @@ impl TableState {
         ui: &mut egui::Ui,
         table: &Table,
         search: &mut String,
-    ) -> Option<Location> {
+        can_go_back: bool,
+    ) -> Option<WidgetAction> {
+        let toolbar_width = ui.available_width();
         let mut changed = false;
-        let (ledger, revision) = table
+        let mut action = None;
+        let (ledger, _) = table
             .address
             .rsplit_once('/')
             .unwrap_or((&table.address, ""));
@@ -157,7 +119,13 @@ impl TableState {
                 ui.ctx().copy_text(table.address.clone());
             }
         });
-        ui.weak(format!("{} rows · Schema {}", table.total_rows, revision));
+        let query = search.to_lowercase();
+        let shown = table
+            .rows
+            .iter()
+            .filter(|row| row_matches(row, &query))
+            .count();
+        ui.weak(format!("{shown} of {} rows", table.total_rows));
         ui.add_space(10.0);
         let mut progress = table.progress.clone();
         for (column, values) in &self.filters {
@@ -219,49 +187,77 @@ impl TableState {
                 });
             });
         }
-        if !self.filters.is_empty() && ui.small_button("Clear filters").clicked() {
-            self.filters.clear();
-            changed = true;
-        }
         ui.add_space(14.0);
-        ui.horizontal(|ui| {
-            let width = (ui.available_width() - 110.0).max(60.0);
-            ui.add_sized(
-                [width, 32.0],
-                egui::TextEdit::singleline(search)
-                    .hint_text("Search rows…")
-                    .vertical_align(egui::Align::Center),
-            );
-            MenuButton::new("Columns")
-                .config(
-                    MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside),
-                )
-                .ui(ui, |ui| {
-                    for (index, label) in table.columns.iter().enumerate() {
-                        let mut visible = !self.hidden.contains(&index);
-                        if ui
-                            .checkbox(&mut visible, label)
-                            .on_hover_cursor(egui::CursorIcon::PointingHand)
-                            .changed()
-                        {
-                            if visible {
-                                self.hidden.remove(&index);
-                            } else {
-                                self.hidden.insert(index);
+        ui.allocate_ui_with_layout(
+            egui::vec2(toolbar_width, 32.0),
+            egui::Layout::right_to_left(egui::Align::Center),
+            |ui| {
+                if ui
+                    .add_enabled(table.next.is_some(), egui::Button::new("Next  ›"))
+                    .clicked()
+                    && let Some(next) = &table.next
+                {
+                    action = Some(WidgetAction::Navigate(next.location.clone()));
+                }
+                if ui
+                    .add_enabled(can_go_back, egui::Button::new("‹  Previous"))
+                    .clicked()
+                {
+                    action = Some(WidgetAction::Back);
+                }
+                if ui
+                    .add_enabled(!self.filters.is_empty(), egui::Button::new("Clear filters"))
+                    .clicked()
+                {
+                    self.filters.clear();
+                    changed = true;
+                }
+                MenuButton::new("Columns")
+                    .config(
+                        MenuConfig::new()
+                            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside),
+                    )
+                    .ui(ui, |ui| {
+                        for (index, label) in table.columns.iter().enumerate() {
+                            let mut visible = !self.hidden.contains(&index);
+                            if ui
+                                .checkbox(&mut visible, label)
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .changed()
+                            {
+                                if visible {
+                                    self.hidden.remove(&index);
+                                } else {
+                                    self.hidden.insert(index);
+                                }
                             }
                         }
+                    });
+                let width = ui.available_width().max(40.0);
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    if ui
+                        .add_sized(
+                            [width, 32.0],
+                            egui::TextEdit::singleline(search)
+                                .hint_text("Search rows…")
+                                .vertical_align(egui::Align::Center),
+                        )
+                        .changed()
+                    {
+                        ui.ctx().request_repaint();
                     }
                 });
-        });
+            },
+        );
         ui.add_space(14.0);
         if changed {
             let mut location = table.first_page.clone()?;
             if let Location::Ledger { filters, .. } = &mut location {
                 filters.clone_from(&self.filters);
             }
-            Some(location)
+            Some(WidgetAction::Navigate(location))
         } else {
-            None
+            action
         }
     }
 
@@ -364,6 +360,15 @@ impl TableState {
                     });
             });
     }
+}
+
+fn row_matches(row: &Row, query: &str) -> bool {
+    query.is_empty()
+        || row.address.to_lowercase().contains(query)
+        || row
+            .cells
+            .iter()
+            .any(|cell| cell.to_lowercase().contains(query))
 }
 
 fn cell(ui: &mut egui::Ui, text: &str, monospace: bool) -> egui::Response {
@@ -585,7 +590,7 @@ mod tests {
                 .build_ui_state(
                     |ui, state: &mut (TableState, Table, String)| {
                         crate::theme::apply(ui.ctx());
-                        state.0.header(ui, &state.1, &mut state.2);
+                        state.0.header(ui, &state.1, &mut state.2, false);
                     },
                     (TableState::default(), detail_fixture(), search.into()),
                 );
@@ -707,7 +712,7 @@ mod tests {
             .build_ui_state(
                 |ui, state: &mut (TableState, Table)| {
                     crate::theme::apply(ui.ctx());
-                    state.0.header(ui, &state.1, &mut String::new());
+                    state.0.header(ui, &state.1, &mut String::new(), false);
                 },
                 (TableState::default(), table),
             );

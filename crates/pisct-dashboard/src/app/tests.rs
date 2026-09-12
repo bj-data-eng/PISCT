@@ -529,7 +529,7 @@ fn table_controls_stay_in_the_search_toolbar_and_counts_live_in_the_subtitle() {
                 .map_or(size.0, |node| node.rect().left());
             assert!(
                 preceding.right() < right_boundary,
-                "controls fit before the details pane"
+                "controls fit at {size:?} after {action:?}: next={preceding:?}, right={right_boundary}, search={search:?}"
             );
             let subtitle = harness.get_by_label("14 of 102 rows").rect();
             let breadcrumb = harness.get_by_label("surgeist/L02").rect();
@@ -589,6 +589,47 @@ fn clear_filters_stays_in_place_when_enabled_and_disabled() {
             initial
         );
     }
+}
+
+#[test]
+fn enlarging_details_preserves_space_for_table_controls() {
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(1200.0, 900.0))
+        .build_ui_state(
+            |ui, dashboard: &mut Dashboard| dashboard.show(ui),
+            fixture_dashboard(),
+        );
+    harness.run();
+    harness.get_by_label("surgeist/L02/D01/V07").click();
+    harness.run();
+    let panel =
+        egui::containers::panel::PanelState::load(&harness.ctx, egui::Id::new("row-details"))
+            .unwrap()
+            .outer_rect;
+    let from = egui::pos2(panel.left(), panel.center().y);
+    drag_handle(&mut harness, from, from - egui::vec2(250.0, 0.0));
+    let panel =
+        egui::containers::panel::PanelState::load(&harness.ctx, egui::Id::new("row-details"))
+            .unwrap()
+            .outer_rect;
+    let search = harness.get_by_role(egui::accesskit::Role::TextInput).rect();
+    let columns = harness.get_by_label("Columns").rect();
+    let next = harness.get_by_label("Next  ›").rect();
+    assert!(
+        search.width() >= 40.0 && search.right() < columns.left() && next.right() < panel.left(),
+        "search={search:?}, columns={columns:?}, next={next:?}, details={panel:?}"
+    );
+}
+
+fn drag_handle(harness: &mut Harness<'_, Dashboard>, from: egui::Pos2, to: egui::Pos2) {
+    harness.hover_at(from);
+    harness.run();
+    harness.drag_at(from);
+    harness.run();
+    harness.hover_at(to);
+    harness.run();
+    harness.drop_at(to);
+    harness.run();
 }
 
 #[test]
