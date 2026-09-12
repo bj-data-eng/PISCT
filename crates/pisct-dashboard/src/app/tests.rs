@@ -633,6 +633,55 @@ fn drag_handle(harness: &mut Harness<'_, Dashboard>, from: egui::Pos2, to: egui:
 }
 
 #[test]
+fn navigation_pane_can_contract_after_expanding_without_resetting_the_tree() {
+    for long_title in [false, true] {
+        let mut dashboard = fixture_dashboard();
+        dashboard.tree.set_openness("pisct".into(), false);
+        if long_title {
+            dashboard.navigation[1].children[1].title =
+                "L02 · A long ledger title that should never prevent the navigation pane from shrinking".into();
+        }
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(1568.0, 900.0))
+            .build_ui_state(
+                |ui, dashboard: &mut Dashboard| dashboard.show(ui),
+                dashboard,
+            );
+        harness.run();
+        let panel_rect = |harness: &Harness<'_, Dashboard>| {
+            egui::containers::panel::PanelState::load(
+                &harness.ctx,
+                egui::Id::new("dashboard-navigation"),
+            )
+            .unwrap()
+            .outer_rect
+        };
+        for width in [400.0, 180.0, 320.0, 200.0] {
+            let before = panel_rect(&harness);
+            let from = egui::pos2(before.right(), before.center().y);
+            let to = egui::pos2(before.left() + width, before.center().y);
+            drag_handle(&mut harness, from, to);
+            let actual = panel_rect(&harness);
+            assert!(
+                (actual.width() - width).abs() <= 2.0,
+                "long_title={long_title}, requested={width}, before={before:?}, actual={actual:?}"
+            );
+            assert_eq!(harness.state().tree.is_open(&"pisct".into()), Some(false));
+            assert_eq!(
+                harness.state().tree.selected(),
+                &["surgeist/L02".to_owned()]
+            );
+            harness.run_steps(2);
+            assert_eq!(
+                panel_rect(&harness),
+                actual,
+                "width must remain stable after release"
+            );
+        }
+    }
+}
+
+#[test]
 #[ignore = "renders review artifacts to PISCT_DASHBOARD_RENDER_DIR"]
 fn render_dashboard_design() {
     let directory = std::path::PathBuf::from(
