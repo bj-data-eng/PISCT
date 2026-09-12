@@ -213,6 +213,158 @@ fn accepted_snapshot_replaces_superseded_pending_pill_filters() {
 }
 
 #[test]
+fn dashboard_click_targets_use_hand_cursor() {
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(1568.0, 900.0))
+        .build_ui_state(
+            |ui, dashboard: &mut Dashboard| dashboard.show(ui),
+            fixture_dashboard(),
+        );
+    harness.run();
+    let mut targets = [
+        "Refresh",
+        "Open address",
+        "Theme",
+        "WORKSPACES",
+        "pisct",
+        "PISCT defects",
+        "L02",
+        "surgeist/L02/D01/V07",
+        "css.syntax.authored-nesting",
+        "Columns",
+        "Copy",
+    ]
+    .map(|label| (label, harness.get_by_label(label).rect().center()))
+    .to_vec();
+    let workspace = harness.get_by_label("pisct").rect();
+    targets.push((
+        "workspace disclosure",
+        egui::pos2(workspace.left() - 12.0, workspace.center().y),
+    ));
+    let ledger = harness.get_by_label("L02").rect();
+    targets.push((
+        "ledger padding",
+        egui::pos2(ledger.left() - 8.0, ledger.center().y),
+    ));
+    let address = harness.get_by_label("surgeist/L02/D01/V07").rect();
+    targets.push((
+        "row padding",
+        egui::pos2(address.right() + 12.0, address.center().y),
+    ));
+    let mut observed = Vec::new();
+    for (label, position) in targets {
+        harness.hover_at(position);
+        harness.run();
+        observed.push((label, harness.output().platform_output.cursor_icon));
+    }
+    harness.get_by_label("Columns").click();
+    harness.run();
+    harness
+        .get_by_role_and_label(egui::accesskit::Role::CheckBox, "Requirement")
+        .hover();
+    harness.run();
+    observed.push((
+        "column checkbox",
+        harness.output().platform_output.cursor_icon,
+    ));
+    harness.get_by_label("PISCT").click();
+    harness.run();
+    harness.get_by_label("surgeist/L02/D01/V07").click();
+    harness.run();
+    for label in ["Close details", "Open exact revision"] {
+        harness.get_by_label(label).hover();
+        harness.run();
+        observed.push((label, harness.output().platform_output.cursor_icon));
+    }
+    assert!(
+        observed
+            .iter()
+            .all(|(_, cursor)| *cursor == egui::CursorIcon::PointingHand),
+        "click targets: {observed:?}"
+    );
+}
+
+#[test]
+fn dashboard_cursor_preserves_text_entry_and_noninteractive_surfaces() {
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(1568.0, 900.0))
+        .build_ui_state(
+            |ui, dashboard: &mut Dashboard| dashboard.show(ui),
+            fixture_dashboard(),
+        );
+    harness.run();
+    let input = harness.get_by_role(egui::accesskit::Role::TextInput).rect();
+    harness.hover_at(input.center());
+    harness.run();
+    assert_eq!(
+        harness.output().platform_output.cursor_icon,
+        egui::CursorIcon::Text
+    );
+    for label in ["Next  ›", "‹  Previous"] {
+        harness.get_by_label(label).hover();
+        harness.run();
+        assert_eq!(
+            harness.output().platform_output.cursor_icon,
+            egui::CursorIcon::Default,
+            "noninteractive {label}"
+        );
+    }
+    harness.hover_at(egui::pos2(100.0, 700.0));
+    harness.run();
+    assert_eq!(
+        harness.output().platform_output.cursor_icon,
+        egui::CursorIcon::Default,
+        "empty navigation rail"
+    );
+}
+
+#[test]
+fn filter_count_keeps_hand_cursor_while_pressed_and_toggles_on_release() {
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(1568.0, 900.0))
+        .build_ui_state(
+            |ui, dashboard: &mut Dashboard| dashboard.show(ui),
+            fixture_dashboard(),
+        );
+    harness.run();
+    let position = harness.get_by_label("76").rect().center();
+    harness.hover_at(position);
+    harness.run();
+    assert_eq!(
+        harness.output().platform_output.cursor_icon,
+        egui::CursorIcon::PointingHand
+    );
+    for pressed in [true, false] {
+        harness.event(egui::Event::PointerButton {
+            pos: position,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+        harness.run();
+        assert_eq!(
+            harness.output().platform_output.cursor_icon,
+            egui::CursorIcon::PointingHand,
+            "count pressed={pressed}"
+        );
+    }
+    let Location::Ledger { filters, .. } = &harness.state().location else {
+        unreachable!()
+    };
+    assert_eq!(
+        filters,
+        &[(
+            pisct_ledger::ColumnKey::new("state").unwrap(),
+            [pisct_ledger::ProgressValue::Choice(
+                pisct_ledger::ChoiceValue::new("open").unwrap()
+            )]
+            .into()
+        )]
+        .into()
+    );
+}
+
+#[test]
 fn navigation_ledger_titles_and_identifiers_select_their_ledger() {
     let mut harness = Harness::builder()
         .with_size(egui::vec2(1568.0, 900.0))

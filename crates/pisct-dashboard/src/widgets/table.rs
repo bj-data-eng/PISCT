@@ -918,6 +918,10 @@ mod tests {
         harness.run();
         let baseline = highlights(harness.output());
         assert_eq!(baseline.len(), text_positions.len());
+        assert_eq!(
+            harness.output().platform_output.cursor_icon,
+            egui::CursorIcon::PointingHand
+        );
         for point in text_positions {
             harness.hover_at(point);
             harness.run_steps(2);
@@ -928,6 +932,11 @@ mod tests {
                 "hovering text or a badge at {point:?} must highlight the same whole row as blank space"
             );
             assert!(painted.iter().all(|rect| !rect.rect.contains(second_row)));
+            assert_eq!(
+                harness.output().platform_output.cursor_icon,
+                egui::CursorIcon::PointingHand,
+                "row target {point:?}"
+            );
             assert!(harness.query_by_label("Close details").is_none());
         }
         harness.remove_cursor();
