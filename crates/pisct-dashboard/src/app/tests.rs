@@ -154,6 +154,62 @@ fn changing_summary_filters_starts_a_new_table_history() {
         !is_next_page(&next, &first),
         "the first filtered page must reset history"
     );
+
+    let mut dashboard = fixture_dashboard();
+    dashboard.location = changed;
+    let normalized = dashboard.view.current.as_ref().unwrap().clone();
+    let (events, received) = tokio::sync::mpsc::channel(4);
+    dashboard.backend.events = received;
+    events
+        .try_send(Event::Loaded {
+            id: crate::refresh::LoadId {
+                navigation: dashboard.view.navigation,
+                connection: dashboard.view.connection,
+            },
+            snapshot: Box::new(normalized),
+        })
+        .unwrap();
+    dashboard.receive();
+    assert!(
+        is_next_page(&dashboard.location, &next),
+        "accepted normalized filters must preserve the next-page history"
+    );
+}
+
+#[test]
+fn accepted_snapshot_replaces_superseded_pending_pill_filters() {
+    let mut dashboard = fixture_dashboard();
+    let snapshot = dashboard.view.current.as_ref().unwrap().clone();
+    let (events, received) = tokio::sync::mpsc::channel(4);
+    dashboard.backend.events = received;
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(1568.0, 900.0))
+        .build_ui_state(
+            |ui, dashboard: &mut Dashboard| dashboard.show(ui),
+            dashboard,
+        );
+    harness.run();
+    harness.get_by_label("Filter state: open").click();
+    harness.run();
+    assert!(harness.query_by_label("Clear filters").is_some());
+    harness
+        .state_mut()
+        .navigate(assembly::address("surgeist/L02", "").unwrap());
+    let id = crate::refresh::LoadId {
+        navigation: harness.state().view.navigation,
+        connection: harness.state().view.connection,
+    };
+    events
+        .try_send(Event::Loaded {
+            id,
+            snapshot: Box::new(snapshot),
+        })
+        .unwrap();
+    harness.run();
+    assert!(
+        harness.query_by_label("Clear filters").is_none(),
+        "the accepted unfiltered table must clear a superseded pending selection"
+    );
 }
 
 #[test]

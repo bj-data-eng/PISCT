@@ -322,7 +322,7 @@ async fn choice_filter_charges_examined_rows_even_when_none_match() {
         &mut Cache::new(64 * 1024),
     )
     .await
-    .err()
-    .expect("a scan cannot bypass its source budget by discarding rows");
+    .map(|_| ())
+    .expect_err("a scan cannot bypass its source budget by discarding rows");
     assert_eq!(error.kind(), ErrorKind::ResourceLimit);
 }

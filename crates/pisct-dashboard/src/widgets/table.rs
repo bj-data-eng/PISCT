@@ -4,16 +4,21 @@ use egui::containers::menu::{MenuButton, MenuConfig};
 use egui_extras::{Column, TableBuilder};
 
 use super::WidgetAction;
-use crate::model::{Row, Table};
+use crate::model::{ChoiceFilters, Location, Row, Table};
 
 #[derive(Default)]
 pub(super) struct TableState {
     selected: Option<(String, String)>,
     schema: Option<(String, Vec<String>)>,
     hidden: BTreeSet<usize>,
+    filters: ChoiceFilters,
 }
 
 impl TableState {
+    pub(super) fn accept(&mut self, table: Option<&Table>) {
+        self.filters = table.map(|table| table.filters.clone()).unwrap_or_default();
+    }
+
     pub(super) fn begin_frame(&mut self, table: Option<&Table>) {
         if self.selected.as_ref().is_some_and(|(ledger, address)| {
             !table.is_some_and(|table| {
@@ -26,6 +31,7 @@ impl TableState {
         if self.schema != schema {
             self.hidden.clear();
             self.schema = schema;
+            self.accept(table);
         }
     }
 
@@ -70,7 +76,10 @@ impl TableState {
             }
             egui::Frame::new().inner_margin(16).show(ui, |ui| {
                 ui.set_clip_rect(ui.clip_rect().intersect(ui.max_rect()));
-                self.header(ui, table, search);
+                if let Some(location) = self.header(ui, table, search) {
+                    self.selected = None;
+                    actions.push(WidgetAction::Navigate(location));
+                }
                 let query = search.to_lowercase();
                 let rows = table
                     .rows
@@ -126,7 +135,13 @@ impl TableState {
         actions
     }
 
-    fn header(&mut self, ui: &mut egui::Ui, table: &Table, search: &mut String) {
+    fn header(
+        &mut self,
+        ui: &mut egui::Ui,
+        table: &Table,
+        search: &mut String,
+    ) -> Option<Location> {
+        let mut changed = false;
         let (ledger, revision) = table
             .address
             .rsplit_once('/')
@@ -144,16 +159,69 @@ impl TableState {
         });
         ui.weak(format!("{} rows · Schema {}", table.total_rows, revision));
         ui.add_space(10.0);
-        for group in &table.progress {
+        let mut progress = table.progress.clone();
+        for (column, values) in &self.filters {
+            if !progress.iter().any(|group| &group.column == column) {
+                progress.push(crate::model::ProgressGroup {
+                    column: column.clone(),
+                    values: values.iter().map(|value| (value.clone(), 0)).collect(),
+                });
+            }
+        }
+        for group in &progress {
             ui.scope(|ui| {
                 ui.spacing_mut().interact_size.y = 28.0;
                 ui.horizontal_wrapped(|ui| {
                     ui.label(group.column.to_string());
-                    for (value, count) in &group.values {
-                        badge(ui, &choice_label(value), Some(*count));
+                    let mut values = group.values.clone();
+                    if let Some(selected) = self.filters.get(&group.column) {
+                        for value in selected {
+                            if !values.iter().any(|(option, _)| option == value) {
+                                values.push((value.clone(), 0));
+                            }
+                        }
+                    }
+                    for (value, count) in &values {
+                        let selected = self
+                            .filters
+                            .get(&group.column)
+                            .is_some_and(|values| values.contains(value));
+                        let label = choice_label(value);
+                        let response = ui
+                            .push_id(
+                                (group.column.as_str(), std::mem::discriminant(value), &label),
+                                |ui| {
+                                    let response =
+                                        styled_badge(ui, &label, Some(*count), Some(selected));
+                                    response.widget_info(|| {
+                                        egui::WidgetInfo::selected(
+                                            egui::WidgetType::Checkbox,
+                                            ui.is_enabled(),
+                                            selected,
+                                            format!("Filter {}: {label}", group.column),
+                                        )
+                                    });
+                                    response
+                                },
+                            )
+                            .inner;
+                        if response.clicked() {
+                            let values = self.filters.entry(group.column.clone()).or_default();
+                            if !values.insert(value.clone()) {
+                                values.remove(value);
+                            }
+                            if values.is_empty() {
+                                self.filters.remove(&group.column);
+                            }
+                            changed = true;
+                        }
                     }
                 });
             });
+        }
+        if !self.filters.is_empty() && ui.small_button("Clear filters").clicked() {
+            self.filters.clear();
+            changed = true;
         }
         ui.add_space(14.0);
         ui.horizontal(|ui| {
@@ -182,6 +250,15 @@ impl TableState {
                 });
         });
         ui.add_space(14.0);
+        if changed {
+            let mut location = table.first_page.clone()?;
+            if let Location::Ledger { filters, .. } = &mut location {
+                filters.clone_from(&self.filters);
+            }
+            Some(location)
+        } else {
+            None
+        }
     }
 
     fn rows(&mut self, ui: &mut egui::Ui, table: &Table, rows: &[&Row]) {
@@ -300,42 +377,68 @@ fn choice_label(value: &pisct_ledger::ProgressValue) -> String {
     match value {
         pisct_ledger::ProgressValue::Boolean(value) => value.to_string(),
         pisct_ledger::ProgressValue::Choice(value) => value.to_string(),
-        pisct_ledger::ProgressValue::Unset => "unset".into(),
+        pisct_ledger::ProgressValue::Unset => "Not set".into(),
     }
 }
 
 fn badge(ui: &mut egui::Ui, value: &str, count: Option<usize>) -> egui::Response {
+    styled_badge(ui, value, count, None)
+}
+
+fn styled_badge(
+    ui: &mut egui::Ui,
+    value: &str,
+    count: Option<usize>,
+    selected: Option<bool>,
+) -> egui::Response {
     let (fill, border, count_fill) = crate::theme::badge_colors(ui.visuals(), count.is_some());
-    egui::Frame::new()
-        .fill(fill)
+    let mut frame = egui::Frame::new()
+        .fill(if selected == Some(true) {
+            ui.visuals().selection.bg_fill
+        } else {
+            fill
+        })
         .stroke(egui::Stroke::new(1.0, border))
         .corner_radius(100)
         .inner_margin(egui::Margin::symmetric(10, 3))
-        .show(ui, |ui| {
-            ui.spacing_mut().interact_size.y = 20.0;
-            ui.horizontal(|ui| {
-                let response = ui
-                    .add(
-                        egui::Label::new(value)
-                            .selectable(false)
-                            .show_tooltip_when_elided(false)
-                            .truncate(),
-                    )
-                    .on_hover_text(value);
-                if let Some(count) = count {
-                    egui::Frame::new()
-                        .fill(count_fill)
-                        .corner_radius(100)
-                        .inner_margin(egui::Margin::symmetric(10, 2))
-                        .show(ui, |ui| {
-                            ui.label(egui::RichText::new(count.to_string()).size(12.0));
-                        });
-                }
-                response
-            })
-            .inner
+        .begin(ui);
+    let text_response = {
+        let ui = &mut frame.content_ui;
+        ui.spacing_mut().interact_size.y = 20.0;
+        ui.horizontal(|ui| {
+            let response = ui
+                .add(
+                    egui::Label::new(value)
+                        .selectable(false)
+                        .show_tooltip_when_elided(false)
+                        .truncate(),
+                )
+                .on_hover_text(value);
+            if let Some(count) = count {
+                egui::Frame::new()
+                    .fill(count_fill)
+                    .corner_radius(100)
+                    .inner_margin(egui::Margin::symmetric(10, 2))
+                    .show(ui, |ui| {
+                        ui.label(egui::RichText::new(count.to_string()).size(12.0));
+                    });
+            }
+            response
         })
         .inner
+    };
+    let outer = frame.allocate_space(ui);
+    let response = if let Some(selected) = selected {
+        let response = outer.interact(egui::Sense::click());
+        if selected || response.hovered() || response.has_focus() {
+            frame.frame.stroke.color = ui.visuals().widgets.noninteractive.fg_stroke.color;
+        }
+        response.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        text_response
+    };
+    frame.paint(ui);
+    response
 }
 
 fn details(ui: &mut egui::Ui, table: &Table, row: &Row, actions: &mut Vec<WidgetAction>) -> bool {
@@ -736,6 +839,14 @@ mod tests {
                 "global counts stay visible"
             );
         }
+        let requests = harness.state().2.len();
+        harness.get_by_label("8").click();
+        harness.run();
+        assert_eq!(
+            harness.state().2.len(),
+            requests + 1,
+            "the count capsule must toggle its whole pill"
+        );
         harness.get_by_label("Clear filters").click();
         harness.run();
         let Some(WidgetAction::Navigate(Location::Ledger { filters, .. })) =

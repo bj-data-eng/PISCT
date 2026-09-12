@@ -29,8 +29,12 @@ reads do not adopt a newer schema. Text cells preserve authored LF multiline
 content. A continuation that becomes stale remains an error requiring a fresh
 latest-table read.
 
-Choice and boolean counts appear as neutral badges grouped by column. Labels
-and values come from each ledger's schema; colors never assign meaning to them.
+Choice and boolean counts appear as neutral filter pills grouped by column.
+Click a pill or its count to toggle that value. Rows may match any selected value
+within one field and must match every selected field. Filters apply across ledger
+pages; changing them starts at the first matching page. **Clear filters** restores
+the unfiltered table. Labels and values come from each ledger's schema; colors
+never assign meaning to them. Empty fields appear in summaries as **Not set**.
 Search matches all cells on the loaded page, including columns hidden through
 **Columns**. Counts and the total-row indicator cover the whole ledger.
 
@@ -38,7 +42,8 @@ Select a row to inspect its complete fields alongside the table. Narrow windows
 show details in the content area; closing details returns to the table. **Open
 exact revision** reads the immutable row address separately. **Previous** returns
 to a visited table page; **Refresh** starts a latest-table read and clears page
-history. Column visibility is local to the displayed schema.
+history while retaining valid filters. Filters reset when switching ledgers, and
+column visibility is local to the displayed schema.
 
 ## Refresh and shutdown
 

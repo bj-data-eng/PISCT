@@ -92,6 +92,14 @@ impl Dashboard {
                 Event::Failed { .. } => {}
                 Event::Loaded { id, snapshot } => {
                     if self.view.accept(id, *snapshot, false) {
+                        if let Some(snapshot) = &self.view.current {
+                            self.widgets.accept(snapshot);
+                            if let Some(table) = &snapshot.table
+                                && let Location::Ledger { filters, .. } = &mut self.location
+                            {
+                                filters.clone_from(&table.filters);
+                            }
+                        }
                         if let Some(snapshot) = &self.view.current
                             && (!snapshot.navigation.is_empty()
                                 || snapshot.navigation_parent.is_some())
@@ -295,11 +303,15 @@ fn is_next_page(current: &Location, next: &Location) -> bool {
     use pisct_ledger::NavigationQuery;
     let (
         Location::Ledger {
-            workspace, request, ..
+            workspace,
+            request,
+            filters,
+            ..
         },
         Location::Ledger {
             workspace: next_workspace,
             request: next_request,
+            filters: next_filters,
             ..
         },
     ) = (current, next)
@@ -310,6 +322,8 @@ fn is_next_page(current: &Location, next: &Location) -> bool {
         return false;
     };
     workspace == next_workspace
+        && filters == next_filters
+        && next_page.continuation().is_some()
         && match request.as_ref() {
             NavigationQuery::Status(path) => path == next_page.ledger(),
             NavigationQuery::Table(page) => page.ledger() == next_page.ledger(),

@@ -16,6 +16,10 @@ pub(crate) struct WidgetState {
 }
 
 impl WidgetState {
+    pub(crate) fn accept(&mut self, snapshot: &Snapshot) {
+        self.tables.accept(snapshot.table.as_ref());
+    }
+
     pub(crate) fn show(
         &mut self,
         ui: &mut egui::Ui,

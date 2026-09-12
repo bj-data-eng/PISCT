@@ -45,43 +45,23 @@ pub(super) async fn table(
     if status.guard() != page.guard() || status.ledger() != page.ledger() {
         return Err(stale());
     }
-    let definition = page.definition();
-    let mut rows = Vec::new();
-    let mut last_code = None;
-    for value in page.rows() {
-        if value.revision().path().ledger() != page.ledger().path()
-            || last_code.is_some_and(|last| last >= value.revision().path().code())
-        {
-            return Err(protocol("ledger rows are foreign, duplicate, or unordered"));
-        }
-        last_code = Some(value.revision().path().code());
-        let address = format!("{workspace}/{}", value.revision());
-        let cells = row_cells(value.row(), definition.schema())?;
-        let request = ledger::NavigationQuery::Defect(ledger::DefectQuery::new(
-            value.revision().path().clone(),
-            Some(value.revision().revision()),
-        ));
-        rows.push(Row {
-            address: address.clone(),
-            cells,
-            read: Link {
-                label: address,
-                location: address::read_location(workspace, &value.revision().to_string(), request),
-            },
-        });
-    }
-    let next = page
-        .next()
+    let definition = page.definition().clone();
+    let revision = page.ledger().clone();
+    let progress = progress_text(page.progress());
+    filtering::normalize(&mut session.filters, definition.schema());
+    let (rows, continuation) = collect_rows(session, workspace, page).await?;
+    let next = continuation
+        .as_ref()
         .map(|cursor| -> Result<Link, DashboardError> {
             let query = ledger::LedgerTableQuery::new(
-                page.ledger().path().clone(),
+                revision.path().clone(),
                 Some(cursor.clone()),
                 ledger::NavigationPageSize::default(),
             )
             .map_err(input_error)?;
             let mut location = address::read_location(
                 workspace,
-                &format!("{} next page", page.ledger()),
+                &format!("{revision} next page"),
                 ledger::NavigationQuery::Table(query),
             );
             if let Location::Ledger { filters, .. } = &mut location {
@@ -95,10 +75,10 @@ pub(super) async fn table(
         .transpose()?;
     let mut first_page = address::read_location(
         workspace,
-        &page.ledger().path().to_string(),
+        &revision.path().to_string(),
         ledger::NavigationQuery::Table(
             ledger::LedgerTableQuery::new(
-                page.ledger().path().clone(),
+                revision.path().clone(),
                 None,
                 ledger::NavigationPageSize::default(),
             )
@@ -110,7 +90,7 @@ pub(super) async fn table(
     }
     let table = Table {
         title: definition.title().to_string(),
-        address: format!("{workspace}/{}", page.ledger()),
+        address: format!("{workspace}/{revision}"),
         columns: definition
             .schema()
             .columns()
@@ -130,18 +110,115 @@ pub(super) async fn table(
             })
             .collect(),
         total_rows: status.rows(),
-        progress: progress_text(page.progress()),
+        progress,
         next,
         filters: session.filters.clone(),
         first_page: Some(first_page),
     };
-    session.text(table_bytes(&table))?;
+    session.text(table_metadata_bytes(&table))?;
     session.snapshot.title.clone_from(&table.title);
     session.snapshot.subtitle.clone_from(&table.address);
     session.text(table.title.len() + table.address.len())?;
     session.snapshot.table = Some(table);
     Ok(())
 }
+
+async fn collect_rows(
+    session: &mut Session<'_>,
+    workspace: &str,
+    mut page: ledger::LedgerTable,
+) -> Result<(Vec<Row>, Option<ledger::LedgerTableCursor>), DashboardError> {
+    let revision = page.ledger().clone();
+    let guard = page.guard().clone();
+    let definition = page.definition().clone();
+    let filtered = !session.filters.is_empty();
+    let limit = usize::from(ledger::NavigationPageSize::default().get());
+    let mut rows = Vec::new();
+    let mut last_code = None;
+    let mut last_returned = None;
+    loop {
+        if page.guard() != &guard || page.ledger() != &revision || page.definition() != &definition
+        {
+            return Err(stale());
+        }
+        for value in page.rows() {
+            let code = value.revision().path().code();
+            if value.revision().path().ledger() != revision.path()
+                || last_code.is_some_and(|last| last >= code)
+            {
+                return Err(protocol("ledger rows are foreign, duplicate, or unordered"));
+            }
+            last_code = Some(code);
+            if filtered {
+                session.fresh(filtering::examined_bytes(value.row()))?;
+                value
+                    .row()
+                    .validate_against(definition.schema())
+                    .map_err(input_error)?;
+                if !filtering::matches(value.row(), &session.filters) {
+                    continue;
+                }
+                if rows.len() == limit {
+                    let cursor = ledger::LedgerTableCursor::new(
+                        guard,
+                        revision,
+                        last_returned.ok_or_else(|| protocol("filtered page has no last row"))?,
+                    )
+                    .map_err(input_error)?;
+                    return Ok((rows, Some(cursor)));
+                }
+            }
+            let address = format!("{workspace}/{}", value.revision());
+            let cells = row_cells(value.row(), definition.schema())?;
+            let request = ledger::NavigationQuery::Defect(ledger::DefectQuery::new(
+                value.revision().path().clone(),
+                Some(value.revision().revision()),
+            ));
+            let row = Row {
+                address: address.clone(),
+                cells,
+                read: Link {
+                    label: address,
+                    location: address::read_location(
+                        workspace,
+                        &value.revision().to_string(),
+                        request,
+                    ),
+                },
+            };
+            session.text(row_bytes(&row))?;
+            rows.push(row);
+            last_returned = Some(code);
+        }
+        let Some(cursor) = page.next().cloned() else {
+            return Ok((rows, None));
+        };
+        if cursor.guard() != &guard
+            || cursor.ledger() != &revision
+            || Some(cursor.after()) != last_code
+        {
+            return Err(protocol("ledger continuation contradicts its page"));
+        }
+        if !filtered {
+            return Ok((rows, Some(cursor)));
+        }
+        // Owner navigation is synchronous; yield so cancellation and navigation changes can be observed.
+        tokio::task::yield_now().await;
+        let query = ledger::LedgerTableQuery::new(
+            revision.path().clone(),
+            Some(cursor),
+            ledger::NavigationPageSize::default(),
+        )
+        .map_err(input_error)?;
+        let ledger::NavigationResult::Table(next) =
+            session.ask(&ledger::NavigationQuery::Table(query)).await?
+        else {
+            return Err(protocol("ledger query returned another result"));
+        };
+        page = next;
+    }
+}
+
 pub(super) fn definition(
     session: &mut Session<'_>,
     workspace: &str,
@@ -255,22 +332,19 @@ fn column_type(value: &ledger::ColumnType) -> String {
         ),
     }
 }
-fn table_bytes(value: &Table) -> usize {
+fn row_bytes(row: &Row) -> usize {
+    row.address.len()
+        + row.cells.iter().map(String::len).sum::<usize>()
+        + row.read.label.len()
+        + location_bytes(&row.read.location)
+}
+
+fn table_metadata_bytes(value: &Table) -> usize {
     value.title.len()
         + value.address.len()
         + value.choice_columns.len()
         + std::mem::size_of::<usize>()
         + value.columns.iter().map(String::len).sum::<usize>()
-        + value
-            .rows
-            .iter()
-            .map(|row| {
-                row.address.len()
-                    + row.cells.iter().map(String::len).sum::<usize>()
-                    + row.read.label.len()
-                    + location_bytes(&row.read.location)
-            })
-            .sum::<usize>()
         + value
             .progress
             .iter()

@@ -4,6 +4,7 @@ mod address;
 mod budget;
 #[cfg(test)]
 mod filter_tests;
+mod filtering;
 #[path = "assembly/ledger.rs"]
 mod ledger_view;
 mod navigation;
