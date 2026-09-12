@@ -79,16 +79,35 @@ pub(super) async fn table(
                 ledger::NavigationPageSize::default(),
             )
             .map_err(input_error)?;
+            let mut location = address::read_location(
+                workspace,
+                &format!("{} next page", page.ledger()),
+                ledger::NavigationQuery::Table(query),
+            );
+            if let Location::Ledger { filters, .. } = &mut location {
+                filters.clone_from(&session.filters);
+            }
             Ok(Link {
                 label: "Next rows (same ledger snapshot)".into(),
-                location: address::read_location(
-                    workspace,
-                    &format!("{} next page", page.ledger()),
-                    ledger::NavigationQuery::Table(query),
-                ),
+                location,
             })
         })
         .transpose()?;
+    let mut first_page = address::read_location(
+        workspace,
+        &page.ledger().path().to_string(),
+        ledger::NavigationQuery::Table(
+            ledger::LedgerTableQuery::new(
+                page.ledger().path().clone(),
+                None,
+                ledger::NavigationPageSize::default(),
+            )
+            .map_err(input_error)?,
+        ),
+    );
+    if let Location::Ledger { filters, .. } = &mut first_page {
+        filters.clone_from(&session.filters);
+    }
     let table = Table {
         title: definition.title().to_string(),
         address: format!("{workspace}/{}", page.ledger()),
@@ -113,6 +132,8 @@ pub(super) async fn table(
         total_rows: status.rows(),
         progress: progress_text(page.progress()),
         next,
+        filters: session.filters.clone(),
+        first_page: Some(first_page),
     };
     session.text(table_bytes(&table))?;
     session.snapshot.title.clone_from(&table.title);
@@ -176,12 +197,8 @@ pub(super) fn defect(
 pub(super) fn progress_text(values: &[ledger::ProgressCount]) -> Vec<ProgressGroup> {
     let mut groups: Vec<ProgressGroup> = Vec::new();
     for value in values {
-        let column = value.column().to_string();
-        let text = match value.value() {
-            ledger::ProgressValue::Boolean(value) => value.to_string(),
-            ledger::ProgressValue::Choice(value) => value.to_string(),
-            ledger::ProgressValue::Unset => "unset".into(),
-        };
+        let column = value.column().clone();
+        let text = value.value().clone();
         if let Some(group) = groups.iter_mut().find(|group| group.column == column) {
             group.values.push((text, value.count()));
         } else {
@@ -251,26 +268,51 @@ fn table_bytes(value: &Table) -> usize {
                 row.address.len()
                     + row.cells.iter().map(String::len).sum::<usize>()
                     + row.read.label.len()
-                    + row.read.location.key().len()
+                    + location_bytes(&row.read.location)
             })
             .sum::<usize>()
         + value
             .progress
             .iter()
             .map(|group| {
-                group.column.len()
+                group.column.as_str().len()
                     + group
                         .values
                         .iter()
-                        .map(|(value, _)| value.len() + std::mem::size_of::<usize>())
+                        .map(|(value, _)| progress_bytes(value) + std::mem::size_of::<usize>())
                         .sum::<usize>()
             })
             .sum::<usize>()
         + value
             .next
             .as_ref()
-            .map(|link| link.label.len() + link.location.key().len())
+            .map(|link| link.label.len() + location_bytes(&link.location))
             .unwrap_or_default()
+        + filters_bytes(&value.filters)
+        + value
+            .first_page
+            .as_ref()
+            .map(location_bytes)
+            .unwrap_or_default()
+}
+fn location_bytes(value: &Location) -> usize {
+    value.key().len()
+        + match value {
+            Location::Ledger { filters, .. } => filters_bytes(filters),
+            _ => 0,
+        }
+}
+fn filters_bytes(value: &crate::model::ChoiceFilters) -> usize {
+    value
+        .iter()
+        .map(|(key, values)| key.as_str().len() + values.iter().map(progress_bytes).sum::<usize>())
+        .sum()
+}
+fn progress_bytes(value: &ledger::ProgressValue) -> usize {
+    match value {
+        ledger::ProgressValue::Boolean(_) | ledger::ProgressValue::Unset => 1,
+        ledger::ProgressValue::Choice(value) => value.as_str().len(),
+    }
 }
 fn stale() -> DashboardError {
     DashboardError::message(

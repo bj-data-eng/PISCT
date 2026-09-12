@@ -14,7 +14,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     DashboardError, ErrorKind,
-    model::{Link, Location, Snapshot},
+    model::{ChoiceFilters, Link, Location, Snapshot},
 };
 
 pub(crate) use address::{address, fresh_location};
@@ -45,6 +45,7 @@ struct Session<'a> {
     cache: &'a mut Cache,
     fresh: usize,
     snapshot: Snapshot,
+    filters: ChoiceFilters,
 }
 
 impl Session<'_> {
@@ -128,6 +129,10 @@ pub(crate) async fn load(
         cache,
         fresh: 0,
         snapshot: Snapshot::default(),
+        filters: match location {
+            Location::Ledger { filters, .. } => filters.clone(),
+            _ => ChoiceFilters::default(),
+        },
     };
     let result = async {
         match location {

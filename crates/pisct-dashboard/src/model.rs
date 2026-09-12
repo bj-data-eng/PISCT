@@ -1,8 +1,14 @@
 //! Lossy ledger display models only: no mutation input or persisted authority.
 
-use std::sync::Arc;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 use pisct_ledger::NavigationQuery;
+
+pub(crate) type ChoiceFilters =
+    BTreeMap<pisct_ledger::ColumnKey, BTreeSet<pisct_ledger::ProgressValue>>;
 
 #[derive(Clone, Debug)]
 pub(crate) enum Location {
@@ -12,6 +18,7 @@ pub(crate) enum Location {
         workspace: String,
         address: String,
         request: Arc<NavigationQuery>,
+        filters: ChoiceFilters,
     },
 }
 
@@ -58,8 +65,8 @@ pub(crate) struct Row {
 
 #[derive(Clone, Debug)]
 pub(crate) struct ProgressGroup {
-    pub(crate) column: String,
-    pub(crate) values: Vec<(String, usize)>,
+    pub(crate) column: pisct_ledger::ColumnKey,
+    pub(crate) values: Vec<(pisct_ledger::ProgressValue, usize)>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -72,6 +79,8 @@ pub(crate) struct Table {
     pub(crate) total_rows: usize,
     pub(crate) progress: Vec<ProgressGroup>,
     pub(crate) next: Option<Link>,
+    pub(crate) filters: ChoiceFilters,
+    pub(crate) first_page: Option<Location>,
 }
 
 #[derive(Clone, Debug, Default)]

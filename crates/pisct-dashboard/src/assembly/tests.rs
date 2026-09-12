@@ -1,6 +1,10 @@
 use super::*;
 use crate::test_support::Fixture;
 
+fn choice(value: &str) -> ledger::ProgressValue {
+    ledger::ProgressValue::Choice(ledger::ChoiceValue::new(value).unwrap())
+}
+
 #[tokio::test]
 async fn ledger_table_preserves_exact_rows_lf_text_and_current_schema() {
     let directory = tempfile::tempdir().unwrap();
@@ -35,10 +39,10 @@ async fn ledger_table_preserves_exact_rows_lf_text_and_current_schema() {
     assert_eq!(table.choice_columns, [false, false, true]);
     assert_eq!(table.total_rows, 40);
     assert_eq!(table.progress.len(), 1);
-    assert_eq!(table.progress[0].column, "state");
+    assert_eq!(table.progress[0].column.as_str(), "state");
     assert_eq!(
         table.progress[0].values,
-        [("closed".into(), 20), ("open".into(), 20)]
+        [(choice("closed"), 20), (choice("open"), 20)]
     );
     assert_eq!(table.rows[0].cells[1], "first line 1\nsecond line 1");
     let exact = table.rows[0].read.location.clone();

@@ -148,9 +148,9 @@ impl TableState {
             ui.scope(|ui| {
                 ui.spacing_mut().interact_size.y = 28.0;
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(&group.column);
+                    ui.label(group.column.to_string());
                     for (value, count) in &group.values {
-                        badge(ui, value, Some(*count));
+                        badge(ui, &choice_label(value), Some(*count));
                     }
                 });
             });
@@ -296,6 +296,14 @@ fn cell(ui: &mut egui::Ui, text: &str, monospace: bool) -> egui::Response {
     .on_hover_text(text)
 }
 
+fn choice_label(value: &pisct_ledger::ProgressValue) -> String {
+    match value {
+        pisct_ledger::ProgressValue::Boolean(value) => value.to_string(),
+        pisct_ledger::ProgressValue::Choice(value) => value.to_string(),
+        pisct_ledger::ProgressValue::Unset => "unset".into(),
+    }
+}
+
 fn badge(ui: &mut egui::Ui, value: &str, count: Option<usize>) -> egui::Response {
     let (fill, border, count_fill) = crate::theme::badge_colors(ui.visuals(), count.is_some());
     egui::Frame::new()
@@ -383,6 +391,10 @@ mod tests {
     use super::*;
     use crate::model::{Link, Location, Row};
     use egui_kittest::{Harness, kittest::Queryable};
+
+    fn choice(value: &str) -> pisct_ledger::ProgressValue {
+        pisct_ledger::ProgressValue::Choice(pisct_ledger::ChoiceValue::new(value).unwrap())
+    }
 
     fn detail_fixture() -> Table {
         Table {
@@ -566,11 +578,11 @@ mod tests {
     fn summary_badges_center_the_field_and_use_compact_horizontal_count_capsules() {
         let mut table = detail_fixture();
         table.progress = vec![crate::model::ProgressGroup {
-            column: "status".into(),
+            column: pisct_ledger::ColumnKey::new("status").unwrap(),
             values: vec![
-                ("open".into(), 2),
-                ("review".into(), 10),
-                ("ready".into(), 1234),
+                (choice("open"), 2),
+                (choice("review"), 10),
+                (choice("ready"), 1234),
             ],
         }];
         let mut harness = Harness::builder()
@@ -794,8 +806,8 @@ mod tests {
     fn arbitrary_choice_groups_keep_their_labels_counts_and_neutral_colors() {
         let mut table = detail_fixture();
         table.progress = vec![crate::model::ProgressGroup {
-            column: "Disposition".into(),
-            values: vec![("kumquat".into(), 7), ("awaiting moonlight".into(), 2)],
+            column: pisct_ledger::ColumnKey::new("disposition").unwrap(),
+            values: vec![(choice("kumquat"), 7), (choice("awaiting moonlight"), 2)],
         }];
         let harness = Harness::new_ui_state(
             |ui, state: &mut (TableState, Table)| {
@@ -803,7 +815,7 @@ mod tests {
             },
             (TableState::default(), table),
         );
-        for label in ["Disposition", "kumquat", "7", "awaiting moonlight", "2"] {
+        for label in ["disposition", "kumquat", "7", "awaiting moonlight", "2"] {
             assert!(
                 harness.query_by_label(label).is_some(),
                 "missing summary {label}"

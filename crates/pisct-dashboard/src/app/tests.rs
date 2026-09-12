@@ -50,8 +50,9 @@ fn fixture_dashboard() -> Dashboard {
         title: "CSS conformance".into(), address: "surgeist/L02/V01".into(),
         columns: ["Requirement", "Title", "State", "Source", "Owner / phase", "Details"].map(str::to_owned).to_vec(),
         choice_columns: vec![false, false, true, false, false, false], total_rows: 102,
-        progress: vec![ProgressGroup { column: "state".into(), values: vec![
-            ("downstream".into(),2), ("in-progress".into(),10), ("open".into(),76), ("verified".into(),14)] }],
+        progress: vec![ProgressGroup { column: pisct_ledger::ColumnKey::new("state").unwrap(), values:
+            [("downstream",2), ("in-progress",10), ("open",76), ("verified",14)].into_iter()
+                .map(|(value, count)| (pisct_ledger::ProgressValue::Choice(pisct_ledger::ChoiceValue::new(value).unwrap()), count)).collect() }],
         rows: titles.iter().enumerate().map(|(index,title)| {
             let address = format!("surgeist/L02/D{:02}/V{:02}", index + 1, if index == 0 {7} else {1});
             Row { read: Link { label: address.clone(), location: assembly::address(&address, "").unwrap() }, address,
@@ -59,6 +60,8 @@ fn fixture_dashboard() -> Dashboard {
                 "CSS Syntax Module Level 3".into(), "surgeist-css / authored syntax".into(),
                 "Preserve nested rule structure and declaration order.\nVerify parsing against the authored syntax cases.".into()] }
         }).collect(), next: None,
+        first_page: Some(assembly::address("surgeist/L02", "").unwrap()),
+        ..Table::default()
     };
     fn workspace(name: &str, ledgers: &[(&str, &str)]) -> NavigationNode {
         NavigationNode {

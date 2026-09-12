@@ -43,6 +43,7 @@ pub(super) fn read_location(
         workspace: workspace.into(),
         address: address.into(),
         request: Arc::new(request),
+        filters: Default::default(),
     }
 }
 
@@ -53,6 +54,7 @@ pub(crate) fn fresh_location(location: &Location) -> Location {
         workspace,
         address,
         request,
+        filters,
     } = location
     else {
         return location.clone();
@@ -63,7 +65,14 @@ pub(crate) fn fresh_location(location: &Location) -> Location {
         }
         query => query.clone(),
     };
-    read_location(workspace, address, request)
+    let mut location = read_location(workspace, address, request);
+    if let Location::Ledger {
+        filters: current, ..
+    } = &mut location
+    {
+        current.clone_from(filters);
+    }
+    location
 }
 
 fn number(text: &str, prefix: char) -> Result<u16, DashboardError> {
