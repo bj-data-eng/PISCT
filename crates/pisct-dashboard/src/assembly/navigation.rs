@@ -48,10 +48,29 @@ pub(super) async fn workspace(
     session: &mut Session<'_>,
     workspace: &str,
 ) -> Result<(), DashboardError> {
-    let name = ledger::WorkspaceName::new(workspace).map_err(input_error)?;
     session.snapshot.title = workspace.into();
+    session.text(workspace.len())?;
+    ledger_directory(session, workspace).await?;
+    for item in session.snapshot.navigation.clone() {
+        session.link(Link {
+            label: item.title,
+            location: item.location,
+        })?;
+    }
+    session.activity(
+        "Snapshot",
+        "Ledger directory and detail reads use one query-only workspace snapshot.",
+    )?;
+    Ok(())
+}
+
+pub(super) async fn ledger_directory(
+    session: &mut Session<'_>,
+    workspace: &str,
+) -> Result<(), DashboardError> {
+    let name = ledger::WorkspaceName::new(workspace).map_err(input_error)?;
     session.snapshot.navigation_parent = Some(workspace.into());
-    session.text(workspace.len() * 2)?;
+    session.text(workspace.len())?;
     let mut next = None;
     loop {
         let query = ledger::LedgerDirectoryQuery::new(
@@ -77,24 +96,16 @@ pub(super) async fn workspace(
             let item = node(
                 session,
                 format!("{workspace}/{path}"),
-                title.clone(),
-                location.clone(),
+                title,
+                location,
                 true,
             )?;
             session.snapshot.navigation.push(item);
-            session.link(Link {
-                label: title,
-                location,
-            })?;
         }
         next = page.next().cloned();
         if next.is_none() {
             break;
         }
     }
-    session.activity(
-        "Snapshot",
-        "Ledger directory and detail reads use one query-only workspace snapshot.",
-    )?;
     Ok(())
 }

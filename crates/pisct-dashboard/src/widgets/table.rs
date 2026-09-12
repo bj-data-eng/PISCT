@@ -95,6 +95,7 @@ impl TableState {
                                             egui::RichText::new(&row.address).monospace(),
                                         )
                                         .selectable(true)
+                                        .show_tooltip_when_elided(false)
                                         .truncate(),
                                     )
                                     .on_hover_text(&row.address);
@@ -103,8 +104,13 @@ impl TableState {
                                     let cell =
                                         row.cells.get(index).map(String::as_str).unwrap_or("—");
                                     rendered.col(|ui| {
-                                        ui.add(egui::Label::new(cell).selectable(true).truncate())
-                                            .on_hover_text(cell);
+                                        ui.add(
+                                            egui::Label::new(cell)
+                                                .selectable(true)
+                                                .show_tooltip_when_elided(false)
+                                                .truncate(),
+                                        )
+                                        .on_hover_text(cell);
                                     });
                                 }
                                 rendered.col(|ui| {

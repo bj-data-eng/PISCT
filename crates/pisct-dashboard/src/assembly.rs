@@ -135,26 +135,29 @@ pub(crate) async fn load(
             Location::Workspace(workspace) => navigation::workspace(&mut session, workspace).await,
             Location::Ledger {
                 workspace, request, ..
-            } => match session.ask(request).await? {
-                ledger::NavigationResult::Status(value) => {
-                    ledger_view::status(&mut session, workspace, value).await
+            } => {
+                navigation::ledger_directory(&mut session, workspace).await?;
+                match session.ask(request).await? {
+                    ledger::NavigationResult::Status(value) => {
+                        ledger_view::status(&mut session, workspace, value).await
+                    }
+                    ledger::NavigationResult::Table(value) => {
+                        ledger_view::table(&mut session, workspace, value).await
+                    }
+                    ledger::NavigationResult::Definition(value) => {
+                        ledger_view::definition(&mut session, workspace, &value)
+                    }
+                    ledger::NavigationResult::Defect(value) => {
+                        ledger_view::defect(&mut session, workspace, &value)
+                    }
+                    ledger::NavigationResult::Directory(_) => Err(protocol(
+                        "ledger directory is only valid for workspace navigation",
+                    )),
+                    ledger::NavigationResult::Workspaces(_) => Err(protocol(
+                        "workspace names are only valid for registry navigation",
+                    )),
                 }
-                ledger::NavigationResult::Table(value) => {
-                    ledger_view::table(&mut session, workspace, value).await
-                }
-                ledger::NavigationResult::Definition(value) => {
-                    ledger_view::definition(&mut session, workspace, &value)
-                }
-                ledger::NavigationResult::Defect(value) => {
-                    ledger_view::defect(&mut session, workspace, &value)
-                }
-                ledger::NavigationResult::Directory(_) => Err(protocol(
-                    "ledger directory is only valid for workspace navigation",
-                )),
-                ledger::NavigationResult::Workspaces(_) => Err(protocol(
-                    "workspace names are only valid for registry navigation",
-                )),
-            },
+            }
         }
     }
     .await;
