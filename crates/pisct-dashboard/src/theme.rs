@@ -6,13 +6,13 @@ pub(crate) fn apply(context: &egui::Context) {
         let dark = style.visuals.dark_mode;
         let (background, surface, raised, border, text, muted, hover) = if dark {
             (
-                Color32::from_rgb(13, 17, 23),
-                Color32::from_rgb(22, 27, 34),
-                Color32::from_rgb(33, 38, 45),
-                Color32::from_rgb(48, 54, 61),
-                Color32::from_rgb(230, 237, 243),
-                Color32::from_rgb(139, 148, 158),
-                Color32::from_rgb(48, 54, 61),
+                Color32::from_rgb(21, 24, 29),
+                Color32::from_rgb(25, 29, 35),
+                Color32::from_rgb(26, 29, 35),
+                Color32::from_rgb(38, 42, 49),
+                Color32::from_rgb(203, 206, 212),
+                Color32::from_rgb(141, 147, 158),
+                Color32::from_rgb(53, 57, 65),
             )
         } else {
             (
@@ -72,6 +72,15 @@ pub(crate) fn apply(context: &egui::Context) {
         visuals.widgets.active.weak_bg_fill = hover;
         visuals.widgets.active.bg_stroke = Stroke::new(1.0, muted);
         visuals.widgets.active.fg_stroke = Stroke::new(1.0, text);
+        if dark {
+            visuals.weak_text_color = Some(muted);
+            visuals.text_edit_bg_color = Some(Color32::from_rgb(24, 28, 34));
+            visuals.widgets.noninteractive.bg_stroke =
+                Stroke::new(1.0, Color32::from_rgb(31, 35, 41));
+            visuals.widgets.inactive.weak_bg_fill = raised;
+            visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, Color32::from_rgb(41, 46, 52));
+            visuals.widgets.active.fg_stroke = Stroke::new(1.0, Color32::from_rgb(229, 235, 244));
+        }
         for widget in [
             &mut visuals.widgets.noninteractive,
             &mut visuals.widgets.inactive,
@@ -82,4 +91,36 @@ pub(crate) fn apply(context: &egui::Context) {
             widget.expansion = 0.0;
         }
     });
+}
+
+pub(crate) fn badge_colors(visuals: &egui::Visuals, summary: bool) -> (Color32, Color32, Color32) {
+    if visuals.dark_mode {
+        (
+            if summary {
+                Color32::from_rgb(23, 27, 32)
+            } else {
+                Color32::from_rgb(35, 40, 48)
+            },
+            Color32::from_rgb(60, 64, 72),
+            Color32::from_rgb(47, 50, 57),
+        )
+    } else {
+        (
+            visuals.widgets.inactive.weak_bg_fill,
+            visuals.widgets.noninteractive.bg_stroke.color,
+            visuals.widgets.active.weak_bg_fill,
+        )
+    }
+}
+
+pub(crate) fn navigation_colors(visuals: &egui::Visuals) -> (Color32, Color32) {
+    if visuals.dark_mode {
+        // The tree composites its unfocused selection at 30% opacity over the rail.
+        (
+            Color32::from_rgb(43, 49, 58),
+            Color32::from_rgb(85, 96, 112),
+        )
+    } else {
+        (visuals.selection.bg_fill, visuals.selection.bg_fill)
+    }
 }

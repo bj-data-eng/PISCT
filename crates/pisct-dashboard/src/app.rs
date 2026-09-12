@@ -123,19 +123,16 @@ impl Dashboard {
         egui::Panel::top("dashboard-toolbar")
             .frame(
                 egui::Frame::new()
-                    .fill(ui.visuals().window_fill)
+                    .fill(if ui.visuals().dark_mode {
+                        ui.visuals().panel_fill
+                    } else {
+                        ui.visuals().window_fill
+                    })
                     .inner_margin(egui::Margin::symmetric(20, 12)),
             )
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(egui::RichText::new("PISCT").size(20.0).strong());
-                    egui::Frame::new()
-                        .fill(ui.visuals().widgets.inactive.bg_fill)
-                        .corner_radius(12)
-                        .inner_margin(egui::Margin::symmetric(10, 3))
-                        .show(ui, |ui| {
-                            ui.weak("Read-only");
-                        });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.menu_button("Theme", |ui| {
                             egui::widgets::global_theme_preference_buttons(ui);
@@ -220,7 +217,9 @@ impl Dashboard {
                     )],
                 };
                 self.tree.set_selected(selected);
-                ui.visuals_mut().widgets.inactive.weak_bg_fill = ui.visuals().selection.bg_fill;
+                let (selected, unfocused) = crate::theme::navigation_colors(ui.visuals());
+                ui.visuals_mut().selection.bg_fill = selected;
+                ui.visuals_mut().widgets.inactive.weak_bg_fill = unfocused;
                 ui.spacing_mut().interact_size.y = 24.0;
                 ui.spacing_mut().item_spacing.y = 4.0;
                 let (_, actions) =

@@ -44,7 +44,7 @@ impl TableState {
                     let close = egui::Frame::new()
                         .inner_margin(16)
                         .show(ui, |ui| {
-                            ui.heading(&table.title);
+                            ui.heading(egui::RichText::new(&table.title).strong());
                             ui.add_space(12.0);
                             details(ui, table, row, &mut actions)
                         })
@@ -132,7 +132,7 @@ impl TableState {
             .unwrap_or((&table.address, ""));
         ui.label(egui::RichText::new(ledger).monospace().weak());
         ui.horizontal(|ui| {
-            ui.heading(egui::RichText::new(&table.title).size(26.0));
+            ui.heading(egui::RichText::new(&table.title).size(26.0).strong());
             if ui
                 .small_button("Copy")
                 .on_hover_text("Copy table address")
@@ -295,9 +295,10 @@ fn cell(ui: &mut egui::Ui, text: &str, monospace: bool) -> egui::Response {
 }
 
 fn badge(ui: &mut egui::Ui, value: &str, count: Option<usize>) -> egui::Response {
+    let (fill, border, count_fill) = crate::theme::badge_colors(ui.visuals(), count.is_some());
     egui::Frame::new()
-        .fill(ui.visuals().widgets.inactive.weak_bg_fill)
-        .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
+        .fill(fill)
+        .stroke(egui::Stroke::new(1.0, border))
         .corner_radius(100)
         .inner_margin(egui::Margin::symmetric(10, 3))
         .show(ui, |ui| {
@@ -313,7 +314,7 @@ fn badge(ui: &mut egui::Ui, value: &str, count: Option<usize>) -> egui::Response
                     .on_hover_text(value);
                 if let Some(count) = count {
                     egui::Frame::new()
-                        .fill(ui.visuals().widgets.active.weak_bg_fill)
+                        .fill(count_fill)
                         .corner_radius(100)
                         .inner_margin(egui::Margin::symmetric(10, 2))
                         .show(ui, |ui| {
@@ -330,7 +331,7 @@ fn badge(ui: &mut egui::Ui, value: &str, count: Option<usize>) -> egui::Response
 fn details(ui: &mut egui::Ui, table: &Table, row: &Row, actions: &mut Vec<WidgetAction>) -> bool {
     let mut close = false;
     ui.horizontal(|ui| {
-        ui.heading("Row details");
+        ui.heading(egui::RichText::new("Row details").strong());
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             close = ui.button("Close details").clicked();
         });
