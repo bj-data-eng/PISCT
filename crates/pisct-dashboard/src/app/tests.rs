@@ -210,7 +210,7 @@ fn navigation_selection_has_one_stable_background_when_row_details_open() {
 }
 
 #[test]
-fn opening_and_closing_row_details_keeps_schema_footer_visible_and_clickable() {
+fn pagination_stays_at_the_pane_bottom_when_details_or_row_counts_change() {
     for size in [(1568.0, 900.0), (1568.0, 600.0), (900.0, 760.0)] {
         let mut harness = Harness::builder()
             .with_size(egui::vec2(size.0, size.1))
@@ -219,29 +219,46 @@ fn opening_and_closing_row_details_keeps_schema_footer_visible_and_clickable() {
                 fixture_dashboard(),
             );
         harness.run();
+        let mut pagination_bottom = None;
         for action in [None, Some("surgeist/L02/D01/V07"), Some("Close details")] {
             if let Some(action) = action {
                 harness.get_by_label(action).click();
                 harness.run();
             }
-            let schema = harness.get_by_label("Exact table schema L02/V01").rect();
+            if size.0 == 900.0 && action == Some("surgeist/L02/D01/V07") {
+                assert!(harness.query_by_label("Next  ›").is_none());
+                continue;
+            }
+            let pagination = harness.get_by_label("Next  ›").rect();
             let status = harness.get_by_label("Current snapshot · read-only").rect();
             assert!(
-                schema.top() >= 0.0 && schema.bottom() + 8.0 <= status.top(),
-                "schema footer must stay above app status at {size:?} after {action:?}: \
-                 schema={schema:?}, status={status:?}"
+                (8.0..=64.0).contains(&(status.top() - pagination.bottom())),
+                "pagination must sit just above app status at {size:?} after {action:?}: \
+                 pagination={pagination:?}, status={status:?}"
+            );
+            let before = *pagination_bottom.get_or_insert(pagination.bottom());
+            assert!((pagination.bottom() - before).abs() <= 1.0);
+            assert!(
+                harness
+                    .query_by_label("14 shown · 102 total rows")
+                    .is_some()
+            );
+            assert!(
+                harness
+                    .query_by_label("Exact table schema L02/V01")
+                    .is_none()
             );
         }
-        harness.get_by_label("surgeist/L02/D01/V07").click();
+        harness.state_mut().search = "no matching fixture row".into();
         harness.run();
-        harness.get_by_label("Exact table schema L02/V01").click();
-        harness.run();
-        assert_eq!(harness.state().location.key(), "surgeist/L02/V01");
-        assert!(matches!(
-            &harness.state().location,
-            Location::Ledger { request, .. }
-                if matches!(request.as_ref(), pisct_ledger::NavigationQuery::Definition(_))
-        ));
+        let pagination = harness.get_by_label("Next  ›").rect();
+        assert!((pagination.bottom() - pagination_bottom.unwrap()).abs() <= 1.0);
+        assert!(harness.query_by_label("0 shown · 102 total rows").is_some());
+        let empty = harness.get_by_label("No rows in this view.").rect();
+        assert!(
+            empty.bottom() + 40.0 < pagination.top(),
+            "the empty table must stay near its header, separate from pinned pagination"
+        );
     }
 }
 
