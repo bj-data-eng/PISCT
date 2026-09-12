@@ -7,6 +7,7 @@ mod config;
 mod connection;
 mod model;
 mod refresh;
+mod theme;
 mod widgets;
 
 #[cfg(test)]
@@ -22,7 +23,7 @@ pub fn run(config: DashboardConfig) -> Result<(), DashboardError> {
     let (owner, backend) = connection::BackendOwner::start(config, context.clone())?;
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1280.0, 820.0])
+            .with_inner_size([1440.0, 900.0])
             .with_min_inner_size([760.0, 520.0]),
         renderer: eframe::Renderer::Wgpu,
         persist_window: false,

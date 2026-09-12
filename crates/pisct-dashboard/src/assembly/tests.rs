@@ -32,6 +32,14 @@ async fn ledger_table_preserves_exact_rows_lf_text_and_current_schema() {
     .table
     .unwrap();
     assert_eq!(table.columns, ["Summary", "Detail", "State"]);
+    assert_eq!(table.choice_columns, [false, false, true]);
+    assert_eq!(table.total_rows, 40);
+    assert_eq!(table.progress.len(), 1);
+    assert_eq!(table.progress[0].column, "state");
+    assert_eq!(
+        table.progress[0].values,
+        [("closed".into(), 20), ("open".into(), 20)]
+    );
     assert_eq!(table.rows[0].cells[1], "first line 1\nsecond line 1");
     let exact = table.rows[0].read.location.clone();
     let row = load(&fixture.application, &exact, &cancellation, &mut cache)

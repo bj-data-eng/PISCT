@@ -1,0 +1,220 @@
+use super::*;
+use egui_kittest::{Harness, kittest::Queryable};
+
+fn fixture_dashboard() -> Dashboard {
+    use crate::model::{Link, ProgressGroup, Row, Table};
+    let (interests, _) = tokio::sync::watch::channel(Interest {
+        navigation: 1,
+        location: Location::Workspaces,
+        focused: true,
+    });
+    let (_, events) = tokio::sync::mpsc::channel(4);
+    let mut dashboard = Dashboard::new(Backend {
+        interests,
+        events,
+        shutdown: tokio_util::sync::CancellationToken::new(),
+    });
+    let titles = [
+        "Retain nested rules and declarations",
+        "Audit the generator surface",
+        "Cascading Style Sheets Level 2",
+        "CSS Syntax Module Level 3",
+        "CSS Style Attributes",
+        "Media Queries Level 3",
+        "CSS Conditional Rules Module",
+        "Selectors Level 3",
+        "CSS Namespaces Module",
+        "CSS Cascading and Inheritance",
+        "CSS Values and Units",
+        "CSS Custom Properties",
+        "CSS Box Model",
+        "CSS Color",
+    ];
+    let requirements = [
+        "css.syntax.authored-nesting",
+        "css.tooling.public-api",
+        "module.css2",
+        "module.css-syntax-3",
+        "module.css-style-attr",
+        "module.mediaqueries-3",
+        "module.css-conditional-3",
+        "module.selectors-3",
+        "module.css-namespaces-3",
+        "module.css-cascade-4",
+        "module.css-values-3",
+        "module.css-variables-1",
+        "module.css-box-3",
+        "module.css-color-4",
+    ];
+    let table = Table {
+        title: "CSS conformance".into(), address: "surgeist/L02/V01".into(),
+        columns: ["Requirement", "Title", "State", "Source", "Owner / phase", "Details"].map(str::to_owned).to_vec(),
+        choice_columns: vec![false, false, true, false, false, false], total_rows: 102,
+        progress: vec![ProgressGroup { column: "state".into(), values: vec![
+            ("downstream".into(),2), ("in-progress".into(),10), ("open".into(),76), ("verified".into(),14)] }],
+        rows: titles.iter().enumerate().map(|(index,title)| {
+            let address = format!("surgeist/L02/D{:02}/V{:02}", index + 1, if index == 0 {7} else {1});
+            Row { read: Link { label: address.clone(), location: assembly::address(&address, "").unwrap() }, address,
+                cells: vec![requirements[index].into(), (*title).into(), match index {0=>"in-progress",1=>"verified",_=>"open"}.into(),
+                "CSS Syntax Module Level 3".into(), "surgeist-css / authored syntax".into(),
+                "Preserve nested rule structure and declaration order.\nVerify parsing against the authored syntax cases.".into()] }
+        }).collect(), next: None,
+    };
+    fn workspace(name: &str, ledgers: &[(&str, &str)]) -> NavigationNode {
+        NavigationNode {
+            _source_lease: None,
+            children_loaded: true,
+            id: name.into(),
+            title: name.into(),
+            location: Location::Workspace(name.into()),
+            children: ledgers
+                .iter()
+                .map(|(code, title)| NavigationNode {
+                    _source_lease: None,
+                    children_loaded: true,
+                    id: format!("{name}/{code}"),
+                    title: format!("{code} · {title}"),
+                    location: assembly::address(&format!("{name}/{code}"), "").unwrap(),
+                    children: vec![],
+                })
+                .collect(),
+        }
+    }
+    dashboard.navigation = vec![
+        workspace("pisct", &[("L01", "PISCT defects")]),
+        workspace(
+            "surgeist",
+            &[("L01", "Integration findings"), ("L02", "CSS conformance")],
+        ),
+    ];
+    dashboard.location = assembly::address("surgeist/L02", "").unwrap();
+    dashboard.view.current = Some(Snapshot {
+        title: table.title.clone(),
+        table: Some(table),
+        ..Snapshot::default()
+    });
+    dashboard.notice = "Current snapshot · read-only".into();
+    dashboard.view.stale = false;
+    dashboard
+}
+
+#[test]
+#[ignore = "renders review artifacts to PISCT_DASHBOARD_RENDER_DIR"]
+fn render_dashboard_design() {
+    let directory = std::path::PathBuf::from(
+        std::env::var_os("PISCT_DASHBOARD_RENDER_DIR").expect("output directory"),
+    );
+    std::fs::create_dir_all(&directory).unwrap();
+    for (name, theme, width) in [
+        ("dark", egui::Theme::Dark, 1568.0),
+        ("light", egui::Theme::Light, 1568.0),
+        ("narrow", egui::Theme::Dark, 900.0),
+    ] {
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(width, 1000.0))
+            .build_ui_state(
+                move |ui, dashboard: &mut Dashboard| {
+                    ui.ctx().set_theme(theme);
+                    dashboard.show(ui);
+                },
+                fixture_dashboard(),
+            );
+        harness.run();
+        harness.get_by_label("surgeist/L02/D01/V07").click();
+        harness.run();
+        assert!(harness.query_by_label("Close details").is_some());
+        harness
+            .render()
+            .unwrap()
+            .save(directory.join(format!("pisct-dashboard-{name}.png")))
+            .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn previous_page_returns_to_the_table_and_refresh_clears_page_history() {
+    let directory = tempfile::tempdir().unwrap();
+    let fixture = crate::test_support::Fixture::start(&directory.path().join("registry.db")).await;
+    let seed = fixture.seed_ledger().await;
+    let location =
+        assembly::address(&format!("{}/{}", fixture.workspace, seed.ledger.path()), "").unwrap();
+    let cancellation = tokio_util::sync::CancellationToken::new();
+    let mut cache = assembly::Cache::new(64 * 1024 * 1024);
+    let first = assembly::load(&fixture.application, &location, &cancellation, &mut cache)
+        .await
+        .unwrap();
+    let next = first
+        .table
+        .as_ref()
+        .unwrap()
+        .next
+        .as_ref()
+        .unwrap()
+        .location
+        .clone();
+    let second = assembly::load(&fixture.application, &next, &cancellation, &mut cache)
+        .await
+        .unwrap();
+    let mut dashboard = fixture_dashboard();
+    dashboard.location = location.clone();
+    dashboard.view.current = Some(first.clone());
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(1440.0, 900.0))
+        .build_ui_state(
+            |ui, dashboard: &mut Dashboard| dashboard.show(ui),
+            dashboard,
+        );
+    harness.run();
+    harness.get_by_label("Next  ›").click();
+    harness.run();
+    assert_eq!(harness.state().location.key(), next.key());
+    assert_eq!(harness.state().history.len(), 1);
+    harness.state_mut().view.current = Some(second);
+    harness.run();
+    harness.get_by_label("‹  Previous").click();
+    harness.run();
+    assert_eq!(harness.state().location.key(), location.key());
+    assert!(harness.state().history.is_empty());
+    harness.state_mut().view.current = Some(first);
+    harness.run();
+    harness.get_by_label("Next  ›").click();
+    harness.run();
+    harness.get_by_label("Refresh").click();
+    harness.run();
+    assert!(harness.state().history.is_empty());
+    assert!(
+        matches!(&harness.state().location, Location::Ledger {request, ..}
+        if matches!(request.as_ref(), pisct_ledger::NavigationQuery::Status(_)))
+    );
+}
+
+#[test]
+fn open_address_control_reveals_navigation_on_demand() {
+    let (interests, _received) = tokio::sync::watch::channel(Interest {
+        navigation: 1,
+        location: Location::Workspaces,
+        focused: true,
+    });
+    let (_events, received_events) = tokio::sync::mpsc::channel(4);
+    let mut dashboard = Dashboard::new(Backend {
+        interests,
+        events: received_events,
+        shutdown: tokio_util::sync::CancellationToken::new(),
+    });
+    dashboard.view.current = Some(Snapshot::default());
+    let mut harness = Harness::new_ui_state(
+        |ui, dashboard: &mut Dashboard| dashboard.show(ui),
+        dashboard,
+    );
+    assert!(
+        harness.query_by_label("Open").is_none(),
+        "address entry starts collapsed"
+    );
+    harness.get_by_label("Open address").click();
+    harness.run();
+    harness.state_mut().address = "sample/L01/D01/V01".into();
+    harness.get_by_label("Open").click();
+    harness.run();
+    assert_eq!(harness.state().location.key(), "sample/L01/D01/V01");
+    assert!(harness.query_by_label("Open").is_none());
+}

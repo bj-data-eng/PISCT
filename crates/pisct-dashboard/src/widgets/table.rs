@@ -1,139 +1,351 @@
-use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 
 use egui_extras::{Column, TableBuilder};
 
 use super::WidgetAction;
-use crate::model::Table;
+use crate::model::{Row, Table};
 
 #[derive(Default)]
 pub(super) struct TableState {
-    widths: BTreeMap<String, Vec<f32>>,
+    selected: Option<(String, String)>,
+    schema: Option<(String, Vec<String>)>,
+    hidden: BTreeSet<usize>,
 }
 
 impl TableState {
     pub(super) fn begin_frame(&mut self, table: Option<&Table>) {
-        self.widths
-            .retain(|address, _| table.is_some_and(|table| &table.address == address));
+        if self.selected.as_ref().is_some_and(|(ledger, address)| {
+            !table.is_some_and(|table| {
+                &table.address == ledger && table.rows.iter().any(|row| &row.address == address)
+            })
+        }) {
+            self.selected = None;
+        }
+        let schema = table.map(|table| (table.address.clone(), table.columns.clone()));
+        if self.schema != schema {
+            self.hidden.clear();
+            self.schema = schema;
+        }
     }
 
     pub(super) fn show(
         &mut self,
         ui: &mut egui::Ui,
         table: &Table,
-        search: &str,
+        search: &mut String,
+        can_go_back: bool,
     ) -> Vec<WidgetAction> {
         let mut actions = Vec::new();
         ui.push_id((&table.address, "ledger"), |ui| {
-            ui.heading(&table.title);
-            ui.horizontal(|ui| {
-                ui.monospace(&table.address);
-                if ui.small_button("Copy table address").clicked() {
-                    ui.ctx().copy_text(table.address.clone());
-                }
-            });
-            if !table.progress.is_empty() {
-                ui.strong("Owner progress");
-                for (owner, progress) in &table.progress {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.monospace(owner);
-                        ui.label(progress);
-                    });
-                }
-            }
-            let query = search.to_lowercase();
-            let rows = table
-                .rows
-                .iter()
-                .filter(|row| {
-                    query.is_empty()
-                        || row.address.to_lowercase().contains(&query)
-                        || row
-                            .cells
-                            .iter()
-                            .any(|cell| cell.to_lowercase().contains(&query))
-                })
-                .collect::<Vec<_>>();
-            let widths = self.widths.entry(table.address.clone()).or_default();
-            egui::ScrollArea::horizontal()
-                .id_salt(("ledger-columns", &table.address))
-                .show(ui, |ui| {
-                    let mut builder = TableBuilder::new(ui)
-                        .id_salt((&table.address, &table.columns))
-                        .striped(true)
-                        .resizable(true)
-                        .max_scroll_height(420.0);
-                    for index in 0..table.columns.len() + 2 {
-                        let width = widths.get(index).copied().unwrap_or(if index == 0 {
-                            210.0
-                        } else {
-                            160.0
-                        });
-                        builder =
-                            builder.column(Column::initial(width).range(72.0..=640.0).clip(true));
-                    }
-                    builder
-                        .header(28.0, |mut header| {
-                            header.col(|ui| {
-                                ui.strong("Address");
-                            });
-                            for column in &table.columns {
-                                header.col(|ui| {
-                                    ui.strong(column);
-                                });
-                            }
-                            header.col(|ui| {
-                                ui.strong("Detail");
-                            });
-                        })
-                        .body(|body| {
-                            *widths = body.widths().to_vec();
-                            body.rows(26.0, rows.len(), |mut rendered| {
-                                let row = rows[rendered.index()];
-                                rendered.col(|ui| {
-                                    ui.add(
-                                        egui::Label::new(
-                                            egui::RichText::new(&row.address).monospace(),
-                                        )
-                                        .selectable(true)
-                                        .show_tooltip_when_elided(false)
-                                        .truncate(),
-                                    )
-                                    .on_hover_text(&row.address);
-                                });
-                                for index in 0..table.columns.len() {
-                                    let cell =
-                                        row.cells.get(index).map(String::as_str).unwrap_or("—");
-                                    rendered.col(|ui| {
-                                        ui.add(
-                                            egui::Label::new(cell)
-                                                .selectable(true)
-                                                .show_tooltip_when_elided(false)
-                                                .truncate(),
-                                        )
-                                        .on_hover_text(cell);
-                                    });
-                                }
-                                rendered.col(|ui| {
-                                    if ui.link(&row.read.label).clicked() {
-                                        actions.push(WidgetAction::Navigate(
-                                            row.read.location.clone(),
-                                        ));
-                                    }
-                                });
-                            });
-                        });
-                });
-            if rows.is_empty() {
-                ui.weak("No rows in this view.");
-            }
-            if let Some(next) = &table.next
-                && ui.link(&next.label).clicked()
+            if let Some((_, address)) = &self.selected
+                && let Some(row) = table.rows.iter().find(|row| &row.address == address)
             {
-                actions.push(WidgetAction::Navigate(next.location.clone()));
+                if ui.available_width() < 850.0 {
+                    let close = egui::Frame::new()
+                        .inner_margin(16)
+                        .show(ui, |ui| {
+                            ui.heading(&table.title);
+                            ui.add_space(12.0);
+                            details(ui, table, row, &mut actions)
+                        })
+                        .inner;
+                    if close {
+                        self.selected = None;
+                    }
+                    return;
+                }
+                let mut close = false;
+                egui::Panel::right("row-details")
+                    .default_size(340.0)
+                    .size_range(240.0..=520.0)
+                    .resizable(true)
+                    .frame(egui::Frame::new().inner_margin(20))
+                    .show(ui, |ui| {
+                        close = details(ui, table, row, &mut actions);
+                    });
+                if close {
+                    self.selected = None;
+                }
             }
+            egui::Frame::new().inner_margin(16).show(ui, |ui| {
+                ui.set_clip_rect(ui.clip_rect().intersect(ui.max_rect()));
+                self.header(ui, table, search);
+                let query = search.to_lowercase();
+                let rows = table
+                    .rows
+                    .iter()
+                    .filter(|row| {
+                        query.is_empty()
+                            || row.address.to_lowercase().contains(&query)
+                            || row
+                                .cells
+                                .iter()
+                                .any(|cell| cell.to_lowercase().contains(&query))
+                    })
+                    .collect::<Vec<_>>();
+                self.rows(ui, table, &rows);
+                ui.add_space(12.0);
+                ui.horizontal(|ui| {
+                    ui.weak(format!(
+                        "{} shown · {} total rows",
+                        rows.len(),
+                        table.total_rows
+                    ));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui
+                            .add_enabled(table.next.is_some(), egui::Button::new("Next  ›"))
+                            .clicked()
+                            && let Some(next) = &table.next
+                        {
+                            actions.push(WidgetAction::Navigate(next.location.clone()));
+                        }
+                        if ui
+                            .add_enabled(can_go_back, egui::Button::new("‹  Previous"))
+                            .clicked()
+                        {
+                            actions.push(WidgetAction::Back);
+                        }
+                    });
+                });
+            });
         });
         actions
     }
+
+    fn header(&mut self, ui: &mut egui::Ui, table: &Table, search: &mut String) {
+        let (ledger, revision) = table
+            .address
+            .rsplit_once('/')
+            .unwrap_or((&table.address, ""));
+        ui.label(egui::RichText::new(ledger).monospace().weak());
+        ui.horizontal(|ui| {
+            ui.heading(egui::RichText::new(&table.title).size(26.0));
+            if ui
+                .small_button("Copy")
+                .on_hover_text("Copy table address")
+                .clicked()
+            {
+                ui.ctx().copy_text(table.address.clone());
+            }
+        });
+        ui.weak(format!("{} rows · Schema {}", table.total_rows, revision));
+        ui.add_space(10.0);
+        for group in &table.progress {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(&group.column);
+                for (value, count) in &group.values {
+                    badge(ui, value, Some(*count));
+                }
+            });
+        }
+        ui.add_space(14.0);
+        ui.horizontal(|ui| {
+            let width = (ui.available_width() - 110.0).max(60.0);
+            ui.add_sized(
+                [width, 32.0],
+                egui::TextEdit::singleline(search).hint_text("Search rows…"),
+            );
+            ui.menu_button("Columns", |ui| {
+                for (index, label) in table.columns.iter().enumerate() {
+                    let mut visible = !self.hidden.contains(&index);
+                    if ui.checkbox(&mut visible, label).changed() {
+                        if visible {
+                            self.hidden.remove(&index);
+                        } else {
+                            self.hidden.insert(index);
+                        }
+                    }
+                }
+            });
+        });
+        ui.add_space(14.0);
+    }
+
+    fn rows(&mut self, ui: &mut egui::Ui, table: &Table, rows: &[&Row]) {
+        let visible = (0..table.columns.len())
+            .filter(|index| !self.hidden.contains(index))
+            .collect::<Vec<_>>();
+        let height = (ui.available_height() - 112.0).max(80.0);
+        egui::Frame::new()
+            .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
+            .corner_radius(6)
+            .show(ui, |ui| {
+                egui::ScrollArea::horizontal()
+                    .id_salt(("ledger-columns", &table.address))
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        let mut builder = TableBuilder::new(ui)
+                            .id_salt((&table.address, &table.columns, &visible))
+                            .striped(false)
+                            .resizable(true)
+                            .sense(egui::Sense::click())
+                            .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
+                            .min_scrolled_height(height)
+                            .max_scroll_height(height)
+                            .column(Column::initial(210.0).range(100.0..=640.0).clip(true));
+                        for index in &visible {
+                            let width =
+                                if table.choice_columns.get(*index).copied().unwrap_or(false) {
+                                    130.0
+                                } else {
+                                    220.0
+                                };
+                            builder = builder
+                                .column(Column::initial(width).range(72.0..=640.0).clip(true));
+                        }
+                        builder
+                            .header(38.0, |mut header| {
+                                header.col(|ui| {
+                                    ui.add_space(8.0);
+                                    ui.strong("Address");
+                                });
+                                for index in &visible {
+                                    header.col(|ui| {
+                                        ui.add_space(8.0);
+                                        ui.strong(&table.columns[*index]);
+                                    });
+                                }
+                            })
+                            .body(|body| {
+                                body.rows(40.0, rows.len(), |mut rendered| {
+                                    let row = rows[rendered.index()];
+                                    rendered.set_overline(true);
+                                    rendered.set_selected(
+                                        self.selected
+                                            .as_ref()
+                                            .is_some_and(|(_, address)| address == &row.address),
+                                    );
+                                    let mut clicked = false;
+                                    rendered.col(|ui| {
+                                        ui.add_space(8.0);
+                                        clicked |= cell(ui, &row.address, true).clicked();
+                                    });
+                                    for index in &visible {
+                                        let value = row
+                                            .cells
+                                            .get(*index)
+                                            .map(String::as_str)
+                                            .unwrap_or("—");
+                                        rendered.col(|ui| {
+                                            ui.add_space(8.0);
+                                            if table
+                                                .choice_columns
+                                                .get(*index)
+                                                .copied()
+                                                .unwrap_or(false)
+                                            {
+                                                clicked |= badge(ui, value, None).clicked();
+                                            } else {
+                                                clicked |= cell(ui, value, false).clicked();
+                                            }
+                                        });
+                                    }
+                                    let response = rendered.response();
+                                    if clicked || response.clicked() {
+                                        self.selected =
+                                            Some((table.address.clone(), row.address.clone()));
+                                    }
+                                });
+                            });
+                    });
+            });
+        if rows.is_empty() {
+            ui.weak("No rows in this view.");
+        }
+    }
+}
+
+fn cell(ui: &mut egui::Ui, text: &str, monospace: bool) -> egui::Response {
+    let text_style = if monospace {
+        egui::RichText::new(text).monospace()
+    } else {
+        egui::RichText::new(text)
+    };
+    ui.add(
+        egui::Label::new(text_style)
+            .selectable(false)
+            .sense(egui::Sense::click())
+            .show_tooltip_when_elided(false)
+            .truncate(),
+    )
+    .on_hover_text(text)
+}
+
+fn badge(ui: &mut egui::Ui, value: &str, count: Option<usize>) -> egui::Response {
+    egui::Frame::new()
+        .fill(ui.visuals().widgets.inactive.weak_bg_fill)
+        .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
+        .corner_radius(100)
+        .inner_margin(egui::Margin::symmetric(10, 3))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                let response = ui
+                    .add(
+                        egui::Label::new(value)
+                            .selectable(false)
+                            .show_tooltip_when_elided(false)
+                            .truncate(),
+                    )
+                    .on_hover_text(value);
+                if let Some(count) = count {
+                    egui::Frame::new()
+                        .fill(ui.visuals().widgets.active.weak_bg_fill)
+                        .corner_radius(100)
+                        .inner_margin(egui::Margin::symmetric(6, 1))
+                        .show(ui, |ui| {
+                            ui.label(egui::RichText::new(count.to_string()).size(12.0));
+                        });
+                }
+                response
+            })
+            .inner
+        })
+        .inner
+}
+
+fn details(ui: &mut egui::Ui, table: &Table, row: &Row, actions: &mut Vec<WidgetAction>) -> bool {
+    let mut close = false;
+    ui.horizontal(|ui| {
+        ui.heading("Row details");
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            close = ui.button("Close details").clicked();
+        });
+    });
+    ui.add_space(12.0);
+    ui.horizontal_wrapped(|ui| {
+        ui.monospace(&row.address);
+        if ui.small_button("Copy row address").clicked() {
+            ui.ctx().copy_text(row.address.clone());
+        }
+    });
+    ui.add_space(20.0);
+    egui::Panel::bottom("row-detail-footer")
+        .frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(0, 12)))
+        .show(ui, |ui| {
+            ui.separator();
+            ui.weak(format!(
+                "Revision {}",
+                row.address.rsplit('/').next().unwrap_or("")
+            ));
+            if ui.button("Open exact revision").clicked() {
+                actions.push(WidgetAction::Navigate(row.read.location.clone()));
+            }
+        });
+    egui::ScrollArea::vertical()
+        .id_salt("row-detail-fields")
+        .show(ui, |ui| {
+            for (index, column) in table.columns.iter().enumerate() {
+                ui.label(egui::RichText::new(column.to_uppercase()).small().weak());
+                let value = row.cells.get(index).map(String::as_str).unwrap_or("—");
+                if table.choice_columns.get(index).copied().unwrap_or(false) {
+                    badge(ui, value, None);
+                } else {
+                    ui.add(egui::Label::new(value).selectable(true).wrap());
+                }
+                ui.add_space(20.0);
+            }
+        });
+    close
 }
 
 #[cfg(test)]
@@ -147,6 +359,7 @@ mod tests {
             title: "CSS conformance".into(),
             address: "surgeist/L02/V01".into(),
             columns: vec!["Title".into(), "Details".into()],
+            total_rows: 1,
             rows: vec![Row {
                 address: "surgeist/L02/D01/V07".into(),
                 cells: vec!["Nested rules".into(), "First line\nSecond line".into()],
@@ -160,14 +373,86 @@ mod tests {
     }
 
     #[test]
-    fn selecting_a_row_opens_details_without_navigation_and_close_restores_table() {
+    fn hiding_a_column_preserves_its_searchable_content_and_row_details() {
         let mut harness = Harness::new_ui_state(
-            |ui, state: &mut (TableState, Table, Vec<WidgetAction>)| {
+            |ui, state: &mut (TableState, Table, String)| {
                 state.0.begin_frame(Some(&state.1));
-                state.2.extend(state.0.show(ui, &state.1, ""));
+                state.0.show(ui, &state.1, &mut state.2, false);
             },
-            (TableState::default(), detail_fixture(), Vec::new()),
+            (TableState::default(), detail_fixture(), String::new()),
         );
+        harness.get_by_label("Columns").click();
+        harness.run();
+        harness
+            .get_by_role_and_label(egui::accesskit::Role::CheckBox, "Details")
+            .click();
+        harness.run();
+        harness.key_press(egui::Key::Escape);
+        harness.run();
+        assert!(harness.query_by_label("First line\nSecond line").is_none());
+        harness.state_mut().2 = "Second line".into();
+        harness.run();
+        assert!(harness.query_by_label("Nested rules").is_some());
+        harness.get_by_label("Nested rules").click();
+        harness.run();
+        assert!(harness.query_by_label("First line\nSecond line").is_some());
+    }
+
+    #[test]
+    fn arbitrary_choice_groups_keep_their_labels_counts_and_neutral_colors() {
+        let mut table = detail_fixture();
+        table.progress = vec![crate::model::ProgressGroup {
+            column: "Disposition".into(),
+            values: vec![("kumquat".into(), 7), ("awaiting moonlight".into(), 2)],
+        }];
+        let harness = Harness::new_ui_state(
+            |ui, state: &mut (TableState, Table)| {
+                state.0.show(ui, &state.1, &mut String::new(), false);
+            },
+            (TableState::default(), table),
+        );
+        for label in ["Disposition", "kumquat", "7", "awaiting moonlight", "2"] {
+            assert!(
+                harness.query_by_label(label).is_some(),
+                "missing summary {label}"
+            );
+        }
+        let palette = |value: &str| {
+            let harness = Harness::new_ui(|ui| {
+                badge(ui, value, Some(7));
+            });
+            harness
+                .output()
+                .shapes
+                .iter()
+                .filter_map(|shape| {
+                    if let egui::Shape::Rect(rect) = &shape.shape {
+                        Some((rect.fill, rect.stroke.color))
+                    } else {
+                        None
+                    }
+                })
+                .collect::<Vec<_>>()
+        };
+        let neutral = palette("kumquat");
+        assert!(!neutral.is_empty());
+        assert_eq!(palette("critical"), neutral);
+        assert_eq!(palette("resolved"), neutral);
+    }
+
+    #[test]
+    fn selecting_a_row_opens_details_without_navigation_and_close_restores_table() {
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(1200.0, 900.0))
+            .build_ui_state(
+                |ui, state: &mut (TableState, Table, Vec<WidgetAction>)| {
+                    state.0.begin_frame(Some(&state.1));
+                    state
+                        .2
+                        .extend(state.0.show(ui, &state.1, &mut String::new(), false));
+                },
+                (TableState::default(), detail_fixture(), Vec::new()),
+            );
         harness.get_by_label("Nested rules").click();
         harness.run();
         assert!(
@@ -177,6 +462,7 @@ mod tests {
         assert!(harness.query_by_label("Close details").is_some());
         assert!(harness.query_by_label("Open exact revision").is_some());
         assert!(harness.query_by_label("CSS conformance").is_some());
+        assert!(harness.query_by_label("Address").is_some());
         harness.get_by_label("Close details").click();
         harness.run();
         assert!(harness.query_by_label("Open exact revision").is_none());
@@ -184,11 +470,33 @@ mod tests {
     }
 
     #[test]
+    fn narrow_view_shows_readable_details_and_close_returns_to_the_table() {
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(640.0, 760.0))
+            .build_ui_state(
+                |ui, state: &mut (TableState, Table)| {
+                    state.0.begin_frame(Some(&state.1));
+                    state.0.show(ui, &state.1, &mut String::new(), false);
+                },
+                (TableState::default(), detail_fixture()),
+            );
+        harness.get_by_label("Nested rules").click();
+        harness.run();
+        assert!(harness.query_by_label("Close details").is_some());
+        assert!(harness.query_by_label("First line\nSecond line").is_some());
+        assert!(harness.query_by_label("Address").is_none());
+        harness.get_by_label("Close details").click();
+        harness.run();
+        assert!(harness.query_by_label("Address").is_some());
+        assert!(harness.query_by_label("Close details").is_none());
+    }
+
+    #[test]
     fn selected_details_survive_refresh_but_clear_when_the_page_changes() {
         let mut harness = Harness::new_ui_state(
             |ui, state: &mut (TableState, Table)| {
                 state.0.begin_frame(Some(&state.1));
-                state.0.show(ui, &state.1, "");
+                state.0.show(ui, &state.1, &mut String::new(), false);
             },
             (TableState::default(), detail_fixture()),
         );
@@ -238,11 +546,12 @@ mod tests {
                 }],
                 progress: Vec::new(),
                 next: None,
+                ..Table::default()
             };
             let mut harness = Harness::new_ui_state(
                 |ui, state: &mut (TableState, Table)| {
                     ui.style_mut().interaction.tooltip_delay = 0.0;
-                    state.0.show(ui, &state.1, "");
+                    state.0.show(ui, &state.1, &mut String::new(), false);
                 },
                 (TableState::default(), table),
             );
@@ -289,20 +598,25 @@ mod tests {
                     },
                 })
                 .collect(),
-            progress: vec![("P01/I01".into(), "3 of 8 complete".into())],
+            progress: Vec::new(),
             next: None,
+            ..Table::default()
         };
         let mut harness = Harness::new_ui_state(
             |ui, state: &mut (TableState, Table, Vec<WidgetAction>)| {
-                state.2.extend(state.0.show(ui, &state.1, ""));
+                state
+                    .2
+                    .extend(state.0.show(ui, &state.1, &mut String::new(), false));
             },
             (TableState::default(), table, Vec::new()),
         );
         assert!(
-            harness.query_by_label("Read row0999").is_none(),
+            harness.query_by_label("issues/0999").is_none(),
             "offscreen rows must not be rendered"
         );
-        harness.get_by_label("Read row0000").click();
+        harness.get_by_label("issues/0000").click();
+        harness.run();
+        harness.get_by_label("Open exact revision").click();
         harness.run();
         assert!(
             matches!(harness.state().2.last(), Some(WidgetAction::Navigate(Location::Workspace(target))) if target == "exact-row-0")

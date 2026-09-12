@@ -1,6 +1,6 @@
 //! Owner-guarded table pages; historical rows never adopt a current schema.
 use super::*;
-use crate::model::{Link, Row, Table};
+use crate::model::{Link, ProgressGroup, Row, Table};
 use pisct_ledger as ledger;
 
 pub(super) async fn status(
@@ -33,6 +33,17 @@ pub(super) async fn table(
         || page.guard().workspace().as_str() != workspace
     {
         return Err(protocol("ledger table belongs to another workspace"));
+    }
+    let ledger::NavigationResult::Status(status) = session
+        .ask(&ledger::NavigationQuery::Status(
+            page.ledger().path().clone(),
+        ))
+        .await?
+    else {
+        return Err(protocol("ledger status returned another result"));
+    };
+    if status.guard() != page.guard() || status.ledger() != page.ledger() {
+        return Err(stale());
     }
     let definition = page.definition();
     let mut rows = Vec::new();
@@ -88,6 +99,18 @@ pub(super) async fn table(
             .map(|column| column.label().to_string())
             .collect(),
         rows,
+        choice_columns: definition
+            .schema()
+            .columns()
+            .iter()
+            .map(|column| {
+                matches!(
+                    column.column_type(),
+                    ledger::ColumnType::Boolean | ledger::ColumnType::Choice(_)
+                )
+            })
+            .collect(),
+        total_rows: status.rows(),
         progress: progress_text(page.progress()),
         next,
     };
@@ -152,26 +175,34 @@ pub(super) fn defect(
     for cell in value.row().cells() {
         session.activity(cell.key().to_string(), cell_text(cell.value()))?;
     }
-    Ok(())
+    session.link(Link {
+        label: "Current table".into(),
+        location: address::read_location(
+            workspace,
+            &value.revision().path().ledger().to_string(),
+            ledger::NavigationQuery::Status(value.revision().path().ledger().clone()),
+        ),
+    })
 }
-pub(super) fn progress_text(values: &[ledger::ProgressCount]) -> Vec<(String, String)> {
-    values
-        .iter()
-        .map(|value| {
-            (
-                format!(
-                    "{} = {}",
-                    value.column(),
-                    match value.value() {
-                        ledger::ProgressValue::Boolean(value) => value.to_string(),
-                        ledger::ProgressValue::Choice(value) => value.to_string(),
-                        ledger::ProgressValue::Unset => "unset".into(),
-                    }
-                ),
-                value.count().to_string(),
-            )
-        })
-        .collect()
+pub(super) fn progress_text(values: &[ledger::ProgressCount]) -> Vec<ProgressGroup> {
+    let mut groups: Vec<ProgressGroup> = Vec::new();
+    for value in values {
+        let column = value.column().to_string();
+        let text = match value.value() {
+            ledger::ProgressValue::Boolean(value) => value.to_string(),
+            ledger::ProgressValue::Choice(value) => value.to_string(),
+            ledger::ProgressValue::Unset => "unset".into(),
+        };
+        if let Some(group) = groups.iter_mut().find(|group| group.column == column) {
+            group.values.push((text, value.count()));
+        } else {
+            groups.push(ProgressGroup {
+                column,
+                values: vec![(text, value.count())],
+            });
+        }
+    }
+    groups
 }
 fn cell_text(value: &ledger::CellValue) -> String {
     match value {
@@ -221,6 +252,8 @@ fn column_type(value: &ledger::ColumnType) -> String {
 fn table_bytes(value: &Table) -> usize {
     value.title.len()
         + value.address.len()
+        + value.choice_columns.len()
+        + std::mem::size_of::<usize>()
         + value.columns.iter().map(String::len).sum::<usize>()
         + value
             .rows
@@ -235,7 +268,14 @@ fn table_bytes(value: &Table) -> usize {
         + value
             .progress
             .iter()
-            .map(|(a, b)| a.len() + b.len())
+            .map(|group| {
+                group.column.len()
+                    + group
+                        .values
+                        .iter()
+                        .map(|(value, _)| value.len() + std::mem::size_of::<usize>())
+                        .sum::<usize>()
+            })
             .sum::<usize>()
         + value
             .next

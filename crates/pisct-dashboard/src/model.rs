@@ -56,13 +56,21 @@ pub(crate) struct Row {
     pub(crate) read: Link,
 }
 
+#[derive(Clone, Debug)]
+pub(crate) struct ProgressGroup {
+    pub(crate) column: String,
+    pub(crate) values: Vec<(String, usize)>,
+}
+
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Table {
     pub(crate) title: String,
     pub(crate) address: String,
     pub(crate) columns: Vec<String>,
     pub(crate) rows: Vec<Row>,
-    pub(crate) progress: Vec<(String, String)>,
+    pub(crate) choice_columns: Vec<bool>,
+    pub(crate) total_rows: usize,
+    pub(crate) progress: Vec<ProgressGroup>,
     pub(crate) next: Option<Link>,
 }
 

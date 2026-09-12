@@ -19,8 +19,8 @@ to its terminal until the application closes.
 ## Reading ledgers
 
 The workspace directory is read from the selected registry. Selecting a
-workspace opens a query-only ledger snapshot and lists its ledgers. The address
-box accepts only an explicit workspace, `workspace/L01`, `workspace/L01/V01`,
+workspace opens a query-only ledger snapshot and lists its ledgers. **Open address**
+reveals an address box that accepts only an explicit workspace, `workspace/L01`, `workspace/L01/V01`,
 `workspace/L01/D01`, or `workspace/L01/D01/V01`.
 
 Tables retain the owner-provided schema, ordered rows, exact row revisions,
@@ -28,6 +28,17 @@ progress counts, and guarded continuation pages. Historical row and definition
 reads do not adopt a newer schema. Text cells preserve authored LF multiline
 content. A continuation that becomes stale remains an error requiring a fresh
 latest-table read.
+
+Choice and boolean counts appear as neutral badges grouped by column. Labels
+and values come from each ledger's schema; colors never assign meaning to them.
+Search matches all cells on the loaded page, including columns hidden through
+**Columns**. Counts and the total-row indicator cover the whole ledger.
+
+Select a row to inspect its complete fields alongside the table. Narrow windows
+show details in the content area; closing details returns to the table. **Open
+exact revision** reads the immutable row address separately. **Previous** returns
+to a visited table page; **Refresh** starts a latest-table read and clears page
+history. Column visibility is local to the displayed schema.
 
 ## Refresh and shutdown
 

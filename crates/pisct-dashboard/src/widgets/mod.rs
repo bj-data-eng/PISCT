@@ -7,6 +7,7 @@ use crate::model::{Location, Snapshot};
 #[derive(Clone, Debug)]
 pub(crate) enum WidgetAction {
     Navigate(Location),
+    Back,
 }
 
 #[derive(Default)]
@@ -19,18 +20,30 @@ impl WidgetState {
         &mut self,
         ui: &mut egui::Ui,
         snapshot: &Snapshot,
-        search: &str,
+        search: &mut String,
+        can_go_back: bool,
     ) -> Vec<WidgetAction> {
         let mut actions = Vec::new();
         self.tables.begin_frame(snapshot.table.as_ref());
+        if let Some(table) = &snapshot.table {
+            actions.extend(self.tables.show(ui, table, search, can_go_back));
+            for link in &snapshot.links {
+                if ui.link(&link.label).clicked() {
+                    actions.push(WidgetAction::Navigate(link.location.clone()));
+                }
+            }
+            return actions;
+        }
         egui::ScrollArea::vertical()
             .id_salt("dashboard-ledger")
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 ui.style_mut().interaction.selectable_labels = true;
-                if let Some(table) = &snapshot.table {
-                    actions.extend(self.tables.show(ui, table, search));
+                ui.heading(&snapshot.title);
+                if !snapshot.subtitle.is_empty() {
+                    ui.label(egui::RichText::new(&snapshot.subtitle).monospace().weak());
                 }
+                ui.add_space(12.0);
                 for (label, detail) in &snapshot.activity {
                     ui.strong(label);
                     ui.label(detail);

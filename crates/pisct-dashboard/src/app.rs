@@ -13,11 +13,14 @@ pub(crate) struct Dashboard {
     view: Refresh<Snapshot>,
     location: Location,
     navigation: Vec<NavigationNode>,
+    tree: egui_ltreeview::TreeViewState<String>,
     widgets: WidgetState,
     address: String,
     search: String,
     focused: bool,
     notice: String,
+    address_open: bool,
+    history: Vec<Location>,
 }
 
 impl Dashboard {
@@ -30,11 +33,14 @@ impl Dashboard {
             },
             location: Location::Workspaces,
             navigation: Vec::new(),
+            tree: egui_ltreeview::TreeViewState::default(),
             widgets: WidgetState::default(),
             address: String::new(),
             search: String::new(),
             focused: true,
             notice: "Reading workspace registry".into(),
+            address_open: false,
+            history: Vec::new(),
         }
     }
 
@@ -96,7 +102,7 @@ impl Dashboard {
                                 &snapshot.navigation,
                             );
                         }
-                        self.notice = "Current ledger snapshot · read-only".into();
+                        self.notice = "Current snapshot · read-only".into();
                     }
                 }
             }
@@ -104,6 +110,7 @@ impl Dashboard {
     }
 
     pub(crate) fn show(&mut self, ui: &mut egui::Ui) {
+        crate::theme::apply(ui.ctx());
         let context = ui.ctx().clone();
         let focused = context.input(|input| input.focused);
         if self.focused != focused {
@@ -112,59 +119,115 @@ impl Dashboard {
         }
         self.receive();
         let mut next = None;
-        egui::Panel::top("dashboard-toolbar").show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.heading("PISCT");
-                ui.label("Read-only ledger dashboard");
-                if ui.button("Workspaces").clicked() {
-                    next = Some(Location::Workspaces);
+        let mut back = false;
+        egui::Panel::top("dashboard-toolbar")
+            .frame(
+                egui::Frame::new()
+                    .fill(ui.visuals().window_fill)
+                    .inner_margin(egui::Margin::symmetric(20, 12)),
+            )
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new("PISCT").size(20.0).strong());
+                    egui::Frame::new()
+                        .fill(ui.visuals().widgets.inactive.bg_fill)
+                        .corner_radius(12)
+                        .inner_margin(egui::Margin::symmetric(10, 3))
+                        .show(ui, |ui| {
+                            ui.weak("Read-only");
+                        });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.menu_button("Theme", |ui| {
+                            egui::widgets::global_theme_preference_buttons(ui);
+                        });
+                        if ui.button("Refresh").clicked() {
+                            next = Some(assembly::fresh_location(&self.location));
+                            self.history.clear();
+                        }
+                        if ui.button("Open address").clicked() {
+                            self.address_open = !self.address_open;
+                        }
+                    });
+                });
+                if self.address_open {
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        let edit = ui.add(
+                            egui::TextEdit::singleline(&mut self.address)
+                                .hint_text("workspace/L01 or workspace/L01/D01/V01")
+                                .desired_width((ui.available_width() - 80.0).max(100.0)),
+                        );
+                        if ui.button("Open").clicked()
+                            || edit.lost_focus()
+                                && ui.input(|input| input.key_pressed(egui::Key::Enter))
+                        {
+                            match assembly::address(&self.address, self.location.workspace()) {
+                                Ok(location) => {
+                                    next = Some(location);
+                                    self.address_open = false;
+                                }
+                                Err(error) => self.notice = error.to_string(),
+                            }
+                        }
+                    });
                 }
-                if ui.button("Refresh").clicked() {
-                    next = Some(assembly::fresh_location(&self.location));
-                }
-                ui.separator();
-                egui::widgets::global_theme_preference_buttons(ui);
             });
-            ui.horizontal(|ui| {
-                let edit = ui.add(
-                    egui::TextEdit::singleline(&mut self.address)
-                        .hint_text("workspace/L01 or workspace/L01/D01/V01")
-                        .desired_width(ui.available_width() - 60.0),
-                );
-                if ui.button("Open").clicked()
-                    || edit.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter))
-                {
-                    match assembly::address(&self.address, self.location.workspace()) {
-                        Ok(location) => next = Some(location),
-                        Err(error) => self.notice = error.to_string(),
+        egui::Panel::bottom("dashboard-status")
+            .frame(
+                egui::Frame::new()
+                    .fill(ui.visuals().window_fill)
+                    .inner_margin(egui::Margin::symmetric(20, 8)),
+            )
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    if self.view.stale {
+                        ui.label("Stale snapshot");
                     }
-                }
+                    ui.weak(&self.notice);
+                    if !self.focused {
+                        ui.weak("· Automatic refresh paused");
+                    }
+                });
             });
-        });
-        egui::Panel::bottom("dashboard-status").show(ui, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                if self.view.stale {
-                    ui.colored_label(egui::Color32::YELLOW, "STALE · last successful view");
-                }
-                ui.label(&self.notice);
-                if !self.focused {
-                    ui.label("Periodic refresh paused");
-                }
-                if let Some(snapshot) = &self.view.current {
-                    ui.label(format!("{} source bytes", snapshot.source_bytes));
-                }
-            });
-        });
         egui::Panel::left("dashboard-navigation")
             .resizable(true)
-            .default_size(260.0)
+            .default_size(240.0)
+            .min_size(180.0)
+            .frame(
+                egui::Frame::new()
+                    .fill(ui.visuals().window_fill)
+                    .inner_margin(16),
+            )
             .show(ui, |ui| {
-                ui.heading("Ledger workspaces");
+                if ui
+                    .add(
+                        egui::Button::new(egui::RichText::new("WORKSPACES").small().weak())
+                            .frame(false),
+                    )
+                    .clicked()
+                {
+                    next = Some(Location::Workspaces);
+                }
+                ui.add_space(12.0);
+                let selected = match &self.location {
+                    Location::Workspaces => Vec::new(),
+                    Location::Workspace(name) => vec![name.clone()],
+                    Location::Ledger {
+                        workspace, address, ..
+                    } => vec![format!(
+                        "{workspace}/{}",
+                        address.split('/').next().unwrap_or(address)
+                    )],
+                };
+                let selected_id = selected.first().cloned();
+                self.tree.set_selected(selected);
                 let (_, actions) =
                     egui_ltreeview::TreeView::<String>::new(egui::Id::new("workspace-tree"))
                         .allow_drag_and_drop(false)
                         .allow_multi_selection(false)
-                        .show(ui, |builder| build_tree(builder, &self.navigation));
+                        .show_state(ui, &mut self.tree, |builder| {
+                            build_tree(builder, &self.navigation, selected_id.as_deref())
+                        });
                 for action in actions {
                     if let egui_ltreeview::Action::SetSelected(ids) = action
                         && let Some(id) = ids.first()
@@ -174,21 +237,38 @@ impl Dashboard {
                     }
                 }
             });
-        egui::CentralPanel::default().show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.label("Search table");
-                ui.add(egui::TextEdit::singleline(&mut self.search).desired_width(240.0));
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().inner_margin(20))
+            .show(ui, |ui| {
+                if let Some(snapshot) = &self.view.current {
+                    for action in
+                        self.widgets
+                            .show(ui, snapshot, &mut self.search, !self.history.is_empty())
+                    {
+                        match action {
+                            WidgetAction::Navigate(location) => next = Some(location),
+                            WidgetAction::Back => back = true,
+                        }
+                    }
+                } else {
+                    ui.spinner();
+                }
             });
-            if let Some(snapshot) = &self.view.current {
-                for action in self.widgets.show(ui, snapshot, &self.search) {
-                    let WidgetAction::Navigate(location) = action;
-                    next = Some(location);
+        if back {
+            if let Some(previous) = self.history.pop() {
+                self.navigate(previous);
+            }
+            return;
+        }
+        if let Some(location) = next {
+            if is_next_page(&self.location, &location) {
+                self.history.push(self.location.clone());
+                if self.history.len() > 64 {
+                    self.history.remove(0);
                 }
             } else {
-                ui.spinner();
+                self.history.clear();
             }
-        });
-        if let Some(location) = next {
             self.navigate(location);
         }
     }
@@ -204,14 +284,70 @@ impl eframe::App for Dashboard {
     }
 }
 
-fn build_tree(builder: &mut egui_ltreeview::TreeViewBuilder<'_, String>, nodes: &[NavigationNode]) {
+fn is_next_page(current: &Location, next: &Location) -> bool {
+    use pisct_ledger::NavigationQuery;
+    let (
+        Location::Ledger {
+            workspace, request, ..
+        },
+        Location::Ledger {
+            workspace: next_workspace,
+            request: next_request,
+            ..
+        },
+    ) = (current, next)
+    else {
+        return false;
+    };
+    let NavigationQuery::Table(next_page) = next_request.as_ref() else {
+        return false;
+    };
+    workspace == next_workspace
+        && match request.as_ref() {
+            NavigationQuery::Status(path) => path == next_page.ledger(),
+            NavigationQuery::Table(page) => page.ledger() == next_page.ledger(),
+            _ => false,
+        }
+}
+
+fn build_tree(
+    builder: &mut egui_ltreeview::TreeViewBuilder<'_, String>,
+    nodes: &[NavigationNode],
+    selected: Option<&str>,
+) {
     for node in nodes {
         if matches!(node.location, Location::Workspace(_)) {
-            builder.dir(node.id.clone(), &node.title);
-            build_tree(builder, &node.children);
+            builder.node(
+                egui_ltreeview::NodeBuilder::dir(node.id.clone())
+                    .label(&node.title)
+                    .default_open(true),
+            );
+            build_tree(builder, &node.children, selected);
             builder.close_dir();
         } else {
-            builder.leaf(node.id.clone(), &node.title);
+            builder.node(
+                egui_ltreeview::NodeBuilder::leaf(node.id.clone()).label_ui(|ui| {
+                    egui::Frame::new()
+                        .fill(if selected == Some(node.id.as_str()) {
+                            ui.visuals().selection.bg_fill
+                        } else {
+                            egui::Color32::TRANSPARENT
+                        })
+                        .corner_radius(5)
+                        .inner_margin(egui::Margin::symmetric(4, 2))
+                        .show(ui, |ui| {
+                            ui.set_min_width(ui.available_width());
+                            ui.horizontal(|ui| {
+                                if let Some((code, title)) = node.title.split_once(" · ") {
+                                    ui.weak(code);
+                                    ui.add(egui::Label::new(title).truncate());
+                                } else {
+                                    ui.add(egui::Label::new(&node.title).truncate());
+                                }
+                            });
+                        });
+                }),
+            );
         }
     }
 }
@@ -263,37 +399,4 @@ fn merge_navigation(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use egui_kittest::{Harness, kittest::Queryable};
-
-    #[test]
-    fn open_address_control_reveals_navigation_on_demand() {
-        let (interests, _received) = tokio::sync::watch::channel(Interest {
-            navigation: 1,
-            location: Location::Workspaces,
-            focused: true,
-        });
-        let (_events, received_events) = tokio::sync::mpsc::channel(4);
-        let dashboard = Dashboard::new(Backend {
-            interests,
-            events: received_events,
-            shutdown: tokio_util::sync::CancellationToken::new(),
-        });
-        let mut harness = Harness::new_ui_state(
-            |ui, dashboard: &mut Dashboard| dashboard.show(ui),
-            dashboard,
-        );
-        assert!(
-            harness.query_by_label("Open").is_none(),
-            "address entry starts collapsed"
-        );
-        harness.get_by_label("Open address").click();
-        harness.run();
-        harness.state_mut().address = "sample/L01/D01/V01".into();
-        harness.get_by_label("Open").click();
-        harness.run();
-        assert_eq!(harness.state().location.key(), "sample/L01/D01/V01");
-        assert!(harness.query_by_label("Open").is_none());
-    }
-}
+mod tests;
