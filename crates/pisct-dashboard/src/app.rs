@@ -231,15 +231,21 @@ impl Dashboard {
                 ui.spacing_mut().interact_size.y = 24.0;
                 ui.spacing_mut().item_spacing.y = 4.0;
                 let mut node_hovered = false;
-                let (response, actions) =
-                    egui_ltreeview::TreeView::<String>::new(egui::Id::new("workspace-tree"))
-                        .row_layout(egui_ltreeview::RowLayout::Compact)
-                        .indent_hint_style(egui_ltreeview::IndentHintStyle::Hook)
-                        .allow_drag_and_drop(false)
-                        .allow_multi_selection(false)
-                        .show_state(ui, &mut self.tree, |builder| {
-                            build_tree(builder, &self.navigation, &mut node_hovered)
-                        });
+                // Contain the tree's remembered content width so the pane can shrink.
+                let (response, actions) = egui::ScrollArea::both()
+                    .id_salt("workspace-tree-viewport")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        egui_ltreeview::TreeView::<String>::new(egui::Id::new("workspace-tree"))
+                            .row_layout(egui_ltreeview::RowLayout::Compact)
+                            .indent_hint_style(egui_ltreeview::IndentHintStyle::Hook)
+                            .allow_drag_and_drop(false)
+                            .allow_multi_selection(false)
+                            .show_state(ui, &mut self.tree, |builder| {
+                                build_tree(builder, &self.navigation, &mut node_hovered)
+                            })
+                    })
+                    .inner;
                 if node_hovered {
                     response.on_hover_and_drag_cursor(egui::CursorIcon::PointingHand);
                 }
@@ -359,7 +365,6 @@ fn build_tree(
                     egui::Frame::new()
                         .inner_margin(egui::Margin::symmetric(4, 2))
                         .show(ui, |ui| {
-                            ui.set_min_width(ui.available_width());
                             ui.horizontal(|ui| {
                                 if let Some((code, title)) = node.title.split_once(" · ") {
                                     ui.add(
