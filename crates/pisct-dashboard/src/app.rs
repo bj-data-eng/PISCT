@@ -261,3 +261,39 @@ fn merge_navigation(
         })
         .collect();
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui_kittest::{Harness, kittest::Queryable};
+
+    #[test]
+    fn open_address_control_reveals_navigation_on_demand() {
+        let (interests, _received) = tokio::sync::watch::channel(Interest {
+            navigation: 1,
+            location: Location::Workspaces,
+            focused: true,
+        });
+        let (_events, received_events) = tokio::sync::mpsc::channel(4);
+        let dashboard = Dashboard::new(Backend {
+            interests,
+            events: received_events,
+            shutdown: tokio_util::sync::CancellationToken::new(),
+        });
+        let mut harness = Harness::new_ui_state(
+            |ui, dashboard: &mut Dashboard| dashboard.show(ui),
+            dashboard,
+        );
+        assert!(
+            harness.query_by_label("Open").is_none(),
+            "address entry starts collapsed"
+        );
+        harness.get_by_label("Open address").click();
+        harness.run();
+        harness.state_mut().address = "sample/L01/D01/V01".into();
+        harness.get_by_label("Open").click();
+        harness.run();
+        assert_eq!(harness.state().location.key(), "sample/L01/D01/V01");
+        assert!(harness.query_by_label("Open").is_none());
+    }
+}

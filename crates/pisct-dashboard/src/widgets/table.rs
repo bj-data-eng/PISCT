@@ -142,6 +142,67 @@ mod tests {
     use crate::model::{Link, Location, Row};
     use egui_kittest::{Harness, kittest::Queryable};
 
+    fn detail_fixture() -> Table {
+        Table {
+            title: "CSS conformance".into(),
+            address: "surgeist/L02/V01".into(),
+            columns: vec!["Title".into(), "Details".into()],
+            rows: vec![Row {
+                address: "surgeist/L02/D01/V07".into(),
+                cells: vec!["Nested rules".into(), "First line\nSecond line".into()],
+                read: Link {
+                    label: "Read exact row".into(),
+                    location: Location::Workspace("exact-row".into()),
+                },
+            }],
+            ..Table::default()
+        }
+    }
+
+    #[test]
+    fn selecting_a_row_opens_details_without_navigation_and_close_restores_table() {
+        let mut harness = Harness::new_ui_state(
+            |ui, state: &mut (TableState, Table, Vec<WidgetAction>)| {
+                state.0.begin_frame(Some(&state.1));
+                state.2.extend(state.0.show(ui, &state.1, ""));
+            },
+            (TableState::default(), detail_fixture(), Vec::new()),
+        );
+        harness.get_by_label("Nested rules").click();
+        harness.run();
+        assert!(
+            harness.state().2.is_empty(),
+            "row selection must stay in the table"
+        );
+        assert!(harness.query_by_label("Close details").is_some());
+        assert!(harness.query_by_label("Open exact revision").is_some());
+        assert!(harness.query_by_label("CSS conformance").is_some());
+        harness.get_by_label("Close details").click();
+        harness.run();
+        assert!(harness.query_by_label("Open exact revision").is_none());
+        assert!(harness.query_by_label("Nested rules").is_some());
+    }
+
+    #[test]
+    fn selected_details_survive_refresh_but_clear_when_the_page_changes() {
+        let mut harness = Harness::new_ui_state(
+            |ui, state: &mut (TableState, Table)| {
+                state.0.begin_frame(Some(&state.1));
+                state.0.show(ui, &state.1, "");
+            },
+            (TableState::default(), detail_fixture()),
+        );
+        harness.get_by_label("Nested rules").click();
+        harness.run();
+        assert!(harness.query_by_label("Close details").is_some());
+        harness.state_mut().1 = detail_fixture();
+        harness.run();
+        assert!(harness.query_by_label("Close details").is_some());
+        harness.state_mut().1.rows[0].address = "surgeist/L02/D02/V01".into();
+        harness.run();
+        assert!(harness.query_by_label("Close details").is_none());
+    }
+
     #[test]
     fn hovering_truncated_ledger_text_shows_one_full_text_tooltip() {
         const DETAILS: &str =
