@@ -83,30 +83,43 @@ impl TableState {
                                 .any(|cell| cell.to_lowercase().contains(&query))
                     })
                     .collect::<Vec<_>>();
-                self.rows(ui, table, &rows);
-                ui.add_space(12.0);
-                ui.horizontal(|ui| {
-                    ui.weak(format!(
-                        "{} shown · {} total rows",
-                        rows.len(),
-                        table.total_rows
-                    ));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui
-                            .add_enabled(table.next.is_some(), egui::Button::new("Next  ›"))
-                            .clicked()
-                            && let Some(next) = &table.next
-                        {
-                            actions.push(WidgetAction::Navigate(next.location.clone()));
-                        }
-                        if ui
-                            .add_enabled(can_go_back, egui::Button::new("‹  Previous"))
-                            .clicked()
-                        {
-                            actions.push(WidgetAction::Back);
-                        }
+                egui::Panel::bottom("table-pagination")
+                    .show_separator_line(false)
+                    .frame(egui::Frame::new().inner_margin(egui::Margin {
+                        top: 12,
+                        ..egui::Margin::ZERO
+                    }))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.weak(format!(
+                                "{} shown · {} total rows",
+                                rows.len(),
+                                table.total_rows
+                            ));
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if ui
+                                        .add_enabled(
+                                            table.next.is_some(),
+                                            egui::Button::new("Next  ›"),
+                                        )
+                                        .clicked()
+                                        && let Some(next) = &table.next
+                                    {
+                                        actions.push(WidgetAction::Navigate(next.location.clone()));
+                                    }
+                                    if ui
+                                        .add_enabled(can_go_back, egui::Button::new("‹  Previous"))
+                                        .clicked()
+                                    {
+                                        actions.push(WidgetAction::Back);
+                                    }
+                                },
+                            );
+                        });
                     });
-                });
+                self.rows(ui, table, &rows);
             });
         });
         actions
@@ -170,7 +183,6 @@ impl TableState {
         let visible = (0..table.columns.len())
             .filter(|index| !self.hidden.contains(index))
             .collect::<Vec<_>>();
-        let height = (ui.available_height() - 112.0).max(80.0);
         egui::Frame::new()
             .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
             .corner_radius(6)
@@ -186,8 +198,7 @@ impl TableState {
                             .resizable(true)
                             .sense(egui::Sense::click())
                             .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-                            .min_scrolled_height(height)
-                            .max_scroll_height(height)
+                            .min_scrolled_height(0.0)
                             .column(Column::initial(210.0).range(100.0..=640.0).clip(true));
                         for index in &visible {
                             let width =
@@ -212,7 +223,16 @@ impl TableState {
                                     });
                                 }
                             })
-                            .body(|body| {
+                            .body(|mut body| {
+                                if rows.is_empty() {
+                                    body.row(40.0, |mut row| {
+                                        row.col(|ui| {
+                                            ui.add_space(8.0);
+                                            ui.weak("No rows in this view.");
+                                        });
+                                    });
+                                    return;
+                                }
                                 body.rows(40.0, rows.len(), |mut rendered| {
                                     let row = rows[rendered.index()];
                                     rendered.set_overline(true);
@@ -255,9 +275,6 @@ impl TableState {
                             });
                     });
             });
-        if rows.is_empty() {
-            ui.weak("No rows in this view.");
-        }
     }
 }
 

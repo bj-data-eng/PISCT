@@ -90,10 +90,6 @@ fn fixture_dashboard() -> Dashboard {
     dashboard.location = assembly::address("surgeist/L02", "").unwrap();
     dashboard.view.current = Some(Snapshot {
         title: table.title.clone(),
-        links: vec![Link {
-            label: "Exact table schema L02/V01".into(),
-            location: assembly::address(&table.address, "").unwrap(),
-        }],
         table: Some(table),
         ..Snapshot::default()
     });

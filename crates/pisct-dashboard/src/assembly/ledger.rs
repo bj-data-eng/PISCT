@@ -119,17 +119,6 @@ pub(super) async fn table(
     session.snapshot.subtitle.clone_from(&table.address);
     session.text(table.title.len() + table.address.len())?;
     session.snapshot.table = Some(table);
-    session.link(Link {
-        label: format!("Exact table schema {}", page.ledger()),
-        location: address::read_location(
-            workspace,
-            &page.ledger().to_string(),
-            ledger::NavigationQuery::Definition(ledger::LedgerQuery::new(
-                page.ledger().path().clone(),
-                Some(page.ledger().revision()),
-            )),
-        ),
-    })?;
     Ok(())
 }
 pub(super) fn definition(
