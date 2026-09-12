@@ -103,6 +103,107 @@ fn fixture_dashboard() -> Dashboard {
 }
 
 #[test]
+fn navigation_ledger_titles_and_identifiers_select_their_ledger() {
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(1568.0, 900.0))
+        .build_ui_state(
+            |ui, dashboard: &mut Dashboard| dashboard.show(ui),
+            fixture_dashboard(),
+        );
+    harness.run();
+    for (label, expected) in [
+        ("PISCT defects", "pisct/L01"),
+        ("L02", "surgeist/L02"),
+        ("pisct", "pisct"),
+    ] {
+        harness.get_by_label(label).click();
+        harness.run();
+        assert_eq!(
+            harness.state().location.key(),
+            expected,
+            "clicking the text {label:?} must select its navigation entry"
+        );
+    }
+}
+
+#[test]
+fn navigation_selection_has_one_stable_background_when_row_details_open() {
+    fn backgrounds_at(
+        shape: &egui::Shape,
+        position: egui::Pos2,
+        colors: &[egui::Color32],
+        backgrounds: &mut Vec<egui::Rect>,
+    ) {
+        match shape {
+            egui::Shape::Vec(shapes) => {
+                for shape in shapes {
+                    backgrounds_at(shape, position, colors, backgrounds);
+                }
+            }
+            egui::Shape::Rect(shape)
+                if shape.rect.contains(position) && colors.contains(&shape.fill) =>
+            {
+                backgrounds.push(shape.rect);
+            }
+            _ => {}
+        }
+    }
+
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(1568.0, 900.0))
+        .build_ui_state(
+            |ui, dashboard: &mut Dashboard| dashboard.show(ui),
+            fixture_dashboard(),
+        );
+    harness.run();
+    let ledger = harness.get_by_label("L02").rect();
+    let gap = egui::pos2(ledger.left() - 8.0, ledger.center().y);
+    harness.hover_at(gap);
+    for pressed in [true, false] {
+        harness.event(egui::Event::PointerButton {
+            pos: gap,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+    }
+    harness.run();
+    assert!(
+        harness
+            .ctx
+            .memory(|memory| memory.has_focus(egui::Id::new("workspace-tree")))
+    );
+    let visuals = harness.ctx.style_of(harness.ctx.theme()).visuals.clone();
+    let colors = [
+        visuals.selection.bg_fill,
+        visuals.widgets.inactive.weak_bg_fill.linear_multiply(0.3),
+    ];
+    let mut initial = None;
+    for action in [None, Some("surgeist/L02/D01/V07"), Some("Close details")] {
+        if let Some(action) = action {
+            harness.get_by_label(action).click();
+            harness.run();
+        }
+        let position = harness.get_by_label("L02").rect().center();
+        let mut backgrounds = Vec::new();
+        for shape in &harness.output().shapes {
+            backgrounds_at(&shape.shape, position, &colors, &mut backgrounds);
+        }
+        assert_eq!(
+            backgrounds.len(),
+            1,
+            "selected ledger must have one background after {action:?}: {backgrounds:?}"
+        );
+        let current = backgrounds[0];
+        let before = initial.get_or_insert(current);
+        assert_eq!(
+            current, *before,
+            "opening and closing details must not resize the selected ledger background"
+        );
+    }
+}
+
+#[test]
 fn opening_and_closing_row_details_keeps_schema_footer_visible_and_clickable() {
     for size in [(1568.0, 900.0), (1568.0, 600.0), (900.0, 760.0)] {
         let mut harness = Harness::builder()
