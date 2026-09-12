@@ -114,7 +114,7 @@ fn navigation_ledger_titles_and_identifiers_select_their_ledger() {
     for (label, expected) in [
         ("PISCT defects", "pisct/L01"),
         ("L02", "surgeist/L02"),
-        ("pisct", "pisct"),
+        ("pisct", "pisct/"),
     ] {
         harness.get_by_label(label).click();
         harness.run();
@@ -131,19 +131,20 @@ fn navigation_selection_has_one_stable_background_when_row_details_open() {
     fn backgrounds_at(
         shape: &egui::Shape,
         position: egui::Pos2,
-        colors: &[egui::Color32],
-        backgrounds: &mut Vec<egui::Rect>,
+        backgrounds: &mut Vec<(egui::Rect, egui::Color32)>,
     ) {
         match shape {
             egui::Shape::Vec(shapes) => {
                 for shape in shapes {
-                    backgrounds_at(shape, position, colors, backgrounds);
+                    backgrounds_at(shape, position, backgrounds);
                 }
             }
             egui::Shape::Rect(shape)
-                if shape.rect.contains(position) && colors.contains(&shape.fill) =>
+                if shape.rect.contains(position)
+                    && shape.corner_radius != egui::CornerRadius::ZERO
+                    && shape.fill != egui::Color32::TRANSPARENT =>
             {
-                backgrounds.push(shape.rect);
+                backgrounds.push((shape.rect, shape.fill));
             }
             _ => {}
         }
@@ -174,10 +175,6 @@ fn navigation_selection_has_one_stable_background_when_row_details_open() {
             .memory(|memory| memory.has_focus(egui::Id::new("workspace-tree")))
     );
     let visuals = harness.ctx.style_of(harness.ctx.theme()).visuals.clone();
-    let colors = [
-        visuals.selection.bg_fill,
-        visuals.widgets.inactive.weak_bg_fill.linear_multiply(0.3),
-    ];
     let mut initial = None;
     for action in [None, Some("surgeist/L02/D01/V07"), Some("Close details")] {
         if let Some(action) = action {
@@ -187,14 +184,23 @@ fn navigation_selection_has_one_stable_background_when_row_details_open() {
         let position = harness.get_by_label("L02").rect().center();
         let mut backgrounds = Vec::new();
         for shape in &harness.output().shapes {
-            backgrounds_at(&shape.shape, position, &colors, &mut backgrounds);
+            backgrounds_at(&shape.shape, position, &mut backgrounds);
         }
         assert_eq!(
             backgrounds.len(),
             1,
             "selected ledger must have one background after {action:?}: {backgrounds:?}"
         );
-        let current = backgrounds[0];
+        let (current, fill) = backgrounds[0];
+        let background = visuals.window_fill;
+        let painted = background.blend(fill);
+        assert!(
+            painted.to_array()[..3]
+                .iter()
+                .zip(&background.to_array()[..3])
+                .any(|(painted, background)| painted.abs_diff(*background) >= 4),
+            "selected ledger must remain visible after {action:?}: painted={painted:?}, background={background:?}"
+        );
         let before = initial.get_or_insert(current);
         assert_eq!(
             current, *before,

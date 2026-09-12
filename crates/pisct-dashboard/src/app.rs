@@ -219,14 +219,14 @@ impl Dashboard {
                         address.split('/').next().unwrap_or(address)
                     )],
                 };
-                let selected_id = selected.first().cloned();
                 self.tree.set_selected(selected);
+                ui.visuals_mut().widgets.inactive.weak_bg_fill = ui.visuals().selection.bg_fill;
                 let (_, actions) =
                     egui_ltreeview::TreeView::<String>::new(egui::Id::new("workspace-tree"))
                         .allow_drag_and_drop(false)
                         .allow_multi_selection(false)
                         .show_state(ui, &mut self.tree, |builder| {
-                            build_tree(builder, &self.navigation, selected_id.as_deref())
+                            build_tree(builder, &self.navigation)
                         });
                 for action in actions {
                     if let egui_ltreeview::Action::SetSelected(ids) = action
@@ -310,11 +310,7 @@ fn is_next_page(current: &Location, next: &Location) -> bool {
         }
 }
 
-fn build_tree(
-    builder: &mut egui_ltreeview::TreeViewBuilder<'_, String>,
-    nodes: &[NavigationNode],
-    selected: Option<&str>,
-) {
+fn build_tree(builder: &mut egui_ltreeview::TreeViewBuilder<'_, String>, nodes: &[NavigationNode]) {
     for node in nodes {
         if matches!(node.location, Location::Workspace(_)) {
             builder.node(
@@ -322,27 +318,26 @@ fn build_tree(
                     .label(&node.title)
                     .default_open(true),
             );
-            build_tree(builder, &node.children, selected);
+            build_tree(builder, &node.children);
             builder.close_dir();
         } else {
             builder.node(
                 egui_ltreeview::NodeBuilder::leaf(node.id.clone()).label_ui(|ui| {
                     egui::Frame::new()
-                        .fill(if selected == Some(node.id.as_str()) {
-                            ui.visuals().selection.bg_fill
-                        } else {
-                            egui::Color32::TRANSPARENT
-                        })
-                        .corner_radius(5)
                         .inner_margin(egui::Margin::symmetric(4, 2))
                         .show(ui, |ui| {
                             ui.set_min_width(ui.available_width());
                             ui.horizontal(|ui| {
                                 if let Some((code, title)) = node.title.split_once(" · ") {
-                                    ui.weak(code);
-                                    ui.add(egui::Label::new(title).truncate());
+                                    ui.add(
+                                        egui::Label::new(egui::RichText::new(code).weak())
+                                            .selectable(false),
+                                    );
+                                    ui.add(egui::Label::new(title).truncate().selectable(false));
                                 } else {
-                                    ui.add(egui::Label::new(&node.title).truncate());
+                                    ui.add(
+                                        egui::Label::new(&node.title).truncate().selectable(false),
+                                    );
                                 }
                             });
                         });
