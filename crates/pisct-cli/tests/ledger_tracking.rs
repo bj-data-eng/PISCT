@@ -861,3 +861,71 @@ fn text_table_previews_bound_cells_while_json_and_row_reads_remain_complete() {
         );
     }
 }
+
+#[test]
+fn text_pagination_prints_an_executable_compact_continuation() {
+    let fixture = Fixture::seeded(&[
+        row("First", "open", 1, false, "ref", None),
+        row("Second", "open", 2, false, "ref", None),
+        row("Third", "verified", 3, false, "ref", None),
+    ]);
+    let output = Command::new(env!("CARGO_BIN_EXE_pisct"))
+        .args(["--registry", fixture.directory.path().join("registry.db").to_str().unwrap(),
+            "--workspace", "tracking", "ledger", "table", "L01", "--limit", "1"])
+        .output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(text.contains("--after '2:1'"), "{text}");
+    assert!(!text.contains("Repeat this read with --json"), "{text}");
+    let command = text.lines().find_map(|line| line.strip_prefix("Next: ")).unwrap();
+    let resumed = Command::new("/bin/sh")
+        .arg("-c").arg(command.replacen("pisct ", "exec \"$1\" ", 1))
+        .arg("pagination-test").arg(env!("CARGO_BIN_EXE_pisct"))
+        .output().unwrap();
+    assert!(resumed.status.success(), "{resumed:?}");
+    let text = String::from_utf8(resumed.stdout).unwrap();
+    assert!(text.contains("Row L01/R02/V01"), "{text}");
+    assert!(!text.contains("Row L01/R01/V01"), "{text}");
+    assert!(text.contains("--after '2:2'"), "{text}");
+}
+
+#[test]
+fn compact_continuations_preserve_selection_and_reject_invalid_or_stale_guards() {
+    let title = "O'Brien $(touch should-not-exist)\nsecond line";
+    let fixture = Fixture::seeded(&[
+        row(title, "open", 1, false, "ref", None),
+        row("Skipped", "verified", 2, false, "ref", None),
+        row(title, "open", 3, false, "ref", None),
+    ]);
+    let filter = format!("title={title}");
+    let output = Command::new(env!("CARGO_BIN_EXE_pisct"))
+        .args(["--registry", fixture.directory.path().join("registry.db").to_str().unwrap(),
+            "--workspace", "tracking", "ledger", "table", "L01", "--limit", "1",
+            "--filter", &filter, "--columns", "state,title"])
+        .output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let text = String::from_utf8(output.stdout).unwrap();
+    // A quoted multiline argument remains complete in the printed shell command.
+    let command = text.split_once("Next: ").unwrap().1.trim_end_matches('\n');
+    let resumed = Command::new("/bin/sh")
+        .arg("-c").arg(command.replacen("pisct ", "exec \"$1\" ", 1))
+        .arg("pagination-test").arg(env!("CARGO_BIN_EXE_pisct"))
+        .current_dir(fixture.directory.path()).output().unwrap();
+    assert!(resumed.status.success(), "{resumed:?}");
+    let text = String::from_utf8(resumed.stdout).unwrap();
+    assert!(text.contains("Row L01/R03/V01"), "{text}");
+    assert!(text.contains("Selected columns: state, title"), "{text}");
+    assert!(!text.contains("Next: "), "{text}");
+    assert!(!fixture.directory.path().join("should-not-exist").exists());
+    let page = fixture.success(&["ledger", "table", "L01", "--after", "2:1", "--limit", "1"]);
+    assert_eq!(page["value"]["rows"][0]["revision"], revision(2, 1));
+    assert!(page["value"]["next"].is_object());
+    for invalid in ["", "2", "2:0", "0:1", "2:65536", "2:1:2", "02:1", "+2:1"] {
+        fixture.rejects(&["ledger", "table", "L01", "--after", invalid], 2);
+    }
+    fixture.rejects(&["ledger", "table", "L01", "--after", "2:1", "--continuation", "missing.json"], 2);
+    fixture.rejects(&["ledger", "status", "L01", "--after", "2:1"], 2);
+    fixture.apply(&[json!({"op":"create","row":row("Fourth", "open", 4, true, "ref", None)})], "2");
+    fixture.rejects(&["ledger", "table", "L01", "--after", "2:1"], 3);
+    fixture.rejects(&["ledger", "table", "L01", "--after", "2:1", "--filter", "state=open"], 3);
+}
