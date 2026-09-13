@@ -3327,7 +3327,7 @@ dependencies = [
 
 [[package]]
 name = "pisct-cli"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "clap",
  "objc2-foundation 0.3.2",
