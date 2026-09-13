@@ -23,7 +23,7 @@ set-project. Project assignment or clearing uses the registry revision guard,
 preserving workspace names, paths, ledger data, and workspace revision guards.
 `ledger` supports create, status, definition, table, row, update, apply-batch, and purge.
 Use leaf help for exact arguments and file formats. Ledger writes require exact
-returned revision guards. Table pagination uses the unchanged returned cursor.
+returned revision guards. Table pagination uses the returned continuation command unchanged.
 Definitions and rows retain immutable revisions. Text cells permit LF line breaks.
 
 For a ledger with `title`, `state`, and `evidence` columns, these examples select
