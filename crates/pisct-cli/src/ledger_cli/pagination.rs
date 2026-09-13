@@ -1,4 +1,4 @@
-//! Compact CLI continuations; domain cursors and JSON retain their existing shape.
+//! Compact CLI continuations; domain cursors retain their existing shape.
 use super::{Cli, Family, ledger, output::Response};
 use pisct_ledger::*;
 use std::{io, str::FromStr};
@@ -110,6 +110,9 @@ pub(super) fn next_command(cli: &Cli, response: &Response) -> io::Result<Option<
         })?;
         command.push_str(" --registry ");
         command.push_str(&quote(registry));
+    }
+    if cli.json {
+        command.push_str(" --json");
     }
     command.push_str(" --workspace ");
     command.push_str(&quote(

@@ -103,22 +103,20 @@ fn ledger_388_row_journey_preserves_all_types_revisions_and_paging() {
         for entry in page["value"]["rows"].as_array().unwrap() {
             observed.push(entry["row"].clone());
         }
-        let next = &page["value"]["next"];
+        let next = &page["value"]["next_command"];
         if next.is_null() {
             break;
         }
-        let cursor = fixture.file("cursor.json", next);
-        page = fixture.success(&[
-            "--workspace",
-            "parity",
-            "ledger",
-            "table",
-            "L01",
-            "--limit",
-            "128",
-            "--continuation",
-            &cursor,
-        ]);
+        let command = next.as_str().expect("next command");
+        let output = std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg(command.replacen("pisct ", "exec \"$1\" ", 1))
+            .arg("ledger-pagination-test")
+            .arg(env!("CARGO_BIN_EXE_pisct"))
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        page = serde_json::from_slice(&output.stdout).unwrap();
     }
     assert_eq!(observed, rows);
     let exact = fixture.success(&["--workspace", "parity", "ledger", "row", "L01/R388/V01"]);

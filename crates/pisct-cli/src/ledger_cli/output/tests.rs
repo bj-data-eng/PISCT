@@ -14,7 +14,7 @@ fn created() -> Response {
 
 fn rendered(response: &Response, json: bool) -> String {
     let mut bytes = Vec::new();
-    write_to(response, json, &mut bytes).unwrap();
+    write_to(response, json, None, &mut bytes).unwrap();
     String::from_utf8(bytes).unwrap()
 }
 

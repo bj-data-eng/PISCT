@@ -33,9 +33,10 @@ The token contains the workspace revision and last row number (or ledger number
 for a directory). It does not select historical data. Repeat the printed filters
 and columns unchanged; a changed workspace requires a fresh read. Commands retain
 an explicit registry argument; otherwise they use the current environment/default.
-JSON clients may still save only `value.next` unchanged to a file for
-`--continuation`; stop when `value.next` is `null`. The two continuation options
-cannot be combined.
+JSON returns the same command in `value.next_command`, preserving `--json` and
+selection arguments; `null` means there are no more results. The former `value.next`
+cursor object is omitted. Previously saved cursor files remain accepted by
+`--continuation`, which cannot be combined with `--after`.
 
 ## Storage
 

@@ -29,13 +29,13 @@ pub(super) enum Command {
     },
     /// Read a ledger's owner-produced progress, or the workspace ledger directory.
     #[command(
-        after_help = "Example: pisct --workspace demo ledger status L01\nOmit L01 for the ledger directory and current workspace ledger guard. Directory pagination: run the printed Next command. --after REVISION:POSITION uses the workspace revision and last ledger number; stale continuations require a fresh read. JSON clients may save value.next unchanged to a file for --continuation. Counts come from the ledger owner; related: ledger definition, ledger table, ledger row."
+        after_help = "Example: pisct --workspace demo ledger status L01\nOmit L01 for the ledger directory and current workspace ledger guard. Directory pagination: run the printed Next command. --after REVISION:POSITION uses the workspace revision and last ledger number; stale continuations require a fresh read. JSON returns value.next_command with --json and the selection preserved; null means the last page. Previously saved cursor files remain accepted by --continuation. Counts come from the ledger owner; related: ledger definition, ledger table, ledger row."
     )]
     Status {
         ledger: Option<String>,
         #[arg(long, default_value_t = 32)]
         limit: u16,
-        /// Read directory cursor JSON from a file containing the returned next object unchanged.
+        /// Read a previously saved directory cursor JSON file.
         #[arg(long, value_name = "FILE")]
         continuation: Option<PathBuf>,
         /// Continue after REVISION:POSITION from the printed next-page command.
@@ -61,13 +61,13 @@ pub(super) enum Command {
     Definition { address: String },
     /// Read a page of current rows.
     #[command(
-        after_help = "Text output uses single-line cell previews of at most 120 Unicode characters, including … when truncated, even for a one-row page. --json preserves complete typed values and line breaks; ledger row also returns complete values.\nPagination: run the printed Next command. --after REVISION:POSITION uses the workspace revision and last row number, with no schema revision. Repeat the filters and columns when using --after; the printed command includes them. A changed workspace requires a fresh read. JSON clients may save value.next unchanged to a file for --continuation.\nSelection: --filter state=open --columns title,state. Filters use exact typed equality: same-column filters match any value; different columns must all match. Integers are signed 64-bit; booleans are true/false; text, choices and references are case-sensitive. Missing optional cells do not match. Selection searches the ledger before applying --limit and returns selected columns, row revisions, and whole-ledger progress counts (table_selection in --json output). Its JSON file continuation remembers the filters and columns; omit them when resuming, or repeat the same selection. Start a fresh read to change it."
+        after_help = "Text output uses single-line cell previews of at most 120 Unicode characters, including … when truncated, even for a one-row page. --json preserves complete typed values and line breaks; ledger row also returns complete values.\nPagination: run the printed Next command. --after REVISION:POSITION uses the workspace revision and last row number, with no schema revision. Repeat the filters and columns when using --after; the printed command includes them. A changed workspace requires a fresh read. JSON returns value.next_command with --json and the selection preserved; null means the last page. Previously saved cursor files remain accepted by --continuation.\nSelection: --filter state=open --columns title,state. Filters use exact typed equality: same-column filters match any value; different columns must all match. Integers are signed 64-bit; booleans are true/false; text, choices and references are case-sensitive. Missing optional cells do not match. Selection searches the ledger before applying --limit and returns selected columns, row revisions, and whole-ledger progress counts (table_selection in --json output). A previously saved selection cursor remembers the filters and columns; omit them when resuming, or repeat the same selection. Start a fresh read to change it."
     )]
     Table {
         ledger: String,
         #[arg(long, default_value_t = 32)]
         limit: u16,
-        /// Read cursor JSON from a file containing the returned next object unchanged.
+        /// Read a previously saved cursor JSON file.
         #[arg(long, value_name = "FILE")]
         continuation: Option<PathBuf>,
         /// Continue after REVISION:POSITION from the printed next-page command.

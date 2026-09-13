@@ -24,7 +24,7 @@ pisct --workspace NAME ledger row L01/R01/V01
 ```
 
 Ordinary ledger output is concise text. Use `--json` when consuming structured
-results, including exact field values and pagination cursors. JSON uses `row`,
+results, including exact field values. JSON uses `row`,
 `rows`, and `row_revisions` names. Row addresses use `Lnn/Rnn/Vnn` for exact
 revisions; old `D` row addresses remain accepted as input without rewriting
 stored references or history.
@@ -32,9 +32,8 @@ stored references or history.
 For additional rows, run the printed `Next:` command. It carries a compact
 `--after REVISION:POSITION` token and repeats the page size, filters, and columns.
 Directory reads (`ledger status` without an address) use the same convention.
-Start a fresh read if the workspace has changed. JSON consumers can retain the
-returned `value.next` object unchanged in a file for `--continuation FILE`;
-see the command's help for details.
+JSON returns the command in `value.next_command`, including `--json`; `null` means
+there are no more results. Start a fresh read if the workspace has changed.
 
 Use table filters and selected columns when only part of the ledger is needed.
 For a ledger with these keys and choices:

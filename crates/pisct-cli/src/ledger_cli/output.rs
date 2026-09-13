@@ -114,17 +114,34 @@ pub(super) fn write(
     next: impl FnOnce() -> std::io::Result<Option<String>>,
 ) -> std::io::Result<()> {
     let mut output = std::io::stdout().lock();
-    let next = if json { None } else { next()? };
-    write_to(response, json, &mut output)?;
-    if let Some(command) = next {
-        writeln!(output, "Next: {command}")?;
-    }
-    output.flush()
+    let next = next()?;
+    write_to(response, json, next.as_deref(), &mut output)
 }
 
-fn write_to(response: &Response, json: bool, mut output: &mut impl Write) -> std::io::Result<()> {
+fn write_to(
+    response: &Response,
+    json: bool,
+    next: Option<&str>,
+    mut output: &mut impl Write,
+) -> std::io::Result<()> {
     if json {
-        serde_json::to_writer(&mut output, response)?;
+        if matches!(
+            response,
+            Response::LedgerNavigation(
+                pisct_ledger::NavigationResult::Directory(_)
+                    | pisct_ledger::NavigationResult::Table(_)
+            ) | Response::LedgerSelection(_)
+        ) {
+            let mut value = serde_json::to_value(response)?;
+            let fields = value["value"]
+                .as_object_mut()
+                .expect("ledger page serializes as an object");
+            fields.remove("next");
+            fields.insert("next_command".to_owned(), serde_json::to_value(next)?);
+            serde_json::to_writer(&mut output, &value)?;
+        } else {
+            serde_json::to_writer(&mut output, response)?;
+        }
         writeln!(output)?;
     } else {
         match response {
@@ -167,6 +184,9 @@ fn write_to(response: &Response, json: bool, mut output: &mut impl Write) -> std
             Response::LedgerMutation(value) => text::mutation(&mut output, value)?,
             Response::LedgerPurgePreview(value) => text::purge_preview(&mut output, value)?,
         }
+    }
+    if !json && let Some(command) = next {
+        writeln!(output, "Next: {command}")?;
     }
     output.flush()
 }

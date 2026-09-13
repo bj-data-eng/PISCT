@@ -168,7 +168,7 @@ fn typed_filters_union_within_columns_intersect_across_columns_and_preserve_spar
     let legacy = json!({"result":"table","value":{
         "guard":guard,"ledger":ledger,"definition":{"title":"Tracking","schema":schema()},
         "rows":rows.iter().enumerate().map(|(index, row)| entry(index + 1, 1, row)).collect::<Vec<_>>(),
-        "next":null,"progress":progress
+        "next_command":null,"progress":progress
     }});
     assert_eq!(fixture.success(&["ledger", "table", "L01"]), legacy);
 
@@ -200,7 +200,7 @@ fn typed_filters_union_within_columns_intersect_across_columns_and_preserve_spar
         json!([schema()[0], schema()[2], schema()[1]])
     );
     assert_eq!(selected["value"]["progress"], progress);
-    assert!(selected["value"]["next"].is_null());
+    assert!(selected["value"]["next_command"].is_null());
     assert_eq!(
         criteria_sorted(&selected["value"]["filters"]),
         criteria_sorted(&json!([
@@ -239,7 +239,7 @@ fn typed_filters_union_within_columns_intersect_across_columns_and_preserve_spar
     assert_eq!(empty["result"], "table_selection");
     assert_eq!(empty["value"]["columns"], schema());
     assert_eq!(empty["value"]["rows"], json!([]));
-    assert!(empty["value"]["next"].is_null());
+    assert!(empty["value"]["next_command"].is_null());
     assert_eq!(empty["value"]["progress"], progress);
     let present_empty = fixture.success(&["ledger", "table", "L01", "--filter", "evidence="]);
     assert_eq!(
@@ -338,8 +338,15 @@ fn selection_pages_scan_past_storage_boundaries_and_resume_the_unchanged_selecti
             {"column":"state","value":{"kind":"choice","value":"open"},"count":33}
         ])
     );
-    assert!(first["value"]["next"].is_object());
-    let cursor = fixture.file("selection-cursor.json", &first["value"]["next"]);
+    assert!(first["value"]["next_command"].is_string());
+    let cursor = fixture.file(
+        "selection-cursor.json",
+        &json!({
+            "table":legacy_table_cursor(159),
+            "filters":[{"key":"state","value":{"kind":"choice","value":"open"}}],
+            "columns":["title"]
+        }),
+    );
     let second = fixture.success(&["ledger", "table", "L01", "--continuation", &cursor]);
     assert_eq!(second["result"], "table_selection");
     for key in ["guard", "ledger", "title", "columns", "filters", "progress"] {
@@ -355,7 +362,7 @@ fn selection_pages_scan_past_storage_boundaries_and_resume_the_unchanged_selecti
             ])
         )])
     );
-    assert!(second["value"]["next"].is_null());
+    assert!(second["value"]["next_command"].is_null());
     let exact_limit = fixture.success(&[
         "ledger",
         "table",
@@ -366,7 +373,7 @@ fn selection_pages_scan_past_storage_boundaries_and_resume_the_unchanged_selecti
         "33",
     ]);
     assert_eq!(exact_limit["value"]["rows"].as_array().unwrap().len(), 33);
-    assert!(exact_limit["value"]["next"].is_null());
+    assert!(exact_limit["value"]["next_command"].is_null());
     for changed in [
         vec!["--filter", "state=blocked"],
         vec!["--columns", "state"],
@@ -404,8 +411,17 @@ fn selection_continuations_validate_saved_criteria_and_accept_equivalent_explici
         "--columns",
         "title,state",
     ]);
-    let next = &first["value"]["next"];
-    assert!(next.is_object());
+    assert!(first["value"]["next_command"].is_string());
+    let next = &json!({
+        "table":legacy_table_cursor(1),
+        "filters":[
+            {"key":"count","value":{"kind":"integer","value":17}},
+            {"key":"done","value":{"kind":"boolean","value":true}},
+            {"key":"state","value":{"kind":"choice","value":"open"}},
+            {"key":"state","value":{"kind":"choice","value":"verified"}}
+        ],
+        "columns":["title","state"]
+    });
     let cursor = fixture.file("criteria-cursor.json", next);
     let resumed = fixture.success(&["ledger", "table", "L01", "--continuation", &cursor]);
     assert_eq!(
@@ -429,7 +445,7 @@ fn selection_continuations_validate_saved_criteria_and_accept_equivalent_explici
             )
         ])
     );
-    assert!(resumed["value"]["next"].is_null());
+    assert!(resumed["value"]["next_command"].is_null());
     assert_eq!(
         fixture.success(&[
             "ledger",
@@ -500,8 +516,8 @@ fn selection_continuations_validate_saved_criteria_and_accept_equivalent_explici
         fixture.rejects(&["ledger", "table", "L01", "--continuation", &path], 2);
     }
     let plain = fixture.success(&["ledger", "table", "L01", "--limit", "1"]);
-    assert!(plain["value"]["next"].is_object());
-    let plain_cursor = fixture.file("plain-cursor.json", &plain["value"]["next"]);
+    assert!(plain["value"]["next_command"].is_string());
+    let plain_cursor = fixture.file("plain-cursor.json", &legacy_table_cursor(1));
     for selection in [vec!["--filter", "count=17"], vec!["--columns", "title"]] {
         let mut args = vec!["ledger", "table", "L01", "--continuation", &plain_cursor];
         args.extend(selection);
@@ -962,7 +978,7 @@ fn compact_continuations_preserve_selection_and_reject_invalid_or_stale_guards()
     assert!(!fixture.directory.path().join("should-not-exist").exists());
     let page = fixture.success(&["ledger", "table", "L01", "--after", "2:1", "--limit", "1"]);
     assert_eq!(page["value"]["rows"][0]["revision"], revision(2, 1));
-    assert!(page["value"]["next"].is_object());
+    assert!(page["value"]["next_command"].is_string());
     for invalid in ["", "2", "2:0", "0:1", "2:65536", "2:1:2", "02:1", "+2:1"] {
         fixture.rejects(&["ledger", "table", "L01", "--after", invalid], 2);
     }
@@ -1106,8 +1122,7 @@ fn default_registry_selection_prints_a_short_command_and_json_keeps_the_same_cur
         text.lines().last().unwrap(),
         "Next: pisct --workspace tracking ledger table L01 --limit 1 --after '2:1'"
     );
-    let page = fixture.success(&["ledger", "table", "L01", "--limit", "1"]);
-    let cursor = fixture.file("continuation.json", &page["value"]["next"]);
+    let cursor = fixture.file("continuation.json", &legacy_table_cursor(1));
     let legacy = fixture.success(&["ledger", "table", "L01", "--continuation", &cursor]);
     let compact = fixture.success(&["ledger", "table", "L01", "--after", "2:1"]);
     assert_eq!(compact, legacy);
@@ -1120,18 +1135,26 @@ fn json_next_command_repeats_output_mode_and_selection_without_cursor_metadata()
         row("Skipped", "verified", 2, false, "ref", None),
         row("Three", "open", 3, false, "ref", None),
     ]);
-    for selection in [vec![], vec!["--filter", "state=open", "--columns", "title,state"]] {
+    for selection in [
+        vec![],
+        vec!["--filter", "state=open", "--columns", "title,state"],
+    ] {
         let mut arguments = vec!["ledger", "table", "L01", "--limit", "1"];
         arguments.extend(selection.clone());
         let first = fixture.success(&arguments);
         assert!(first["value"].get("next").is_none(), "{first}");
-        let command = first["value"]["next_command"].as_str().expect("next command");
+        let command = first["value"]["next_command"]
+            .as_str()
+            .expect("next command");
         assert!(command.contains(" --json "), "{command}");
         assert!(command.contains(" --limit 1 --after '2:1'"), "{command}");
-        let output = Command::new("/bin/sh").arg("-c")
+        let output = Command::new("/bin/sh")
+            .arg("-c")
             .arg(command.replacen("pisct ", "exec \"$1\" ", 1))
-            .arg("json-pagination-test").arg(env!("CARGO_BIN_EXE_pisct"))
-            .output().unwrap();
+            .arg("json-pagination-test")
+            .arg(env!("CARGO_BIN_EXE_pisct"))
+            .output()
+            .unwrap();
         assert!(output.status.success(), "{output:?}");
         let second: Value = serde_json::from_slice(&output.stdout).unwrap();
         assert!(second["value"].get("next").is_none());
@@ -1146,4 +1169,47 @@ fn json_next_command_repeats_output_mode_and_selection_without_cursor_metadata()
             assert_eq!(second["value"].get("next_command"), Some(&Value::Null));
         }
     }
+}
+
+// Historical CLI cursor fixture, retained to exercise saved-file input compatibility.
+fn legacy_table_cursor(after: u16) -> Value {
+    json!({"guard":{"workspace":"tracking","revision":2},
+        "ledger":{"path":{"workspace":"tracking","path":"L01"},"revision":1},
+        "after":after})
+}
+
+#[test]
+fn json_directory_command_continues_in_json_and_ends_with_explicit_null() {
+    let fixture = Fixture::seeded(&[row("One", "open", 1, false, "ref", None)]);
+    let schema = fixture.file("columns.json", &schema());
+    fixture.success(&[
+        "ledger",
+        "create",
+        "--revision",
+        "2",
+        "--title",
+        "Other",
+        "--schema",
+        &schema,
+    ]);
+    let first = fixture.success(&["ledger", "status", "--limit", "1"]);
+    assert!(first["value"].get("next").is_none());
+    let command = first["value"]["next_command"].as_str().unwrap();
+    assert!(command.contains(" --json "), "{command}");
+    assert!(
+        command.contains("ledger status --limit 1 --after '3:1'"),
+        "{command}"
+    );
+    let output = Command::new("/bin/sh")
+        .arg("-c")
+        .arg(command.replacen("pisct ", "exec \"$1\" ", 1))
+        .arg("json-directory-test")
+        .arg(env!("CARGO_BIN_EXE_pisct"))
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let second: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(second["value"].get("next").is_none());
+    assert_eq!(second["value"]["ledgers"][0]["title"], "Other");
+    assert_eq!(second["value"].get("next_command"), Some(&Value::Null));
 }

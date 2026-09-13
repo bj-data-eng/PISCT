@@ -48,10 +48,11 @@ a ready-to-run next command with `--after REVISION:POSITION`, retaining the page
 size and selection. The revision is the workspace guard; position is the last
 row number (last ledger number for directory reads). Repeat the selection when
 using `--after`; start a fresh read to change it or recover from a stale guard.
-Use `--json` for complete typed values and the existing continuation objects.
-Save `value.next` unchanged to a file for `--continuation` to resume that selection;
-explicit filters or columns must agree with the saved cursor. `--after` and
-`--continuation` are mutually exclusive.
+Use `--json` for complete typed values. JSON returns `value.next_command` with
+`--json` and the selection preserved, or `null` on the last page; it no longer
+emits the `value.next` cursor object. Previously saved cursor files still work
+with `--continuation`; explicit filters or columns must agree with that saved
+cursor. `--after` and `--continuation` are mutually exclusive.
 
 `update` preserves unmentioned cells and submits one atomic row replacement.
 Repeat `--set KEY=VALUE` to change several fields or `--unset KEY` to remove an
