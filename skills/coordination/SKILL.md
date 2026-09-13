@@ -101,10 +101,10 @@ transfer read `references/handoff-contracts.md`; for authorized publication read
 
 Select checks and independent reviews from the requested outcome, risk, changed
 contracts, and repository policy. Do not mandate a review for every edit or an
-entire lifecycle for a small task. Required evidence still must be sufficient:
-focused behavior-revealing RED/GREEN for changed behavior, appropriate affected
-regressions/composition checks, and broader gates at their actual owning boundary.
-Use `$pisct:testing` for applicable Git checkpoints and target/feature coverage.
+entire lifecycle for a small task. Use `$pisct:testing` for behavioral evidence,
+its applicable exceptions, Git checkpoints, and target/feature coverage. Include
+appropriate affected regressions/composition checks and broader gates at their
+actual owning boundary.
 Reuse successful evidence only while its relevant source, requirements, command
 definition, and toolchain/configuration remain current; explain reuse.
 
