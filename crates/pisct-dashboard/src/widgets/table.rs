@@ -140,7 +140,7 @@ impl TableState {
             ui.scope(|ui| {
                 ui.spacing_mut().interact_size.y = 28.0;
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(group.column.to_string());
+                    ui.label(super::field_title(group.column.as_str()));
                     let mut values = group.values.clone();
                     if let Some(selected) = self.filters.get(&group.column) {
                         for value in selected {
@@ -751,7 +751,7 @@ mod tests {
                 .min_by(|a, b| a.rect.area().total_cmp(&b.rect.area()))
                 .unwrap()
         };
-        let field = text_rect("status");
+        let field = text_rect("Status");
         let mut widths = Vec::new();
         for (value, count) in [("open", "2"), ("review", "10"), ("ready", "1234")] {
             let outer = capsule(value);
@@ -1054,7 +1054,7 @@ mod tests {
             },
             (TableState::default(), table),
         );
-        for label in ["disposition", "kumquat", "7", "awaiting moonlight", "2"] {
+        for label in ["Disposition", "kumquat", "7", "awaiting moonlight", "2"] {
             assert!(
                 harness.query_by_label(label).is_some(),
                 "missing summary {label}"

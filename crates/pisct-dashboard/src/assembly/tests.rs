@@ -185,6 +185,10 @@ async fn refreshing_ledger_views_discovers_new_empty_ledgers() {
         if let Some(table) = refreshed.table {
             assert_eq!(table.rows[0].cells[1], "first line 1\nsecond line 1");
             assert_eq!(table.rows.len(), before.table.as_ref().unwrap().rows.len());
+        } else if let Some(fields) = refreshed.exact_fields {
+            assert!(fields.iter().any(|field| {
+                matches!(&field.value, crate::model::ExactValue::Text(value) if value == "first line 1\nsecond line 1")
+            }));
         } else {
             assert!(!refreshed.activity.is_empty());
         }

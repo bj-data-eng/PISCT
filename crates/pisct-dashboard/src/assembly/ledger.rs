@@ -258,7 +258,8 @@ pub(super) fn defect(
 ) -> Result<(), DashboardError> {
     session.snapshot.title = format!("{workspace}/{}", value.revision());
     session.text(session.snapshot.title.len())?;
-    session.activity("Exact row", "Immutable cell keys and values. No current schema is substituted for this historical revision.")?;
+    session.snapshot.subtitle = "Exact row revision".into();
+    session.text(session.snapshot.subtitle.len())?;
     let mut fields = Vec::new();
     for cell in value.row().cells() {
         let key = cell.key().to_string();

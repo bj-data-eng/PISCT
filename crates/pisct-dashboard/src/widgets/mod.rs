@@ -5,6 +5,23 @@ mod table;
 
 use crate::model::{Location, Snapshot};
 
+fn field_title(key: &str) -> String {
+    key.split(['_', '-', ' '])
+        .filter(|word| !word.is_empty())
+        .map(|word| {
+            let mut characters = word.chars();
+            let mut title = characters
+                .next()
+                .unwrap()
+                .to_uppercase()
+                .collect::<String>();
+            title.push_str(characters.as_str());
+            title
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 #[derive(Clone, Debug)]
 pub(crate) enum WidgetAction {
     Navigate(Location),
