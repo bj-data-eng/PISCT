@@ -1045,15 +1045,22 @@ fn ledger_json_uses_row_terminology_for_reads_mutations_and_purge() {
     let guard = WorkspaceGuard::new(workspace(), WorkspaceRevision::new(2));
     let mutation = CommandResult::BatchApplied {
         ledger: LedgerRevisionPath::new(ledger, LogicalRevision::new(1).unwrap()),
-        defects: vec![revision.clone()], guard: guard.clone(),
+        defects: vec![revision.clone()],
+        guard: guard.clone(),
     };
     let json = serde_json::to_value(mutation).unwrap();
     assert!(json["value"].get("defects").is_none());
     assert_eq!(json["value"]["rows"][0]["path"]["path"], "R01");
     let row = DefectRow::new(vec![]).unwrap();
     let view = crate::model::defect_view(revision, row);
-    assert_eq!(serde_json::to_value(NavigationResult::Defect(view.clone())).unwrap()["result"], "row");
-    assert_eq!(serde_json::to_value(QueryResult::Defect(view)).unwrap()["result"], "row");
+    assert_eq!(
+        serde_json::to_value(NavigationResult::Defect(view.clone())).unwrap()["result"],
+        "row"
+    );
+    assert_eq!(
+        serde_json::to_value(QueryResult::Defect(view)).unwrap()["result"],
+        "row"
+    );
     let preview = crate::model::purge_preview(guard, PurgeTarget::Defect(path), 0, 1, 3, 3);
     let json = serde_json::to_value(preview).unwrap();
     assert_eq!(json["target"]["kind"], "row");

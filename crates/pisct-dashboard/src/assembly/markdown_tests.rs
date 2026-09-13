@@ -53,7 +53,7 @@ async fn historical_text_renders_after_current_schema_changes_to_integer() {
     else {
         panic!("created plan row")
     };
-    let old_address = "dashboard-ledger/L02/D01/V01";
+    let old_address = "dashboard-ledger/L02/R01/V01";
     let batch = ledger::ApplyLedgerBatch::new(
         guard,
         ledger,
@@ -76,7 +76,7 @@ async fn historical_text_renders_after_current_schema_changes_to_integer() {
     let mut cache = Cache::new(64 * 1024 * 1024);
     let current = load(
         &fixture.application,
-        &address("dashboard-ledger/L02/D01/V02", "").unwrap(),
+        &address("dashboard-ledger/L02/R01/V02", "").unwrap(),
         &CancellationToken::new(),
         &mut cache,
     )

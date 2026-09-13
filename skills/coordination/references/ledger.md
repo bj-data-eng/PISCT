@@ -8,7 +8,6 @@ evidence and disposition; they do not authorize work or establish review accepta
 ## Select And Read
 
 Use `$pisct:process` for CLI preflight and direct-versus-supervised invocation.
-Ledger operations require `pisct 0.3.x` or `pisct 0.4.x`.
 Use family and leaf help for the selected executable's exact input formats.
 
 Select the workspace by name. Inspect `pisct workspace list` and
@@ -21,12 +20,18 @@ Before changing an existing ledger, read its definition and affected rows:
 ```sh
 pisct --workspace NAME ledger definition L01
 pisct --workspace NAME ledger table L01
-pisct --workspace NAME ledger row L01/D01/V01
+pisct --workspace NAME ledger row L01/R01/V01
 ```
 
+Ordinary ledger output is concise text. Use `--json` when consuming structured
+results, including exact field values and pagination cursors. JSON uses `row`,
+`rows`, and `row_revisions` names. Row addresses use `Lnn/Rnn/Vnn` for exact
+revisions; old `D` row addresses remain accepted as input without rewriting
+stored references or history.
+
 Follow returned pagination cursors to inspect the needed rows. `--continuation`
-reads JSON from a file: save only the returned `next` object (`value.next` in
-`--json` output) unchanged, without the enclosing response or a `next` wrapper.
+reads JSON from a file: request `--json` and save only `value.next` unchanged,
+without the enclosing response or a `next` wrapper.
 For example, in workspace `demo` and ledger `L01`:
 
 ```sh
@@ -82,15 +87,15 @@ relevant rows instead of copying the same narrative into each one.
 Use `ledger update` for selected fields of one row, retaining its exact revision
 and the observed workspace guard. Repeat `--set KEY=VALUE` as needed; `--unset KEY`
 removes an optional cell. Unmentioned cells remain unchanged. For example, after
-reading row `L01/D01/V01` at workspace revision `3` in a ledger with these choices:
+reading row `L01/R01/V01` at workspace revision `3` in a ledger with these choices:
 
 ```sh
-pisct --workspace demo ledger update L01/D01/V01 --revision 3 --set state=verified --set 'evidence=Focused checks passed'
+pisct --workspace demo ledger update L01/R01/V01 --revision 3 --set state=verified --set 'evidence=Focused checks passed'
 ```
 
 Use `ledger create` for a new definition and `ledger apply-batch`
 for atomic multi-row or schema changes. Take the workspace revision guard from the
-read, the exact `Lnn/Vnn` definition revision, and `Lnn/Dnn/Vnn` for replacements.
+read, the exact `Lnn/Vnn` definition revision, and `Lnn/Rnn/Vnn` for replacements.
 Cells must be sorted by unique key and match the schema. Text supports LF line
 breaks; other control characters are invalid. Inspect the resulting rows after
 writing. Exact older revisions remain available until purge.

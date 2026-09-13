@@ -24,7 +24,7 @@ project group expands or collapses its registered workspaces; ungrouped
 workspaces remain at the root. Selecting a
 workspace opens a query-only ledger snapshot and lists its ledgers. **Open address**
 reveals an address box that accepts only an explicit workspace, `workspace/L01`, `workspace/L01/V01`,
-`workspace/L01/D01`, or `workspace/L01/D01/V01`.
+`workspace/L01/R01`, or `workspace/L01/R01/V01`.
 
 Tables retain the owner-provided schema, ordered rows, exact row revisions,
 progress counts, and guarded continuation pages. Historical row and definition

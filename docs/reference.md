@@ -17,6 +17,20 @@
 
 Use family and leaf help for exact arguments. Ordinary PISCT commands run directly. `pisct run` is only for finite subprocess-producing work.
 
+## Ledger addresses and output
+
+Ledger addresses use `Lnn`; row addresses use `Lnn/Rnn`, and an exact row
+revision uses `Lnn/Rnn/Vnn`, for example `L01/R01/V02`. New output uses `R`.
+Existing `D` row addresses remain accepted as input, including old embedded
+references; stored text and historical records are not rewritten.
+
+Ordinary ledger output is concise text for reading. Use the global `--json`
+option for structured machine responses, for example
+`pisct --workspace demo --json ledger table L01`. Structured results use
+`row`, `rows`, and `row_revisions` names. For paginated directory or table reads,
+save only `value.next` from the JSON response to a file and pass that file to
+`--continuation`; stop when `value.next` is `null`. Keep the cursor unchanged.
+
 ## Storage
 
 The default registry is `<platform-data>/pisct/ledger/registry.db`. It maps workspace names to their ledger locations. A workspace is selected by name, never by the current directory. New workspaces use fresh storage. Old product data is not opened or migrated by the reduced product.

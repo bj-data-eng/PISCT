@@ -163,7 +163,7 @@ impl Dashboard {
                     ui.horizontal(|ui| {
                         let edit = ui.add(
                             egui::TextEdit::singleline(&mut self.address)
-                                .hint_text("workspace/L01 or workspace/L01/D01/V01")
+                                .hint_text("workspace/L01 or workspace/L01/R01/V01")
                                 .desired_width((ui.available_width() - 80.0).max(100.0)),
                         );
                         if ui.button("Open").clicked()

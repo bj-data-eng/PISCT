@@ -1,6 +1,8 @@
 use serde::Serialize;
 use std::io::Write;
 
+mod text;
+
 pub(super) type Result<T> = std::result::Result<T, Failure>;
 
 #[derive(Debug, Serialize)]
@@ -151,10 +153,10 @@ fn write_to(response: &Response, json: bool, mut output: &mut impl Write) -> std
                 project_annotation(workspace)
             )?,
             Response::Message { message } => writeln!(output, "{message}")?,
-            _ => {
-                serde_json::to_writer_pretty(&mut output, response)?;
-                writeln!(output)?;
-            }
+            Response::LedgerNavigation(value) => text::navigation(&mut output, value)?,
+            Response::LedgerSelection(value) => text::selection(&mut output, value)?,
+            Response::LedgerMutation(value) => text::mutation(&mut output, value)?,
+            Response::LedgerPurgePreview(value) => text::purge_preview(&mut output, value)?,
         }
     }
     output.flush()

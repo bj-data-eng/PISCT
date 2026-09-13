@@ -57,7 +57,7 @@ fn fixture_dashboard() -> Dashboard {
             [("downstream",2), ("in-progress",10), ("open",76), ("verified",14)].into_iter()
                 .map(|(value, count)| (pisct_ledger::ProgressValue::Choice(pisct_ledger::ChoiceValue::new(value).unwrap()), count)).collect() }],
         rows: titles.iter().enumerate().map(|(index,title)| {
-            let address = format!("surgeist/L02/D{:02}/V{:02}", index + 1, if index == 0 {7} else {1});
+            let address = format!("surgeist/L02/R{:02}/V{:02}", index + 1, if index == 0 {7} else {1});
             Row { read: Link { label: address.clone(), location: assembly::address(&address, "").unwrap() }, address,
                 cells: vec![requirements[index].into(), (*title).into(), match index {0=>"in-progress",1=>"verified",_=>"open"}.into(),
                 "CSS Syntax Module Level 3".into(), "surgeist-css / authored syntax".into(),
@@ -240,7 +240,7 @@ fn dashboard_click_targets_use_hand_cursor() {
         "pisct",
         "PISCT defects",
         "L02",
-        "surgeist/L02/D01/V07",
+        "surgeist/L02/R01/V07",
         "css.syntax.authored-nesting",
         "Columns",
         "Copy",
@@ -257,7 +257,7 @@ fn dashboard_click_targets_use_hand_cursor() {
         "ledger padding",
         egui::pos2(ledger.left() - 8.0, ledger.center().y),
     ));
-    let address = harness.get_by_label("surgeist/L02/D01/V07").rect();
+    let address = harness.get_by_label("surgeist/L02/R01/V07").rect();
     targets.push((
         "row padding",
         egui::pos2(address.right() + 12.0, address.center().y),
@@ -280,7 +280,7 @@ fn dashboard_click_targets_use_hand_cursor() {
     ));
     harness.get_by_label("PISCT").click();
     harness.run();
-    harness.get_by_label("surgeist/L02/D01/V07").click();
+    harness.get_by_label("surgeist/L02/R01/V07").click();
     harness.run();
     for label in ["Close details", "Open exact revision"] {
         harness.get_by_label(label).hover();
@@ -449,7 +449,7 @@ fn navigation_selection_has_one_stable_background_when_row_details_open() {
     );
     let visuals = harness.ctx.style_of(harness.ctx.theme()).visuals.clone();
     let mut initial = None;
-    for action in [None, Some("surgeist/L02/D01/V07"), Some("Close details")] {
+    for action in [None, Some("surgeist/L02/R01/V07"), Some("Close details")] {
         if let Some(action) = action {
             harness.get_by_label(action).click();
             harness.run();
@@ -497,12 +497,12 @@ fn table_controls_stay_in_the_search_toolbar_and_counts_live_in_the_subtitle() {
                 fixture_dashboard(),
             );
         harness.run();
-        for action in [None, Some("surgeist/L02/D01/V07"), Some("Close details")] {
+        for action in [None, Some("surgeist/L02/R01/V07"), Some("Close details")] {
             if let Some(action) = action {
                 harness.get_by_label(action).click();
                 harness.run();
             }
-            if size.0 <= 900.0 && action == Some("surgeist/L02/D01/V07") {
+            if size.0 <= 900.0 && action == Some("surgeist/L02/R01/V07") {
                 assert!(harness.query_by_label("Next  ›").is_none());
                 continue;
             }
@@ -600,7 +600,7 @@ fn enlarging_details_preserves_space_for_table_controls() {
             fixture_dashboard(),
         );
     harness.run();
-    harness.get_by_label("surgeist/L02/D01/V07").click();
+    harness.get_by_label("surgeist/L02/R01/V07").click();
     harness.run();
     let panel =
         egui::containers::panel::PanelState::load(&harness.ctx, egui::Id::new("row-details"))
@@ -703,7 +703,7 @@ fn render_dashboard_design() {
                 fixture_dashboard(),
             );
         harness.run();
-        harness.get_by_label("surgeist/L02/D01/V07").click();
+        harness.get_by_label("surgeist/L02/R01/V07").click();
         harness.run();
         assert!(harness.query_by_label("Close details").is_some());
         harness
@@ -795,10 +795,10 @@ fn open_address_control_reveals_navigation_on_demand() {
     );
     harness.get_by_label("Open address").click();
     harness.run();
-    harness.state_mut().address = "sample/L01/D01/V01".into();
+    harness.state_mut().address = "sample/L01/R01/V01".into();
     harness.get_by_label("Open").click();
     harness.run();
-    assert_eq!(harness.state().location.key(), "sample/L01/D01/V01");
+    assert_eq!(harness.state().location.key(), "sample/L01/R01/V01");
     assert!(harness.query_by_label("Open").is_none());
 }
 

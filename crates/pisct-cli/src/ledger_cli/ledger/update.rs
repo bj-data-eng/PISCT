@@ -19,7 +19,7 @@ pub(super) async fn execute(
     let (path, version) = defect(workspace, address)?;
     let target = DefectRevisionPath::new(
         path,
-        version.ok_or_else(|| Failure::input("update requires exact Lnn/Dnn/Vnn row revision"))?,
+        version.ok_or_else(|| Failure::input("update requires exact Lnn/Rnn/Vnn row revision"))?,
     );
     let guard = WorkspaceGuard::new(workspace.clone(), WorkspaceRevision::new(revision));
     let read = application.read_workspace(workspace).await?;

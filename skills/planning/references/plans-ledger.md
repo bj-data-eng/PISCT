@@ -44,8 +44,8 @@ revisions of a plan replace its own row, not a duplicate plan record.
 4. Use the existing ledger create/apply-batch commands with their observed guards
    and sorted typed cells. Save a new or substantively revised candidate as
    `proposed`. Keep one row identity across revisions.
-5. Read back the returned exact row revision and compare its decoded UTF-8 body
-   to the validated file byte for byte. Report the exact workspace/ledger/row/
+5. Read back the returned exact row revision with `--json` and compare its decoded
+   UTF-8 body to the validated file byte for byte. Report the exact workspace/ledger/row/
    revision address only after verification. Keep the draft if readback fails.
 
 On a stale guard, reread and reconcile the intended change with the latest row;

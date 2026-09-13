@@ -59,6 +59,37 @@ struct SelectedRow {
     row: Vec<Cell>,
 }
 
+impl Selection {
+    pub(in crate::ledger_cli) fn guard(&self) -> &WorkspaceGuard {
+        &self.guard
+    }
+    pub(in crate::ledger_cli) fn ledger(&self) -> &LedgerRevisionPath {
+        &self.ledger
+    }
+    pub(in crate::ledger_cli) fn title(&self) -> &LedgerTitle {
+        &self.title
+    }
+    pub(in crate::ledger_cli) fn columns(&self) -> &[Column] {
+        &self.columns
+    }
+    pub(in crate::ledger_cli) fn filters(&self) -> &[Cell] {
+        &self.filters
+    }
+    pub(in crate::ledger_cli) fn rows(
+        &self,
+    ) -> impl Iterator<Item = (&DefectRevisionPath, &[Cell])> {
+        self.rows
+            .iter()
+            .map(|row| (&row.revision, row.row.as_slice()))
+    }
+    pub(in crate::ledger_cli) fn has_next(&self) -> bool {
+        self.next.is_some()
+    }
+    pub(in crate::ledger_cli) fn progress(&self) -> &[ProgressCount] {
+        &self.progress
+    }
+}
+
 pub(super) async fn table(
     application: &Application,
     workspace: &WorkspaceName,

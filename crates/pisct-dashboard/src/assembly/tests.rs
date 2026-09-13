@@ -28,7 +28,7 @@ async fn exact_revision_displays_markdown_heading_and_source_controls() {
         .command_ledger(&fixture.workspace, ledger::Command::ApplyLedgerBatch(batch))
         .await
         .unwrap();
-    let location = address("dashboard-ledger/L01/D41/V01", "").unwrap();
+    let location = address("dashboard-ledger/L01/R41/V01", "").unwrap();
     let snapshot = load(
         &fixture.application,
         &location,

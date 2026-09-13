@@ -272,6 +272,7 @@ pub enum NavigationQuery {
     Directory(LedgerDirectoryQuery),
     Status(LedgerPath),
     Definition(LedgerQuery),
+    #[serde(rename = "row", alias = "defect")]
     Defect(DefectQuery),
     Table(LedgerTableQuery),
 }
@@ -447,6 +448,7 @@ pub enum NavigationResult {
     Directory(LedgerDirectory),
     Status(LedgerStatus),
     Definition(LedgerView),
+    #[serde(rename = "row", alias = "defect")]
     Defect(DefectView),
     Table(LedgerTable),
 }

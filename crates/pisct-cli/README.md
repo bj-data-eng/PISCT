@@ -13,7 +13,7 @@ pisct --workspace demo ledger create --help
 pisct --workspace demo ledger status
 pisct --workspace demo ledger definition L01
 pisct --workspace demo ledger table L01
-pisct --workspace demo ledger row L01/D01/V01
+pisct --workspace demo ledger row L01/R01/V01
 pisct --workspace demo ledger purge preview L01
 pisct dashboard
 ```
@@ -31,7 +31,7 @@ open records and change only the fields supplied:
 
 ```sh
 pisct --workspace demo --json ledger table L01 --filter state=open --columns title,state
-pisct --workspace demo ledger update L01/D01/V01 --revision 3 --set state=verified --set 'evidence=Focused checks passed'
+pisct --workspace demo ledger update L01/R01/V01 --revision 3 --set state=verified --set 'evidence=Focused checks passed'
 ```
 
 Use the actual column keys, choices, row revision, and workspace guard from the
@@ -46,8 +46,8 @@ counts. An omitted `--columns` selects every column. Filtering applies across
 the ledger before pagination; `--limit` bounds matching rows. Save the returned
 `value.next` object unchanged and pass its file to `--continuation` to resume the
 same selection. Explicit filters or columns must agree with that cursor. Begin
-a fresh read to change the selection or recover from a stale cursor. Ordinary
-table reads retain their existing output and continuation format.
+a fresh read to change the selection or recover from a stale cursor. Use `--json` for structured responses and continuation objects; ordinary
+output is concise text.
 
 `update` preserves unmentioned cells and submits one atomic row replacement.
 Repeat `--set KEY=VALUE` to change several fields or `--unset KEY` to remove an

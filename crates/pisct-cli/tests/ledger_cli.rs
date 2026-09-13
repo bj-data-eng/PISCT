@@ -87,7 +87,7 @@ fn ledger_388_row_journey_preserves_all_types_revisions_and_paging() {
         "--batch",
         &batch,
     ]);
-    assert_eq!(applied["value"]["defects"].as_array().unwrap().len(), 388);
+    assert_eq!(applied["value"]["rows"].as_array().unwrap().len(), 388);
     let mut page = fixture.success(&[
         "--workspace",
         "parity",
@@ -121,13 +121,13 @@ fn ledger_388_row_journey_preserves_all_types_revisions_and_paging() {
         ]);
     }
     assert_eq!(observed, rows);
-    let exact = fixture.success(&["--workspace", "parity", "ledger", "row", "L01/D388/V01"]);
+    let exact = fixture.success(&["--workspace", "parity", "ledger", "row", "L01/R388/V01"]);
     assert_eq!(exact["value"]["row"], rows[387]);
     let revision = applied["value"]["guard"]["revision"]
         .as_u64()
         .unwrap()
         .to_string();
-    let changed = json!({"definition":null,"mutations":[{"op":"replace","address":"L01/D388/V01","row":rows[0]}]});
+    let changed = json!({"definition":null,"mutations":[{"op":"replace","address":"L01/R388/V01","row":rows[0]}]});
     let changed_path = fixture.file("update.json", &changed);
     fixture.success(&[
         "--workspace",
@@ -140,11 +140,11 @@ fn ledger_388_row_journey_preserves_all_types_revisions_and_paging() {
         "--batch",
         &changed_path,
     ]);
-    let latest = fixture.success(&["--workspace", "parity", "ledger", "row", "L01/D388"]);
+    let latest = fixture.success(&["--workspace", "parity", "ledger", "row", "L01/R388"]);
     assert_eq!(latest["value"]["row"], rows[0]);
     assert_eq!(latest["value"]["revision"]["revision"], 2);
     assert_eq!(
-        fixture.success(&["--workspace", "parity", "ledger", "row", "L01/D388/V01"]),
+        fixture.success(&["--workspace", "parity", "ledger", "row", "L01/R388/V01"]),
         exact
     );
 }
@@ -243,7 +243,7 @@ fn ledger_guards_purge_and_invalid_batches_preserve_atomicity() {
     ];
     fixture.success(&args);
     assert_eq!(fixture.call(&args).status.code(), Some(3));
-    let exact = fixture.success(&["--workspace", "first", "ledger", "row", "L01/D01/V01"]);
+    let exact = fixture.success(&["--workspace", "first", "ledger", "row", "L01/R01/V01"]);
     assert_eq!(exact["value"]["row"], row);
     let invalid = fixture.file(
         "invalid.json",
@@ -275,7 +275,7 @@ fn ledger_guards_purge_and_invalid_batches_preserve_atomicity() {
         "ledger",
         "purge",
         "preview",
-        "L01/D01",
+        "L01/R01",
     ]);
     assert_eq!(
         fixture
@@ -285,7 +285,7 @@ fn ledger_guards_purge_and_invalid_batches_preserve_atomicity() {
                 "ledger",
                 "purge",
                 "confirm",
-                "L01/D01",
+                "L01/R01",
                 "--revision",
                 "1"
             ])
@@ -299,13 +299,13 @@ fn ledger_guards_purge_and_invalid_batches_preserve_atomicity() {
         "ledger",
         "purge",
         "confirm",
-        "L01/D01",
+        "L01/R01",
         "--revision",
         "2",
     ]);
     assert!(
         !fixture
-            .call(&["--workspace", "first", "ledger", "row", "L01/D01/V01"])
+            .call(&["--workspace", "first", "ledger", "row", "L01/R01/V01"])
             .status
             .success()
     );

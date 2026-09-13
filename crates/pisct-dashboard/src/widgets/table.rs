@@ -525,7 +525,7 @@ mod tests {
             columns: vec!["Title".into(), "Details".into()],
             total_rows: 1,
             rows: vec![Row {
-                address: "surgeist/L02/D01/V07".into(),
+                address: "surgeist/L02/R01/V07".into(),
                 cells: vec!["Nested rules".into(), "First line\nSecond line".into()],
                 read: Link {
                     label: "Read exact row".into(),
@@ -623,7 +623,7 @@ mod tests {
         let mut table = detail_fixture();
         table.rows[0].cells = vec!["Centered title".into(), "Centered details".into()];
         let mut second = table.rows[0].clone();
-        second.address = "surgeist/L02/D02/V01".into();
+        second.address = "surgeist/L02/R02/V01".into();
         second.cells = vec!["Next title".into(), "Next details".into()];
         table.rows.push(second);
         table.total_rows = 2;
@@ -639,7 +639,7 @@ mod tests {
             );
         harness.run();
         let geometry = PaintedGeometry::from_output(harness.output());
-        for value in ["surgeist/L02/D01/V07", "Centered title", "Centered details"] {
+        for value in ["surgeist/L02/R01/V07", "Centered title", "Centered details"] {
             let text = geometry.text(value);
             let mut dividers = geometry
                 .horizontal_lines
@@ -901,7 +901,7 @@ mod tests {
         table.choice_columns = vec![false, false, true];
         table.rows[0].cells = vec!["Nested rules".into(), DETAILS.into(), "open".into()];
         let mut second = table.rows[0].clone();
-        second.address = "surgeist/L02/D02/V01".into();
+        second.address = "surgeist/L02/R02/V01".into();
         second.cells = vec![
             "Other title".into(),
             "Other details".into(),
@@ -919,7 +919,7 @@ mod tests {
                 (TableState::default(), table),
             );
         harness.run();
-        let address = harness.get_by_label("surgeist/L02/D01/V07").rect();
+        let address = harness.get_by_label("surgeist/L02/R01/V07").rect();
         let text_positions = [
             address.center(),
             harness.get_by_label("Nested rules").rect().center(),
@@ -1149,7 +1149,7 @@ mod tests {
         harness.state_mut().1 = detail_fixture();
         harness.run();
         assert!(harness.query_by_label("Close details").is_some());
-        harness.state_mut().1.rows[0].address = "surgeist/L02/D02/V01".into();
+        harness.state_mut().1.rows[0].address = "surgeist/L02/R02/V01".into();
         harness.run();
         assert!(harness.query_by_label("Close details").is_none());
     }

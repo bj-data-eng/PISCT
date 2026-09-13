@@ -3,7 +3,7 @@ use egui_kittest::{Harness, kittest::Queryable};
 
 fn snapshot(body: &str) -> Snapshot {
     Snapshot {
-        title: "sample/L01/D01/V01".into(),
+        title: "sample/L01/R01/V01".into(),
         exact_fields: Some(vec![
             ExactField {
                 key: "body".into(),
@@ -67,7 +67,7 @@ fn state_is_released_when_document_changes_or_leaving_exact_views() {
     );
     state.accept(&first);
     assert!(state.fields["body"].source);
-    first.title = "sample/L01/D01/V02".into();
+    first.title = "sample/L01/R01/V02".into();
     state.accept(&first);
     assert!(state.fields.is_empty());
     state.fields.insert("body".into(), FieldState::default());

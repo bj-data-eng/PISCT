@@ -122,7 +122,7 @@ fn row(
 
 fn revision(defect: usize, revision: u64) -> Value {
     json!({
-        "path":{"ledger":{"workspace":"tracking","path":"L01"},"path":format!("D{defect:02}")},
+        "path":{"ledger":{"workspace":"tracking","path":"L01"},"path":format!("R{defect:02}")},
         "revision":revision
     })
 }
@@ -517,12 +517,12 @@ fn field_updates_merge_types_and_unsets_in_one_guarded_revision_preserving_histo
         row("Untouched", "blocked", 9, false, "other", None),
     ];
     let fixture = Fixture::seeded(&rows);
-    let original = fixture.success(&["ledger", "row", "L01/D01/V01"]);
-    let other = fixture.success(&["ledger", "row", "L01/D02"]);
+    let original = fixture.success(&["ledger", "row", "L01/R01/V01"]);
+    let other = fixture.success(&["ledger", "row", "L01/R02"]);
     let applied = fixture.success(&[
         "ledger",
         "update",
-        "L01/D01/V01",
+        "L01/R01/V01",
         "--revision",
         "2",
         "--set",
@@ -534,7 +534,7 @@ fn field_updates_merge_types_and_unsets_in_one_guarded_revision_preserving_histo
         applied,
         json!({"result":"batch_applied","value":{
             "ledger":{"path":{"workspace":"tracking","path":"L01"},"revision":1},
-            "defects":[revision(1, 2)],"guard":{"workspace":"tracking","revision":3}
+            "rows":[revision(1, 2)],"guard":{"workspace":"tracking","revision":3}
         }})
     );
     let merged = row(
@@ -546,13 +546,13 @@ fn field_updates_merge_types_and_unsets_in_one_guarded_revision_preserving_histo
         Some("First line\nSecond=line"),
     );
     assert_eq!(
-        fixture.success(&["ledger", "row", "L01/D01"])["value"],
+        fixture.success(&["ledger", "row", "L01/R01"])["value"],
         entry(1, 2, &merged)
     );
     let updated = fixture.success(&[
         "ledger",
         "update",
-        "L01/D01/V02",
+        "L01/R01/V02",
         "--revision",
         "3",
         "--set",
@@ -567,9 +567,9 @@ fn field_updates_merge_types_and_unsets_in_one_guarded_revision_preserving_histo
         "evidence",
     ]);
     assert_eq!(updated["value"]["guard"]["revision"], 4);
-    assert_eq!(updated["value"]["defects"], json!([revision(1, 3)]));
+    assert_eq!(updated["value"]["rows"], json!([revision(1, 3)]));
     assert_eq!(
-        fixture.success(&["ledger", "row", "L01/D01"])["value"],
+        fixture.success(&["ledger", "row", "L01/R01"])["value"],
         entry(
             1,
             3,
@@ -577,17 +577,17 @@ fn field_updates_merge_types_and_unsets_in_one_guarded_revision_preserving_histo
         )
     );
     assert_eq!(
-        fixture.success(&["ledger", "row", "L01/D01/V02"])["value"],
+        fixture.success(&["ledger", "row", "L01/R01/V02"])["value"],
         entry(1, 2, &merged)
     );
-    assert_eq!(fixture.success(&["ledger", "row", "L01/D01/V01"]), original);
-    assert_eq!(fixture.success(&["ledger", "row", "L01/D02"]), other);
+    assert_eq!(fixture.success(&["ledger", "row", "L01/R01/V01"]), original);
+    assert_eq!(fixture.success(&["ledger", "row", "L01/R02"]), other);
     let before_rejections = fixture.success(&["ledger", "table", "L01"]);
     fixture.rejects(
         &[
             "ledger",
             "update",
-            "L01/D01/V02",
+            "L01/R01/V02",
             "--revision",
             "4",
             "--set",
@@ -599,7 +599,7 @@ fn field_updates_merge_types_and_unsets_in_one_guarded_revision_preserving_histo
         &[
             "ledger",
             "update",
-            "L01/D01/V03",
+            "L01/R01/V03",
             "--revision",
             "3",
             "--set",
@@ -624,7 +624,7 @@ fn schema_changes_reject_updates_using_the_previous_guard_without_mutating_rows(
         .as_u64()
         .unwrap()
         .to_string();
-    let original = fixture.success(&["ledger", "row", "L01/D01/V01"]);
+    let original = fixture.success(&["ledger", "row", "L01/R01/V01"]);
     let mut changed_schema = schema();
     changed_schema[1]["column_type"]["options"] = json!(["open", "blocked"]);
     let batch = fixture.file(
@@ -652,7 +652,7 @@ fn schema_changes_reject_updates_using_the_previous_guard_without_mutating_rows(
         &[
             "ledger",
             "update",
-            "L01/D01/V01",
+            "L01/R01/V01",
             "--revision",
             &previous_guard,
             "--set",
@@ -666,7 +666,7 @@ fn schema_changes_reject_updates_using_the_previous_guard_without_mutating_rows(
         &[
             "ledger",
             "update",
-            "L01/D01/V01",
+            "L01/R01/V01",
             "--revision",
             &current_guard,
             "--set",
@@ -677,7 +677,7 @@ fn schema_changes_reject_updates_using_the_previous_guard_without_mutating_rows(
         2,
     );
     assert_eq!(fixture.success(&["ledger", "table", "L01"]), before_update);
-    assert_eq!(fixture.success(&["ledger", "row", "L01/D01/V01"]), original);
+    assert_eq!(fixture.success(&["ledger", "row", "L01/R01/V01"]), original);
 }
 
 #[test]
@@ -709,7 +709,7 @@ fn invalid_field_changes_are_invocation_errors_without_any_persisted_mutation() 
         vec!["--set", "state=verified", "--set", "count=bad"],
         vec!["--set", "state=verified", "--unset", "title"],
     ] {
-        let mut args = vec!["ledger", "update", "L01/D01/V01", "--revision", "2"];
+        let mut args = vec!["ledger", "update", "L01/R01/V01", "--revision", "2"];
         args.extend(changes);
         fixture.rejects(&args, 2);
     }
@@ -717,7 +717,7 @@ fn invalid_field_changes_are_invocation_errors_without_any_persisted_mutation() 
         &[
             "ledger",
             "update",
-            "L01/D01",
+            "L01/R01",
             "--revision",
             "2",
             "--set",
@@ -726,12 +726,12 @@ fn invalid_field_changes_are_invocation_errors_without_any_persisted_mutation() 
         2,
     );
     fixture.rejects(
-        &["ledger", "update", "L01/D01/V01", "--set", "state=verified"],
+        &["ledger", "update", "L01/R01/V01", "--set", "state=verified"],
         2,
     );
     assert_eq!(fixture.success(&["ledger", "table", "L01"]), before);
     assert_eq!(
-        fixture.success(&["ledger", "row", "L01/D01/V01"])["value"],
+        fixture.success(&["ledger", "row", "L01/R01/V01"])["value"],
         before["value"]["rows"][0]
     );
 }
@@ -776,13 +776,13 @@ fn selection_reads_and_invalid_updates_never_create_an_absent_registry() {
         vec![
             "ledger",
             "update",
-            "L01/D01/V01",
+            "L01/R01/V01",
             "--revision",
             "0",
             "--set",
             "state=open",
         ],
-        vec!["ledger", "update", "L01/D01/V01", "--revision", "0"],
+        vec!["ledger", "update", "L01/R01/V01", "--revision", "0"],
     ] {
         let output = fixture.call(&args);
         assert!(!output.status.success(), "{args:?}: {output:?}");

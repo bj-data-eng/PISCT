@@ -199,7 +199,58 @@ struct LedgerHistory {
 #[serde(deny_unknown_fields)]
 struct LastPurge {
     expected_revision: WorkspaceRevision,
+    #[serde(with = "stored_purge_target")]
     target: PurgeTarget,
+}
+
+// Storage v2 retains its original spelling independently of public row JSON.
+mod stored_purge_target {
+    use super::*;
+
+    #[derive(Serialize, Deserialize)]
+    #[serde(
+        tag = "kind",
+        content = "path",
+        rename_all = "snake_case",
+        deny_unknown_fields
+    )]
+    enum Target {
+        Ledger(LedgerPath),
+        Defect(RowPath),
+    }
+
+    #[derive(Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct RowPath {
+        ledger: LedgerPath,
+        path: String,
+    }
+
+    pub(super) fn serialize<S: serde::Serializer>(
+        value: &PurgeTarget,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        let target = match value {
+            PurgeTarget::Ledger(path) => Target::Ledger(path.clone()),
+            PurgeTarget::Defect(path) => Target::Defect(RowPath {
+                ledger: path.ledger().clone(),
+                path: format!("D{:02}", path.code().get()),
+            }),
+        };
+        target.serialize(serializer)
+    }
+
+    pub(super) fn deserialize<'de, D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<PurgeTarget, D::Error> {
+        Ok(match Target::deserialize(deserializer)? {
+            Target::Ledger(path) => PurgeTarget::Ledger(path),
+            Target::Defect(path) => PurgeTarget::Defect(DefectPath::new(
+                path.ledger,
+                path.path.parse().map_err(serde::de::Error::custom)?,
+            )),
+        })
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -1667,6 +1718,14 @@ mod reconciliation_tests {
     use std::{cell::Cell, collections::VecDeque, error::Error as _, future::ready};
 
     use super::*;
+
+    #[test]
+    fn existing_row_purge_anchor_keeps_its_canonical_storage_encoding() {
+        let original = r#"{"expected_revision":2,"target":{"kind":"defect","path":{"ledger":{"workspace":"legacy","path":"L01"},"path":"D02"}}}"#;
+        let purge: LastPurge = serde_json::from_str(original).unwrap();
+        assert_eq!(serde_json::to_string(&purge).unwrap(), original);
+        assert_eq!(serde_json::to_value(&purge.target).unwrap()["kind"], "row");
+    }
 
     fn authority(document_id: i64) -> Authority {
         Authority {

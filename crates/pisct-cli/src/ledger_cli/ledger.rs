@@ -28,7 +28,7 @@ pub(super) enum Command {
     },
     /// Read a ledger's owner-produced progress, or the workspace ledger directory.
     #[command(
-        after_help = "Example: pisct --workspace demo ledger status L01\nOmit L01 for the ledger directory and current workspace ledger guard. Directory pagination: save only the returned next object as JSON, not the entire response, and pass its file path to --continuation. Stop when next is null. Counts come from the ledger owner; related: ledger definition, ledger table, ledger row."
+        after_help = "Example: pisct --workspace demo ledger status L01\nOmit L01 for the ledger directory and current workspace ledger guard. Directory pagination: request --json and save only value.next as JSON, not the entire response, and pass its file path to --continuation. Stop when next is null. Counts come from the ledger owner; related: ledger definition, ledger table, ledger row."
     )]
     Status {
         ledger: Option<String>,
@@ -38,9 +38,9 @@ pub(super) enum Command {
         #[arg(long, value_name = "FILE")]
         continuation: Option<PathBuf>,
     },
-    /// Apply a complete atomic batch. Row replacements name their exact L/D/V address.
+    /// Apply a complete atomic batch. Row replacements name their exact L/R/V address.
     #[command(
-        after_help = "Batch: {\"definition\":null,\"mutations\":[{\"op\":\"create\",\"row\":[{\"key\":\"title\",\"value\":{\"kind\":\"text\",\"value\":\"Fix parser\"}}]}]}\nReplace: {\"op\":\"replace\",\"address\":\"L01/D01/V01\",\"row\":[...]}\nExample: pisct --workspace demo ledger apply-batch L01/V01 --revision 1 --batch batch.json\nTo change schema/title atomically, definition is {\"title\":\"Defects\",\"schema\":[COLUMN,...]}; see ledger create --help for COLUMN. Cells are key-sorted and unique. Cell value kinds match columns: text/reference/choice use a string value, integer an integer, boolean true/false. Required columns must be present. The complete resulting table must satisfy the proposed schema. '-' reads stdin once. Related: ledger status, ledger definition, ledger table."
+        after_help = "Batch: {\"definition\":null,\"mutations\":[{\"op\":\"create\",\"row\":[{\"key\":\"title\",\"value\":{\"kind\":\"text\",\"value\":\"Fix parser\"}}]}]}\nReplace: {\"op\":\"replace\",\"address\":\"L01/R01/V01\",\"row\":[...]}\nExample: pisct --workspace demo ledger apply-batch L01/V01 --revision 1 --batch batch.json\nTo change schema/title atomically, definition is {\"title\":\"Defects\",\"schema\":[COLUMN,...]}; see ledger create --help for COLUMN. Cells are key-sorted and unique. Cell value kinds match columns: text/reference/choice use a string value, integer an integer, boolean true/false. Required columns must be present. The complete resulting table must satisfy the proposed schema. '-' reads stdin once. Related: ledger status, ledger definition, ledger table."
     )]
     ApplyBatch {
         ledger: String,
@@ -53,7 +53,7 @@ pub(super) enum Command {
     Definition { address: String },
     /// Read a page of current rows.
     #[command(
-        after_help = "Pagination: save only the returned next object as JSON, not the entire response, and pass its file path to --continuation. Stop when next is null.\nSelection: --filter state=open --columns title,state. Filters use exact typed equality: same-column filters match any value; different columns must all match. Integers are signed 64-bit; booleans are true/false; text, choices and references are case-sensitive. Missing optional cells do not match. Selection searches the ledger before applying --limit and returns table_selection with selected columns, row revisions, and whole-ledger progress counts. Its continuation remembers the filters and columns; omit them when resuming, or repeat the same selection. Start a fresh read to change it."
+        after_help = "Pagination: request --json and save only value.next as JSON, not the entire response, and pass its file path to --continuation. Stop when next is null.\nSelection: --filter state=open --columns title,state. Filters use exact typed equality: same-column filters match any value; different columns must all match. Integers are signed 64-bit; booleans are true/false; text, choices and references are case-sensitive. Missing optional cells do not match. Selection searches the ledger before applying --limit and returns selected columns, row revisions, and whole-ledger progress counts (table_selection in --json output). Its continuation remembers the filters and columns; omit them when resuming, or repeat the same selection. Start a fresh read to change it."
     )]
     Table {
         ledger: String,
@@ -69,14 +69,14 @@ pub(super) enum Command {
         #[arg(long, value_delimiter = ',', value_name = "KEY,...")]
         columns: Vec<String>,
     },
-    /// Read the current or exact Lnn/Dnn/Vnn row revision.
+    /// Read the current or exact Lnn/Rnn/Vnn row revision.
     Row { address: String },
     /// Change selected fields in one guarded row revision.
     #[command(
-        after_help = "Example: pisct --workspace demo ledger update L01/D01/V01 --revision 3 --set state=verified --set 'evidence=Focused checks passed'\nUse the exact row revision and workspace guard from a read. Values use each column's declared type: integers are signed 64-bit; booleans are true/false; text, choices and references retain their exact spelling. Split KEY=VALUE only at the first '='; text permits LF line breaks. Repeat --set to change several fields; --unset removes an optional cell. Unmentioned fields are preserved. At least one edit is required. Duplicate, conflicting or invalid edits are rejected; stale guards are never refreshed. The result is one ordinary atomic batch_applied revision. Use apply-batch for multi-row or schema changes."
+        after_help = "Example: pisct --workspace demo ledger update L01/R01/V01 --revision 3 --set state=verified --set 'evidence=Focused checks passed'\nUse the exact row revision and workspace guard from a read. Values use each column's declared type: integers are signed 64-bit; booleans are true/false; text, choices and references retain their exact spelling. Split KEY=VALUE only at the first '='; text permits LF line breaks. Repeat --set to change several fields; --unset removes an optional cell. Unmentioned fields are preserved. At least one edit is required. Duplicate, conflicting or invalid edits are rejected; stale guards are never refreshed. The result is one ordinary atomic batch_applied revision. Use apply-batch for multi-row or schema changes."
     )]
     Update {
-        /// Exact Lnn/Dnn/Vnn row revision to edit.
+        /// Exact Lnn/Rnn/Vnn row revision to edit.
         address: String,
         /// Workspace revision guard from the relevant read.
         #[arg(long)]
@@ -174,7 +174,7 @@ pub(super) fn defect(
     let (address, revision) = split_version(address)?;
     let (ledger, defect) = address
         .split_once('/')
-        .ok_or_else(|| Failure::input("expected Lnn/Dnn or Lnn/Dnn/Vnn"))?;
+        .ok_or_else(|| Failure::input("expected Lnn/Rnn or Lnn/Rnn/Vnn"))?;
     Ok((
         DefectPath::new(
             path(workspace, ledger)?,
@@ -351,7 +351,7 @@ pub(super) async fn execute(
                             target: DefectRevisionPath::new(
                                 target,
                                 revision.ok_or_else(|| {
-                                    Failure::input("row replacement requires exact L/D/V revision")
+                                    Failure::input("row replacement requires exact L/R/V revision")
                                 })?,
                             ),
                             row,

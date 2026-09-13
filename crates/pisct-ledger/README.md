@@ -1,9 +1,9 @@
 # pisct-ledger
 
 `pisct-ledger` is PISCT's standalone typed workspace-ledger authority. A
-workspace may own many `Lnn` ledgers; each ledger owns flat `Dnn` defect rows.
+workspace may own many `Lnn` ledgers; each ledger owns flat `Rnn` rows.
 Ledger definitions and rows have immutable logical revisions such as
-`L01/V02` and `L01/D07/V03`.
+`L01/V02` and `L01/R07/V03`.
 
 The crate owns canonical paths, typed schemas, row validation, atomic batches,
 derived progress projections, semantic purge, persistence recovery, and one

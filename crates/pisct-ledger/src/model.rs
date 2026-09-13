@@ -243,7 +243,7 @@ impl DefectPath {
         format!(
             "{}/{}",
             self.ledger.address(),
-            format_code('D', self.code.get())
+            format_code('R', self.code.get())
         )
     }
 }
@@ -334,8 +334,11 @@ impl FromStr for LedgerCode {
 impl FromStr for DefectCode {
     type Err = String;
     fn from_str(value: &str) -> std::result::Result<Self, Self::Err> {
-        Self::new(parse_positive(value, 'D')?)
-            .ok_or_else(|| "defect code must be positive".to_owned())
+        Self::new(parse_positive(
+            value,
+            if value.starts_with('D') { 'D' } else { 'R' },
+        )?)
+        .ok_or_else(|| "defect code must be positive".to_owned())
     }
 }
 
@@ -383,7 +386,7 @@ impl Serialize for DefectPath {
     {
         DefectPathWire {
             ledger: self.ledger.clone(),
-            path: format_code('D', self.code.get()),
+            path: format_code('R', self.code.get()),
         }
         .serialize(serializer)
     }
@@ -874,6 +877,7 @@ impl ApplyLedgerBatch {
 )]
 pub enum PurgeTarget {
     Ledger(LedgerPath),
+    #[serde(rename = "row", alias = "defect")]
     Defect(DefectPath),
 }
 impl PurgeTarget {
@@ -939,6 +943,7 @@ pub enum CommandResult {
     },
     BatchApplied {
         ledger: LedgerRevisionPath,
+        #[serde(rename = "rows", alias = "defects")]
         defects: Vec<DefectRevisionPath>,
         guard: WorkspaceGuard,
     },
@@ -1056,6 +1061,7 @@ pub enum Query {
     WorkspacePage(WorkspacePageQuery),
     Workspace(WorkspaceName),
     Ledger(LedgerQuery),
+    #[serde(rename = "row", alias = "defect")]
     Defect(DefectRevisionPath),
     TablePage(TablePageQuery),
     PurgePreview(PurgeTarget),
@@ -1244,7 +1250,9 @@ pub struct PurgePreview {
     guard: WorkspaceGuard,
     target: PurgeTarget,
     ledger_revisions: usize,
+    #[serde(rename = "rows", alias = "defects")]
     defects: usize,
+    #[serde(rename = "row_revisions", alias = "defect_revisions")]
     defect_revisions: usize,
     orphaned_documents: usize,
 }
@@ -1280,6 +1288,7 @@ pub enum QueryResult {
     WorkspacePage(WorkspacePage),
     Workspace(WorkspaceView),
     Ledger(LedgerView),
+    #[serde(rename = "row", alias = "defect")]
     Defect(DefectView),
     TablePage(TablePage),
     PurgePreview(PurgePreview),

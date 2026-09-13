@@ -102,8 +102,7 @@ fn ledger_address(workspace: &str, target: &str) -> Result<Location, DashboardEr
         [_, defect] | [_, defect, _] => {
             let defect = ledger::DefectPath::new(
                 ledger,
-                ledger::DefectCode::new(number(defect, 'D')?)
-                    .ok_or_else(|| protocol("invalid defect"))?,
+                defect.parse::<ledger::DefectCode>().map_err(protocol)?,
             );
             let revision = parts
                 .get(2)
@@ -111,7 +110,7 @@ fn ledger_address(workspace: &str, target: &str) -> Result<Location, DashboardEr
                 .transpose()?;
             ledger::NavigationQuery::Defect(ledger::DefectQuery::new(defect, revision))
         }
-        _ => return Err(protocol("expected Lnn, Lnn/Vnn, Lnn/Dnn, or Lnn/Dnn/Vnn")),
+        _ => return Err(protocol("expected Lnn, Lnn/Vnn, Lnn/Rnn, or Lnn/Rnn/Vnn")),
     };
     Ok(read_location(workspace, target, request))
 }
@@ -137,7 +136,7 @@ mod tests {
         assert!(address("alpha/P01", "").is_err());
         assert!(address("alpha/L1", "").is_err());
         assert!(matches!(
-            address("alpha/L01/D02/V03", "").unwrap(),
+            address("alpha/L01/R02/V03", "").unwrap(),
             Location::Ledger { workspace, .. } if workspace == "alpha"
         ));
     }
@@ -162,7 +161,7 @@ mod tests {
             matches!(request.as_ref(), ledger::NavigationQuery::Status(value) if value == &path)
         );
 
-        let exact = address("alpha/L01/D02/V03", "").unwrap();
+        let exact = address("alpha/L01/R02/V03", "").unwrap();
         assert_eq!(fresh_location(&exact).key(), exact.key());
     }
 }
