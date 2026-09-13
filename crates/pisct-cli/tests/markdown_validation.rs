@@ -219,13 +219,14 @@ fn fifo_input_is_rejected_without_waiting_for_a_writer() {
 
 #[cfg(unix)]
 #[test]
-fn broken_output_pipe_is_an_operational_failure() {
+fn shutdown_output_is_an_operational_failure() {
     use std::os::{fd::OwnedFd, unix::net::UnixStream};
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("plan.md");
     std::fs::write(&path, "# Plan").unwrap();
-    let (writer, reader) = UnixStream::pair().unwrap();
-    drop(reader);
+    let (writer, _reader) = UnixStream::pair().unwrap();
+    // Shutdown forbids writes even if a concurrent subprocess inherits a peer.
+    writer.shutdown(std::net::Shutdown::Write).unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_pisct"))
         .args(["markdown", "validate", "--file"])
         .arg(path)
