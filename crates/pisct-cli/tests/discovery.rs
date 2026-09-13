@@ -28,7 +28,10 @@ fn the_one_binary_reports_its_version() {
         .output()
         .unwrap();
     assert!(output.status.success());
-    assert_eq!(output.stdout, b"pisct 0.4.1\n");
+    assert_eq!(
+        output.stdout,
+        format!("pisct {}\n", env!("CARGO_PKG_VERSION")).as_bytes()
+    );
 }
 
 #[test]

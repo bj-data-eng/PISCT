@@ -273,7 +273,10 @@ fn help_and_version_succeed_without_input() {
     assert!(help.stderr.is_empty());
     let version = fixture.run(["--version"]);
     assert_eq!(version.status.code(), Some(0));
-    assert_eq!(version.stdout, b"pisct 0.4.1\n");
+    assert_eq!(
+        version.stdout,
+        format!("pisct {}\n", env!("CARGO_PKG_VERSION")).as_bytes()
+    );
     assert!(version.stderr.is_empty());
 }
 
