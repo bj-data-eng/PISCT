@@ -138,8 +138,7 @@ async fn ledger_reads_show_schema_sparse_values_progress_and_continuation() {
             vec![
                 "L01/V01  Plans  (2 rows)",
                 "Guard: 3",
-                "--json",
-                "--continuation FILE",
+                "More results available.",
             ],
         ),
         (
@@ -162,7 +161,7 @@ async fn ledger_reads_show_schema_sparse_values_progress_and_continuation() {
                 "done: true",
                 "source: docs/design.md",
                 "state: open",
-                "--continuation FILE",
+                "More results available.",
             ],
         ),
         (
@@ -207,6 +206,7 @@ async fn ledger_reads_show_schema_sparse_values_progress_and_continuation() {
             ledger: "L01".into(),
             limit: 1,
             continuation: None,
+            after: None,
             filters: vec![],
             columns: vec!["notes".into(), "done".into()],
         },
@@ -219,7 +219,7 @@ async fn ledger_reads_show_schema_sparse_values_progress_and_continuation() {
         "Selected columns: notes, done",
         "Row L01/R01/V01",
         "Rows shown: 1",
-        "--continuation FILE",
+        "More results available.",
         "Progress (whole ledger)",
     ] {
         assert!(text.contains(part), "{text}");

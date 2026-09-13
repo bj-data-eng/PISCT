@@ -870,18 +870,39 @@ fn text_pagination_prints_an_executable_compact_continuation() {
         row("Third", "verified", 3, false, "ref", None),
     ]);
     let output = Command::new(env!("CARGO_BIN_EXE_pisct"))
-        .args(["--registry", fixture.directory.path().join("registry.db").to_str().unwrap(),
-            "--workspace", "tracking", "ledger", "table", "L01", "--limit", "1"])
-        .output().unwrap();
+        .args([
+            "--registry",
+            fixture
+                .directory
+                .path()
+                .join("registry.db")
+                .to_str()
+                .unwrap(),
+            "--workspace",
+            "tracking",
+            "ledger",
+            "table",
+            "L01",
+            "--limit",
+            "1",
+        ])
+        .output()
+        .unwrap();
     assert!(output.status.success(), "{output:?}");
     let text = String::from_utf8(output.stdout).unwrap();
     assert!(text.contains("--after '2:1'"), "{text}");
     assert!(!text.contains("Repeat this read with --json"), "{text}");
-    let command = text.lines().find_map(|line| line.strip_prefix("Next: ")).unwrap();
+    let command = text
+        .lines()
+        .find_map(|line| line.strip_prefix("Next: "))
+        .unwrap();
     let resumed = Command::new("/bin/sh")
-        .arg("-c").arg(command.replacen("pisct ", "exec \"$1\" ", 1))
-        .arg("pagination-test").arg(env!("CARGO_BIN_EXE_pisct"))
-        .output().unwrap();
+        .arg("-c")
+        .arg(command.replacen("pisct ", "exec \"$1\" ", 1))
+        .arg("pagination-test")
+        .arg(env!("CARGO_BIN_EXE_pisct"))
+        .output()
+        .unwrap();
     assert!(resumed.status.success(), "{resumed:?}");
     let text = String::from_utf8(resumed.stdout).unwrap();
     assert!(text.contains("Row L01/R02/V01"), "{text}");
@@ -899,18 +920,40 @@ fn compact_continuations_preserve_selection_and_reject_invalid_or_stale_guards()
     ]);
     let filter = format!("title={title}");
     let output = Command::new(env!("CARGO_BIN_EXE_pisct"))
-        .args(["--registry", fixture.directory.path().join("registry.db").to_str().unwrap(),
-            "--workspace", "tracking", "ledger", "table", "L01", "--limit", "1",
-            "--filter", &filter, "--columns", "state,title"])
-        .output().unwrap();
+        .args([
+            "--registry",
+            fixture
+                .directory
+                .path()
+                .join("registry.db")
+                .to_str()
+                .unwrap(),
+            "--workspace",
+            "tracking",
+            "ledger",
+            "table",
+            "L01",
+            "--limit",
+            "1",
+            "--filter",
+            &filter,
+            "--columns",
+            "state,title",
+        ])
+        .output()
+        .unwrap();
     assert!(output.status.success(), "{output:?}");
     let text = String::from_utf8(output.stdout).unwrap();
     // A quoted multiline argument remains complete in the printed shell command.
     let command = text.split_once("Next: ").unwrap().1.trim_end_matches('\n');
     let resumed = Command::new("/bin/sh")
-        .arg("-c").arg(command.replacen("pisct ", "exec \"$1\" ", 1))
-        .arg("pagination-test").arg(env!("CARGO_BIN_EXE_pisct"))
-        .current_dir(fixture.directory.path()).output().unwrap();
+        .arg("-c")
+        .arg(command.replacen("pisct ", "exec \"$1\" ", 1))
+        .arg("pagination-test")
+        .arg(env!("CARGO_BIN_EXE_pisct"))
+        .current_dir(fixture.directory.path())
+        .output()
+        .unwrap();
     assert!(resumed.status.success(), "{resumed:?}");
     let text = String::from_utf8(resumed.stdout).unwrap();
     assert!(text.contains("Row L01/R03/V01"), "{text}");
@@ -923,9 +966,149 @@ fn compact_continuations_preserve_selection_and_reject_invalid_or_stale_guards()
     for invalid in ["", "2", "2:0", "0:1", "2:65536", "2:1:2", "02:1", "+2:1"] {
         fixture.rejects(&["ledger", "table", "L01", "--after", invalid], 2);
     }
-    fixture.rejects(&["ledger", "table", "L01", "--after", "2:1", "--continuation", "missing.json"], 2);
+    fixture.rejects(
+        &[
+            "ledger",
+            "table",
+            "L01",
+            "--after",
+            "2:1",
+            "--continuation",
+            "missing.json",
+        ],
+        2,
+    );
     fixture.rejects(&["ledger", "status", "L01", "--after", "2:1"], 2);
-    fixture.apply(&[json!({"op":"create","row":row("Fourth", "open", 4, true, "ref", None)})], "2");
+    fixture.apply(
+        &[json!({"op":"create","row":row("Fourth", "open", 4, true, "ref", None)})],
+        "2",
+    );
     fixture.rejects(&["ledger", "table", "L01", "--after", "2:1"], 3);
-    fixture.rejects(&["ledger", "table", "L01", "--after", "2:1", "--filter", "state=open"], 3);
+    fixture.rejects(
+        &[
+            "ledger",
+            "table",
+            "L01",
+            "--after",
+            "2:1",
+            "--filter",
+            "state=open",
+        ],
+        3,
+    );
+}
+
+#[test]
+fn directory_next_command_keeps_registry_and_schema_changes_invalidate_table_after() {
+    // Spaces and shell metacharacters in an explicitly selected registry must survive.
+    let directory = tempfile::tempdir().unwrap();
+    let fixture = Fixture {
+        directory: tempfile::Builder::new()
+            .prefix("ledger's $path ")
+            .tempdir_in(directory.path())
+            .unwrap(),
+    };
+    fixture.success(&["workspace", "create"]);
+    let columns = fixture.file("columns.json", &schema());
+    for (revision, title) in [("0", "One"), ("1", "Two")] {
+        fixture.success(&[
+            "ledger",
+            "create",
+            "--revision",
+            revision,
+            "--title",
+            title,
+            "--schema",
+            &columns,
+        ]);
+    }
+    let output = Command::new(env!("CARGO_BIN_EXE_pisct"))
+        .args([
+            "--registry",
+            fixture
+                .directory
+                .path()
+                .join("registry.db")
+                .to_str()
+                .unwrap(),
+            "--workspace",
+            "tracking",
+            "ledger",
+            "status",
+            "--limit",
+            "1",
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let text = String::from_utf8(output.stdout).unwrap();
+    let command = text.split_once("Next: ").unwrap().1.trim_end();
+    assert!(
+        command.contains("ledger status --limit 1 --after '2:1'"),
+        "{command}"
+    );
+    let resumed = Command::new("/bin/sh")
+        .arg("-c")
+        .arg(command.replacen("pisct ", "exec \"$1\" ", 1))
+        .arg("pagination-test")
+        .arg(env!("CARGO_BIN_EXE_pisct"))
+        .output()
+        .unwrap();
+    assert!(resumed.status.success(), "{resumed:?}");
+    let text = String::from_utf8(resumed.stdout).unwrap();
+    assert!(text.contains("L02/V01  Two"), "{text}");
+    assert!(!text.contains("L01/V01"), "{text}");
+    assert!(!text.contains("Next: "), "{text}");
+    let batch = fixture.file(
+        "schema-change.json",
+        &json!({
+            "definition":{"title":"Renamed", "schema":schema()}, "mutations":[]
+        }),
+    );
+    fixture.success(&[
+        "ledger",
+        "apply-batch",
+        "L01/V01",
+        "--revision",
+        "2",
+        "--batch",
+        &batch,
+    ]);
+    fixture.rejects(&["ledger", "table", "L01", "--after", "2:1"], 3);
+    fixture.rejects(&["ledger", "status", "--after", "2:1"], 3);
+}
+
+#[test]
+fn default_registry_selection_prints_a_short_command_and_json_keeps_the_same_cursor() {
+    let fixture = Fixture::seeded(&[
+        row("One", "open", 1, false, "ref", None),
+        row("Two", "open", 2, false, "ref", None),
+    ]);
+    let output = Command::new(env!("CARGO_BIN_EXE_pisct"))
+        .env(
+            "PISCT_REGISTRY",
+            fixture.directory.path().join("registry.db"),
+        )
+        .args([
+            "--workspace",
+            "tracking",
+            "ledger",
+            "table",
+            "L01",
+            "--limit",
+            "1",
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(
+        text.lines().last().unwrap(),
+        "Next: pisct --workspace tracking ledger table L01 --limit 1 --after '2:1'"
+    );
+    let page = fixture.success(&["ledger", "table", "L01", "--limit", "1"]);
+    let cursor = fixture.file("continuation.json", &page["value"]["next"]);
+    let legacy = fixture.success(&["ledger", "table", "L01", "--continuation", &cursor]);
+    let compact = fixture.success(&["ledger", "table", "L01", "--after", "2:1"]);
+    assert_eq!(compact, legacy);
 }

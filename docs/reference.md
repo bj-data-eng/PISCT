@@ -28,8 +28,14 @@ Ordinary ledger output is concise text for reading. Use the global `--json`
 option for structured machine responses, for example
 `pisct --workspace demo --json ledger table L01`. Structured results use
 `row`, `rows`, and `row_revisions` names. For paginated directory or table reads,
-save only `value.next` from the JSON response to a file and pass that file to
-`--continuation`; stop when `value.next` is `null`. Keep the cursor unchanged.
+text output prints a ready-to-run `Next:` command using `--after REVISION:POSITION`.
+The token contains the workspace revision and last row number (or ledger number
+for a directory). It does not select historical data. Repeat the printed filters
+and columns unchanged; a changed workspace requires a fresh read. Commands retain
+an explicit registry argument; otherwise they use the current environment/default.
+JSON clients may still save only `value.next` unchanged to a file for
+`--continuation`; stop when `value.next` is `null`. The two continuation options
+cannot be combined.
 
 ## Storage
 

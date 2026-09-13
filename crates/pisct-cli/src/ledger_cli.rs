@@ -4,6 +4,7 @@ mod host;
 mod input;
 mod ledger;
 mod output;
+mod pagination;
 mod workspace;
 
 use clap::{Parser, Subcommand};
@@ -155,7 +156,9 @@ pub(super) fn execute(arguments: Vec<OsString>) -> ExitCode {
         })
         .and_then(|runtime| runtime.block_on(invoke(&cli)));
     match result {
-        Ok(response) => match output::write(&response, cli.json) {
+        Ok(response) => match output::write(&response, cli.json, || {
+            pagination::next_command(&cli, &response)
+        }) {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
                 let failure = if cli.command.may_change_authority_or_files() {

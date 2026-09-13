@@ -167,10 +167,7 @@ fn guard(out: &mut impl Write, guard: &WorkspaceGuard) -> Result<()> {
 
 fn continuation(out: &mut impl Write, has_next: bool) -> Result<()> {
     if has_next {
-        writeln!(
-            out,
-            "More results available. Repeat this read with --json; save only value.next as JSON for --continuation FILE."
-        )?;
+        writeln!(out, "More results available.")?;
     }
     Ok(())
 }

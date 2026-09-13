@@ -43,11 +43,15 @@ booleans use `true` or `false`.
 Selected reads return `table_selection`: column metadata in the requested order,
 typed row cells in key order, row revision addresses, and whole-ledger progress
 counts. An omitted `--columns` selects every column. Filtering applies across
-the ledger before pagination; `--limit` bounds matching rows. Save the returned
-`value.next` object unchanged and pass its file to `--continuation` to resume the
-same selection. Explicit filters or columns must agree with that cursor. Begin
-a fresh read to change the selection or recover from a stale cursor. Use `--json` for structured responses and continuation objects; ordinary
-output is concise text.
+the ledger before pagination; `--limit` bounds matching rows. Text output prints
+a ready-to-run next command with `--after REVISION:POSITION`, retaining the page
+size and selection. The revision is the workspace guard; position is the last
+row number (last ledger number for directory reads). Repeat the selection when
+using `--after`; start a fresh read to change it or recover from a stale guard.
+Use `--json` for complete typed values and the existing continuation objects.
+Save `value.next` unchanged to a file for `--continuation` to resume that selection;
+explicit filters or columns must agree with the saved cursor. `--after` and
+`--continuation` are mutually exclusive.
 
 `update` preserves unmentioned cells and submits one atomic row replacement.
 Repeat `--set KEY=VALUE` to change several fields or `--unset KEY` to remove an

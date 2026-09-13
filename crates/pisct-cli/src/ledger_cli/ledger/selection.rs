@@ -2,11 +2,18 @@ use super::{complete, fields, navigate, path};
 use crate::ledger_cli::{
     input::Inputs,
     output::{Failure, Response, Result},
+    pagination::After,
 };
 use pisct_host::{Application, WorkspaceRead};
 use pisct_ledger::*;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeSet, path::Path};
+
+pub(super) struct PageRequest<'a> {
+    pub(super) limit: u16,
+    pub(super) continuation: Option<&'a Path>,
+    pub(super) after: Option<After>,
+}
 
 pub(super) struct Criteria<'a> {
     pub(super) filters: &'a [String],
@@ -82,6 +89,9 @@ impl Selection {
             .iter()
             .map(|row| (&row.revision, row.row.as_slice()))
     }
+    pub(in crate::ledger_cli) fn next_table(&self) -> Option<&LedgerTableCursor> {
+        self.next.as_ref().map(|cursor| &cursor.table)
+    }
     pub(in crate::ledger_cli) fn has_next(&self) -> bool {
         self.next.is_some()
     }
@@ -94,15 +104,15 @@ pub(super) async fn table(
     application: &Application,
     workspace: &WorkspaceName,
     address: &str,
-    limit: u16,
-    continuation: Option<&Path>,
+    request: PageRequest<'_>,
     criteria: Criteria<'_>,
     input: &mut Inputs,
 ) -> Result<Response> {
-    let continuation = continuation
+    let continuation = request
+        .continuation
         .map(|path| input.json::<Continuation>(path))
         .transpose()?;
-    let limit = NavigationPageSize::new(limit)
+    let limit = NavigationPageSize::new(request.limit)
         .ok_or_else(|| Failure::input("page size must be 1..=128"))?;
     let ledger = path(workspace, address)?;
     let cursor = match continuation {
@@ -120,7 +130,7 @@ pub(super) async fn table(
                 "selection flags require a fresh table read or a selection continuation",
             ));
         }
-        None if criteria.is_empty() => {
+        None if criteria.is_empty() && request.after.is_none() => {
             return navigate(
                 application,
                 workspace,
@@ -131,9 +141,30 @@ pub(super) async fn table(
         None => None,
     };
     let read = application.read_workspace(workspace).await?;
-    let result = select(&read, &ledger, limit, cursor, criteria)
-        .map(SelectionResponse::TableSelection)
-        .map(Response::LedgerSelection);
+    let result = (|| {
+        let start = request
+            .after
+            .map(|after| {
+                let NavigationResult::Status(status) =
+                    read.navigate_ledger(NavigationQuery::Status(ledger.clone()))?
+                else {
+                    unreachable!("owner returns requested status")
+                };
+                after.table(status.ledger()).map_err(Failure::from)
+            })
+            .transpose()?;
+        if criteria.is_empty() && cursor.is_none() {
+            return read
+                .navigate_ledger(NavigationQuery::Table(LedgerTableQuery::new(
+                    ledger, start, limit,
+                )?))
+                .map(Response::LedgerNavigation)
+                .map_err(Failure::from);
+        }
+        select(&read, &ledger, limit, cursor, start, criteria)
+            .map(SelectionResponse::TableSelection)
+            .map(Response::LedgerSelection)
+    })();
     let cleanup = read.shutdown().await.map_err(Failure::from);
     complete(result, cleanup)
 }
@@ -159,12 +190,13 @@ fn select(
     ledger: &LedgerPath,
     limit: NavigationPageSize,
     cursor: Option<SelectionCursor>,
+    start: Option<LedgerTableCursor>,
     criteria: Criteria<'_>,
 ) -> Result<Selection> {
     let mut current = page(
         read,
         ledger,
-        cursor.as_ref().map(|cursor| cursor.table.clone()),
+        cursor.as_ref().map(|cursor| cursor.table.clone()).or(start),
     )?;
     let mut selection = Selection::new(&current, cursor.as_ref(), criteria)?;
     loop {

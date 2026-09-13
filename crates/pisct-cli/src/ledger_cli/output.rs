@@ -108,9 +108,18 @@ pub(super) enum Response {
     Message { message: String },
 }
 
-pub(super) fn write(response: &Response, json: bool) -> std::io::Result<()> {
+pub(super) fn write(
+    response: &Response,
+    json: bool,
+    next: impl FnOnce() -> std::io::Result<Option<String>>,
+) -> std::io::Result<()> {
     let mut output = std::io::stdout().lock();
-    write_to(response, json, &mut output)
+    let next = if json { None } else { next()? };
+    write_to(response, json, &mut output)?;
+    if let Some(command) = next {
+        writeln!(output, "Next: {command}")?;
+    }
+    output.flush()
 }
 
 fn write_to(response: &Response, json: bool, mut output: &mut impl Write) -> std::io::Result<()> {

@@ -29,32 +29,22 @@ results, including exact field values and pagination cursors. JSON uses `row`,
 revisions; old `D` row addresses remain accepted as input without rewriting
 stored references or history.
 
-Follow returned pagination cursors to inspect the needed rows. `--continuation`
-reads JSON from a file: request `--json` and save only `value.next` unchanged,
-without the enclosing response or a `next` wrapper.
-For example, in workspace `demo` and ledger `L01`:
-
-```sh
-pisct --workspace demo --json ledger table L01 --limit 32
-# If next is an object, save that object as next.json before continuing.
-pisct --workspace demo --json ledger table L01 --limit 32 --continuation next.json
-```
-
-Repeat with each page's new `next` object; stop when `next` is `null`. The same
-procedure applies to directory pagination with `ledger status` and no ledger
-argument, using that directory response's cursor. A stale cursor requires a
-fresh read.
+For additional rows, run the printed `Next:` command. It carries a compact
+`--after REVISION:POSITION` token and repeats the page size, filters, and columns.
+Directory reads (`ledger status` without an address) use the same convention.
+Start a fresh read if the workspace has changed. JSON consumers can retain the
+returned `value.next` object unchanged in a file for `--continuation FILE`;
+see the command's help for details.
 
 Use table filters and selected columns when only part of the ledger is needed.
 For a ledger with these keys and choices:
 
 ```sh
-pisct --workspace demo --json ledger table L01 --filter state=open --columns title,state,evidence
+pisct --workspace demo ledger table L01 --filter state=open --columns title,state,evidence
 ```
 
-Filters match typed values across the ledger before pagination. The selection's
-continuation retains its filters and columns. Progress counts still describe
-the whole ledger. Use leaf help for combining filters and resuming a selection.
+Filters match typed values across the ledger before pagination. Progress counts
+still describe the whole ledger. Use leaf help for combining filters and resuming a selection.
 
 ## Lightweight Completion Tracking
 
