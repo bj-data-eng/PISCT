@@ -72,7 +72,7 @@ fn fixture_dashboard() -> Dashboard {
             children_loaded: true,
             id: name.into(),
             title: name.into(),
-            location: Location::Workspace(name.into()),
+            location: Some(Location::Workspace(name.into())),
             children: ledgers
                 .iter()
                 .map(|(code, title)| NavigationNode {
@@ -80,7 +80,7 @@ fn fixture_dashboard() -> Dashboard {
                     children_loaded: true,
                     id: format!("{name}/{code}"),
                     title: format!("{code} · {title}"),
-                    location: assembly::address(&format!("{name}/{code}"), "").unwrap(),
+                    location: Some(assembly::address(&format!("{name}/{code}"), "").unwrap()),
                     children: vec![],
                 })
                 .collect(),
@@ -800,4 +800,165 @@ fn open_address_control_reveals_navigation_on_demand() {
     harness.run();
     assert_eq!(harness.state().location.key(), "sample/L01/D01/V01");
     assert!(harness.query_by_label("Open").is_none());
+}
+
+fn project_node(name: &str, children: Vec<NavigationNode>) -> NavigationNode {
+    NavigationNode {
+        _source_lease: None,
+        id: format!("project/{name}"),
+        title: name.into(),
+        location: None,
+        children_loaded: true,
+        children,
+    }
+}
+
+#[test]
+fn project_selection_toggles_children_without_changing_the_selected_table() {
+    let mut dashboard = fixture_dashboard();
+    let original = dashboard.location.key();
+    dashboard.navigation = vec![project_node("engineering", dashboard.navigation)];
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(1440.0, 900.0))
+        .build_ui_state(
+            |ui, dashboard: &mut Dashboard| dashboard.show(ui),
+            dashboard,
+        );
+    harness.run();
+    assert!(harness.query_by_label("PISCT defects").is_some());
+    harness.get_by_label("engineering").click();
+    harness.run();
+    assert!(harness.query_by_label("PISCT defects").is_none());
+    assert_eq!(harness.state().location.key(), original);
+    harness.get_by_label("engineering").click();
+    harness.run();
+    assert!(harness.query_by_label("PISCT defects").is_some());
+    assert_eq!(harness.state().location.key(), original);
+}
+
+#[test]
+fn root_regrouping_keeps_loaded_ledgers_and_removes_empty_groups() {
+    let dashboard = fixture_dashboard();
+    let mut nodes = vec![project_node("old", dashboard.navigation.clone())];
+    let mut moved = dashboard.navigation[1].clone();
+    moved.children.clear();
+    moved.children_loaded = false;
+    let mut ungrouped = dashboard.navigation[0].clone();
+    ungrouped.children.clear();
+    ungrouped.children_loaded = false;
+    reconcile_roots(&mut nodes, &[project_node("new", vec![moved]), ungrouped]);
+    assert!(find_node(&nodes, "project/old").is_none());
+    assert_eq!(nodes[0].id, "project/new");
+    assert_eq!(nodes[1].id, "pisct");
+    assert_eq!(find_node(&nodes, "surgeist").unwrap().children.len(), 2);
+    assert_eq!(find_node(&nodes, "pisct").unwrap().children.len(), 1);
+    assert!(find_node(&nodes, "surgeist").unwrap().children_loaded);
+    let fresh_children = vec![dashboard.navigation[1].children[0].clone()];
+    merge_navigation(&mut nodes, Some("surgeist"), &fresh_children);
+    assert_eq!(find_node(&nodes, "surgeist").unwrap().children.len(), 1);
+    reconcile_roots(&mut nodes, &[]);
+    assert!(nodes.is_empty());
+}
+
+#[test]
+fn stale_group_reply_cannot_move_navigation_and_current_reply_preserves_page_history() {
+    use crate::refresh::LoadId;
+    let mut dashboard = fixture_dashboard();
+    let (send, receive) = tokio::sync::mpsc::channel(4);
+    dashboard.backend.events = receive;
+    dashboard.history.push(dashboard.location.clone());
+    let before = dashboard.location.key();
+    let mut snapshot = dashboard.view.current.clone().unwrap();
+    snapshot.root_navigation = Some(vec![project_node(
+        "engineering",
+        dashboard.navigation.clone(),
+    )]);
+    send.try_send(Event::Loaded {
+        id: LoadId {
+            navigation: 0,
+            connection: 0,
+        },
+        snapshot: Box::new(snapshot.clone()),
+    })
+    .unwrap();
+    dashboard.receive();
+    assert!(find_node(&dashboard.navigation, "project/engineering").is_none());
+    send.try_send(Event::Loaded {
+        id: LoadId {
+            navigation: 1,
+            connection: 0,
+        },
+        snapshot: Box::new(snapshot),
+    })
+    .unwrap();
+    dashboard.receive();
+    assert!(find_node(&dashboard.navigation, "project/engineering").is_some());
+    assert_eq!(dashboard.location.key(), before);
+    assert_eq!(dashboard.history.len(), 1);
+}
+
+#[tokio::test]
+async fn selected_ledger_reads_refresh_registry_groups_and_new_empty_ledgers_together() {
+    let directory = tempfile::tempdir().unwrap();
+    let fixture = crate::test_support::Fixture::start(&directory.path().join("registry.db")).await;
+    let seed = fixture.seed_ledger().await;
+    let location =
+        assembly::address(&format!("{}/{}", fixture.workspace, seed.ledger.path()), "").unwrap();
+    let cancellation = tokio_util::sync::CancellationToken::new();
+    let mut cache = assembly::Cache::new(64 * 1024 * 1024);
+    let before = assembly::load(&fixture.application, &location, &cancellation, &mut cache)
+        .await
+        .unwrap();
+    assert!(
+        before
+            .root_navigation
+            .as_ref()
+            .unwrap()
+            .iter()
+            .all(|node| node.location.is_some())
+    );
+    let directory = fixture.application.list_workspaces().await.unwrap();
+    fixture
+        .application
+        .set_workspace_project(
+            &fixture.workspace,
+            Some(pisct_host::ProjectName::new("engineering").unwrap()),
+            directory.revision().unwrap(),
+        )
+        .await
+        .unwrap();
+    let schema = pisct_ledger::LedgerSchema::new(vec![pisct_ledger::Column::new(
+        pisct_ledger::ColumnKey::new("title").unwrap(),
+        pisct_ledger::ColumnLabel::new("Title").unwrap(),
+        pisct_ledger::ColumnType::Text,
+        true,
+    )])
+    .unwrap();
+    fixture
+        .application
+        .command_ledger(
+            &fixture.workspace,
+            pisct_ledger::Command::CreateLedger(pisct_ledger::CreateLedger::new(
+                seed.guard,
+                pisct_ledger::LedgerDefinition::new(
+                    pisct_ledger::LedgerTitle::new("Empty plans").unwrap(),
+                    schema,
+                ),
+            )),
+        )
+        .await
+        .unwrap();
+    let after = assembly::load(&fixture.application, &location, &cancellation, &mut cache)
+        .await
+        .unwrap();
+    let roots = after.root_navigation.as_ref().unwrap();
+    assert_eq!(roots[0].id, "project/engineering");
+    assert!(roots[0].location.is_none());
+    assert_eq!(roots[0].children[0].id, fixture.workspace.as_str());
+    assert_eq!(after.navigation.len(), before.navigation.len() + 1);
+    assert_eq!(after.navigation.last().unwrap().title, "L02 · Empty plans");
+    assert_eq!(
+        after.table.as_ref().unwrap().address,
+        before.table.as_ref().unwrap().address
+    );
 }

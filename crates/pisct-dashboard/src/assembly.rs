@@ -7,6 +7,8 @@ mod filter_tests;
 mod filtering;
 #[path = "assembly/ledger.rs"]
 mod ledger_view;
+#[cfg(test)]
+mod markdown_tests;
 mod navigation;
 #[cfg(test)]
 mod tests;
@@ -138,8 +140,9 @@ pub(crate) async fn load(
         },
     };
     let result = async {
+        navigation::registry(&mut session, application).await?;
         match location {
-            Location::Workspaces => navigation::workspaces(&mut session, application).await,
+            Location::Workspaces => navigation::workspaces(&mut session),
             Location::Workspace(workspace) => navigation::workspace(&mut session, workspace).await,
             Location::Ledger {
                 workspace, request, ..

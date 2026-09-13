@@ -100,15 +100,19 @@ impl Dashboard {
                                 filters.clone_from(&table.filters);
                             }
                         }
-                        if let Some(snapshot) = &self.view.current
-                            && (!snapshot.navigation.is_empty()
-                                || snapshot.navigation_parent.is_some())
-                        {
-                            merge_navigation(
-                                &mut self.navigation,
-                                snapshot.navigation_parent.as_deref(),
-                                &snapshot.navigation,
-                            );
+                        if let Some(snapshot) = &self.view.current {
+                            if let Some(roots) = &snapshot.root_navigation {
+                                reconcile_roots(&mut self.navigation, roots);
+                            }
+                            if !snapshot.navigation.is_empty()
+                                || snapshot.navigation_parent.is_some()
+                            {
+                                merge_navigation(
+                                    &mut self.navigation,
+                                    snapshot.navigation_parent.as_deref(),
+                                    &snapshot.navigation,
+                                );
+                            }
                         }
                         self.notice = "Current snapshot · read-only".into();
                     }
@@ -256,7 +260,12 @@ impl Dashboard {
                         && let Some(id) = ids.first()
                         && let Some(node) = find_node(&self.navigation, id)
                     {
-                        next = Some(node.location.clone());
+                        if let Some(location) = &node.location {
+                            next = Some(location.clone());
+                        } else {
+                            let open = self.tree.is_open(id).unwrap_or(true);
+                            self.tree.set_openness(id.clone(), !open);
+                        }
                     }
                 }
             });
@@ -349,7 +358,7 @@ fn build_tree(
     hovered: &mut bool,
 ) {
     for node in nodes {
-        if matches!(node.location, Location::Workspace(_)) {
+        if node.location.is_none() || matches!(node.location, Some(Location::Workspace(_))) {
             builder.node(
                 egui_ltreeview::NodeBuilder::dir(node.id.clone())
                     .label_ui(|ui| {
@@ -407,6 +416,29 @@ fn find_node<'a>(nodes: &'a [NavigationNode], id: &str) -> Option<&'a Navigation
     None
 }
 
+fn reconcile_roots(nodes: &mut Vec<NavigationNode>, fresh: &[NavigationNode]) {
+    fn retain_loaded(node: &NavigationNode, previous: &[NavigationNode]) -> NavigationNode {
+        let mut result = node.clone();
+        if !node.children_loaded {
+            if let Some(old) = find_node(previous, &node.id) {
+                result.children.clone_from(&old.children);
+                result.children_loaded = old.children_loaded;
+            }
+        } else {
+            result.children = node
+                .children
+                .iter()
+                .map(|child| retain_loaded(child, previous))
+                .collect();
+        }
+        result
+    }
+    *nodes = fresh
+        .iter()
+        .map(|node| retain_loaded(node, nodes))
+        .collect();
+}
+
 fn merge_navigation(
     nodes: &mut Vec<NavigationNode>,
     parent: Option<&str>,
@@ -415,6 +447,7 @@ fn merge_navigation(
     if let Some(parent) = parent {
         for node in nodes {
             if node.id == parent {
+                node.children_loaded = true;
                 merge_navigation(&mut node.children, None, fresh);
                 return;
             }

@@ -52,8 +52,21 @@ pub(crate) struct NavigationNode {
     pub(crate) children_loaded: bool,
     pub(crate) id: String,
     pub(crate) title: String,
-    pub(crate) location: Location,
+    pub(crate) location: Option<Location>,
     pub(crate) children: Vec<NavigationNode>,
+}
+
+/// Historical values carry their own type; current schemas cannot reinterpret them.
+#[derive(Clone, Debug)]
+pub(crate) enum ExactValue {
+    Text(String),
+    Scalar(String),
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct ExactField {
+    pub(crate) key: String,
+    pub(crate) value: ExactValue,
 }
 
 #[derive(Clone, Debug)]
@@ -89,8 +102,10 @@ pub(crate) struct Snapshot {
     pub(crate) title: String,
     pub(crate) subtitle: String,
     pub(crate) navigation: Vec<NavigationNode>,
+    pub(crate) root_navigation: Option<Vec<NavigationNode>>,
     pub(crate) navigation_parent: Option<String>,
     pub(crate) table: Option<Table>,
+    pub(crate) exact_fields: Option<Vec<ExactField>>,
     pub(crate) activity: Vec<(String, String)>,
     pub(crate) links: Vec<Link>,
     pub(crate) source_bytes: usize,

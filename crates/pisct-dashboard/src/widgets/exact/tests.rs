@@ -1,0 +1,170 @@
+use super::*;
+use egui_kittest::{Harness, kittest::Queryable};
+
+fn snapshot(body: &str) -> Snapshot {
+    Snapshot {
+        title: "sample/L01/D01/V01".into(),
+        exact_fields: Some(vec![
+            ExactField {
+                key: "body".into(),
+                value: ExactValue::Text(body.into()),
+            },
+            ExactField {
+                key: "state".into(),
+                value: ExactValue::Scalar("**open**".into()),
+            },
+        ]),
+        ..Snapshot::default()
+    }
+}
+
+#[test]
+fn source_and_copy_preserve_literal_markdown_in_both_themes() {
+    for dark in [true, false] {
+        let source = "# Plan\n\n**Bold** and `code`.\n\n- [x] Done\n- [ ] Pending\n\n<div>literal HTML</div>\n";
+        let snapshot = snapshot(source);
+        let mut state = ExactState::default();
+        state.accept(&snapshot);
+        let mut harness = Harness::new_ui(|ui| {
+            ui.ctx().set_visuals(if dark {
+                egui::Visuals::dark()
+            } else {
+                egui::Visuals::light()
+            });
+            state.show(ui, &snapshot.title, snapshot.exact_fields.as_ref().unwrap());
+        });
+        assert!(harness.query_by_label("Plan").is_some());
+        assert!(harness.query_by_label("**open**").is_some());
+        harness.get_by_label("Source").click();
+        harness.run();
+        assert!(harness.query_by_label(source).is_some());
+        harness.get_by_label("Copy source").click();
+        harness.step();
+        assert!(
+            harness
+                .output()
+                .platform_output
+                .commands
+                .iter()
+                .any(|command| {
+                    matches!(command, egui::OutputCommand::CopyText(text) if text == source)
+                })
+        );
+    }
+}
+
+#[test]
+fn state_is_released_when_document_changes_or_leaving_exact_views() {
+    let mut state = ExactState::default();
+    let mut first = snapshot("first");
+    state.accept(&first);
+    state.fields.insert(
+        "body".into(),
+        FieldState {
+            source: true,
+            ..FieldState::default()
+        },
+    );
+    state.accept(&first);
+    assert!(state.fields["body"].source);
+    first.title = "sample/L01/D01/V02".into();
+    state.accept(&first);
+    assert!(state.fields.is_empty());
+    state.fields.insert("body".into(), FieldState::default());
+    state.accept(&Snapshot::default());
+    assert!(state.fields.is_empty());
+    assert!(state.revision.is_none());
+}
+
+#[test]
+fn only_http_and_https_links_reach_browser_commands() {
+    for (destination, allowed) in [
+        ("https://example.org/", true),
+        ("http://example.org/", true),
+        ("HTTPS://example.org/", true),
+        ("file:///tmp/secret", false),
+        ("javascript:alert(1)", false),
+        ("mailto:test@example.org", false),
+        ("../relative", false),
+        ("#heading", false),
+    ] {
+        let snapshot = snapshot(&format!("[Go]({destination})"));
+        let mut state = ExactState::default();
+        state.accept(&snapshot);
+        let mut harness = Harness::new_ui(|ui| {
+            state.show(ui, &snapshot.title, snapshot.exact_fields.as_ref().unwrap())
+        });
+        harness.get_by_label("Go").click();
+        harness.step();
+        let opened = harness
+            .output()
+            .platform_output
+            .commands
+            .iter()
+            .any(|command| matches!(command, egui::OutputCommand::OpenUrl(_)));
+        assert_eq!(opened, allowed, "{destination}");
+    }
+}
+
+#[test]
+fn long_document_scrolls_to_its_last_paragraph() {
+    let source = (1..=80)
+        .map(|index| format!("Paragraph {index:02}\n\n"))
+        .collect::<String>();
+    let snapshot = snapshot(&source);
+    let mut widgets = crate::widgets::WidgetState::default();
+    widgets.accept(&snapshot);
+    let mut search = String::new();
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(700.0, 400.0))
+        .with_max_steps(120)
+        .build_ui(|ui| {
+            widgets.show(ui, &snapshot, &mut search, false);
+        });
+    let first_top = harness.get_by_label("Paragraph 01").rect().top();
+    harness.hover_at(egui::pos2(300.0, 250.0));
+    harness.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        phase: egui::TouchPhase::Move,
+        delta: egui::vec2(0.0, -10000.0),
+        modifiers: egui::Modifiers::NONE,
+    });
+    harness.run();
+    let last = harness.get_by_label("Paragraph 80").rect();
+    assert!(
+        last.top() >= 0.0 && last.bottom() <= 400.0,
+        "last paragraph must be reachable: {last:?}"
+    );
+    assert!(harness.get_by_label("Paragraph 01").rect().top() < first_top);
+}
+
+#[test]
+fn clicking_task_marker_does_not_change_rendered_check_state_or_source() {
+    let source = "- [ ] Pending\n- [x] Done\n";
+    let snapshot = snapshot(source);
+    let mut state = ExactState::default();
+    state.accept(&snapshot);
+    let mut harness = Harness::new_ui(|ui| {
+        state.show(ui, &snapshot.title, snapshot.exact_fields.as_ref().unwrap())
+    });
+    harness.run();
+    let before = harness.output().shapes.clone();
+    let label = harness.get_by_label("Pending").rect();
+    let marker = egui::pos2(label.left() - 12.0, label.center().y);
+    harness.hover_at(marker);
+    harness.drag_at(marker);
+    harness.drop_at(marker);
+    harness.run();
+    assert_eq!(
+        harness.output().shapes,
+        before,
+        "read-only task markers must retain their visual check state after clicking"
+    );
+    harness.get_by_label("Copy source").click();
+    harness.step();
+    assert!(
+        harness.output().platform_output.commands.iter().any(
+            |command| matches!(command, egui::OutputCommand::CopyText(text) if text == source)
+        )
+    );
+}

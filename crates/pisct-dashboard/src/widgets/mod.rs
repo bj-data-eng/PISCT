@@ -1,5 +1,6 @@
 //! Read-only ledger presentation widgets. Navigation is returned to the application.
 
+mod exact;
 mod table;
 
 use crate::model::{Location, Snapshot};
@@ -13,11 +14,13 @@ pub(crate) enum WidgetAction {
 #[derive(Default)]
 pub(crate) struct WidgetState {
     tables: table::TableState,
+    exact: exact::ExactState,
 }
 
 impl WidgetState {
     pub(crate) fn accept(&mut self, snapshot: &Snapshot) {
         self.tables.accept(snapshot.table.as_ref());
+        self.exact.accept(snapshot);
     }
 
     pub(crate) fn show(
@@ -46,6 +49,9 @@ impl WidgetState {
                 for (label, detail) in &snapshot.activity {
                     ui.strong(label);
                     ui.label(detail);
+                }
+                if let Some(fields) = &snapshot.exact_fields {
+                    self.exact.show(ui, &snapshot.title, fields);
                 }
                 if !snapshot.links.is_empty() {
                     ui.separator();

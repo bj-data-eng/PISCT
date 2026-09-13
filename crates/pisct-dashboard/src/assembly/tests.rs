@@ -51,7 +51,7 @@ async fn exact_revision_displays_markdown_heading_and_source_controls() {
         "exact text values should render Markdown headings"
     );
     assert!(
-        harness.query_by_label("Source").is_some(),
+        harness.query_all_by_label("Source").next().is_some(),
         "original Markdown must remain inspectable"
     );
 }
@@ -101,9 +101,9 @@ async fn ledger_table_preserves_exact_rows_lf_text_and_current_schema() {
         .await
         .unwrap();
     assert!(
-        row.activity
+        row.exact_fields.as_ref().unwrap()
             .iter()
-            .any(|(key, value)| { key == "detail" && value == "first line 1\nsecond line 1" })
+            .any(|field| { field.key == "detail" && matches!(&field.value, crate::model::ExactValue::Text(value) if value == "first line 1\nsecond line 1") })
     );
 }
 

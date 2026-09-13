@@ -1,6 +1,6 @@
 //! Owner-guarded table pages; historical rows never adopt a current schema.
 use super::*;
-use crate::model::{Link, ProgressGroup, Row, Table};
+use crate::model::{ExactField, ExactValue, Link, ProgressGroup, Row, Table};
 use pisct_ledger as ledger;
 
 pub(super) async fn status(
@@ -259,9 +259,21 @@ pub(super) fn defect(
     session.snapshot.title = format!("{workspace}/{}", value.revision());
     session.text(session.snapshot.title.len())?;
     session.activity("Exact row", "Immutable cell keys and values. No current schema is substituted for this historical revision.")?;
+    let mut fields = Vec::new();
     for cell in value.row().cells() {
-        session.activity(cell.key().to_string(), cell_text(cell.value()))?;
+        let key = cell.key().to_string();
+        let text = cell_text(cell.value());
+        session.text(key.len() + text.len())?;
+        fields.push(ExactField {
+            key,
+            value: if matches!(cell.value(), ledger::CellValue::Text(_)) {
+                ExactValue::Text(text)
+            } else {
+                ExactValue::Scalar(text)
+            },
+        });
     }
+    session.snapshot.exact_fields = Some(fields);
     session.link(Link {
         label: "Current table".into(),
         location: address::read_location(
