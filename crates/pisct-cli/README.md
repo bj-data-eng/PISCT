@@ -18,10 +18,40 @@ pisct dashboard
 ```
 
 `workspace` supports create, register, list, show, relocate, and unregister.
-`ledger` supports create, status, definition, table, row, apply-batch, and purge.
+`ledger` supports create, status, definition, table, row, update, apply-batch, and purge.
 Use leaf help for exact arguments and file formats. Ledger writes require exact
 returned revision guards. Table pagination uses the unchanged returned cursor.
 Definitions and rows retain immutable revisions. Text cells permit LF line breaks.
+
+For a ledger with `title`, `state`, and `evidence` columns, these examples select
+open records and change only the fields supplied:
+
+```sh
+pisct --workspace demo --json ledger table L01 --filter state=open --columns title,state
+pisct --workspace demo ledger update L01/D01/V01 --revision 3 --set state=verified --set 'evidence=Focused checks passed'
+```
+
+Use the actual column keys, choices, row revision, and workspace guard from the
+selected ledger. Filters use exact equality and the column's declared type;
+repeated values for one column match any value, while different columns must all
+match. Missing optional cells do not match. Integers are signed 64-bit values and
+booleans use `true` or `false`.
+
+Selected reads return `table_selection`: column metadata in the requested order,
+typed row cells in key order, row revision addresses, and whole-ledger progress
+counts. An omitted `--columns` selects every column. Filtering applies across
+the ledger before pagination; `--limit` bounds matching rows. Save the returned
+`value.next` object unchanged and pass its file to `--continuation` to resume the
+same selection. Explicit filters or columns must agree with that cursor. Begin
+a fresh read to change the selection or recover from a stale cursor. Ordinary
+table reads retain their existing output and continuation format.
+
+`update` preserves unmentioned cells and submits one atomic row replacement.
+Repeat `--set KEY=VALUE` to change several fields or `--unset KEY` to remove an
+optional cell. Duplicate or conflicting edits are rejected. Required cells,
+types, choices, and LF-only text validation still apply. The exact row revision
+and workspace guard prevent an update from overwriting a newer row or schema.
+Use `apply-batch` when several rows or the schema must change together.
 
 Registry selection is an absolute `--registry`, then absolute `PISCT_REGISTRY`,
 then the XDG-first/platform data directory at `pisct/ledger/registry.db`.

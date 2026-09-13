@@ -153,7 +153,7 @@ class Fixture:
                 print("workspace create list")
                 raise SystemExit(0)
             if name == "pisct" and sys.argv[1:] == ["ledger", "--help"]:
-                print("ledger create status apply-batch definition table row purge")
+                print("ledger create status apply-batch definition table row update purge")
                 raise SystemExit(0)
             if name == "pisct" and sys.argv[1:2] == ["--registry"] and sys.argv[3:] == ["--json", "workspace", "list"]:
                 print(json.dumps({"revision": None, "workspaces": []}))

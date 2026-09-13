@@ -7,7 +7,7 @@
 | Family | Purpose |
 | --- | --- |
 | `workspace` | Explicitly named workspace administration |
-| `ledger` | `create`, `status`, `apply-batch`, `definition`, `table`, `row`, and `purge` |
+| `ledger` | `create`, `status`, `apply-batch`, `definition`, `table`, `row`, `update`, and `purge` |
 | `dashboard` | Launch the native read-only dashboard; `--foreground` keeps it attached |
 | `host status` | Report thermal, memory, and disk pressure with recommended actions; optional `--json` |
 | `run` | Supervise finite external commands and their cleanup |

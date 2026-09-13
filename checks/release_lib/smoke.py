@@ -21,7 +21,7 @@ def run(root: Path, version: str) -> None:
     _probe(root, "pisct", version)
     expected = {
         "workspace": ("create", "list"),
-        "ledger": ("create", "status", "apply-batch", "definition", "table", "row", "purge"),
+        "ledger": ("create", "status", "apply-batch", "definition", "table", "row", "update", "purge"),
     }
     for family, operations in expected.items():
         result = command([root / "bin/pisct", family, "--help"], cwd=root, timeout=30,

@@ -100,6 +100,7 @@ pub(super) enum Response {
     Registry(pisct_host::RegistryDirectory),
     Workspace(pisct_host::RegisteredWorkspace),
     LedgerNavigation(pisct_ledger::NavigationResult),
+    LedgerSelection(super::ledger::selection::SelectionResponse),
     LedgerMutation(pisct_ledger::CommandResult),
     LedgerPurgePreview(pisct_ledger::PurgePreview),
     Message { message: String },

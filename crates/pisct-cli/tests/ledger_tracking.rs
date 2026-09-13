@@ -380,6 +380,137 @@ fn selection_pages_scan_past_storage_boundaries_and_resume_the_unchanged_selecti
 }
 
 #[test]
+fn selection_continuations_validate_saved_criteria_and_accept_equivalent_explicit_filters() {
+    let fixture = Fixture::seeded(&[
+        row("First", "open", 17, true, "ref", None),
+        row("Second", "verified", 17, true, "ref", None),
+        row("Third", "open", 17, true, "ref", None),
+    ]);
+    let before = fixture.success(&["ledger", "table", "L01"]);
+    let first = fixture.success(&[
+        "ledger",
+        "table",
+        "L01",
+        "--limit",
+        "1",
+        "--filter",
+        "state=open",
+        "--filter",
+        "state=verified",
+        "--filter",
+        "count=17",
+        "--filter",
+        "done=true",
+        "--columns",
+        "title,state",
+    ]);
+    let next = &first["value"]["next"];
+    assert!(next.is_object());
+    let cursor = fixture.file("criteria-cursor.json", next);
+    let resumed = fixture.success(&["ledger", "table", "L01", "--continuation", &cursor]);
+    assert_eq!(
+        resumed["value"]["rows"],
+        json!([
+            entry(
+                2,
+                1,
+                &json!([
+                    {"key":"state","value":{"kind":"choice","value":"verified"}},
+                    {"key":"title","value":{"kind":"text","value":"Second"}}
+                ])
+            ),
+            entry(
+                3,
+                1,
+                &json!([
+                    {"key":"state","value":{"kind":"choice","value":"open"}},
+                    {"key":"title","value":{"kind":"text","value":"Third"}}
+                ])
+            )
+        ])
+    );
+    assert!(resumed["value"]["next"].is_null());
+    assert_eq!(
+        fixture.success(&[
+            "ledger",
+            "table",
+            "L01",
+            "--continuation",
+            &cursor,
+            "--filter",
+            "done=true",
+            "--filter",
+            "count=+017",
+            "--filter",
+            "state=verified",
+            "--filter",
+            "state=open",
+            "--columns",
+            "title,state",
+        ]),
+        resumed
+    );
+
+    for pointer in [
+        "",
+        "/table",
+        "/table/guard",
+        "/table/ledger",
+        "/table/ledger/path",
+        "/filters/0",
+        "/filters/0/value",
+    ] {
+        let mut malformed = next.clone();
+        malformed
+            .pointer_mut(pointer)
+            .unwrap()
+            .as_object_mut()
+            .unwrap()
+            .insert("unexpected".to_owned(), json!(true));
+        let path = fixture.file(
+            &format!("cursor-unknown{}.json", pointer.replace('/', "-")),
+            &malformed,
+        );
+        fixture.rejects(&["ledger", "table", "L01", "--continuation", &path], 2);
+    }
+    for (name, key, value) in [
+        (
+            "wrong-type",
+            "filters",
+            json!([{"key":"count","value":{"kind":"text","value":"17"}}]),
+        ),
+        (
+            "invalid-choice",
+            "filters",
+            json!([{"key":"state","value":{"kind":"choice","value":"retired"}}]),
+        ),
+        (
+            "unknown-filter",
+            "filters",
+            json!([{"key":"missing","value":{"kind":"text","value":"x"}}]),
+        ),
+        ("duplicate-columns", "columns", json!(["title", "title"])),
+        ("unknown-column", "columns", json!(["missing"])),
+        ("empty-columns", "columns", json!([])),
+        ("empty-column-key", "columns", json!([""])),
+    ] {
+        let mut malformed = next.clone();
+        malformed[key] = value;
+        let path = fixture.file(&format!("cursor-{name}.json"), &malformed);
+        fixture.rejects(&["ledger", "table", "L01", "--continuation", &path], 2);
+    }
+    let plain = fixture.success(&["ledger", "table", "L01", "--limit", "1"]);
+    assert!(plain["value"]["next"].is_object());
+    let plain_cursor = fixture.file("plain-cursor.json", &plain["value"]["next"]);
+    for selection in [vec!["--filter", "count=17"], vec!["--columns", "title"]] {
+        let mut args = vec!["ledger", "table", "L01", "--continuation", &plain_cursor];
+        args.extend(selection);
+        fixture.rejects(&args, 2);
+    }
+    assert_eq!(fixture.success(&["ledger", "table", "L01"]), before);
+}
+
+#[test]
 fn field_updates_merge_types_and_unsets_in_one_guarded_revision_preserving_history() {
     let rows = vec![
         row("Original", "open", 17, true, "ref=old", Some("old proof")),
@@ -483,6 +614,73 @@ fn field_updates_merge_types_and_unsets_in_one_guarded_revision_preserving_histo
 }
 
 #[test]
+fn schema_changes_reject_updates_using_the_previous_guard_without_mutating_rows() {
+    let fixture = Fixture::seeded(&[
+        row("Original", "open", 17, true, "ref", Some("proof")),
+        row("Untouched", "blocked", 9, false, "other", None),
+    ]);
+    let status = fixture.success(&["ledger", "status", "L01"]);
+    let previous_guard = status["value"]["guard"]["revision"]
+        .as_u64()
+        .unwrap()
+        .to_string();
+    let original = fixture.success(&["ledger", "row", "L01/D01/V01"]);
+    let mut changed_schema = schema();
+    changed_schema[1]["column_type"]["options"] = json!(["open", "blocked"]);
+    let batch = fixture.file(
+        "changed-schema.json",
+        &json!({
+            "definition":{"title":"Tracking", "schema":changed_schema}, "mutations":[]
+        }),
+    );
+    let applied = fixture.success(&[
+        "ledger",
+        "apply-batch",
+        "L01/V01",
+        "--revision",
+        &previous_guard,
+        "--batch",
+        &batch,
+    ]);
+    assert_eq!(applied["value"]["ledger"]["revision"], 2);
+    let current_guard = applied["value"]["guard"]["revision"]
+        .as_u64()
+        .unwrap()
+        .to_string();
+    let before_update = fixture.success(&["ledger", "table", "L01"]);
+    fixture.rejects(
+        &[
+            "ledger",
+            "update",
+            "L01/D01/V01",
+            "--revision",
+            &previous_guard,
+            "--set",
+            "state=verified",
+            "--set",
+            "evidence=new proof",
+        ],
+        3,
+    );
+    fixture.rejects(
+        &[
+            "ledger",
+            "update",
+            "L01/D01/V01",
+            "--revision",
+            &current_guard,
+            "--set",
+            "state=verified",
+            "--set",
+            "evidence=new proof",
+        ],
+        2,
+    );
+    assert_eq!(fixture.success(&["ledger", "table", "L01"]), before_update);
+    assert_eq!(fixture.success(&["ledger", "row", "L01/D01/V01"]), original);
+}
+
+#[test]
 fn invalid_field_changes_are_invocation_errors_without_any_persisted_mutation() {
     let fixture = Fixture::seeded(&[
         row("Original", "open", 17, true, "ref", Some("proof")),
@@ -556,6 +754,8 @@ fn invalid_selection_names_and_typed_values_are_invocation_errors() {
         vec!["--filter", "title=bad\rtext"],
         vec!["--columns", "missing"],
         vec!["--columns", "title,missing"],
+        vec!["--columns", "title,title"],
+        vec!["--columns", "title,"],
         vec!["--columns", ""],
         vec!["--filter", "state=open", "--limit", "0"],
     ] {

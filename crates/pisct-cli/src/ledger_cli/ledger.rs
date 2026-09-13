@@ -6,7 +6,11 @@ use clap::Subcommand;
 use pisct_host::Application;
 use pisct_ledger::*;
 use serde::Deserialize;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
+
+mod fields;
+pub(super) mod selection;
+mod update;
 
 #[derive(Debug, Subcommand)]
 pub(super) enum Command {
@@ -49,7 +53,7 @@ pub(super) enum Command {
     Definition { address: String },
     /// Read a page of current rows.
     #[command(
-        after_help = "Pagination: save only the returned next object as JSON, not the entire response, and pass its file path to --continuation. Stop when next is null."
+        after_help = "Pagination: save only the returned next object as JSON, not the entire response, and pass its file path to --continuation. Stop when next is null.\nSelection: --filter state=open --columns title,state. Filters use exact typed equality: same-column filters match any value; different columns must all match. Integers are signed 64-bit; booleans are true/false; text, choices and references are case-sensitive. Missing optional cells do not match. Selection searches the ledger before applying --limit and returns table_selection with selected columns, row revisions, and whole-ledger progress counts. Its continuation remembers the filters and columns; omit them when resuming, or repeat the same selection. Start a fresh read to change it."
     )]
     Table {
         ledger: String,
@@ -58,9 +62,32 @@ pub(super) enum Command {
         /// Read cursor JSON from a file containing the returned next object unchanged.
         #[arg(long, value_name = "FILE")]
         continuation: Option<PathBuf>,
+        /// Match a typed column value; repeat for additional values or columns.
+        #[arg(long = "filter", value_name = "KEY=VALUE")]
+        filters: Vec<String>,
+        /// Return these column keys in this order; row revision addresses are always retained.
+        #[arg(long, value_delimiter = ',', value_name = "KEY,...")]
+        columns: Vec<String>,
     },
     /// Read the current or exact Lnn/Dnn/Vnn row revision.
     Row { address: String },
+    /// Change selected fields in one guarded row revision.
+    #[command(
+        after_help = "Example: pisct --workspace demo ledger update L01/D01/V01 --revision 3 --set state=verified --set 'evidence=Focused checks passed'\nUse the exact row revision and workspace guard from a read. Values use each column's declared type: integers are signed 64-bit; booleans are true/false; text, choices and references retain their exact spelling. Split KEY=VALUE only at the first '='; text permits LF line breaks. Repeat --set to change several fields; --unset removes an optional cell. Unmentioned fields are preserved. At least one edit is required. Duplicate, conflicting or invalid edits are rejected; stale guards are never refreshed. The result is one ordinary atomic batch_applied revision. Use apply-batch for multi-row or schema changes."
+    )]
+    Update {
+        /// Exact Lnn/Dnn/Vnn row revision to edit.
+        address: String,
+        /// Workspace revision guard from the relevant read.
+        #[arg(long)]
+        revision: u64,
+        /// Set one typed column value; repeat for additional columns.
+        #[arg(long, value_name = "KEY=VALUE", required_unless_present = "unset")]
+        set: Vec<String>,
+        /// Remove one optional cell; repeat for additional columns.
+        #[arg(long, value_name = "KEY")]
+        unset: Vec<String>,
+    },
     /// Preview or confirm a guarded ledger or row purge.
     #[command(subcommand)]
     Purge(Purge),
@@ -199,24 +226,6 @@ pub(super) async fn row(
     .await
 }
 
-pub(super) async fn table(
-    application: &Application,
-    workspace: &WorkspaceName,
-    address: &str,
-    limit: u16,
-    continuation: Option<&Path>,
-    input: &mut Inputs,
-) -> Result<Response> {
-    let cursor = continuation.map(|path| input.json(path)).transpose()?;
-    let query = LedgerTableQuery::new(
-        path(workspace, address)?,
-        cursor,
-        NavigationPageSize::new(limit)
-            .ok_or_else(|| Failure::input("page size must be 1..=128"))?,
-    )?;
-    navigate(application, workspace, NavigationQuery::Table(query)).await
-}
-
 pub(super) async fn execute(
     application: &Application,
     workspace: &WorkspaceName,
@@ -232,16 +241,27 @@ pub(super) async fn execute(
             ledger,
             limit,
             continuation,
+            filters,
+            columns,
         } => {
-            return table(
+            return selection::table(
                 application,
                 workspace,
                 ledger,
                 *limit,
                 continuation.as_deref(),
+                selection::Criteria { filters, columns },
                 input,
             )
             .await;
+        }
+        Command::Update {
+            address,
+            revision,
+            set,
+            unset,
+        } => {
+            return update::execute(application, workspace, address, *revision, set, unset).await;
         }
         Command::Purge(Purge::Preview { target }) => {
             let read = application.read_workspace(workspace).await?;

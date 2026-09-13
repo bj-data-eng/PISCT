@@ -40,6 +40,17 @@ procedure applies to directory pagination with `ledger status` and no ledger
 argument, using that directory response's cursor. A stale cursor requires a
 fresh read.
 
+Use table filters and selected columns when only part of the ledger is needed.
+For a ledger with these keys and choices:
+
+```sh
+pisct --workspace demo --json ledger table L01 --filter state=open --columns title,state,evidence
+```
+
+Filters match typed values across the ledger before pagination. The selection's
+continuation retains its filters and columns. Progress counts still describe
+the whole ledger. Use leaf help for combining filters and resuming a selection.
+
 ## Lightweight Completion Tracking
 
 When completion tracking helps, a row can describe one independently completable
@@ -68,8 +79,17 @@ change, replace obsolete narrative; immutable revisions retain the earlier
 account until purge. Reference shared verification or review evidence from the
 relevant rows instead of copying the same narrative into each one.
 
+Use `ledger update` for selected fields of one row, retaining its exact revision
+and the observed workspace guard. Repeat `--set KEY=VALUE` as needed; `--unset KEY`
+removes an optional cell. Unmentioned cells remain unchanged. For example, after
+reading row `L01/D01/V01` at workspace revision `3` in a ledger with these choices:
+
+```sh
+pisct --workspace demo ledger update L01/D01/V01 --revision 3 --set state=verified --set 'evidence=Focused checks passed'
+```
+
 Use `ledger create` for a new definition and `ledger apply-batch`
-for atomic row or schema changes. Take the workspace revision guard from the
+for atomic multi-row or schema changes. Take the workspace revision guard from the
 read, the exact `Lnn/Vnn` definition revision, and `Lnn/Dnn/Vnn` for replacements.
 Cells must be sorted by unique key and match the schema. Text supports LF line
 breaks; other control characters are invalid. Inspect the resulting rows after

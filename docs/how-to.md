@@ -4,7 +4,12 @@
 
 Use `pisct workspace --help` to list, create, inspect, or remove explicitly named workspaces. Select a workspace only by its supplied name; PISCT never infers one from the current directory.
 
-Use `pisct ledger --help` for the `create`, `status`, and `apply-batch` operations. The same family owns `definition`, `table`, `row`, and `purge` administration. Each command reports its accepted input and output format through focused help.
+Use `pisct ledger --help` for the `create`, `status`, and `apply-batch` operations. The same family owns `definition`, `table`, `row`, `update`, and `purge` administration. Each command reports its accepted input and output format through focused help.
+
+Use `ledger table --filter KEY=VALUE --columns KEY,...` to read matching rows and
+only the needed fields. Use `ledger update Lnn/Dnn/Vnn --revision N --set KEY=VALUE`
+for a guarded change to individual fields. See the [CLI guide](../crates/pisct-cli/README.md)
+for typed filtering, continuation, and optional-cell removal.
 
 ## Open the dashboard
 
