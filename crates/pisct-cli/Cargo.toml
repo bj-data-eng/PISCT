@@ -12,6 +12,7 @@ name = "pisct"
 path = "src/main.rs"
 
 [dependencies]
+pulldown-cmark = { version = "=0.13.4", default-features = false }
 clap = { version = "=4.6.6", features = ["derive"] }
 pisct-commit = { path = "../pisct-commit" }
 pisct-process = { path = "../pisct-process" }

@@ -25,6 +25,11 @@ This product depends on eframe 0.36.1 and egui 0.36.1 by Emil Ernerfeldt, and eg
 * License: [MIT](licenses/egui/LICENSE-MIT) OR [Apache-2.0](licenses/egui/LICENSE-APACHE)
 * Homepage: [egui](https://github.com/emilk/egui)
 
+This product depends on egui_commonmark 0.25.0 by Erlend Walstad:
+
+* License: [MIT](licenses/egui-commonmark/LICENSE-MIT) OR [Apache-2.0](licenses/egui-commonmark/LICENSE-APACHE)
+* Homepage: [egui_commonmark](https://github.com/lampsitter/egui_commonmark)
+
 This product depends on egui_ltreeview 0.9.0 by Leonard Schüngel:
 
 * License: [MIT](licenses/egui_ltreeview/LICENSE)
@@ -34,6 +39,11 @@ This product depends on objc2-foundation 0.3.2, distributed by the objc2 project
 
 * License: [Upstream licensing notice (MIT)](licenses/objc2/LICENSE.md)
 * Homepage: [objc2](https://github.com/madsmtm/objc2)
+
+This product depends on pulldown-cmark 0.13.4 by Raph Levien and Marcus Klaas de Vries:
+
+* License: [MIT](licenses/pulldown-cmark/LICENSE)
+* Homepage: [pulldown-cmark](https://github.com/raphlinus/pulldown-cmark)
 
 This product depends on rustix 1.1.4 by Dan Gohman and Jakub Konka:
 
