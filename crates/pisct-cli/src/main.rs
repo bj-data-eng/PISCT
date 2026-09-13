@@ -3,6 +3,7 @@
 mod commit;
 mod install;
 mod ledger_cli;
+mod markdown;
 
 use std::{io::Write, process::ExitCode};
 

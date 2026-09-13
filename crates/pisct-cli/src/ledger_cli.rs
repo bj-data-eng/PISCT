@@ -36,6 +36,9 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Family {
+    /// Validate Markdown without accessing ledger storage.
+    #[command(subcommand)]
+    Markdown(MarkdownCommand),
     /// Register and discover workspace databases (no planning data in the registry).
     #[command(subcommand)]
     Workspace(workspace::Command),
@@ -67,6 +70,15 @@ enum Family {
     },
 }
 
+#[derive(Debug, Subcommand)]
+enum MarkdownCommand {
+    /// Check UTF-8 ledger text, fenced blocks, and explicit reference links.
+    Validate {
+        #[arg(long)]
+        file: PathBuf,
+    },
+}
+
 impl Family {
     /// Output failures cannot make a read-only invocation's outcome uncertain.
     /// This classifies CLI side effects only; owners still decide every transition.
@@ -74,6 +86,7 @@ impl Family {
         !matches!(
             self,
             Self::Dashboard(_)
+                | Self::Markdown(_)
                 | Self::Host(_)
                 | Self::Workspace(workspace::Command::List | workspace::Command::Show)
                 | Self::Ledger(
@@ -115,6 +128,9 @@ pub(super) fn execute(arguments: Vec<OsString>) -> ExitCode {
         );
     }
     match &cli.command {
+        Family::Markdown(MarkdownCommand::Validate { file }) => {
+            return crate::markdown::execute(file, cli.json);
+        }
         Family::Run { arguments } => return pisct_process::run_cli(arguments.clone()),
         Family::Commit { arguments } => {
             return crate::commit::execute(arguments.clone().into_iter());
@@ -197,6 +213,7 @@ async fn invoke(cli: &Cli) -> Result<Response> {
             .await
         }
         Family::Run { .. }
+        | Family::Markdown(_)
         | Family::Commit { .. }
         | Family::Install { .. }
         | Family::Host(_)
