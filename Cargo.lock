@@ -3327,7 +3327,7 @@ dependencies = [
 
 [[package]]
 name = "pisct-cli"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "clap",
  "objc2-foundation 0.3.2",
@@ -3352,7 +3352,7 @@ version = "0.1.0"
 
 [[package]]
 name = "pisct-dashboard"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "eframe",
  "egui",
@@ -3378,7 +3378,7 @@ dependencies = [
 
 [[package]]
 name = "pisct-host"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "pisct-db",
  "pisct-ledger",

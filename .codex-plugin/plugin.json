@@ -1,6 +1,6 @@
 {
   "name": "pisct",
-  "version": "0.13.1",
+  "version": "0.13.2",
   "description": "Project-grouped local ledgers, a Markdown dashboard, command hygiene, and source-focused engineering skills.",
   "author": {
     "name": "bj-data-eng",
