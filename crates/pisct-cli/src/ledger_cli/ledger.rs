@@ -24,13 +24,14 @@ pub(super) enum Command {
     },
     /// Read a ledger's owner-produced progress, or the workspace ledger directory.
     #[command(
-        after_help = "Example: pisct --workspace demo ledger status L01\nOmit L01 for the ledger directory and current workspace ledger guard. --continuation reads the exact returned cursor JSON. Counts come from the ledger owner; related: ledger definition, ledger table, ledger row."
+        after_help = "Example: pisct --workspace demo ledger status L01\nOmit L01 for the ledger directory and current workspace ledger guard. Directory pagination: save only the returned next object as JSON, not the entire response, and pass its file path to --continuation. Stop when next is null. Counts come from the ledger owner; related: ledger definition, ledger table, ledger row."
     )]
     Status {
         ledger: Option<String>,
         #[arg(long, default_value_t = 32)]
         limit: u16,
-        #[arg(long)]
+        /// Read directory cursor JSON from a file containing the returned next object unchanged.
+        #[arg(long, value_name = "FILE")]
         continuation: Option<PathBuf>,
     },
     /// Apply a complete atomic batch. Row replacements name their exact L/D/V address.
@@ -47,11 +48,15 @@ pub(super) enum Command {
     /// Read the current or exact Lnn/Vnn ledger definition.
     Definition { address: String },
     /// Read a page of current rows.
+    #[command(
+        after_help = "Pagination: save only the returned next object as JSON, not the entire response, and pass its file path to --continuation. Stop when next is null."
+    )]
     Table {
         ledger: String,
         #[arg(long, default_value_t = 32)]
         limit: u16,
-        #[arg(long)]
+        /// Read cursor JSON from a file containing the returned next object unchanged.
+        #[arg(long, value_name = "FILE")]
         continuation: Option<PathBuf>,
     },
     /// Read the current or exact Lnn/Dnn/Vnn row revision.

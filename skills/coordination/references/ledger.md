@@ -24,8 +24,21 @@ pisct --workspace NAME ledger table L01
 pisct --workspace NAME ledger row L01/D01/V01
 ```
 
-Follow returned pagination cursors to inspect the needed rows; a stale cursor
-requires a fresh read.
+Follow returned pagination cursors to inspect the needed rows. `--continuation`
+reads JSON from a file: save only the returned `next` object (`value.next` in
+`--json` output) unchanged, without the enclosing response or a `next` wrapper.
+For example, in workspace `demo` and ledger `L01`:
+
+```sh
+pisct --workspace demo --json ledger table L01 --limit 32
+# If next is an object, save that object as next.json before continuing.
+pisct --workspace demo --json ledger table L01 --limit 32 --continuation next.json
+```
+
+Repeat with each page's new `next` object; stop when `next` is `null`. The same
+procedure applies to directory pagination with `ledger status` and no ledger
+argument, using that directory response's cursor. A stale cursor requires a
+fresh read.
 
 ## Record And Update
 
