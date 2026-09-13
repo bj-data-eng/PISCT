@@ -14,11 +14,13 @@ import tarfile
 import tempfile
 import textwrap
 import unittest
+from unittest import mock
 
 
 SOURCE_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(SOURCE_ROOT / "checks"))
 from release_lib.common import ReleaseError
+from release_lib import smoke
 COMPONENTS = {
     "pisct-cli": "crates/pisct-cli",
     "pisct-commit": "crates/pisct-commit",
@@ -147,13 +149,20 @@ class Fixture:
                 print(f"{name} __VERSION__")
                 raise SystemExit(0)
             if sys.argv[1:] in (["--help"], ["-h"]):
-                print(f"{name} workspace ledger dashboard run commit self")
+                print(f"{name} workspace ledger markdown dashboard run commit self")
                 raise SystemExit(0)
             if name == "pisct" and sys.argv[1:] == ["workspace", "--help"]:
-                print("workspace create list")
+                print("workspace create list set-project")
                 raise SystemExit(0)
             if name == "pisct" and sys.argv[1:] == ["ledger", "--help"]:
                 print("ledger create status apply-batch definition table row update purge")
+                raise SystemExit(0)
+            if name == "pisct" and sys.argv[1:] == ["markdown", "--help"]:
+                print("markdown validate")
+                raise SystemExit(0)
+            if name == "pisct" and sys.argv[1:4] == ["markdown", "validate", "--file"] and sys.argv[5:] == ["--json"]:
+                assert pathlib.Path(sys.argv[4]).read_text().startswith("# Plan")
+                print(json.dumps({"valid": True, "diagnostics": []}))
                 raise SystemExit(0)
             if name == "pisct" and sys.argv[1:2] == ["--registry"] and sys.argv[3:] == ["--json", "workspace", "list"]:
                 print(json.dumps({"revision": None, "workspaces": []}))
@@ -681,6 +690,54 @@ class ReleaseTests(unittest.TestCase):
         self.assertFalse(missing.exists())
         calls = [json.loads(line) for line in (self.fixture.gh_state / "log").read_text().splitlines()]
         self.assertFalse(any(call[:2] == ["release", "upload"] for call in calls))
+
+
+class SmokeTests(unittest.TestCase):
+    def _run(self, report: str, *, workspace_help: str = "create list set-project") -> list[Path]:
+        sources: list[Path] = []
+
+        def fake_command(arguments: list[object], **kwargs: object) -> subprocess.CompletedProcess[str]:
+            tail = arguments[1:]
+            if tail == ["--version"]:
+                output = "pisct 0.1.0\n"
+            elif tail == ["workspace", "--help"]:
+                output = workspace_help
+            elif tail == ["ledger", "--help"]:
+                output = "create status apply-batch definition table row update purge"
+            elif tail == ["markdown", "--help"]:
+                output = "validate"
+            elif tail[:3] == ["markdown", "validate", "--file"]:
+                source = Path(tail[3])
+                self.assertEqual(source.read_text(), "# Plan\n\n- Read source.\n- Verify behavior.\n")
+                self.assertEqual(tail[4:], ["--json"])
+                sources.append(source)
+                output = report
+            elif tail == ["--help"]:
+                output = "pisct"
+            else:
+                self.fail(f"unexpected smoke command: {arguments}")
+            return subprocess.CompletedProcess(arguments, 0, output, "")
+
+        with mock.patch.object(smoke, "command", side_effect=fake_command):
+            smoke.run(Path("/isolated/package"), "0.1.0")
+        return sources
+
+    def test_markdown_smoke_reads_owned_file_and_cleans_it(self) -> None:
+        sources = self._run('{"valid":true,"diagnostics":[]}')
+        self.assertEqual(len(sources), 1)
+        self.assertFalse(sources[0].exists())
+        self.assertFalse(sources[0].parent.exists())
+
+    def test_markdown_smoke_rejects_invalid_or_incomplete_reports(self) -> None:
+        for report in ["not json", "{}", '{"valid":1,"diagnostics":[]}',
+                       '{"valid":true,"diagnostics":[{}]}',
+                       '{"valid":true,"diagnostics":[],"extra":1}']:
+            with self.subTest(report=report), self.assertRaises(ReleaseError):
+                self._run(report)
+
+    def test_workspace_smoke_requires_project_administration(self) -> None:
+        with self.assertRaisesRegex(ReleaseError, "workspace help omitted"):
+            self._run('{"valid":true,"diagnostics":[]}', workspace_help="create list")
 
 
 if __name__ == "__main__":
