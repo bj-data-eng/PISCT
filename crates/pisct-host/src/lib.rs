@@ -9,4 +9,6 @@ mod invocation;
 mod registry;
 pub use application::{Application, WorkspaceRead};
 pub use error::{ErrorKind, HostError, Phase, Result};
-pub use registry::{RegisteredWorkspace, Registry, RegistryDirectory, RegistryRevision};
+pub use registry::{
+    ProjectName, RegisteredWorkspace, Registry, RegistryDirectory, RegistryRevision,
+};

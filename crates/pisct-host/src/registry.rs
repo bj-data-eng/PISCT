@@ -17,6 +17,30 @@ const RELATION: &str = "pisct.registry.v2.directory";
 const MAX_ENTRIES: usize = 4096;
 const MAX_DIRECTORY_BYTES: usize = 4 * 1024 * 1024;
 
+/// Optional registry grouping identity with the workspace-name syntax.
+#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct ProjectName(WorkspaceName);
+
+impl ProjectName {
+    pub fn new(value: impl Into<String>) -> Result<Self> {
+        WorkspaceName::new(value)
+            .map(Self)
+            .map_err(|error| invalid(format!("invalid project name: {error}")))
+    }
+
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        self.0.as_str()
+    }
+}
+
+impl std::fmt::Display for ProjectName {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+
 /// Exact guarded registration revision, independent of domain and DB revisions.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -41,9 +65,16 @@ impl RegistryRevision {
 pub struct RegisteredWorkspace {
     name: WorkspaceName,
     database: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    project: Option<ProjectName>,
 }
 
 impl RegisteredWorkspace {
+    #[must_use]
+    pub const fn project(&self) -> Option<&ProjectName> {
+        self.project.as_ref()
+    }
+
     #[must_use]
     pub const fn name(&self) -> &WorkspaceName {
         &self.name
@@ -96,6 +127,8 @@ struct DirectoryRecord {
 struct RegisteredWorkspaceWire {
     name: WorkspaceName,
     database: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    project: Option<ProjectName>,
 }
 
 /// Explicit application registry selection. Construction and reads never create it.
@@ -172,6 +205,7 @@ impl Registry {
         next.workspaces.push(RegisteredWorkspace {
             name,
             database: path,
+            project: None,
         });
         next.workspaces
             .sort_by(|left, right| left.name.cmp(&right.name));
@@ -199,6 +233,27 @@ impl Registry {
             .find(|entry| &entry.name == name)
             .expect("checked registration")
             .database = path;
+        commit(database, preparation, current, next).await
+    }
+
+    /// Changes grouping only, without inspecting any registered workspace file.
+    /// Even an unchanged membership must present the current registry guard.
+    pub async fn set_project(
+        &self,
+        name: &WorkspaceName,
+        project: Option<ProjectName>,
+        expected: RegistryRevision,
+    ) -> Result<RegistryDirectory> {
+        let (database, preparation, current) = self.prepare(Some(expected)).await?;
+        if current.workspace(name)?.project == project {
+            return Ok(current);
+        }
+        let mut next = current.clone();
+        next.workspaces
+            .iter_mut()
+            .find(|entry| &entry.name == name)
+            .expect("checked registration")
+            .project = project;
         commit(database, preparation, current, next).await
     }
 
@@ -305,6 +360,7 @@ fn decode(snapshot: &Snapshot) -> Result<RegistryDirectory> {
             .map(|entry| RegisteredWorkspace {
                 name: entry.name,
                 database: entry.database,
+                project: entry.project,
             })
             .collect(),
     })
@@ -331,6 +387,7 @@ async fn commit(
             .map(|entry| RegisteredWorkspaceWire {
                 name: entry.name.clone(),
                 database: entry.database.clone(),
+                project: entry.project.clone(),
             })
             .collect(),
     })

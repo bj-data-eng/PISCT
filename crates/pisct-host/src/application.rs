@@ -10,7 +10,7 @@ use pisct_ledger::{LedgerConfig, LedgerOwner, LedgerReader, WorkspaceName};
 
 use crate::registry::{canonical_database, database_error, filesystem, invalid, validate_absolute};
 use crate::{
-    ErrorKind, HostError, Phase, RegisteredWorkspace, Registry, RegistryDirectory,
+    ErrorKind, HostError, Phase, ProjectName, RegisteredWorkspace, Registry, RegistryDirectory,
     RegistryRevision, Result,
 };
 
@@ -181,6 +181,16 @@ impl Application {
         self.registry
             .relocate_validated(&name, path, expected)
             .await
+    }
+
+    /// Assigns or clears a display group using only the guarded registry.
+    pub async fn set_workspace_project(
+        &self,
+        name: &WorkspaceName,
+        project: Option<ProjectName>,
+        expected: RegistryRevision,
+    ) -> Result<RegistryDirectory> {
+        self.registry.set_project(name, project, expected).await
     }
 
     pub async fn unregister_workspace(

@@ -3,7 +3,7 @@ use super::{
     required_workspace,
 };
 use clap::Subcommand;
-use pisct_host::{Application, RegistryRevision};
+use pisct_host::{Application, ProjectName, RegistryRevision};
 use pisct_ledger::WorkspaceName;
 use std::path::PathBuf;
 
@@ -46,6 +46,18 @@ pub(super) enum Command {
     Relocate {
         #[arg(long)]
         database: PathBuf,
+        #[arg(long)]
+        revision: u64,
+    },
+    /// Assign or clear a project group without opening the workspace database.
+    #[command(
+        after_help = "Example: pisct --workspace demo workspace set-project --project tools --revision 2\nUse --clear to remove membership. Read workspace list for the exact registry guard; names, addresses, and database locations remain unchanged."
+    )]
+    SetProject {
+        #[arg(long, required_unless_present = "clear", conflicts_with = "clear")]
+        project: Option<String>,
+        #[arg(long)]
+        clear: bool,
         #[arg(long)]
         revision: u64,
     },
@@ -94,6 +106,17 @@ pub(super) async fn execute(
                 .relocate_workspace(
                     workspace.clone(),
                     database.clone(),
+                    RegistryRevision::new(*revision)?,
+                )
+                .await?,
+        ),
+        Command::SetProject {
+            project, revision, ..
+        } => Response::Registry(
+            application
+                .set_workspace_project(
+                    workspace,
+                    project.clone().map(ProjectName::new).transpose()?,
                     RegistryRevision::new(*revision)?,
                 )
                 .await?,

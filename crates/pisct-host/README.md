@@ -10,7 +10,7 @@ publication.
 `Application` selects a `Registry` from an explicit absolute path, then
 `PISCT_REGISTRY`, then the XDG-first/platform data location beneath
 `pisct/ledger/registry.db`. Selection itself creates nothing. The registry contains
-workspace names, absolute database locations, and a guarded directory revision.
+workspace names, absolute database locations, optional project names, and a guarded directory revision.
 Listing an absent registry returns an empty directory without creating storage.
 
 `create_workspace` initializes fresh ledger storage, binds it to one logical
@@ -28,6 +28,14 @@ creator completes; abandoned unbound storage is not silently adopted or repaired
 Registry and workspace bindings use the v2 storage contract. Old plane storage is
 rejected by reads, registration, and creation attempts. It is not migrated,
 repaired, or reset; retain those databases as archives and select fresh storage.
+
+`set_workspace_project` assigns or clears optional project membership under the
+exact registry revision, including unchanged assignments. It never opens the
+workspace database. Project groups have no independent records; names follow
+workspace-name constraints. Existing registrations omit membership and read as
+ungrouped without rewriting; older executables reject registrations containing
+the new field. Membership leaves names, bindings, database locations, and ledger
+revision guards unchanged.
 
 ## Ledger invocations
 

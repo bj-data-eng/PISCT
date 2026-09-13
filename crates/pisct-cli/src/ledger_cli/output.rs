@@ -126,9 +126,10 @@ pub(super) fn write(response: &Response, json: bool) -> std::io::Result<()> {
                 for workspace in directory.workspaces() {
                     writeln!(
                         output,
-                        "{}  {}",
+                        "{}  {}{}",
                         workspace.name(),
-                        workspace.database().display()
+                        workspace.database().display(),
+                        project_annotation(workspace)
                     )?;
                 }
                 if directory.workspaces().is_empty() {
@@ -140,9 +141,10 @@ pub(super) fn write(response: &Response, json: bool) -> std::io::Result<()> {
             }
             Response::Workspace(workspace) => writeln!(
                 output,
-                "{}  {}",
+                "{}  {}{}",
                 workspace.name(),
-                workspace.database().display()
+                workspace.database().display(),
+                project_annotation(workspace)
             )?,
             Response::Message { message } => writeln!(output, "{message}")?,
             _ => {
@@ -152,4 +154,10 @@ pub(super) fn write(response: &Response, json: bool) -> std::io::Result<()> {
         }
     }
     output.flush()
+}
+
+fn project_annotation(workspace: &pisct_host::RegisteredWorkspace) -> String {
+    workspace.project().map_or_else(String::new, |project| {
+        format!(" [project: {project}]")
+    })
 }
