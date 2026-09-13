@@ -157,7 +157,7 @@ pub(super) fn write(response: &Response, json: bool) -> std::io::Result<()> {
 }
 
 fn project_annotation(workspace: &pisct_host::RegisteredWorkspace) -> String {
-    workspace.project().map_or_else(String::new, |project| {
-        format!(" [project: {project}]")
-    })
+    workspace
+        .project()
+        .map_or_else(String::new, |project| format!(" [project: {project}]"))
 }
