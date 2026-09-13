@@ -1023,3 +1023,42 @@ async fn discovers_ledger_only_workspaces_in_bounded_lexical_pages() {
     assert_eq!(second.next_after(), None);
     stop(shutdown, task).await;
 }
+
+#[test]
+fn row_addresses_emit_r_and_accept_existing_d_references() {
+    let ledger = LedgerPath::new(workspace(), LedgerCode::new(1).unwrap());
+    let path = DefectPath::new(ledger, DefectCode::new(7).unwrap());
+    assert_eq!(path.address(), "L01/R07");
+    assert_eq!(serde_json::to_value(&path).unwrap()["path"], "R07");
+    assert_eq!("R07".parse::<DefectCode>().unwrap(), path.code());
+    assert_eq!("D07".parse::<DefectCode>().unwrap(), path.code());
+    for invalid in ["R0", "R00", "R7", "r07", "D7", "R65536"] {
+        assert!(invalid.parse::<DefectCode>().is_err(), "{invalid}");
+    }
+}
+
+#[test]
+fn ledger_json_uses_row_terminology_for_reads_mutations_and_purge() {
+    let ledger = LedgerPath::new(workspace(), LedgerCode::new(1).unwrap());
+    let path = DefectPath::new(ledger.clone(), DefectCode::new(1).unwrap());
+    let revision = DefectRevisionPath::new(path.clone(), LogicalRevision::new(1).unwrap());
+    let guard = WorkspaceGuard::new(workspace(), WorkspaceRevision::new(2));
+    let mutation = CommandResult::BatchApplied {
+        ledger: LedgerRevisionPath::new(ledger, LogicalRevision::new(1).unwrap()),
+        defects: vec![revision.clone()], guard: guard.clone(),
+    };
+    let json = serde_json::to_value(mutation).unwrap();
+    assert!(json["value"].get("defects").is_none());
+    assert_eq!(json["value"]["rows"][0]["path"]["path"], "R01");
+    let row = DefectRow::new(vec![]).unwrap();
+    let view = crate::model::defect_view(revision, row);
+    assert_eq!(serde_json::to_value(NavigationResult::Defect(view.clone())).unwrap()["result"], "row");
+    assert_eq!(serde_json::to_value(QueryResult::Defect(view)).unwrap()["result"], "row");
+    let preview = crate::model::purge_preview(guard, PurgeTarget::Defect(path), 0, 1, 3, 3);
+    let json = serde_json::to_value(preview).unwrap();
+    assert_eq!(json["target"]["kind"], "row");
+    assert_eq!(json["rows"], 1);
+    assert_eq!(json["row_revisions"], 3);
+    assert!(json.get("defects").is_none());
+    assert!(json.get("defect_revisions").is_none());
+}
