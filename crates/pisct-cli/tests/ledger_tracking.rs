@@ -1,0 +1,595 @@
+use serde_json::{Value, json};
+use std::process::Command;
+
+struct Fixture {
+    directory: tempfile::TempDir,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        Self {
+            directory: tempfile::tempdir().unwrap(),
+        }
+    }
+
+    fn call(&self, arguments: &[&str]) -> std::process::Output {
+        Command::new(env!("CARGO_BIN_EXE_pisct"))
+            .args([
+                "--registry",
+                self.directory.path().join("registry.db").to_str().unwrap(),
+                "--workspace",
+                "tracking",
+                "--json",
+            ])
+            .args(arguments)
+            .output()
+            .unwrap()
+    }
+
+    fn success(&self, arguments: &[&str]) -> Value {
+        let output = self.call(arguments);
+        assert!(output.status.success(), "{arguments:?}: {output:?}");
+        serde_json::from_slice(&output.stdout).unwrap()
+    }
+
+    fn rejects(&self, arguments: &[&str], code: i32) {
+        let output = self.call(arguments);
+        assert_eq!(
+            output.status.code(),
+            Some(code),
+            "{arguments:?}: {output:?}"
+        );
+    }
+
+    fn file(&self, name: &str, value: &Value) -> String {
+        let path = self.directory.path().join(name);
+        std::fs::write(&path, serde_json::to_vec(value).unwrap()).unwrap();
+        path.to_str().unwrap().to_owned()
+    }
+
+    fn seeded(rows: &[Value]) -> Self {
+        let fixture = Self::new();
+        fixture.success(&["workspace", "create"]);
+        let schema = fixture.file("columns.json", &schema());
+        fixture.success(&[
+            "ledger",
+            "create",
+            "--revision",
+            "0",
+            "--title",
+            "Tracking",
+            "--schema",
+            &schema,
+        ]);
+        let mutations: Vec<_> = rows
+            .iter()
+            .map(|row| json!({"op":"create","row":row}))
+            .collect();
+        fixture.apply(&mutations, "1");
+        fixture
+    }
+
+    fn apply(&self, mutations: &[Value], revision: &str) -> Value {
+        let path = self.file(
+            "batch.json",
+            &json!({"definition":null,"mutations":mutations}),
+        );
+        self.success(&[
+            "ledger",
+            "apply-batch",
+            "L01/V01",
+            "--revision",
+            revision,
+            "--batch",
+            &path,
+        ])
+    }
+}
+
+fn schema() -> Value {
+    json!([
+        {"key":"title","label":"Title","column_type":{"kind":"text"},"required":true},
+        {"key":"state","label":"State","column_type":{"kind":"choice","options":["open","verified","blocked"]},"required":true},
+        {"key":"evidence","label":"Evidence","column_type":{"kind":"text"},"required":false},
+        {"key":"reference","label":"Reference","column_type":{"kind":"reference"},"required":true},
+        {"key":"count","label":"Count","column_type":{"kind":"integer"},"required":true},
+        {"key":"done","label":"Done","column_type":{"kind":"boolean"},"required":true}
+    ])
+}
+
+fn row(
+    title: &str,
+    state: &str,
+    count: i64,
+    done: bool,
+    reference: &str,
+    evidence: Option<&str>,
+) -> Value {
+    let mut cells = vec![
+        json!({"key":"count","value":{"kind":"integer","value":count}}),
+        json!({"key":"done","value":{"kind":"boolean","value":done}}),
+    ];
+    if let Some(evidence) = evidence {
+        cells.push(json!({"key":"evidence","value":{"kind":"text","value":evidence}}));
+    }
+    cells.extend([
+        json!({"key":"reference","value":{"kind":"reference","value":reference}}),
+        json!({"key":"state","value":{"kind":"choice","value":state}}),
+        json!({"key":"title","value":{"kind":"text","value":title}}),
+    ]);
+    json!(cells)
+}
+
+fn revision(defect: usize, revision: u64) -> Value {
+    json!({
+        "path":{"ledger":{"workspace":"tracking","path":"L01"},"path":format!("D{defect:02}")},
+        "revision":revision
+    })
+}
+
+fn entry(defect: usize, version: u64, row: &Value) -> Value {
+    json!({"revision":revision(defect, version),"row":row})
+}
+
+fn criteria_sorted(value: &Value) -> Vec<Value> {
+    let mut criteria = value.as_array().unwrap().clone();
+    criteria.sort_by_key(Value::to_string);
+    criteria
+}
+
+#[test]
+fn typed_filters_union_within_columns_intersect_across_columns_and_preserve_sparse_projection() {
+    let rows = vec![
+        row("Alpha", "open", -7, false, "ref=A", None),
+        row("Alpha", "verified", -7, true, "ref=A", Some("proof")),
+        row(
+            "alpha",
+            "open",
+            -7,
+            true,
+            "ref=A",
+            Some("First line\nSecond=line"),
+        ),
+        row("Alpha", "open", 42, true, "ref=A", Some("proof")),
+        row("Alpha", "open", -7, true, "ref=A", None),
+        row("Alpha", "blocked", -7, true, "ref=A", Some("")),
+        row("Alpha", "open", -7, true, "ref=B", None),
+    ];
+    let fixture = Fixture::seeded(&rows);
+    let progress = json!([
+        {"column":"done","value":{"kind":"boolean","value":false},"count":1},
+        {"column":"done","value":{"kind":"boolean","value":true},"count":6},
+        {"column":"state","value":{"kind":"choice","value":"blocked"},"count":1},
+        {"column":"state","value":{"kind":"choice","value":"open"},"count":5},
+        {"column":"state","value":{"kind":"choice","value":"verified"},"count":1}
+    ]);
+    let guard = json!({"workspace":"tracking","revision":2});
+    let ledger = json!({"path":{"workspace":"tracking","path":"L01"},"revision":1});
+    let legacy = json!({"result":"table","value":{
+        "guard":guard,"ledger":ledger,"definition":{"title":"Tracking","schema":schema()},
+        "rows":rows.iter().enumerate().map(|(index, row)| entry(index + 1, 1, row)).collect::<Vec<_>>(),
+        "next":null,"progress":progress
+    }});
+    assert_eq!(fixture.success(&["ledger", "table", "L01"]), legacy);
+
+    let selected = fixture.success(&[
+        "ledger",
+        "table",
+        "L01",
+        "--filter",
+        "state=open",
+        "--filter",
+        "state=verified",
+        "--filter",
+        "title=Alpha",
+        "--filter",
+        "count=-7",
+        "--filter",
+        "done=true",
+        "--filter",
+        "reference=ref=A",
+        "--columns",
+        "title,evidence,state",
+    ]);
+    assert_eq!(selected["result"], "table_selection");
+    assert_eq!(selected["value"]["guard"], guard);
+    assert_eq!(selected["value"]["ledger"], ledger);
+    assert_eq!(selected["value"]["title"], "Tracking");
+    assert_eq!(
+        selected["value"]["columns"],
+        json!([schema()[0], schema()[2], schema()[1]])
+    );
+    assert_eq!(selected["value"]["progress"], progress);
+    assert!(selected["value"]["next"].is_null());
+    assert_eq!(
+        criteria_sorted(&selected["value"]["filters"]),
+        criteria_sorted(&json!([
+            {"key":"state","value":{"kind":"choice","value":"open"}},
+            {"key":"state","value":{"kind":"choice","value":"verified"}},
+            {"key":"title","value":{"kind":"text","value":"Alpha"}},
+            {"key":"count","value":{"kind":"integer","value":-7}},
+            {"key":"done","value":{"kind":"boolean","value":true}},
+            {"key":"reference","value":{"kind":"reference","value":"ref=A"}}
+        ]))
+    );
+    assert_eq!(
+        selected["value"]["rows"],
+        json!([
+            entry(
+                2,
+                1,
+                &json!([
+                    {"key":"evidence","value":{"kind":"text","value":"proof"}},
+                    {"key":"state","value":{"kind":"choice","value":"verified"}},
+                    {"key":"title","value":{"kind":"text","value":"Alpha"}}
+                ])
+            ),
+            entry(
+                5,
+                1,
+                &json!([
+                    {"key":"state","value":{"kind":"choice","value":"open"}},
+                    {"key":"title","value":{"kind":"text","value":"Alpha"}}
+                ])
+            )
+        ])
+    );
+
+    let empty = fixture.success(&["ledger", "table", "L01", "--filter", "reference=ref=a"]);
+    assert_eq!(empty["result"], "table_selection");
+    assert_eq!(empty["value"]["columns"], schema());
+    assert_eq!(empty["value"]["rows"], json!([]));
+    assert!(empty["value"]["next"].is_null());
+    assert_eq!(empty["value"]["progress"], progress);
+    let present_empty = fixture.success(&["ledger", "table", "L01", "--filter", "evidence="]);
+    assert_eq!(
+        present_empty["value"]["rows"],
+        json!([entry(6, 1, &rows[5])])
+    );
+    let multiline = fixture.success(&[
+        "ledger",
+        "table",
+        "L01",
+        "--filter",
+        "evidence=First line\nSecond=line",
+    ]);
+    assert_eq!(multiline["value"]["rows"], json!([entry(3, 1, &rows[2])]));
+    let projected = fixture.success(&["ledger", "table", "L01", "--columns", "evidence"]);
+    assert_eq!(projected["result"], "table_selection");
+    assert_eq!(projected["value"]["columns"], json!([schema()[2]]));
+    assert_eq!(projected["value"]["filters"], json!([]));
+    assert_eq!(
+        projected["value"]["rows"],
+        json!([
+            entry(1, 1, &json!([])),
+            entry(
+                2,
+                1,
+                &json!([{"key":"evidence","value":{"kind":"text","value":"proof"}}])
+            ),
+            entry(
+                3,
+                1,
+                &json!([{"key":"evidence","value":{"kind":"text","value":"First line\nSecond=line"}}])
+            ),
+            entry(
+                4,
+                1,
+                &json!([{"key":"evidence","value":{"kind":"text","value":"proof"}}])
+            ),
+            entry(5, 1, &json!([])),
+            entry(
+                6,
+                1,
+                &json!([{"key":"evidence","value":{"kind":"text","value":""}}])
+            ),
+            entry(7, 1, &json!([]))
+        ])
+    );
+    assert_eq!(fixture.success(&["ledger", "table", "L01"]), legacy);
+}
+
+#[test]
+fn selection_pages_scan_past_storage_boundaries_and_resume_the_unchanged_selection() {
+    let rows: Vec<_> = (0..388)
+        .map(|index| {
+            row(
+                &format!("Case {index}"),
+                if (127..160).contains(&index) {
+                    "open"
+                } else {
+                    "blocked"
+                },
+                index,
+                true,
+                "ref",
+                None,
+            )
+        })
+        .collect();
+    let fixture = Fixture::seeded(&rows);
+    let first = fixture.success(&[
+        "ledger",
+        "table",
+        "L01",
+        "--filter",
+        "state=open",
+        "--columns",
+        "title",
+    ]);
+    assert_eq!(first["result"], "table_selection");
+    let expected: Vec<_> = (127..159)
+        .map(|index| {
+            entry(
+                index + 1,
+                1,
+                &json!([
+                    {"key":"title","value":{"kind":"text","value":format!("Case {index}")}}
+                ]),
+            )
+        })
+        .collect();
+    assert_eq!(first["value"]["rows"], json!(expected));
+    assert_eq!(
+        first["value"]["progress"],
+        json!([
+            {"column":"done","value":{"kind":"boolean","value":true},"count":388},
+            {"column":"state","value":{"kind":"choice","value":"blocked"},"count":355},
+            {"column":"state","value":{"kind":"choice","value":"open"},"count":33}
+        ])
+    );
+    assert!(first["value"]["next"].is_object());
+    let cursor = fixture.file("selection-cursor.json", &first["value"]["next"]);
+    let second = fixture.success(&["ledger", "table", "L01", "--continuation", &cursor]);
+    assert_eq!(second["result"], "table_selection");
+    for key in ["guard", "ledger", "title", "columns", "filters", "progress"] {
+        assert_eq!(second["value"][key], first["value"][key], "{key}");
+    }
+    assert_eq!(
+        second["value"]["rows"],
+        json!([entry(
+            160,
+            1,
+            &json!([
+                {"key":"title","value":{"kind":"text","value":"Case 159"}}
+            ])
+        )])
+    );
+    assert!(second["value"]["next"].is_null());
+    let exact_limit = fixture.success(&[
+        "ledger",
+        "table",
+        "L01",
+        "--filter",
+        "state=open",
+        "--limit",
+        "33",
+    ]);
+    assert_eq!(exact_limit["value"]["rows"].as_array().unwrap().len(), 33);
+    assert!(exact_limit["value"]["next"].is_null());
+    for changed in [
+        vec!["--filter", "state=blocked"],
+        vec!["--columns", "state"],
+    ] {
+        let mut args = vec!["ledger", "table", "L01", "--continuation", &cursor];
+        args.extend(changed);
+        fixture.rejects(&args, 2);
+    }
+    fixture.apply(&[json!({"op":"create","row":rows[0]})], "2");
+    fixture.rejects(&["ledger", "table", "L01", "--continuation", &cursor], 3);
+}
+
+#[test]
+fn field_updates_merge_types_and_unsets_in_one_guarded_revision_preserving_history() {
+    let rows = vec![
+        row("Original", "open", 17, true, "ref=old", Some("old proof")),
+        row("Untouched", "blocked", 9, false, "other", None),
+    ];
+    let fixture = Fixture::seeded(&rows);
+    let original = fixture.success(&["ledger", "row", "L01/D01/V01"]);
+    let other = fixture.success(&["ledger", "row", "L01/D02"]);
+    let applied = fixture.success(&[
+        "ledger",
+        "update",
+        "L01/D01/V01",
+        "--revision",
+        "2",
+        "--set",
+        "state=verified",
+        "--set",
+        "evidence=First line\nSecond=line",
+    ]);
+    assert_eq!(
+        applied,
+        json!({"result":"batch_applied","value":{
+            "ledger":{"path":{"workspace":"tracking","path":"L01"},"revision":1},
+            "defects":[revision(1, 2)],"guard":{"workspace":"tracking","revision":3}
+        }})
+    );
+    let merged = row(
+        "Original",
+        "verified",
+        17,
+        true,
+        "ref=old",
+        Some("First line\nSecond=line"),
+    );
+    assert_eq!(
+        fixture.success(&["ledger", "row", "L01/D01"])["value"],
+        entry(1, 2, &merged)
+    );
+    let updated = fixture.success(&[
+        "ledger",
+        "update",
+        "L01/D01/V02",
+        "--revision",
+        "3",
+        "--set",
+        "title=Revised λ",
+        "--set",
+        "count=-12",
+        "--set",
+        "done=false",
+        "--set",
+        "reference=new=ref",
+        "--unset",
+        "evidence",
+    ]);
+    assert_eq!(updated["value"]["guard"]["revision"], 4);
+    assert_eq!(updated["value"]["defects"], json!([revision(1, 3)]));
+    assert_eq!(
+        fixture.success(&["ledger", "row", "L01/D01"])["value"],
+        entry(
+            1,
+            3,
+            &row("Revised λ", "verified", -12, false, "new=ref", None)
+        )
+    );
+    assert_eq!(
+        fixture.success(&["ledger", "row", "L01/D01/V02"])["value"],
+        entry(1, 2, &merged)
+    );
+    assert_eq!(fixture.success(&["ledger", "row", "L01/D01/V01"]), original);
+    assert_eq!(fixture.success(&["ledger", "row", "L01/D02"]), other);
+    let before_rejections = fixture.success(&["ledger", "table", "L01"]);
+    fixture.rejects(
+        &[
+            "ledger",
+            "update",
+            "L01/D01/V02",
+            "--revision",
+            "4",
+            "--set",
+            "state=open",
+        ],
+        3,
+    );
+    fixture.rejects(
+        &[
+            "ledger",
+            "update",
+            "L01/D01/V03",
+            "--revision",
+            "3",
+            "--set",
+            "state=open",
+        ],
+        3,
+    );
+    assert_eq!(
+        fixture.success(&["ledger", "table", "L01"]),
+        before_rejections
+    );
+}
+
+#[test]
+fn invalid_field_changes_are_invocation_errors_without_any_persisted_mutation() {
+    let fixture = Fixture::seeded(&[
+        row("Original", "open", 17, true, "ref", Some("proof")),
+        row("Untouched", "blocked", 9, false, "other", None),
+    ]);
+    let before = fixture.success(&["ledger", "table", "L01"]);
+    for changes in [
+        vec![],
+        vec!["--set", "state"],
+        vec!["--set", "=open"],
+        vec!["--set", "missing=value"],
+        vec!["--set", "count=1.5"],
+        vec!["--set", "count=9223372036854775808"],
+        vec!["--set", "done=TRUE"],
+        vec!["--set", "done=1"],
+        vec!["--set", "state=Verified"],
+        vec!["--set", "reference="],
+        vec!["--set", "reference=two\nlines"],
+        vec!["--set", "title=bad\rtext"],
+        vec!["--set", "state=verified", "--set", "state=verified"],
+        vec!["--set", "state=verified", "--set", "state=open"],
+        vec!["--set", "evidence=proof", "--unset", "evidence"],
+        vec!["--unset", "evidence", "--unset", "evidence"],
+        vec!["--unset", "missing"],
+        vec!["--unset", "title"],
+        vec!["--set", "state=verified", "--set", "count=bad"],
+        vec!["--set", "state=verified", "--unset", "title"],
+    ] {
+        let mut args = vec!["ledger", "update", "L01/D01/V01", "--revision", "2"];
+        args.extend(changes);
+        fixture.rejects(&args, 2);
+    }
+    fixture.rejects(
+        &[
+            "ledger",
+            "update",
+            "L01/D01",
+            "--revision",
+            "2",
+            "--set",
+            "state=verified",
+        ],
+        2,
+    );
+    fixture.rejects(
+        &["ledger", "update", "L01/D01/V01", "--set", "state=verified"],
+        2,
+    );
+    assert_eq!(fixture.success(&["ledger", "table", "L01"]), before);
+    assert_eq!(
+        fixture.success(&["ledger", "row", "L01/D01/V01"])["value"],
+        before["value"]["rows"][0]
+    );
+}
+
+#[test]
+fn invalid_selection_names_and_typed_values_are_invocation_errors() {
+    let fixture = Fixture::seeded(&[row("Original", "open", 17, true, "ref", None)]);
+    let before = fixture.success(&["ledger", "table", "L01"]);
+    for selection in [
+        vec!["--filter", "state"],
+        vec!["--filter", "=open"],
+        vec!["--filter", "missing=value"],
+        vec!["--filter", "state=Open"],
+        vec!["--filter", "count=1.5"],
+        vec!["--filter", "count=-9223372036854775809"],
+        vec!["--filter", "done=TRUE"],
+        vec!["--filter", "done=0"],
+        vec!["--filter", "reference="],
+        vec!["--filter", "reference=two\nlines"],
+        vec!["--filter", "title=bad\rtext"],
+        vec!["--columns", "missing"],
+        vec!["--columns", "title,missing"],
+        vec!["--columns", ""],
+        vec!["--filter", "state=open", "--limit", "0"],
+    ] {
+        let mut args = vec!["ledger", "table", "L01"];
+        args.extend(selection);
+        fixture.rejects(&args, 2);
+    }
+    assert_eq!(fixture.success(&["ledger", "table", "L01"]), before);
+}
+
+#[test]
+fn selection_reads_and_invalid_updates_never_create_an_absent_registry() {
+    let fixture = Fixture::new();
+    for args in [
+        vec!["ledger", "table", "L01", "--filter", "state=open"],
+        vec!["ledger", "table", "L01", "--columns", "title,state"],
+        vec!["ledger", "table", "L01", "--filter", "malformed"],
+        vec![
+            "ledger",
+            "update",
+            "L01/D01/V01",
+            "--revision",
+            "0",
+            "--set",
+            "state=open",
+        ],
+        vec!["ledger", "update", "L01/D01/V01", "--revision", "0"],
+    ] {
+        let output = fixture.call(&args);
+        assert!(!output.status.success(), "{args:?}: {output:?}");
+        assert_eq!(
+            std::fs::read_dir(fixture.directory.path()).unwrap().count(),
+            0,
+            "{args:?}"
+        );
+    }
+}
