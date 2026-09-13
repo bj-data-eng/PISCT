@@ -10,6 +10,7 @@
 | `ledger` | `create`, `status`, `apply-batch`, `definition`, `table`, `row`, `update`, and `purge` |
 | `dashboard` | Launch the native read-only dashboard; `--foreground` keeps it attached |
 | `host status` | Report thermal, memory, and disk pressure with recommended actions; optional `--json` |
+| `markdown validate` | Validate a bounded UTF-8 Markdown file; `--file PATH`, optional `--json` |
 | `run` | Supervise finite external commands and their cleanup |
 | `commit` | Validate commit-message grammar |
 | `self` | Manage PISCT's local executable and trusted startup-hook behavior |
@@ -21,6 +22,49 @@ Use family and leaf help for exact arguments. Ordinary PISCT commands run direct
 The default registry is `<platform-data>/pisct/ledger/registry.db`. It maps workspace names to their ledger locations. A workspace is selected by name, never by the current directory. New workspaces use fresh storage. Old product data is not opened or migrated by the reduced product.
 
 The database startup guard uses a stable `<database>.open.lock` file. It covers Turso startup only and reports nonblocking contention; it does not serialize normal ledger activity.
+
+## Project membership
+
+Each workspace registration may have one project name. Project names use the
+same constraints as workspace names: 1–64 ASCII lowercase letters, digits,
+hyphens, or underscores, beginning and ending with a letter or digit.
+Projects are derived groups, with no independent record
+or database. Workspace names remain globally unique within the registry.
+
+`workspace set-project --project NAME --revision N` assigns membership;
+`workspace set-project --clear --revision N` removes it. Both require the selected
+workspace and exact registry revision, including unchanged assignments. List and
+show JSON omit `project` when absent; text adds membership for grouped entries.
+
+Existing v2 registrations without membership read as ungrouped without a rewrite.
+Older executables reject registrations containing the new project field. Grouping
+does not migrate workspace databases or change their revision guards. Retired
+storage formats remain rejected.
+
+## Markdown validation
+
+`pisct markdown validate --file PATH [--json]` reads one regular UTF-8 file up to
+4 MiB, before any registry or workspace resolution. It accepts LF line breaks
+and rejects other control characters, requires explicit closing fences, and
+checks full and collapsed reference links against definitions. Ordinary shortcut
+forms such as `[text]` are not required to resolve. It enforces no heading,
+spacing, or line-length style and never checks remote link destinations.
+
+JSON reports contain `valid` and `diagnostics`; each diagnostic has `code`,
+`message`, `line`, and `column`. Locations use one-based Unicode-character
+columns; file-wide locations are null. Valid text output is `valid`; rejected
+text diagnostics go to stderr, while JSON validation reports go to stdout.
+
+| Exit | Meaning |
+| --- | --- |
+| `0` | Valid Markdown |
+| `1` | File or output failure |
+| `2` | Invalid invocation |
+| `3` | Rejected content or incomplete validation |
+
+The checks do not prove engineering completeness or that a complete encoded
+ledger row fits its separate storage budget. The command does not rewrite files,
+initialize storage, or add Markdown-specific ledger types.
 
 ## Components
 

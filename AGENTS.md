@@ -13,6 +13,7 @@ PISCT is a Rust workspace for named local ledgers, a native read-only dashboard,
 | Ledger records and storage | `crates/pisct-ledger/`, `crates/pisct-db/` |
 | Application composition and named-workspace administration | `crates/pisct-host/`, `crates/pisct-cli/` |
 | Native presentation | `crates/pisct-dashboard/` |
+| Markdown file validation | `crates/pisct-cli/src/markdown.rs` |
 | Process lifetime and commit grammar | `crates/pisct-process/`, `crates/pisct-commit/` |
 | Plugin distribution, installation, and startup hook | `.codex-plugin/plugin.json`, `hooks/hooks.json`, `checks/install-codex` |
 | Package contract and verification | `checks/lib/release_contract.py`, `checks/release_lib/`, `checks/tests/`, `checks/plugin-validation` |
@@ -23,6 +24,11 @@ Read current source when a fact matters. Report conflicts instead of guessing.
 ## Product boundary
 
 The CLI administers explicitly named workspaces and their ledgers. Its registry defaults to `<platform-data>/pisct/ledger/registry.db`; a workspace gets fresh storage through its declared administration command. Existing data from earlier product shapes is left untouched and rejected rather than migrated.
+
+Optional project membership groups registered workspaces without changing their
+names, addresses, databases, or workspace guards. Registry guards own membership
+updates. `$pisct:planning` is explicitly invoked; its Plans ledger uses ordinary
+typed rows and does not create an execution lifecycle.
 
 The dashboard presents ledger data read-only. The host composes its retained owners and does not perform repository mutations, testing, publication, or hidden background work. The startup admission guard covers only Turso startup; preserve its stable lock file and nonblocking contention behavior.
 
@@ -45,4 +51,4 @@ checks/plugin-validation
 python3 -m unittest discover -s checks/tests
 ```
 
-Keep dependencies locked and offline. Run `pisct --help` and family help for current CLI syntax. `pisct run` supervises finite external commands; help, version, workspace administration, ledger commands, dashboard launch, commit validation, and self-management run directly. `pisct dashboard` launches another instance of the same executable and returns after it establishes an independent session; successful launch does not prove that a window rendered. `pisct dashboard --foreground` runs directly and stays attached until the native application closes.
+Keep dependencies locked and offline. Run `pisct --help` and family help for current CLI syntax. `pisct run` supervises finite external commands; help, version, workspace administration, ledger commands, Markdown validation, host status, dashboard launch, commit validation, and self-management run directly. `pisct dashboard` launches another instance of the same executable and returns after it establishes an independent session; successful launch does not prove that a window rendered. `pisct dashboard --foreground` runs directly and stays attached until the native application closes.

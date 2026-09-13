@@ -1,7 +1,7 @@
 {
   "name": "pisct",
   "version": "0.13.1",
-  "description": "Named local ledgers, a native dashboard, command hygiene, and source-focused engineering skills.",
+  "description": "Project-grouped local ledgers, a Markdown dashboard, command hygiene, and source-focused engineering skills.",
   "author": {
     "name": "bj-data-eng",
     "url": "https://github.com/bj-data-eng"
@@ -19,7 +19,7 @@
   "interface": {
     "displayName": "PISCT",
     "shortDescription": "Named local ledgers and engineering skills",
-    "longDescription": "PISCT manages explicitly named local ledger workspaces. The pisct executable includes a native dashboard that reads ledger data without a server, finite-command cleanup, and commit validation. After explicit hook trust, SessionStart manages pisct in ~/.local/bin without shell-profile edits or dependency downloads. This developer distribution targets Apple Silicon macOS and is not Developer ID signed or notarized.",
+    "longDescription": "PISCT manages explicitly named local ledger workspaces with optional project groups. The pisct executable includes a read-only Markdown dashboard, Markdown and commit validation, and finite-command cleanup. An explicitly invoked planning skill stores plans as ordinary ledger revisions. After explicit hook trust, SessionStart manages pisct in ~/.local/bin without shell-profile edits or dependency downloads. This developer distribution targets Apple Silicon macOS and is not Developer ID signed or notarized.",
     "developerName": "bj-data-eng",
     "category": "Developer Tools",
     "capabilities": [

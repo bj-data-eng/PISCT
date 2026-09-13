@@ -2,7 +2,8 @@
 
 `pisct` provides typed ledgers, a native read-only dashboard, process wrapping,
 and commit verification. The thin host selects named workspace databases.
-Coordination belongs to standalone engineering skills and Codex Plan mode.
+Coordination belongs to standalone engineering skills. Explicit plan authoring
+can use `$pisct:planning` with an ordinary Plans ledger.
 
 ```sh
 pisct --help
@@ -17,7 +18,9 @@ pisct --workspace demo ledger purge preview L01
 pisct dashboard
 ```
 
-`workspace` supports create, register, list, show, relocate, and unregister.
+`workspace` supports create, register, list, show, relocate, unregister, and
+set-project. Project assignment or clearing uses the registry revision guard,
+preserving workspace names, paths, ledger data, and workspace revision guards.
 `ledger` supports create, status, definition, table, row, update, apply-batch, and purge.
 Use leaf help for exact arguments and file formats. Ledger writes require exact
 returned revision guards. Table pagination uses the unchanged returned cursor.
@@ -74,6 +77,13 @@ Both select the same registry and use read-only ledger snapshots.
 
 ## Engineering utilities and installation
 
+`pisct markdown validate --file PATH [--json]` directly checks one regular UTF-8
+file up to 4 MiB. It requires LF-compatible text, explicitly closed fences, and
+resolved full/collapsed reference links. It imposes no formatting style and does
+not resolve shortcut prose or check remote URLs. JSON contains `valid` and
+located `diagnostics`. Exits are 0 valid, 3 rejected/incomplete, 2 invocation
+error, and 1 file/output failure. See the [reference](../../docs/reference.md#markdown-validation).
+
 ```sh
 pisct run --timeout-seconds 900 -- cargo test --offline --locked -p package
 pisct commit validate --file message.txt
@@ -81,7 +91,7 @@ pisct self install
 pisct self uninstall
 ```
 
-Help, version, supervision and commit validation do not open ledger
+Help, version, supervision, host status, Markdown and commit validation do not open ledger
 databases. `pisct-process` owns cleanup, native arguments, signals, parent loss
 and child status. `pisct-commit` owns pure grammar; validation reads bounded UTF-8
 without creating commits or establishing semantic truth. Their existing exit

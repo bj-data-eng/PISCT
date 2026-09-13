@@ -73,6 +73,9 @@ enum Family {
 #[derive(Debug, Subcommand)]
 enum MarkdownCommand {
     /// Check UTF-8 ledger text, fenced blocks, and explicit reference links.
+    #[command(
+        after_help = "Reads a regular UTF-8 file up to 4 MiB without rewriting it or accessing ledger storage. LF line breaks are allowed; other control characters are rejected. Full and collapsed reference links must resolve; shortcut prose is ignored. No formatting style or remote URL checks.\nExit codes: 0 valid, 3 rejected/incomplete, 2 invalid invocation, 1 file/output failure. JSON validation reports go to stdout; text diagnostics go to stderr. Validation does not establish engineering completeness or guarantee an encoded ledger row fits storage limits."
+    )]
     Validate {
         #[arg(long)]
         file: PathBuf,

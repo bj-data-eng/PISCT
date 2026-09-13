@@ -11,11 +11,51 @@ only the needed fields. Use `ledger update Lnn/Dnn/Vnn --revision N --set KEY=VA
 for a guarded change to individual fields. See the [CLI guide](../crates/pisct-cli/README.md)
 for typed filtering, continuation, and optional-cell removal.
 
+## Group workspaces into projects
+
+Read `pisct workspace list` for registered names and the current registry revision.
+Assign a workspace using that revision, replacing the example values:
+
+```sh
+pisct --workspace demo workspace set-project --project tools --revision 2
+```
+
+Use `--clear` instead of `--project tools` to remove membership. Confirm the
+result through `workspace list` or `workspace show`. A stale guard requires a
+fresh read and reconsideration of the change. Grouping changes no workspace
+database, ledger address, or storage path.
+
+## Develop and store a plan
+
+Explicitly invoke `$pisct:planning` to investigate and refine a plan with the
+agent. It drafts Markdown in a unique `/tmp/pisct-plan-*/plan.md`, validates it,
+and stores complete proposals in an ordinary **Plans** ledger in the selected
+workspace. The ledger has `title`, `status`, and `body` fields; the status choices
+are `proposed`, `accepted`, `completed`, and `withdrawn`. Revisions retain earlier
+documents. Acceptance comes from the user, and implementation needs subsequent
+direction. Ordinary coordination does not automatically invoke this skill.
+
+To validate an independently authored document, run:
+
+```sh
+pisct markdown validate --file /tmp/plan.md --json
+```
+
+The command leaves the file and ledger storage unchanged. Fix reported errors in
+the document before storing it. See [validation semantics](reference.md#markdown-validation)
+for the checks and limits. Validation does not establish that a plan is complete.
+
 ## Open the dashboard
 
 Run `pisct dashboard --help` to inspect dashboard options, then launch it with the selected registry. Choose a workspace inside the window. The launcher starts another instance of `pisct` and returns after that instance establishes its independent session. Successful launch confirms session readiness; it does not prove that the window has rendered. Close the dashboard normally to end its work.
 
 Use `pisct dashboard --foreground` to keep the native application attached to the terminal until it closes. Both forms run directly and select the same registry. Foreground mode cannot be combined with `--json`.
+
+Expand project groups to select their workspaces; ungrouped workspaces stay at
+the navigation root. Select a row and click **Open exact revision** to read Text
+fields as Markdown. Use each field's **Source** control or **Copy source** to
+inspect or copy the original document. Table cells and the details pane remain
+compact text views.
 
 ## Supervise a finite command
 

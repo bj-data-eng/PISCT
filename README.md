@@ -8,12 +8,12 @@ The package provides one `pisct` executable, including the native dashboard. Fro
 ./bin/pisct --help
 ```
 
-The command prints the workspace, ledger, dashboard, run, commit, and self-management families without opening a ledger. See [getting started](docs/getting-started.md) to create and inspect a named workspace.
+The command prints the workspace, ledger, dashboard, Markdown, host, run, commit, and self-management families without opening a ledger. See [getting started](docs/getting-started.md) to create and inspect a named workspace.
 
 | Documentation | Purpose |
 | --- | --- |
 | [Getting started](docs/getting-started.md) | Create a fresh named workspace and inspect its ledger |
-| [How-to](docs/how-to.md) | Use ledgers, the dashboard, command supervision, and installation |
+| [How-to](docs/how-to.md) | Group workspaces, store plans, read Markdown, and use local tools |
 | [Reference](docs/reference.md) | Commands, storage, package, and component facts |
 | [Explanation](docs/explanation.md) | Ownership boundaries and operational decisions |
 
