@@ -40,8 +40,11 @@ enum Family {
     /// Validate Markdown without accessing ledger storage.
     #[command(subcommand)]
     Markdown(MarkdownCommand),
-    /// Register and discover workspace databases (no planning data in the registry).
-    #[command(subcommand)]
+    /// Register workspaces and organize them into optional project groups.
+    #[command(
+        subcommand,
+        after_help = "Organization: Project -> Workspace -> Ledger. Projects are optional groups of registered workspaces, derived from membership; no separate project creation is needed. Workspace names remain globally unique. Use workspace list to discover membership and the registry guard, workspace show to inspect one workspace, and workspace set-project --help to assign or clear its group."
+    )]
     Workspace(workspace::Command),
     /// Create or atomically update typed workspace ledgers.
     #[command(subcommand)]

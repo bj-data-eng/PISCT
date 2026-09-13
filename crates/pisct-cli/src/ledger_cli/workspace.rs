@@ -9,19 +9,19 @@ use std::path::PathBuf;
 
 #[derive(Debug, Subcommand)]
 pub(super) enum Command {
-    /// List names, locations and the current registration guard. No initialization.
+    /// List workspace names, optional projects, database locations, and the registry guard.
     #[command(
-        after_help = "Example: pisct --registry /absolute/registry.db workspace list\nAn absent registry is an empty directory and creates no files. Related: workspace show --workspace NAME; workspace create --help."
+        after_help = "Example: pisct workspace list\nGrouped workspaces include a project annotation; JSON includes project only when assigned. An absent registry is an empty directory and creates no files. Use the returned registry guard for workspace mutations. Related: workspace show --workspace NAME; workspace create --help; workspace set-project --help."
     )]
     List,
-    /// Inspect --workspace NAME without opening its ledger DB.
+    /// Inspect a workspace registration and optional project without opening its ledger DB.
     #[command(
-        after_help = "Example: pisct --workspace demo workspace show\nThis reads only registration, even when the registered database is unavailable. Use ledger status --workspace demo to inspect ledgers."
+        after_help = "Example: pisct --workspace demo workspace show\nThis reads only registration, including optional project membership, even when the registered database is unavailable. Use ledger status --workspace demo to inspect ledgers. To assign or clear membership, see workspace set-project --help; obtain its registry guard from workspace list."
     )]
     Show,
     /// Initialize one workspace, then register it. Omit revision only for an absent registry.
     #[command(
-        after_help = "Example: pisct --workspace demo workspace create --revision 1\nRead 'pisct workspace list' first. --database defaults to workspaces/<name>/state.db beside the registry."
+        after_help = "Example: pisct --workspace demo workspace create --revision 1\nRead 'pisct workspace list' first. --database defaults to workspaces/<name>/state.db beside the registry. New workspaces are ungrouped. To assign an optional project afterward, read the new registry guard and use workspace set-project --help."
     )]
     Create {
         #[arg(long)]
@@ -51,13 +51,16 @@ pub(super) enum Command {
     },
     /// Assign or clear a project group without opening the workspace database.
     #[command(
-        after_help = "Example: pisct --workspace demo workspace set-project --project tools --revision 2\nUse --clear to remove membership. Read workspace list for the exact registry guard; names, addresses, and database locations remain unchanged."
+        after_help = "Example: pisct --workspace demo workspace set-project --project tools --revision 2\nUse --clear to remove membership. Choose exactly one of --project or --clear and select --workspace NAME. Read workspace list for the exact registry guard, including for unchanged assignments. Projects are derived from membership; assigning a new name creates its group, and removing its last member removes the group. Workspace names, ledger addresses, and database locations remain unchanged. Inspect membership with workspace list or workspace show; the dashboard groups workspaces by project."
     )]
     SetProject {
+        /// Group name: 1-64 ASCII lowercase letters, digits, hyphens, or underscores; start/end alphanumeric.
         #[arg(long, required_unless_present = "clear", conflicts_with = "clear")]
         project: Option<String>,
+        /// Remove project membership; keep the workspace registered and ungrouped.
         #[arg(long)]
         clear: bool,
+        /// Exact registry guard from workspace list, not a workspace ledger guard.
         #[arg(long)]
         revision: u64,
     },
