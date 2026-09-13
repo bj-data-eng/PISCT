@@ -793,3 +793,42 @@ fn selection_reads_and_invalid_updates_never_create_an_absent_registry() {
         );
     }
 }
+
+#[test]
+fn text_table_previews_bound_cells_while_json_and_row_reads_remain_complete() {
+    let long = "word ".repeat(23_000);
+    let unicode = "é".repeat(121);
+    let boundary = "x".repeat(120);
+    let fixture = Fixture::seeded(&[
+        row(&unicode, "open", 1, true, "docs/one", Some(&long)),
+        row(&boundary, "open", 2, false, "docs/two", Some("First\nSecond")),
+    ]);
+    let text = |args: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_pisct"))
+            .args(["--registry", fixture.directory.path().join("registry.db").to_str().unwrap(), "--workspace", "tracking"])
+            .args(args).output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    for args in [
+        vec!["ledger", "table", "L01"],
+        vec!["ledger", "table", "L01", "--columns", "title,evidence"],
+        vec!["ledger", "table", "L01", "--limit", "1"],
+    ] {
+        let output = text(&args);
+        assert!(output.len() < 2000, "table must bound long cells, got {} bytes", output.len());
+        assert!(output.contains(&format!("title: {}…", "é".repeat(119))));
+        assert!(output.contains("Row L01/R01/V01"));
+        assert!(output.contains("Guard: 2"));
+        assert!(output.contains("ledger row"));
+    }
+    let output = text(&["ledger", "table", "L01"]);
+    assert!(output.contains(&format!("title: {boundary}\n")));
+    assert!(output.contains("evidence: First Second\n"));
+    assert!(text(&["ledger", "row", "L01/R01"]).contains(&long));
+    for args in [vec!["ledger", "table", "L01"], vec!["ledger", "table", "L01", "--columns", "title,evidence"]] {
+        let output = fixture.success(&args);
+        let cells = output["value"]["rows"][0]["row"].as_array().unwrap();
+        assert_eq!(cells.iter().find(|cell| cell["key"] == "evidence").unwrap()["value"]["value"], long);
+    }
+}
