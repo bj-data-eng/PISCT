@@ -1,9 +1,9 @@
 # Ledger Use During Coordination
 
 The coordinator may create or use ledgers as needed for durable issues,
-observations, and other typed records within the task. Reuse a suitable ledger
-and honor user-specified tracking constraints. Rows record evidence and
-disposition; they do not authorize work or establish review acceptance.
+observations, completion tracking, and other typed records within the task.
+Reuse a suitable ledger and honor user-specified tracking constraints. Rows record
+evidence and disposition; they do not authorize work or establish review acceptance.
 
 ## Select And Read
 
@@ -40,6 +40,21 @@ procedure applies to directory pagination with `ledger status` and no ledger
 argument, using that directory response's cursor. A stale cursor requires a
 fresh read.
 
+## Lightweight Completion Tracking
+
+When completion tracking helps, a row can describe one independently completable
+outcome. For example, these are illustrative contents, not required columns:
+
+| Detail | Example |
+| --- | --- |
+| Outcome | Reject an empty configuration name. |
+| Completion condition | The command rejects an empty name with the documented input error. |
+| Current state and evidence | In progress: the focused rejection check passes; verification through the command remains. |
+
+Add a group, owner, source, or related-record reference only when it helps the
+task. Fit these details to the selected ledger's schema.
+Grouping or linking rows does not make one row's completion prove another's.
+
 ## Record And Update
 
 Use the selected ledger's existing schema and choices. Check for an existing
@@ -47,6 +62,11 @@ issue before adding a duplicate. Record a concrete observation, relevant source
 or reproduction evidence, and its disposition in the available columns. When
 workers are asked to report issues, have them return enough evidence for the
 coordinator to update that ledger; do not invent another tracking system.
+
+Keep current rows focused on present evidence and remaining action. When those
+change, replace obsolete narrative; immutable revisions retain the earlier
+account until purge. Reference shared verification or review evidence from the
+relevant rows instead of copying the same narrative into each one.
 
 Use `ledger create` for a new definition and `ledger apply-batch`
 for atomic row or schema changes. Take the workspace revision guard from the

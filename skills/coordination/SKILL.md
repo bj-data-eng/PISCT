@@ -32,9 +32,9 @@ evidence changes; ask about material product choices or additional authority,
 not routine implementation details. Do not create an unrequested planning store,
 mandatory hierarchy, or duplicate durable plan.
 
-Use a ledger at your discretion when durable issue or observation tracking helps
-the task. Read [Ledger use](references/ledger.md) when using one. Honor any
-user-specified ledger or tracking constraint.
+Use a ledger at your discretion when durable issue, observation, or completion
+tracking helps the task. Read [Ledger use](references/ledger.md) when using one.
+Honor any user-specified ledger or tracking constraint.
 
 ## Delegate Deliberately
 
