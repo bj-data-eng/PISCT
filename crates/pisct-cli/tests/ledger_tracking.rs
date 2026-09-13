@@ -1112,3 +1112,38 @@ fn default_registry_selection_prints_a_short_command_and_json_keeps_the_same_cur
     let compact = fixture.success(&["ledger", "table", "L01", "--after", "2:1"]);
     assert_eq!(compact, legacy);
 }
+
+#[test]
+fn json_next_command_repeats_output_mode_and_selection_without_cursor_metadata() {
+    let fixture = Fixture::seeded(&[
+        row("One", "open", 1, false, "ref", None),
+        row("Skipped", "verified", 2, false, "ref", None),
+        row("Three", "open", 3, false, "ref", None),
+    ]);
+    for selection in [vec![], vec!["--filter", "state=open", "--columns", "title,state"]] {
+        let mut arguments = vec!["ledger", "table", "L01", "--limit", "1"];
+        arguments.extend(selection.clone());
+        let first = fixture.success(&arguments);
+        assert!(first["value"].get("next").is_none(), "{first}");
+        let command = first["value"]["next_command"].as_str().expect("next command");
+        assert!(command.contains(" --json "), "{command}");
+        assert!(command.contains(" --limit 1 --after '2:1'"), "{command}");
+        let output = Command::new("/bin/sh").arg("-c")
+            .arg(command.replacen("pisct ", "exec \"$1\" ", 1))
+            .arg("json-pagination-test").arg(env!("CARGO_BIN_EXE_pisct"))
+            .output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let second: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert!(second["value"].get("next").is_none());
+        if selection.is_empty() {
+            assert_eq!(second["value"]["rows"][0]["revision"], revision(2, 1));
+            assert!(second["value"]["next_command"].is_string());
+        } else {
+            assert_eq!(second["value"]["rows"][0]["revision"], revision(3, 1));
+            assert_eq!(second["value"]["columns"][0]["key"], "title");
+            assert_eq!(second["value"]["columns"][1]["key"], "state");
+            assert_eq!(second["value"]["filters"], first["value"]["filters"]);
+            assert_eq!(second["value"].get("next_command"), Some(&Value::Null));
+        }
+    }
+}
