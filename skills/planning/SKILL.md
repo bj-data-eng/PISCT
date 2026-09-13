@@ -26,10 +26,23 @@ needed from new evidence or user direction.
 
 Establish the objective, success criteria, audience, boundaries, constraints,
 and material tradeoffs. Resolve unanswered product choices before finalizing
-the approach. Use the blocking `request_user_input` interface for material
-questions, with distinct viable choices and a reasoned recommendation when useful.
-If the blocking interface is unavailable, report that limitation and ask the
-necessary question directly; do not silently substitute asynchronous questions.
+the approach. Ask one material question at a time as an ordinary thread message.
+Offer distinct viable numbered choices and a reasoned recommendation when useful.
+Use this compact template, adapting the question and choices to the decision:
+
+```text
+Which scope should the first implementation cover?
+
+1. Minimal (recommended) — Cover the core behavior first.
+2. Complete — Include the optional behavior in the first implementation.
+
+Reply with a number, or write your own answer.
+```
+
+Wait for the user's reply before resolving that decision or asking the next
+question. Accept a number with ordinary punctuation (such as `1.`) or a free-text
+answer; clarify only if its meaning is ambiguous. A choice resolves the question
+asked, not acceptance of the complete plan or authority to implement it.
 
 Every question should settle a consequential decision or confirm an important
 assumption. Do not repeat resolved questions, ask permission already supplied,
