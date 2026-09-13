@@ -105,8 +105,8 @@ state, or Git attribution. Do not invent identities or attestations.
 
 Preflight `pisct` through PATH, rejecting alias/function shadowing or an earlier
 unrelated executable. Check `pisct --version` once; supported output is
-`pisct 0.2.x`, `pisct 0.3.x`, or `pisct 0.4.x`, where `x` is a nonnegative patch
-number. Reuse `$pisct:process`'s discovery/version evidence while PATH and shell
+`pisct 0.2.x`, `pisct 0.3.x`, `pisct 0.4.x`, or `pisct 0.5.x`, where `x` is a
+nonnegative patch number. Reuse `$pisct:process`'s discovery/version evidence while PATH and shell
 resolution remain unchanged;
 otherwise repeat preflight. Use the checked command by name. A missing, non-executable,
 or incompatible binary is a CLI availability blocker; report the observed

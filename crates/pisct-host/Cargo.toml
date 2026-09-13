@@ -1,6 +1,6 @@
 [package]
 name = "pisct-host"
-version = "0.4.1"
+version = "0.5.0"
 edition = "2024"
 rust-version = "1.97"
 license = "MIT"
@@ -14,7 +14,7 @@ path = "src/lib.rs"
 
 [dependencies]
 pisct-db = { path = "../pisct-db", version = "=0.2.1" }
-pisct-ledger = { path = "../pisct-ledger", version = "=0.3.0" }
+pisct-ledger = { path = "../pisct-ledger", version = "=0.4.0" }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 tokio = { version = "1.48", features = ["macros", "rt-multi-thread", "sync"] }

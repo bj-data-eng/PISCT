@@ -17,8 +17,8 @@ egui_commonmark = { version = "=0.25.0", default-features = false }
 egui = "=0.36.1"
 egui_extras = { version = "=0.36.1", default-features = false }
 egui_ltreeview = "=0.9.0"
-pisct-host = { path = "../pisct-host", version = "=0.4.1" }
-pisct-ledger = { path = "../pisct-ledger", version = "=0.3.0" }
+pisct-host = { path = "../pisct-host", version = "=0.5.0" }
+pisct-ledger = { path = "../pisct-ledger", version = "=0.4.0" }
 serde_json = "1.0"
 tokio = { version = "1.48", features = ["rt-multi-thread", "sync", "time", "io-util", "macros"] }
 tokio-util = { version = "0.7", features = ["rt"] }
