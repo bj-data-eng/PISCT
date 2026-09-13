@@ -50,8 +50,14 @@ evidence never substitutes for required behavioral evidence.
 
 ## Test-First Implementation Loop
 
-Within the caller's authorized implementation scope, before changing production
-behavior:
+For a wholly new API with no existing callable boundary that can express its
+required behavior, implement the API in functional form alongside tests derived
+from independent requirements. Do not manufacture RED with stubs, compilation
+failures, or unrelated failing tests. Disclose the absence of executable
+preimplementation RED; these tests establish behavior, not a prior regression.
+
+Otherwise, within the caller's authorized implementation scope, before changing
+production behavior:
 
 1. Create the smallest behavior-revealing test for the contract defined above.
 2. Run it and prove RED for the expected missing behavior or confirmed cause,
@@ -92,6 +98,11 @@ reproduce the named focused command at each exact Git state in invocation-owned
 temporary checkouts. This permits temporary extraction and build artifacts, not
 changes to the active worktree, its Git administration, or reviewed history.
 Use existing offline tooling and close/remove only owned temporary resources.
+
+For Cargo archive comparisons, use a separate target directory for each revision.
+Preserved archive timestamps can let a shared target reuse stale artifacts. If
+reuse contaminates an attempt, discard its results and rerun the affected checks
+with fresh targets before claiming evidence.
 
 Require the expected behavioral failure at RED and the same test passing at
 GREEN. Git supplies reproducible source states, not proof that a past command
@@ -151,9 +162,10 @@ rename, reformat, or internal reorganization must not invalidate the test unless
 that structure is the declared contract.
 
 If the intended test did not execute or RED cannot be demonstrated, do not report
-regression evidence. Classify the supported result as characterization for observed
-existing behavior, structural-contract for a declared artifact check, or unsupported
-when the intended test did not run or the evidence does not establish the claim.
+regression evidence. Classify the supported result as verified new API behavior
+without preimplementation RED, characterization for observed existing behavior,
+structural-contract for a declared artifact check, or unsupported when the
+intended test did not run or the evidence does not establish the claim.
 
 Report the claim and authority, focused RED and GREEN commands and outcomes,
 their exact commits when applicable, affected command matrix, any exact-artifact
