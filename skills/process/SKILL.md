@@ -21,7 +21,8 @@ asking again, then repeat discovery before using this skill.
 ## Select Direct Or Supervised Invocation
 
 Invoke ordinary `pisct` commands directly after preflight. This includes help,
-version, commit validation, and the `workspace`, `ledger`, `host`, and `self` families.
+version, commit validation, and the `workspace`, `ledger`, `markdown`, `host`, and
+`self` families.
 These commands perform their work in-process and await their own cleanup. Preserve
 their exact registry, workspace, guard, input, and documented retry semantics;
 an outer process supervisor adds no authority or recovery guarantee.

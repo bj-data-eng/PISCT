@@ -25,6 +25,8 @@ already authorized—require direction. The coordinator cannot grant itself scop
 
 Use the user's plan or planning conversation as the working plan. Invoke
 `$pisct:design-and-writing` for material design decisions or authoritative text.
+Use `$pisct:planning` only when the user explicitly directs it; routine
+implementation and planning refinement do not invoke it automatically.
 Keep tasks independently implementable and reviewable; group coupled changes
 into cohesive outcomes. Scope follows invariants, dependencies, ownership, and
 review context, not arbitrary task counts or line budgets. Refine the plan as
@@ -35,6 +37,10 @@ mandatory hierarchy, or duplicate durable plan.
 Use a ledger at your discretion when durable issue, observation, or completion
 tracking helps the task. Read [Ledger use](references/ledger.md) when using one.
 Honor any user-specified ledger or tracking constraint.
+When the task already uses a Plans ledger, follow its
+[disposition guidance](../planning/references/plans-ledger.md#record-disposition)
+for completion or user-directed withdrawal; do not create a plan record merely
+to track ordinary implementation.
 
 ## Delegate Deliberately
 

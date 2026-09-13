@@ -28,6 +28,7 @@ the authorized scope.
 | Owner | Responsibility |
 | --- | --- |
 | `$pisct:coordination` | Coordination and adaptive delegation. |
+| `$pisct:planning` | Explicitly requested plan authoring and Plans ledger storage. |
 | `$pisct:invariants` | Shared engineering constraints. |
 | `$pisct:design-and-writing` | Material design resolution and authoritative writing. |
 | Focused worker/reviewer skills | Execution discipline and review rubrics. |

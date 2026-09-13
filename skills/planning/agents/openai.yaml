@@ -1,0 +1,6 @@
+interface:
+  display_name: "PISCT Planning"
+  short_description: "Develop and store a complete engineering plan"
+  default_prompt: "Use $pisct:planning to develop this engineering plan with me and store it in the selected workspace's Plans ledger."
+policy:
+  allow_implicit_invocation: false
