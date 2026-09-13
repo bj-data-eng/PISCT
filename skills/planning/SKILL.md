@@ -39,8 +39,8 @@ Which scope should the first implementation cover?
 Reply with a number, or write your own answer.
 ```
 
-Wait for the user's reply before resolving that decision or asking the next
-question. Accept a number with ordinary punctuation (such as `1.`) or a free-text
+After asking the question, end the turn. Resume planning when the user replies.
+Accept a number with ordinary punctuation (such as `1.`) or a free-text
 answer; clarify only if its meaning is ambiguous. A choice resolves the question
 asked, not acceptance of the complete plan or authority to implement it.
 
