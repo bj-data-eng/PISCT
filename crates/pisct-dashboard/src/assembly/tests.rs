@@ -6,6 +6,57 @@ fn choice(value: &str) -> ledger::ProgressValue {
 }
 
 #[tokio::test]
+async fn exact_revision_displays_markdown_heading_and_source_controls() {
+    use egui_kittest::{Harness, kittest::Queryable};
+    let directory = tempfile::tempdir().unwrap();
+    let fixture = Fixture::start(&directory.path().join("registry.db")).await;
+    let seed = fixture.seed_ledger().await;
+    let row = serde_json::from_value(serde_json::json!([
+        {"key":"detail","value":{"kind":"text","value":"# Readable plan\n\nA **clear** outcome.\n"}},
+        {"key":"state","value":{"kind":"choice","value":"open"}},
+        {"key":"summary","value":{"kind":"text","value":"Markdown example"}}
+    ])).unwrap();
+    let batch = ledger::ApplyLedgerBatch::new(
+        seed.guard,
+        seed.ledger,
+        None,
+        vec![ledger::DefectMutation::Create { row }],
+    )
+    .unwrap();
+    fixture
+        .application
+        .command_ledger(&fixture.workspace, ledger::Command::ApplyLedgerBatch(batch))
+        .await
+        .unwrap();
+    let location = address("dashboard-ledger/L01/D41/V01", "").unwrap();
+    let snapshot = load(
+        &fixture.application,
+        &location,
+        &CancellationToken::new(),
+        &mut Cache::new(64 * 1024 * 1024),
+    )
+    .await
+    .unwrap();
+    let mut widgets = crate::widgets::WidgetState::default();
+    widgets.accept(&snapshot);
+    let mut search = String::new();
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(1200.0, 800.0))
+        .build_ui(|ui| {
+            widgets.show(ui, &snapshot, &mut search, false);
+        });
+    harness.run();
+    assert!(
+        harness.query_by_label("Readable plan").is_some(),
+        "exact text values should render Markdown headings"
+    );
+    assert!(
+        harness.query_by_label("Source").is_some(),
+        "original Markdown must remain inspectable"
+    );
+}
+
+#[tokio::test]
 async fn ledger_table_preserves_exact_rows_lf_text_and_current_schema() {
     let directory = tempfile::tempdir().unwrap();
     let fixture = Fixture::start(&directory.path().join("registry.db")).await;
