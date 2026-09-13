@@ -52,7 +52,7 @@ pub(super) fn navigation(out: &mut impl Write, value: &NavigationResult) -> Resu
                 "Workspace: {}",
                 view.revision().path().ledger().workspace()
             )?;
-            row(out, view.revision(), view.row().cells(), &[])
+            row(out, view.revision(), view.row().cells(), &[], false)
         }
         NavigationResult::Table(page) => {
             writeln!(
@@ -69,11 +69,13 @@ pub(super) fn navigation(out: &mut impl Write, value: &NavigationResult) -> Resu
                     view.revision(),
                     view.row().cells(),
                     page.definition().schema().columns(),
+                    true,
                 )?;
             }
             if page.rows().is_empty() {
                 writeln!(out, "No rows.")?;
             }
+            preview_hint(out)?;
             progress(out, page.progress())?;
             continuation(out, page.next().is_some())
         }
@@ -98,14 +100,15 @@ pub(super) fn selection(out: &mut impl Write, value: &SelectionResponse) -> Resu
             out,
             "Filters (alternatives within a column; all columns must match):"
         )?;
-        cells(out, page.filters())?;
+        cells(out, page.filters(), true)?;
     }
     let mut count = 0;
     for (revision, values) in page.rows() {
-        row(out, revision, values, page.columns())?;
+        row(out, revision, values, page.columns(), true)?;
         count += 1;
     }
     writeln!(out, "Rows shown: {count}")?;
+    preview_hint(out)?;
     progress(out, page.progress())?;
     continuation(out, page.has_next())
 }
@@ -211,17 +214,18 @@ fn row(
     revision: &DefectRevisionPath,
     values: &[Cell],
     columns: &[Column],
+    preview: bool,
 ) -> Result<()> {
     writeln!(out, "Row {revision}")?;
     if columns.is_empty() {
-        cells(out, values)?;
+        cells(out, values, preview)?;
         if values.is_empty() {
             writeln!(out, "  No values.")?;
         }
     } else {
         for column in columns {
             if let Some(cell) = values.iter().find(|cell| cell.key() == column.key()) {
-                cell_value(out, cell)?;
+                cell_value(out, cell, preview)?;
             } else {
                 writeln!(out, "  {}: (unset)", column.key())?;
             }
@@ -230,14 +234,25 @@ fn row(
     Ok(())
 }
 
-fn cells(out: &mut impl Write, values: &[Cell]) -> Result<()> {
+fn cells(out: &mut impl Write, values: &[Cell], preview: bool) -> Result<()> {
     for value in values {
-        cell_value(out, value)?;
+        cell_value(out, value, preview)?;
     }
     Ok(())
 }
 
-fn cell_value(out: &mut impl Write, cell: &Cell) -> Result<()> {
+fn cell_value(out: &mut impl Write, cell: &Cell, preview: bool) -> Result<()> {
+    if preview {
+        let text = match cell.value() {
+            CellValue::Text(value) if !value.is_empty() => Some(value.as_str()),
+            CellValue::Reference(value) => Some(value.as_str()),
+            CellValue::Choice(value) => Some(value.as_str()),
+            _ => None,
+        };
+        if let Some(text) = text {
+            return writeln!(out, "  {}: {}", cell.key(), cell_preview(text));
+        }
+    }
     match cell.value() {
         CellValue::Text(value) if value.contains('\n') => {
             writeln!(out, "  {}:", cell.key())?;
@@ -276,4 +291,23 @@ fn progress(out: &mut impl Write, counts: &[ProgressCount]) -> Result<()> {
         writeln!(out, "  {}: {value} = {}", count.column(), count.count())?;
     }
     Ok(())
+}
+
+fn cell_preview(value: &str) -> String {
+    let mut characters = value
+        .chars()
+        .map(|character| if character == '\n' { ' ' } else { character });
+    let mut preview = characters.by_ref().take(120).collect::<String>();
+    if characters.next().is_some() {
+        preview.pop();
+        preview.push('…');
+    }
+    preview
+}
+
+fn preview_hint(out: &mut impl Write) -> Result<()> {
+    writeln!(
+        out,
+        "Cells are single-line previews (120 characters); use ledger row ADDRESS or --json for complete values."
+    )
 }
