@@ -108,6 +108,10 @@ pub(super) enum Response {
 
 pub(super) fn write(response: &Response, json: bool) -> std::io::Result<()> {
     let mut output = std::io::stdout().lock();
+    write_to(response, json, &mut output)
+}
+
+fn write_to(response: &Response, json: bool, mut output: &mut impl Write) -> std::io::Result<()> {
     if json {
         serde_json::to_writer(&mut output, response)?;
         writeln!(output)?;
@@ -155,6 +159,9 @@ pub(super) fn write(response: &Response, json: bool) -> std::io::Result<()> {
     }
     output.flush()
 }
+
+#[cfg(test)]
+mod tests;
 
 fn project_annotation(workspace: &pisct_host::RegisteredWorkspace) -> String {
     workspace
