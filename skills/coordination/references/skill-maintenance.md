@@ -4,6 +4,26 @@ Use for authorized changes to the PISCT source bundle. Read available platform
 skill-creator guidance, including its metadata instructions when needed. Source
 edits do not install skills, models, native executables, or workspace registrations.
 
+## Repository Independence
+
+Skills must contain no repository-specific instructions or descriptions. This
+applies to entrypoints, references, templates, examples, and interface metadata.
+Do not embed any repository's identity, architecture, component inventory, paths,
+local policies, verification gates, or delivery conventions, including those of
+the repository that develops PISCT. Obtain such facts and requirements from the
+target repository's current instructions and source when performing the task.
+Do not turn a repository-local rule into a universal rule by removing its name.
+
+PISCT as a plugin is distinct from its development repository. Guidance for using
+the plugin's skills, CLI, ledger, and other capabilities is allowed. Reusable
+engineering guidance and clearly illustrative examples must not assume that the
+target repository is PISCT or has adopted PISCT's repository policies.
+
+This skill-maintenance reference is the sole exception: it may contain
+repository-specific guidance only where necessary to maintain the skill bundle.
+Keep that guidance scoped to maintenance; do not export it into other skills or
+use this exception to house unrelated repository policy.
+
 ## Bound The Change
 
 | Change | Evidence |
@@ -52,7 +72,8 @@ guidance.
    behavior. Keep interface metadata and examples consistent with invocation.
 2. Run platform skill validation and structured plugin/configuration checks.
    Verify direct skill/reference resolution, conditional loading, and absence of
-   duplicate decision owners or forwarding-only routes. Do not recreate a source-
+   repository-specific instructions outside the maintenance exception, duplicate
+   decision owners, or forwarding-only routes. Do not recreate a source-
    text behavior checker. Source presence is not proof of callable capability.
 3. For behavioral/structural changes, give a fresh independent evaluator realistic
    user requests, the affected source skills, and necessary raw fixtures. Do not
