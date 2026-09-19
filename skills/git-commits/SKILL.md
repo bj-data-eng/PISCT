@@ -1,6 +1,6 @@
 ---
 name: git-commits
-description: Use whenever composing, creating, amending, or validating an authored Git commit message in a PISCT repository. Standardizes type and scope tags, summaries, bodies, trailers, and correction checks without loading delivery workflow or defining CI behavior.
+description: Use whenever composing, creating, amending, or validating an authored Git commit message in a PISCT-governed repository. Standardizes type and scope tags, summaries, bodies, trailers, and correction checks without loading delivery workflow or defining CI behavior.
 ---
 
 # PISCT Git Commits

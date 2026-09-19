@@ -45,10 +45,10 @@ advance to `0.0.(z+1)` and classify it as an incompatible pre-1.0 line. Never
 infer `1.0.0`, create a
 pre-release program, or add unrelated build metadata.
 
-For a Codex plugin paired with another package manifest,
-`+codex.<cachebuster>` is installation identity only. Its SemVer core and
-pre-release portion must exactly equal the version source named by repository
-policy. Editing shipped metadata does not install or register the plugin.
+For plugin or package metadata, discover version coupling and installation-identity
+requirements from the target repository's current policy, manifests, and tooling.
+Do not assume a cachebuster format or matching version scheme. Editing shipped
+metadata does not install or register the plugin or package.
 
 When policy calls for no version-file change, record the source-backed decision
 and run the applicable version checks; do not manufacture a version edit
@@ -61,8 +61,8 @@ merely to have a commit.
    advance, stale classification evidence, or unrelated work; do not reconcile
    branches or rewrite history without separate caller authority.
 2. Change only the owned version sources, mechanically derived existing
-   lockfile entries, and paired plugin version with one fresh cachebuster when
-   policy couples those artifacts. Reject source, dependency requirement, CI,
+   lockfile entries, and coupled metadata required by the discovered version and
+   installation-identity contract. Reject source, dependency requirement, CI,
    tag, changelog, release-note, registry, or unrelated manifest changes.
 3. Run authorized commands through `$pisct:process` with already-present tooling
    in offline, locked, frozen, or no-fetch mode. Perform the applicable

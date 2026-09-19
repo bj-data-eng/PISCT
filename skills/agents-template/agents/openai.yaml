@@ -1,4 +1,4 @@
 interface:
   display_name: "AGENTS.md Template"
-  short_description: "Create standard PISCT repository guides"
+  short_description: "Create repository discovery guides"
   default_prompt: "Use $pisct:agents-template to create or normalize the AGENTS.md for this repository."
