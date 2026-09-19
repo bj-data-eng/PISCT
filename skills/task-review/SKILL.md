@@ -32,7 +32,7 @@ tests are green:
    capabilities, test-double semantics, and bounded observable waits are correct.
 8. Dependencies are justified; feature commands are valid; generated, snapshot,
    and fixture changes come from their authoritative owner.
-9. Applicable safety invariants hold. PISCT-owned Rust contains no unsafe;
+9. Applicable safety invariants hold. PISCT-governed Rust contains no unsafe;
    Required Clippy is clean; new Advisory sites and affected review markers were
    inspected; no policy change or suppression hides a defect.
 10. The complete diff is minimal, intentional, formatted, residue-free, and,

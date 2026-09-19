@@ -12,7 +12,7 @@ authorized scope. Do not create repository copies unless authorized.
 Ground decisions in current source, public contracts, callers, manifests,
 committed architecture, feature boundaries, and MSRV. Repository policy may be
 stricter; it cannot weaken ownership, dependency direction, or the prohibition on
-PISCT-owned `unsafe`. Distinguish observed facts from proposed design.
+PISCT-governed `unsafe`. Distinguish observed facts from proposed design.
 
 ## Settle The Model
 

@@ -53,7 +53,7 @@ approval unless restricted; they do not authorize editing the reviewed artifact.
 
 Inspect applicable scope, ownership, generated-source authority, safety, and
 adopted diagnostic policy rather than trusting a passing command. If review
-concerns PISCT-owned Rust, executable unsafe is prohibited; Required Clippy must
+concerns PISCT-governed Rust, executable unsafe is prohibited; Required Clippy must
 pass and applicable Advisory diagnostics/markers must be inspected. If review
 evidence depends on software acquired without the authority that governed its
 run, identify the exact acquisition, treat every dependent check as invalid, and

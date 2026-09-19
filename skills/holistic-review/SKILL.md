@@ -36,7 +36,7 @@ blocking finding:
 8. The boundary adds no avoidable coupling, dependency sink, cycle risk,
    unjustified dependency, or coordination burden.
 9. Repository-wide evidence and the complete range contain no safety violation,
-   test weakening, generated hand-edit, policy bypass, PISCT-owned unsafe, failed
+   test weakening, generated hand-edit, policy bypass, PISCT-governed unsafe, failed
    Required Clippy, or uninspected applicable Advisory marker.
 10. Commits and the final diff contain only intentional boundary work matching
     the supplied planning or design basis.

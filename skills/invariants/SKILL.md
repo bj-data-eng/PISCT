@@ -52,22 +52,22 @@ that bypass invariants or feature states admitting unsupported combinations.
 
 ## Absolute Unsafe Prohibition
 
-PISCT-owned Rust contains no executable `unsafe`, with no approval escape. Owned
-code includes repository-authored and generated libraries, binaries, build
+PISCT-governed Rust contains no executable `unsafe`, with no approval escape. This
+covers repository-authored and generated libraries, binaries, build
 scripts, macros, tests, examples, benches, and compiled fixtures. Dependency
-internals are outside PISCT ownership but must be consumed through safe APIs.
+internals are outside this prohibition but must be consumed through safe APIs.
 
 - Never write, retain, propose, plan, approve, or allow unsafe blocks,
   functions, traits, impls, externs, attributes, mutable statics, or lint policy
-  that permits them in PISCT-owned Rust.
+  that permits them in PISCT-governed Rust.
 - Preserve or add `#![forbid(unsafe_code)]` when repository policy and the
   caller's authorized scope allow the edit.
 - Redesign an interface that appears to require unsafe or return a blocker;
   never request an exception.
-- Scan the complete owning PISCT Rust source at final verification. Any
+- Scan the complete PISCT-governed Rust source at final verification. Any
   executable match blocks completion even when pre-existing.
 
-For repositories not owned by PISCT, follow their authoritative safety policy;
+For repositories not governed by PISCT, follow their authoritative safety policy;
 this skill does not invent permission to alter it.
 
 ## Dependencies And Compatibility
@@ -106,7 +106,7 @@ current source establishes that topology.
 - Do not edit another repository, nested checkout, dependency pin, or integration
   pointer unless the caller explicitly authorizes it.
 - Report an out-of-scope defect as an observation or owning-repository handoff;
-  it does not expand the task. Executable unsafe in PISCT-owned Rust is the sole
+  it does not expand the task. Executable unsafe in PISCT-governed Rust is the sole
   exception and blocks completion.
 - For Rust governed by adopted Clippy policy, Required warning-denied checks
   must pass and applicable Advisory diagnostics and review markers must be
