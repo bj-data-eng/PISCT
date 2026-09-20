@@ -22,7 +22,6 @@ class CliBundleContract(unittest.TestCase):
         }
         files = {
             ".codex-plugin/plugin.json": json.dumps(manifest).encode(),
-            "hooks/hooks.json": b'{"hooks":{}}',
             "bin/pisct": b"CLI executable fixture",
             "skills/example/SKILL.md": b"---\nname: example\ndescription: Example\n---\n",
             "licenses/upstream/LICENSE": b"upstream fixture license",
