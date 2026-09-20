@@ -1,7 +1,9 @@
 //! Immutable Markdown presentation. Renderer state belongs only to the current revision.
 use std::collections::BTreeMap;
 
-use egui_commonmark::{CommonMarkCache, CommonMarkViewer};
+use egui_commonmark::CommonMarkCache;
+
+mod tables;
 
 use crate::model::{ExactField, ExactValue, Snapshot};
 
@@ -15,7 +17,7 @@ pub(super) struct ExactState {
 struct FieldState {
     source: bool,
     cache: CommonMarkCache,
-    table_columns: Option<usize>,
+    document: Option<tables::Document>,
 }
 
 impl ExactState {
@@ -141,40 +143,10 @@ impl ExactState {
                                         } else {
                                             let previous =
                                                 ui.ctx().output(|output| output.commands.len());
-                                            let columns =
-                                                *state.table_columns.get_or_insert_with(|| {
-                                                    pulldown_cmark::Parser::new_ext(
-                                                        value,
-                                                        pulldown_cmark::Options::ENABLE_TABLES,
-                                                    )
-                                                    .filter_map(|event| match event {
-                                                        pulldown_cmark::Event::Start(
-                                                            pulldown_cmark::Tag::Table(columns),
-                                                        ) => Some(columns.len()),
-                                                        _ => None,
-                                                    })
-                                                    .max()
-                                                    .unwrap_or(0)
-                                                });
-                                            let width = ui.available_width();
-                                            // Discard remembered grid widths when the viewport changes.
-                                            ui.push_id(width.to_bits(), |ui| {
-                                                if columns > 0 {
-                                                    // The renderer's Grid takes its column width from
-                                                    // interact_size; reserve its group frame. The renderer
-                                                    // sets horizontal item spacing to zero.
-                                                    let margin = egui::Frame::group(ui.style())
-                                                        .total_margin()
-                                                        .sum()
-                                                        .x;
-                                                    ui.spacing_mut().interact_size.x =
-                                                        ((width - margin) / columns as f32)
-                                                            .max(1.0);
-                                                }
-                                                CommonMarkViewer::new()
-                                                    .explicit_image_uri_scheme(true)
-                                                    .show(ui, &mut state.cache, value);
-                                            });
+                                            state
+                                                .document
+                                                .get_or_insert_with(|| tables::Document::new(value))
+                                                .show(ui, &mut state.cache);
                                             // eframe consumes commands only after the frame. Limit filtering to
                                             // this renderer's output, preserving unrelated clipboard/navigation.
                                             ui.ctx().output_mut(|output| {

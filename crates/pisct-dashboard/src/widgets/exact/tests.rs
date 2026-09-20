@@ -277,3 +277,114 @@ fn mixed_table_content_fits_columns_without_inflating_or_clipping_rows() {
         }
     }
 }
+
+#[test]
+fn tables_preserve_containers_references_literal_html_and_source() {
+    let source = "Before [outside][ref].\n\n> | Quoted | Value |\n> | --- | --- |\n> | **Bold** and *italic* | [inside][ref] |\n>\n> After quote table.\n\n- List item\n\n  | Nested | Value |\n  | --- | --- |\n  | `code` | nested cell |\n\n  After list table.\n\n| One | Two | Three |\n| --- | :---: | ---: |\n| ~~struck~~ | literal <span>html</span> | final cell |\n\n<!--pisct-rendered-table:0-->\n\n[ref]: https://example.org/\n\nAfter all tables.";
+    for dark in [true, false] {
+        let snapshot = snapshot(source);
+        let mut state = ExactState::default();
+        state.accept(&snapshot);
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(900.0, 1300.0))
+            .build_ui(|ui| {
+                ui.ctx().set_visuals(if dark {
+                    egui::Visuals::dark()
+                } else {
+                    egui::Visuals::light()
+                });
+                state.show(ui, &snapshot.title, snapshot.exact_fields.as_ref().unwrap());
+            });
+        harness.run();
+        for text in [
+            "Bold and italic",
+            "inside",
+            "nested cell",
+            "After quote table.",
+            "After list table.",
+            "literal <span>html</span>",
+            "<!--pisct-rendered-table:0-->\n",
+            "After all tables.",
+        ] {
+            assert!(harness.query_by_label(text).is_some(), "missing {text:?}");
+        }
+        harness.get_by_label("inside").click();
+        harness.step();
+        assert!(harness.output().platform_output.commands.iter().any(|command| matches!(command, egui::OutputCommand::OpenUrl(url) if url.url == "https://example.org/")));
+        harness.get_by_label("Copy source").click();
+        harness.step();
+        assert!(harness.output().platform_output.commands.iter().any(
+            |command| matches!(command, egui::OutputCommand::CopyText(text) if text == source)
+        ));
+        harness.get_by_label("Source").click();
+        harness.run();
+        assert!(harness.query_by_label(source).is_some());
+    }
+}
+
+#[test]
+fn table_links_only_open_http_and_https() {
+    for delimiter in ["---", ":---:", "---:"] {
+        for (url, allowed) in [
+            ("https://example.org", true),
+            ("http://example.org", true),
+            ("file:///tmp/test", false),
+            ("javascript:alert(1)", false),
+        ] {
+            let snapshot = snapshot(&format!("| Link |\n| {delimiter} |\n| [Go]({url}) |"));
+            let mut state = ExactState::default();
+            state.accept(&snapshot);
+            let mut harness = Harness::new_ui(|ui| {
+                state.show(ui, &snapshot.title, snapshot.exact_fields.as_ref().unwrap())
+            });
+            harness.get_by_label("Go").click();
+            harness.step();
+            assert_eq!(
+                harness
+                    .output()
+                    .platform_output
+                    .commands
+                    .iter()
+                    .any(|command| matches!(command, egui::OutputCommand::OpenUrl(_))),
+                allowed,
+                "{url}"
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore = "renders Markdown table review artifacts to PISCT_DASHBOARD_RENDER_DIR"]
+fn render_mixed_markdown_tables() {
+    let directory = std::path::PathBuf::from(
+        std::env::var_os("PISCT_DASHBOARD_RENDER_DIR").expect("output directory"),
+    );
+    std::fs::create_dir_all(&directory).unwrap();
+    let source = "## Frozen/current pairing\n\n| Pairing | Proof obligation |\n| --- | --- |\n| Named/hex/transparent/currentColor/system | Existing defined identity mapping only; no new numeric conversion. Deprecated unsupported values remain `None`. |\n| HSL saturation/lightness and HWB whiteness/blackness | Frozen values are ratios, current percentages are coefficients. Prove `candidate_ratio * 100 == current_coefficient` using exact arithmetic; preserve the original semantic identity. |\n| Current mix | Require representable method/arity, recursively proved colors and exact comparison of every coefficient. |\n\n## Implementation boundaries\n\n| Owner | Required change |\n| --- | --- |\n| `parse_typed_relative_color_expression` Number/Percentage/Dimension (around `parse_relative_angle`, lines 1205–1214) | Shared literal admission, outer result-domain validation, same original environment; exact-angle path avoids cache. Existing predefined relative signatures are unchanged. |\n| `parse_color` early relative and mix returns | Route every current/candidate pairing through the single proof boundary below. Retain original semantics. |";
+    for (name, dark, width) in [
+        ("dark", true, 1000.0),
+        ("light", false, 1000.0),
+        ("narrow", true, 600.0),
+    ] {
+        let snapshot = snapshot(source);
+        let mut state = ExactState::default();
+        state.accept(&snapshot);
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(width, 1200.0))
+            .build_ui(|ui| {
+                ui.ctx().set_theme(if dark {
+                    egui::Theme::Dark
+                } else {
+                    egui::Theme::Light
+                });
+                crate::theme::apply(ui.ctx());
+                state.show(ui, &snapshot.title, snapshot.exact_fields.as_ref().unwrap());
+            });
+        harness.run();
+        harness
+            .render()
+            .unwrap()
+            .save(directory.join(format!("markdown-tables-{name}.png")))
+            .unwrap();
+    }
+}
