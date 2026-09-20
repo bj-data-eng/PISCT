@@ -30,7 +30,7 @@ names, addresses, databases, or workspace guards. Registry guards own membership
 updates. `$pisct:planning` is explicitly invoked; its Plans ledger uses ordinary
 typed rows and does not create an execution lifecycle.
 
-The dashboard presents ledger data read-only. The host composes its retained owners and does not perform repository mutations, testing, publication, or hidden background work. The startup admission guard covers only Turso startup; preserve its stable lock file and nonblocking contention behavior.
+The dashboard presents ledger data read-only. The host composes its retained owners and does not perform repository mutations, testing, publication, or hidden background work. The startup admission guard covers only Turso startup; preserve its stable lock file, nonblocking acquisition, and bounded asynchronous admission wait.
 
 There is no server, MCP transport, execution engine, automatic migration, or hidden lifecycle service. Installation recognizes an existing PISCT plugin and requires manual removal before a fresh install; it never deletes unrelated plugins, configuration, or data.
 

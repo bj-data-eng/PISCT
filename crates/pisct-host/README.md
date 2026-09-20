@@ -47,7 +47,8 @@ reject stale work. The host never refreshes a rejected guard or silently retries
 a command with different authority.
 
 Every database open, including a query-only open, first takes the database
-kernel's nonblocking startup admission lock. Admission is explicitly released
+kernel's nonblocking startup admission lock, with asynchronous retries every
+20 ms for up to one second on opening contention. Admission is explicitly released
 after connection/schema startup, before ordinary snapshots and domain work. The
 stable lock file remains in place. Admission contention is an explicit retryable
 outcome; there is no whole-command lock.

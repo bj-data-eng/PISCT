@@ -3,6 +3,7 @@ use std::{
     fs::{self, File, Metadata, OpenOptions, TryLockError},
     io,
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 use crate::{BackendError, Error, Result};
@@ -17,6 +18,25 @@ pub(crate) struct OpeningGuard {
 }
 
 impl OpeningGuard {
+    pub(crate) async fn acquire_with_wait(database: &Path) -> Result<Self> {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
+        loop {
+            match Self::acquire(database) {
+                Err(error @ Error::Contention(_)) => {
+                    let now = tokio::time::Instant::now();
+                    if now >= deadline {
+                        return Err(error);
+                    }
+                    tokio::time::sleep_until((now + Duration::from_millis(20)).min(deadline)).await;
+                    if tokio::time::Instant::now() >= deadline {
+                        return Err(error);
+                    }
+                }
+                result => return result,
+            }
+        }
+    }
+
     pub(crate) fn acquire(database: &Path) -> Result<Self> {
         let parent = database
             .parent()

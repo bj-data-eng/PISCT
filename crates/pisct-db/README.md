@@ -23,12 +23,18 @@ initializes it. `ReadDatabase::open` opens existing regular files only and offer
 only immutable snapshot capture. It does not expose allocation or mutation.
 Every file-backed open, including query-only opens, briefly acquires the OS lock
 on an empty `<database>.open.lock` sidecar. This works around Turso pre.8's shared
-WAL bootstrap race. Contention fails immediately with `ErrorKind::Contention`;
-the caller may retry the original request unchanged. There is no waiting queue.
+WAL bootstrap race. Acquisition remains nonblocking; a contended opener waits
+asynchronously between attempts, at 20 ms intervals for up to one second.
+Waiting requires a Tokio runtime with time enabled. If admission stays occupied,
+the open returns `ErrorKind::Contention`; the caller may retry the original
+request unchanged. Other errors return immediately. This retries only admission,
+never a database operation or whole command, and provides no FIFO ordering.
 Admission ends after connection/schema startup, before snapshot capture or
 domain work. Already-open readers/writers and different databases remain
-independent. Kernel descriptor closure releases admission on error, cancellation,
-or process exit; it does not repair an incomplete or corrupt database.
+independent. Explicit unlock releases admission on completion, error, or
+cancellation; kernel descriptor closure covers process exit. Cancelling a waiting
+opener drops its pending acquisition without starting the backend. None of this
+repairs an incomplete or corrupt database.
 
 The sidecar is retained, never deleted or replaced during normal use. Its
 existence does not indicate ownership. Symlink, nonregular, and nonempty lock

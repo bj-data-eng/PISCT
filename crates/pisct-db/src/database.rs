@@ -162,7 +162,7 @@ impl Database {
         let opening_guard = if path == ":memory:" {
             None
         } else {
-            Some(OpeningGuard::acquire(Path::new(path))?)
+            Some(OpeningGuard::acquire_with_wait(Path::new(path)).await?)
         };
         let backend = Builder::new_local(path)
             .experimental_multiprocess_wal(path != ":memory:")

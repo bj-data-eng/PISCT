@@ -42,7 +42,7 @@ cursor object is omitted. Previously saved cursor files remain accepted by
 
 The default registry is `<platform-data>/pisct/ledger/registry.db`. It maps workspace names to their ledger locations. A workspace is selected by name, never by the current directory. New workspaces use fresh storage. Old product data is not opened or migrated by the reduced product.
 
-The database startup guard uses a stable `<database>.open.lock` file. It covers Turso startup only and reports nonblocking contention; it does not serialize normal ledger activity.
+The database startup guard uses a stable `<database>.open.lock` file. It covers Turso startup only. Acquisition remains nonblocking, with asynchronous retries every 20 ms for up to one second on contention. Exhaustion reports the existing contention error; other errors return immediately. It does not retry commands or serialize normal ledger activity.
 
 ## Project membership
 

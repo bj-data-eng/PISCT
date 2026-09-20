@@ -8,7 +8,7 @@ description = "Local Turso persistence kernel for PISCT stores"
 publish = false
 
 [dependencies]
-tokio = { version = "1.48", features = ["sync"] }
+tokio = { version = "1.48", features = ["sync", "time"] }
 turso = { version = "=0.8.0-pre.8", default-features = false }
 
 [dev-dependencies]
