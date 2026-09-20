@@ -239,3 +239,41 @@ fn rendered_table_cells_wrap_within_the_revision_view() {
     );
     assert!(rect.height() > 40.0, "table text must wrap: {rect:?}");
 }
+
+#[test]
+fn mixed_table_content_fits_columns_without_inflating_or_clipping_rows() {
+    let source = "| Pairing | Proof obligation |\n| --- | --- |\n| Current mix | Require the same ratio: `candidate_ratio * 100 == current_coefficient` and preserve the original semantic identity. |\n| Next pairing | Prose followed by `a_very_long_function_name_with_arguments_and_more_arguments` and a final explanation. |\n| Last pairing | End of table |";
+    let snapshot = snapshot(source);
+    let mut state = ExactState::default();
+    state.accept(&snapshot);
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(700.0, 1000.0))
+        .build_ui(|ui| state.show(ui, &snapshot.title, snapshot.exact_fields.as_ref().unwrap()));
+    harness.run();
+    for width in [700.0, 500.0, 1000.0] {
+        harness.set_size(egui::vec2(width, 1000.0));
+        harness.run();
+        let first = harness.get_by_label("Current mix").rect();
+        let next = harness.get_by_label("Next pairing").rect();
+        assert!(
+            next.top() - first.top() < 180.0,
+            "short mixed cell must not inflate its row: {first:?}, {next:?}"
+        );
+        for shape in &harness.output().shapes {
+            if let egui::epaint::Shape::Text(text) = &shape.shape {
+                let rect = text.galley.rect.translate(text.pos.to_vec2());
+                assert!(
+                    rect.right() <= width,
+                    "text must fit viewport: {} {rect:?}",
+                    text.galley.job.text
+                );
+                assert!(
+                    shape.clip_rect.contains_rect(rect),
+                    "text must not be clipped: {} {rect:?}, {:?}",
+                    text.galley.job.text,
+                    shape.clip_rect
+                );
+            }
+        }
+    }
+}
