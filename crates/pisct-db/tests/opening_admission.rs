@@ -173,13 +173,78 @@ impl Drop for OwnedChild {
     }
 }
 
+fn assert_pending<F: std::future::Future>(future: std::pin::Pin<&mut F>) {
+    use std::task::{Context, Waker};
+    assert!(
+        future
+            .poll(&mut Context::from_waker(Waker::noop()))
+            .is_pending(),
+        "contended admission must yield while waiting for its owner"
+    );
+}
+
 #[tokio::test]
+async fn each_open_waits_for_admission_then_succeeds_after_release() {
+    for mode in 0..3 {
+        let fixture = Fixture::new();
+        drop(Database::open(fixture.database()).await.unwrap());
+        let lock = hold_existing_lock(&fixture.lock());
+        let mut opening = Box::pin(async {
+            match mode {
+                0 => {
+                    drop(Database::open(fixture.database()).await?);
+                }
+                1 => {
+                    drop(Database::open_existing(fixture.database()).await?);
+                }
+                _ => {
+                    drop(ReadDatabase::open(fixture.database()).await?);
+                }
+            }
+            Ok::<_, pisct_db::Error>(())
+        });
+        assert_pending(opening.as_mut());
+        release_lock(lock);
+        tokio::time::timeout(WAIT_LIMIT, opening)
+            .await
+            .unwrap()
+            .unwrap();
+        release_lock(hold_existing_lock(&fixture.lock()));
+    }
+}
+
+#[tokio::test]
+async fn cancelling_admission_wait_preserves_owner_and_creates_no_database() {
+    let fixture = Fixture::new();
+    let lock = hold_new_lock(&fixture.lock());
+    let mut opening = Box::pin(Database::open(fixture.database()));
+    assert_pending(opening.as_mut());
+    drop(opening);
+    assert!(!fixture.database().exists());
+    let contender = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(fixture.lock())
+        .unwrap();
+    assert!(matches!(
+        contender.try_lock(),
+        Err(std::fs::TryLockError::WouldBlock)
+    ));
+    release_lock(lock);
+    contender.try_lock().unwrap();
+    release_lock(contender);
+    drop(Database::open(fixture.database()).await.unwrap());
+}
+
+#[tokio::test(start_paused = true)]
 async fn held_opening_lock_rejects_creation_before_database_mutation() {
     let fixture = Fixture::new();
     let lock = hold_new_lock(&fixture.lock());
+    let started = tokio::time::Instant::now();
     let error = Database::open(fixture.database())
         .await
         .expect_err("startup cannot proceed while another descriptor owns admission");
+    assert_eq!(started.elapsed(), Duration::from_secs(1));
     assert_eq!(error.kind(), ErrorKind::Contention);
     assert!(
         !fixture.database().exists(),
