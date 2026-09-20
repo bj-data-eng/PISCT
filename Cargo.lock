@@ -3327,7 +3327,7 @@ dependencies = [
 
 [[package]]
 name = "pisct-cli"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "clap",
  "objc2-foundation 0.3.2",
@@ -3370,7 +3370,7 @@ dependencies = [
 
 [[package]]
 name = "pisct-db"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "tokio",
  "turso",
@@ -3378,7 +3378,7 @@ dependencies = [
 
 [[package]]
 name = "pisct-host"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "pisct-db",
  "pisct-ledger",
