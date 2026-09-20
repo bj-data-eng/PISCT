@@ -8,14 +8,20 @@ from pathlib import Path
 import re
 import tomllib
 
-from lib.release_contract import COMPONENT_NAMES, TARGET, plain_version
-
 from .common import ReleaseError, command
 
 
-COMPONENT_MANIFESTS = {
-    name: f"crates/{name}/Cargo.toml" for name in COMPONENT_NAMES
-}
+# Build configuration, not a second package validator. Final package acceptance
+# and inventories come from the freshly built Rust executable.
+TARGET = "aarch64-apple-darwin"
+
+
+def plain_version(value):
+    if not isinstance(value, str) or not re.fullmatch(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)", value):
+        raise ValueError("version must be plain exact SemVer")
+    return value
+
+
 CANONICAL_REMOTE_URLS = {
     "https://github.com/bj-data-eng/PISCT",
     "https://github.com/bj-data-eng/PISCT.git",
@@ -72,16 +78,23 @@ def inspect(root: Path, *, publish: bool) -> Source:
     if manifest.get("name") != "pisct":
         raise ReleaseError("committed plugin bundle must have pisct identity")
     components = {}
-    for name, relative in COMPONENT_MANIFESTS.items():
+    try:
+        members = tomllib.loads(_committed(root, "Cargo.toml").decode())["workspace"]["members"]
+        if not isinstance(members, list) or not all(isinstance(member, str) for member in members):
+            raise ValueError("workspace members must be explicit paths")
+    except (KeyError, TypeError, ValueError, UnicodeError) as error:
+        raise ReleaseError(f"invalid committed workspace manifest: {error}") from error
+    for member in members:
+        relative = f"{member}/Cargo.toml"
         try:
             value = tomllib.loads(_committed(root, relative).decode())["package"]
             package_name = value["name"]
             component_version = plain_version(value["version"])
         except (KeyError, TypeError, ValueError, UnicodeError, tomllib.TOMLDecodeError) as error:
             raise ReleaseError(f"invalid committed component manifest {relative}: {error}") from error
-        if package_name != name:
-            raise ReleaseError(f"committed component manifest identity must be {name}")
-        components[name] = component_version
+        if package_name in components:
+            raise ReleaseError(f"duplicate committed component identity: {package_name}")
+        components[package_name] = component_version
     source = Source(root, commit, commit_time, version, components)
     if publish:
         recheck_publication(source)

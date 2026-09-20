@@ -202,7 +202,23 @@ mod lifecycle {
             self.call_command(&command)
         }
         fn call_command(&self, args: &[&str]) -> std::process::Output {
-            Command::new(env!("CARGO_BIN_EXE_pisct"))
+            self.call_with_umask(args, None)
+        }
+        fn call_with_umask(&self, args: &[&str], umask: Option<&str>) -> std::process::Output {
+            let mut command = if let Some(umask) = umask {
+                let mut command = Command::new("/bin/sh");
+                command.args([
+                    "-c",
+                    "umask \"$1\"; shift; exec \"$@\"",
+                    "pisct-test",
+                    umask,
+                    env!("CARGO_BIN_EXE_pisct"),
+                ]);
+                command
+            } else {
+                Command::new(env!("CARGO_BIN_EXE_pisct"))
+            };
+            command
                 .args(args)
                 .env("HOME", &self.home)
                 .env("CODEX_HOME", self.home.join(".codex"))
@@ -325,9 +341,21 @@ mod lifecycle {
     #[test]
     #[ignore = "requires PISCT_TEST_CODEX; installs only in an isolated temporary HOME"]
     fn real_codex_and_executable_update_in_an_isolated_home() {
+        real_codex_installation(false);
+    }
+    #[test]
+    #[ignore = "requires PISCT_TEST_CODEX; installs only in an isolated temporary HOME"]
+    fn real_codex_and_executable_fresh_install_in_an_isolated_home() {
+        real_codex_installation(true);
+    }
+    fn real_codex_installation(fresh: bool) {
         let codex = PathBuf::from(std::env::var_os("PISCT_TEST_CODEX").expect("PISCT_TEST_CODEX"));
         assert!(codex.is_absolute());
-        let fixture = Fixture::new();
+        let fixture = if fresh {
+            Fixture::fresh()
+        } else {
+            Fixture::new()
+        };
         fs::remove_file(fixture.tools.join("codex")).unwrap();
         std::os::unix::fs::symlink(&codex, fixture.tools.join("codex")).unwrap();
         let source = fixture.temp.path().join("source");
@@ -364,33 +392,283 @@ mod lifecycle {
             0o644,
         );
         fs::create_dir_all(fixture.home.join(".codex")).unwrap();
-        for args in [
-            vec![
-                "plugin",
-                "marketplace",
-                "add",
-                fixture.root.to_str().unwrap(),
-                "--json",
-            ],
-            vec!["plugin", "add", "pisct@pisct", "--json"],
-        ] {
-            let result = Command::new(&codex)
-                .args(args)
-                .env("HOME", &fixture.home)
-                .env("CODEX_HOME", fixture.home.join(".codex"))
-                .output()
-                .unwrap();
-            assert!(result.status.success(), "{result:?}");
+        if !fresh {
+            for args in [
+                vec![
+                    "plugin",
+                    "marketplace",
+                    "add",
+                    fixture.root.to_str().unwrap(),
+                    "--json",
+                ],
+                vec!["plugin", "add", "pisct@pisct", "--json"],
+            ] {
+                let result = Command::new(&codex)
+                    .args(args)
+                    .env("HOME", &fixture.home)
+                    .env("CODEX_HOME", fixture.home.join(".codex"))
+                    .output()
+                    .unwrap();
+                assert!(result.status.success(), "{result:?}");
+            }
         }
         let config_path = fixture.home.join(".codex/config.toml");
-        let config_before = fs::read(&config_path).unwrap();
-        let updated = fixture.call(&["--json"]);
+        let config_before = fs::read(&config_path).ok();
+        let updated = if fresh {
+            fixture.call_command(&["self", "install", "--version", "0.2.0", "--json"])
+        } else {
+            fixture.call(&["--json"])
+        };
         assert!(updated.status.success(), "{updated:?}");
         assert_eq!(
             fs::read(fixture.home.join(".local/bin/pisct")).unwrap(),
             executable
         );
-        assert_eq!(fs::read(config_path).unwrap(), config_before);
+        if let Some(config_before) = config_before {
+            assert_eq!(fs::read(config_path).unwrap(), config_before);
+        }
         fixture.unchanged_data();
+    }
+    impl Fixture {
+        fn fresh() -> Self {
+            let fixture = Self::new();
+            fs::remove_dir_all(&fixture.root).unwrap();
+            fs::remove_dir_all(fixture.home.join(".local/share/pisct/.plugin-install")).unwrap();
+            fs::remove_file(fixture.home.join("version")).unwrap();
+            let script = format!(
+                r#"#!/bin/sh
+case "$1 $2 $3" in
+'plugin marketplace list') if [ -f "$HOME/market-added" ]; then echo '{{"marketplaces":[{{"name":"pisct","root":"{root}"}}]}}'; else echo '{{"marketplaces":[]}}'; fi;;
+'plugin list --json') if [ -f "$HOME/version" ]; then echo '{{"installed":[{{"pluginId":"pisct@pisct","name":"pisct","installed":true,"enabled":true,"version":"0.2.0","source":{{"source":"local","path":"{root}/plugins/pisct"}}}}]}}'; else echo '{{"installed":[]}}'; fi;;
+'plugin marketplace add') echo added > "$HOME/market-added"; echo '{{}}';;
+'plugin add pisct@pisct') echo 0.2.0 > "$HOME/version"; if [ -f "$HOME/lose-add-ack" ]; then exit 1; fi; echo '{{}}';;
+*) exit 2;;
+esac
+"#,
+                root = fixture.root.display()
+            );
+            write(&fixture.tools.join("codex"), script.as_bytes(), 0o755);
+            fixture
+        }
+    }
+    #[test]
+    fn fresh_archive_installs_all_components_and_preserves_data() {
+        let fixture = Fixture::fresh();
+        let archive = fixture
+            .temp
+            .path()
+            .join("pisct-0.2.0-aarch64-apple-darwin.tar.gz");
+        let output = fixture.call_command(&[
+            "self",
+            "install",
+            "--archive",
+            archive.to_str().unwrap(),
+            "--json",
+        ]);
+        assert!(output.status.success(), "{output:?}");
+        let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(
+            result,
+            json!({"action":"installed","installed_version":"0.2.0","restart_required":true})
+        );
+        assert_eq!(
+            fs::read(fixture.home.join(".local/bin/pisct")).unwrap(),
+            fs::read(fixture.root.join("plugins/pisct/bin/pisct")).unwrap()
+        );
+        fixture.unchanged_data();
+        let duplicate =
+            fixture.call_command(&["self", "install", "--archive", archive.to_str().unwrap()]);
+        assert_eq!(duplicate.status.code(), Some(1));
+        assert!(
+            !fixture
+                .home
+                .join(".local/share/pisct/.plugin-install/transaction.json")
+                .exists()
+        );
+    }
+    #[test]
+    fn fresh_retry_uses_retained_release_after_executable_failure() {
+        let fixture = Fixture::fresh();
+        write(&fixture.home.join("fail-install"), b"fail", 0o644);
+        let failed = fixture.call_command(&["self", "install", "--version", "0.2.0"]);
+        assert_eq!(failed.status.code(), Some(1), "{failed:?}");
+        assert!(
+            fixture
+                .home
+                .join(".local/share/pisct/.plugin-install/transaction.json")
+                .exists()
+        );
+        fs::remove_file(fixture.home.join("fail-install")).unwrap();
+        fs::remove_file(fixture.tools.join("gh")).unwrap();
+        let retry = fixture.call_command(&["self", "install", "--version", "0.2.0"]);
+        assert!(retry.status.success(), "{retry:?}");
+        fixture.unchanged_data();
+    }
+    #[test]
+    fn fresh_unowned_marketplace_collision_preserves_contents() {
+        let fixture = Fixture::fresh();
+        write(&fixture.root.join("foreign"), b"preserve", 0o644);
+        let failed = fixture.call_command(&["self", "install", "--version", "0.2.0"]);
+        assert_eq!(failed.status.code(), Some(1), "{failed:?}");
+        assert_eq!(fs::read(fixture.root.join("foreign")).unwrap(), b"preserve");
+        assert!(!fixture.home.join("market-added").exists());
+    }
+    #[test]
+    fn fresh_retry_recovers_lost_codex_add_acknowledgment() {
+        let fixture = Fixture::fresh();
+        write(&fixture.home.join("lose-add-ack"), b"fail", 0o644);
+        let failed = fixture.call_command(&["self", "install", "--version", "0.2.0"]);
+        assert_eq!(failed.status.code(), Some(1), "{failed:?}");
+        assert!(fixture.home.join("version").exists());
+        fs::remove_file(fixture.home.join("lose-add-ack")).unwrap();
+        fs::remove_file(fixture.tools.join("gh")).unwrap();
+        let retry = fixture.call_command(&["self", "install", "--version", "0.2.0"]);
+        assert!(retry.status.success(), "{retry:?}");
+        fixture.unchanged_data();
+    }
+    #[test]
+    fn fresh_invalid_archive_fails_before_codex_or_installer_storage() {
+        let fixture = Fixture::fresh();
+        let archive = fixture
+            .temp
+            .path()
+            .join("pisct-0.2.0-aarch64-apple-darwin.tar.gz");
+        fs::write(&archive, b"corrupted").unwrap();
+        write(
+            &fixture.tools.join("codex"),
+            b"#!/bin/sh\necho called > \"$HOME/codex-called\"\nexit 1\n",
+            0o755,
+        );
+        let failed =
+            fixture.call_command(&["self", "install", "--archive", archive.to_str().unwrap()]);
+        assert_eq!(failed.status.code(), Some(1), "{failed:?}");
+        assert!(!fixture.home.join("codex-called").exists());
+        assert!(
+            !fixture
+                .home
+                .join(".local/share/pisct/.plugin-install")
+                .exists()
+        );
+    }
+    #[test]
+    fn fresh_existing_codex_plugin_identity_is_rejected_before_writes() {
+        let fixture = Fixture::fresh();
+        write(&fixture.tools.join("codex"),b"#!/bin/sh\nif [ \"$2\" = marketplace ]; then echo '{\"marketplaces\":[]}'; else echo '{\"installed\":[{\"pluginId\":\"pisct@other\",\"name\":\"pisct\"}]}'; fi\n",0o755);
+        let failed = fixture.call_command(&["self", "install", "--version", "0.2.0"]);
+        assert_eq!(failed.status.code(), Some(1), "{failed:?}");
+        assert!(
+            !fixture
+                .home
+                .join(".local/share/pisct/.plugin-install")
+                .exists()
+        );
+        assert!(!fixture.root.exists());
+    }
+    #[test]
+    fn fresh_archive_retry_rejects_changed_payload_at_same_version() {
+        let fixture = Fixture::fresh();
+        write(&fixture.home.join("fail-install"), b"fail", 0o644);
+        let failed = fixture.call_command(&["self", "install", "--version", "0.2.0"]);
+        assert_eq!(failed.status.code(), Some(1), "{failed:?}");
+        let source = fixture.temp.path().join("source");
+        let changed = b"changed valid same-version payload\n";
+        write(&source.join("README.md"), changed, 0o644);
+        let metadata_path = source.join("RELEASE-METADATA.json");
+        let mut metadata: serde_json::Value =
+            serde_json::from_slice(&fs::read(&metadata_path).unwrap()).unwrap();
+        for row in metadata["files"].as_array_mut().unwrap() {
+            if row["path"] == "README.md" {
+                row["size"] = changed.len().into();
+                row["sha256"] = digest(changed).into();
+            }
+        }
+        write(
+            &metadata_path,
+            &serde_json::to_vec(&metadata).unwrap(),
+            0o644,
+        );
+        let stem = "pisct-0.2.0-aarch64-apple-darwin";
+        let archive = fixture.temp.path().join(format!("{stem}.tar.gz"));
+        let encoder = flate2::write::GzEncoder::new(
+            fs::File::create(&archive).unwrap(),
+            flate2::Compression::fast(),
+        );
+        let mut builder = tar::Builder::new(encoder);
+        builder.mode(tar::HeaderMode::Deterministic);
+        builder.append_dir_all(stem, &source).unwrap();
+        builder.into_inner().unwrap().finish().unwrap();
+        write(
+            &fixture.temp.path().join(format!("{stem}.tar.gz.sha256")),
+            format!("{}  {stem}.tar.gz\n", digest(&fs::read(&archive).unwrap())).as_bytes(),
+            0o644,
+        );
+        fs::remove_file(fixture.home.join("fail-install")).unwrap();
+        let rejected =
+            fixture.call_command(&["self", "install", "--archive", archive.to_str().unwrap()]);
+        assert_eq!(rejected.status.code(), Some(1), "{rejected:?}");
+        assert!(String::from_utf8_lossy(&rejected.stderr).contains("exact same package"));
+        assert_eq!(
+            fs::read(fixture.root.join("plugins/pisct/README.md")).unwrap(),
+            b"fixture\n"
+        );
+        assert!(!fixture.home.join(".local/bin/pisct").exists());
+    }
+    #[test]
+    fn fresh_install_creates_private_directories_under_group_writable_umask() {
+        let fixture = Fixture::fresh();
+        fs::remove_dir(fixture.home.join(".local/share/pisct")).unwrap();
+        let result =
+            fixture.call_with_umask(&["self", "install", "--version", "0.2.0"], Some("0002"));
+        assert!(result.status.success(), "{result:?}");
+        for name in [".local/share/pisct", ".local/share/pisct/.plugin-install"] {
+            assert_eq!(
+                fs::metadata(fixture.home.join(name))
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o777,
+                0o700
+            );
+        }
+    }
+    #[test]
+    fn fresh_malformed_codex_entries_fail_before_installer_writes() {
+        for malformed in ["marketplace", "plugin"] {
+            let fixture = Fixture::fresh();
+            let script = if malformed == "marketplace" {
+                "#!/bin/sh\nif [ \"$2\" = marketplace ]; then echo '{\"marketplaces\":[{}]}'; else echo '{\"installed\":[]}'; fi\n"
+            } else {
+                "#!/bin/sh\nif [ \"$2\" = marketplace ]; then echo '{\"marketplaces\":[]}'; else echo '{\"installed\":[{}]}'; fi\n"
+            };
+            write(&fixture.tools.join("codex"), script.as_bytes(), 0o755);
+            let failed = fixture.call_command(&["self", "install", "--version", "0.2.0"]);
+            assert_eq!(failed.status.code(), Some(1), "{failed:?}");
+            assert!(
+                !fixture
+                    .home
+                    .join(".local/share/pisct/.plugin-install")
+                    .exists()
+            );
+            assert!(!fixture.root.exists());
+        }
+    }
+    #[test]
+    fn fresh_duplicate_recovery_plugins_fail_without_installing_executable() {
+        let fixture = Fixture::fresh();
+        write(&fixture.home.join("fail-install"), b"fail", 0o644);
+        let failed = fixture.call_command(&["self", "install", "--version", "0.2.0"]);
+        assert_eq!(failed.status.code(), Some(1), "{failed:?}");
+        fs::remove_file(fixture.home.join("fail-install")).unwrap();
+        let plugin = json!({"name":"pisct","pluginId":"pisct@pisct","source":{"source":"local","path":fixture.root.join("plugins/pisct")}});
+        let script = format!(
+            "#!/bin/sh\nif [ \"$2\" = marketplace ]; then echo '{}'; else echo '{}'; fi\n",
+            json!({"marketplaces":[{"name":"pisct","root":fixture.root}]}),
+            json!({"installed":[plugin.clone(),plugin]})
+        );
+        write(&fixture.tools.join("codex"), script.as_bytes(), 0o755);
+        let retry = fixture.call_command(&["self", "install", "--version", "0.2.0"]);
+        assert_eq!(retry.status.code(), Some(1), "{retry:?}");
+        assert!(String::from_utf8_lossy(&retry.stderr).contains("duplicate PISCT"));
+        assert!(!fixture.home.join(".local/bin/pisct").exists());
     }
 }

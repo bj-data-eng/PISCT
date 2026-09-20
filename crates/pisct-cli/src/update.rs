@@ -4,7 +4,11 @@ use std::{ffi::OsString, process::ExitCode};
 #[cfg(unix)]
 mod commands;
 #[cfg(unix)]
+pub(crate) mod fresh;
+#[cfg(unix)]
 mod package;
+#[cfg(unix)]
+mod package_cli;
 #[cfg(unix)]
 mod transaction;
 #[cfg(unix)]
@@ -124,35 +128,7 @@ fn run(options: Options) -> Result<(), String> {
         transaction::apply(staged, &metadata)?;
         "updated"
     } else {
-        let directory = tempfile::Builder::new()
-            .prefix("pisct-update-")
-            .tempdir()
-            .map_err(|e| e.to_string())?;
-        let archive_name = format!("pisct-{}-aarch64-apple-darwin.tar.gz", release.version);
-        let arguments: Vec<OsString> = [
-            "release",
-            "download",
-            &release.tag,
-            "--repo",
-            "bj-data-eng/PISCT",
-            "--pattern",
-            &archive_name,
-            "--pattern",
-            &format!("{archive_name}.sha256"),
-            "--dir",
-        ]
-        .into_iter()
-        .map(OsString::from)
-        .chain(std::iter::once(directory.path().as_os_str().to_owned()))
-        .collect();
-        command(std::ffi::OsStr::new("gh"), &arguments)?;
-        let staged = directory.path().join("package");
-        std::fs::create_dir(&staged).map_err(|e| e.to_string())?;
-        let metadata = package::extract(
-            &directory.path().join(archive_name),
-            &staged,
-            &release.version,
-        )?;
+        let (_directory, staged, metadata) = download(&release)?;
         transaction::apply(&staged, &metadata)?;
         "updated"
     };
@@ -185,6 +161,42 @@ fn run(options: Options) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     }
     output.flush().map_err(|e| e.to_string())
+}
+
+#[cfg(unix)]
+fn download(
+    release: &Release,
+) -> Result<(tempfile::TempDir, std::path::PathBuf, package::Metadata), String> {
+    let directory = tempfile::Builder::new()
+        .prefix("pisct-update-")
+        .tempdir()
+        .map_err(|e| e.to_string())?;
+    let archive_name = format!("pisct-{}-aarch64-apple-darwin.tar.gz", release.version);
+    let arguments: Vec<OsString> = [
+        "release",
+        "download",
+        &release.tag,
+        "--repo",
+        "bj-data-eng/PISCT",
+        "--pattern",
+        &archive_name,
+        "--pattern",
+        &format!("{archive_name}.sha256"),
+        "--dir",
+    ]
+    .into_iter()
+    .map(OsString::from)
+    .chain(std::iter::once(directory.path().as_os_str().to_owned()))
+    .collect();
+    command(std::ffi::OsStr::new("gh"), &arguments)?;
+    let staged = directory.path().join("package");
+    std::fs::create_dir(&staged).map_err(|e| e.to_string())?;
+    let metadata = package::extract(
+        &directory.path().join(archive_name),
+        &staged,
+        &release.version,
+    )?;
+    Ok((directory, staged, metadata))
 }
 
 #[cfg(unix)]
@@ -289,4 +301,12 @@ mod tests {
             .push(serde_json::json!({"name":"other","size":1}));
         assert!(parse(&value, None).is_err());
     }
+}
+
+#[cfg(unix)]
+pub(crate) use package_cli::execute as package_command;
+#[cfg(not(unix))]
+pub(crate) fn package_command(_arguments: impl Iterator<Item = OsString>) -> ExitCode {
+    eprintln!("package validation requires Unix");
+    ExitCode::FAILURE
 }

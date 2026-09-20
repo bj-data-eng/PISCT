@@ -145,9 +145,9 @@ pub(super) fn execute(arguments: Vec<OsString>) -> ExitCode {
         Family::Install { arguments } => {
             let mut arguments = arguments.clone();
             if cli.json
-                && arguments
-                    .first()
-                    .is_some_and(|argument| argument == "update")
+                && arguments.first().is_some_and(|argument| {
+                    argument == "update" || argument == "install" || argument == "package"
+                })
                 && !arguments.iter().any(|argument| argument == "--json")
             {
                 arguments.push("--json".into());

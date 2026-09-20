@@ -12,17 +12,11 @@ import tarfile
 import tempfile
 from pathlib import PurePosixPath
 
-from lib.release_contract import BINARY_NAMES, METADATA, TARGET, safe_path, validate_archive, validate_tree
+from lib.native_package import PackageValidator
 
 from .common import ReleaseError, command, sha256
 from .smoke import run as smoke
-from .source import Source, require_target
-
-
-DATA_FILES = (
-    ".codex-plugin/plugin.json", "README.md", "LICENSE", "NOTICE.md",
-    "docs/getting-started.md", "docs/how-to.md", "docs/reference.md", "docs/explanation.md",
-)
+from .source import TARGET, Source, require_target
 
 
 def _copy(source: Path, destination: Path, mode: int) -> None:
@@ -57,10 +51,6 @@ def _copy_licenses(source: Path, destination: Path) -> None:
     for path in sorted(source.rglob("*")):
         relative = path.relative_to(source)
         bundled = f"licenses/{relative.as_posix()}"
-        try:
-            safe_path(bundled)
-        except ValueError as error:
-            raise ReleaseError(f"unsafe release license path: {relative}") from error
         if any(part.startswith(".") for part in relative.parts):
             raise ReleaseError(f"hidden release license path is forbidden: {relative}")
         folded = bundled.casefold()
@@ -133,12 +123,15 @@ def build_cli(repository: Path, target_dir: Path, environment: dict[str, str]) -
     )
 
 
-def _stage(source: Source, repository: Path, root: Path, target_dir: Path) -> None:
-    for relative in DATA_FILES:
+def _stage(source: Source, repository: Path, root: Path, target_dir: Path, validator: PackageValidator) -> None:
+    contract = validator.contract()
+    for relative in contract["required_files"]:
+        if relative.startswith("bin/"):
+            continue
         _copy(repository / relative, root / relative, 0o644)
     _copy_licenses(repository / "licenses", root / "licenses")
     _skills(repository / "skills", root / "skills")
-    for name in BINARY_NAMES:
+    for name in contract["binary_names"]:
         _copy(target_dir / TARGET / "native-release" / name, root / "bin" / name, 0o755)
     rows = []
     for path in sorted(root.rglob("*")):
@@ -158,10 +151,10 @@ def _stage(source: Source, repository: Path, root: Path, target_dir: Path) -> No
         "components": source.components,
         "files": rows,
     }
-    metadata_path = root / METADATA
+    metadata_path = root / contract["metadata"]
     metadata_path.write_text(json.dumps(metadata, indent=2, sort_keys=True) + "\n")
     metadata_path.chmod(0o644)
-    validate_tree(root, source.version)
+    validator.validate_tree(root, source.version)
 
 
 def _tar_info(name: str, *, directory: bool, size: int, mode: int, mtime: int) -> tarfile.TarInfo:
@@ -222,8 +215,9 @@ def create(source: Source) -> tuple[Path, Path]:
     try:
         repository = _snapshot(source, work)
         build_cli(repository, target_dir, environment)
+        validator = PackageValidator(target_dir / TARGET / "native-release/pisct")
         stage.mkdir(mode=0o755)
-        _stage(source, repository, stage, target_dir)
+        _stage(source, repository, stage, target_dir, validator)
         smoke(stage, source.components["pisct-cli"])
         command(
             [repository / "checks/plugin-validation", "--package", stage],
@@ -238,7 +232,7 @@ def create(source: Source) -> tuple[Path, Path]:
         with candidate_checksum.open("x", encoding="ascii") as stream:
             stream.write(f"{sha256(candidate)}  {candidate.name}\n")
         candidate_checksum.chmod(0o644)
-        validate_archive(candidate, source.version)
+        validator.validate_archive(candidate, source.version)
 
         output_dir = source.root / "release"
         if output_dir.is_symlink() or (output_dir.exists() and not output_dir.is_dir()):
@@ -265,6 +259,7 @@ def create(source: Source) -> tuple[Path, Path]:
                 temporary_archive.unlink(missing_ok=True)
             if temporary_checksum is not None:
                 temporary_checksum.unlink(missing_ok=True)
+        validator.validate_archive(archive, source.version)
         return archive, checksum
     finally:
         cleanup_error = None

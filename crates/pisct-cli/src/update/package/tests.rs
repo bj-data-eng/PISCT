@@ -99,6 +99,7 @@ fn valid_tree_and_archive_preserve_complete_package() {
         .path()
         .join("pisct-1.2.3-aarch64-apple-darwin.tar.gz");
     archive(tree.path(), &file, None);
+    assert_eq!(validate_archive(&file, None).unwrap(), expected);
     assert_eq!(extract(&file, staging.path(), "1.2.3").unwrap(), expected);
     assert_eq!(
         fs::read(staging.path().join("README.md")).unwrap(),
@@ -111,6 +112,31 @@ fn valid_tree_and_archive_preserve_complete_package() {
             & 0o777,
         0o755
     );
+}
+#[test]
+fn archive_and_directory_reject_semantically_invalid_manifest() {
+    let tree = fixture();
+    let bytes = br#"{"name":"other","version":"1.2.3","skills":"./skills/"}"#;
+    fs::write(tree.path().join(".codex-plugin/plugin.json"), bytes).unwrap();
+    let metadata_path = tree.path().join(METADATA);
+    let mut record: Metadata = serde_json::from_slice(&fs::read(&metadata_path).unwrap()).unwrap();
+    let row = record
+        .files
+        .iter_mut()
+        .find(|row| row.path == ".codex-plugin/plugin.json")
+        .unwrap();
+    row.size = bytes.len() as u64;
+    row.sha256 = digest(bytes.as_slice()).unwrap();
+    fs::write(metadata_path, serde_json::to_vec(&record).unwrap()).unwrap();
+    let target = tempfile::tempdir().unwrap();
+    let file = target
+        .path()
+        .join("pisct-1.2.3-aarch64-apple-darwin.tar.gz");
+    archive(tree.path(), &file, None);
+    let tree_error = validate_tree(tree.path()).unwrap_err();
+    let archive_error = validate_archive(&file, None).unwrap_err();
+    assert_eq!(archive_error, tree_error);
+    assert!(archive_error.contains("manifest"));
 }
 #[test]
 fn corrupted_payload_and_foreign_entries_are_rejected() {

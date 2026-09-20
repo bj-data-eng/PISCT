@@ -15,9 +15,9 @@ PISCT is a Rust workspace for named local ledgers, a native read-only dashboard,
 | Native presentation | `crates/pisct-dashboard/` |
 | Markdown file validation | `crates/pisct-cli/src/markdown.rs` |
 | Process lifetime and commit grammar | `crates/pisct-process/`, `crates/pisct-commit/` |
-| Plugin distribution and installation | `.codex-plugin/plugin.json`, `checks/install-codex` |
+| Plugin distribution and installation | `.codex-plugin/plugin.json`, `crates/pisct-cli/src/update/` |
 | Native release updates and recovery | `crates/pisct-cli/src/update/`, `crates/pisct-cli/src/update.rs` |
-| Package contract and verification | `checks/lib/release_contract.py`, `checks/release_lib/`, `checks/tests/`, `checks/plugin-validation` |
+| Package contract and verification | `crates/pisct-cli/src/update/package.rs`, `checks/release_lib/`, `checks/tests/`, `checks/plugin-validation` |
 | Reusable engineering guidance | `skills/` |
 
 Read current source when a fact matters. Report conflicts instead of guessing.
@@ -53,6 +53,7 @@ cargo test --offline --locked --workspace
 cargo clippy --offline --locked --workspace --all-targets -- -F unsafe-code -D warnings
 cargo metadata --offline --locked --filter-platform aarch64-apple-darwin --format-version 1
 checks/plugin-validation
+cargo build --offline --locked -p pisct-cli
 python3 -m unittest discover -s checks/tests
 ```
 

@@ -93,9 +93,10 @@ The distributable workspace has seven components: `pisct-cli`, `pisct-commit`, `
 
 ## Package contract
 
-`checks/lib/release_contract.py` owns the build-time package shape;
-`crates/pisct-cli/src/update/package.rs` validates that contract in the native
-updater. Incoming packages require the exact PISCT identity, version, Apple
+`crates/pisct-cli/src/update/package.rs` owns the package contract shared by
+fresh installation, updates, and release tooling. Release scripts invoke the
+validator in the executable built from the exact release source. Incoming packages
+require the exact PISCT identity, version, Apple
 Silicon target, component inventory, checksums, safe regular archive members,
 and required documentation and license files. Fresh installation requires manual
 removal of existing PISCT identities. `pisct self update` replaces a recognized
@@ -113,7 +114,17 @@ Update state shares the stable installer lock under
 `${XDG_DATA_HOME:-~/.local/share}/pisct/.plugin-install`. The updater retains the
 previous package until verification and supports retrying interrupted preparation,
 promotion, Codex registration, executable installation, and cleanup. An update
-journal is not supported by older Python fresh-installers; finish the update with
-the native updater. Executable ownership remains governed by `pisct self install`.
+journal is not supported by historical Python installers. Finish native
+transactions with the same native install or update command. Pending historical
+installer journals require their original installer or explicit manual cleanup.
+Executable ownership remains governed by `pisct self install`.
 
 The executable inventory is exactly `bin/pisct`. Historical two-executable archives are rejected by the current validator and require their corresponding historical installer.
+
+`pisct self package contract --json` reports the Rust-owned package inventory and
+bounds. `pisct self package validate --directory PATH [--version VERSION] [--json]`
+checks an extracted package; replace `--directory` with `--archive` to validate a
+release archive and its adjacent checksum. JSON validation returns the complete
+release metadata. These commands do not execute package payloads, extract archives,
+or access installation or ledger state. Exit codes are 0 for success, 1 for
+validation/output failure, and 2 for invalid invocation.

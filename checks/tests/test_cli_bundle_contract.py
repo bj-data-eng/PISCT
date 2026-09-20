@@ -1,15 +1,23 @@
-"""Independent CLI-only release contract; no real installation or binaries."""
+"""Native package validation through the release adapter; no installation."""
 
 import hashlib
 import json
+import os
 import runpy
 from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from lib.release_contract import ContractError, validate_tree
+from lib.native_package import PackageValidator
+from release_lib.common import ReleaseError
+
+VALIDATOR = Path(os.environ.get("PISCT_TEST_VALIDATOR", str(Path(__file__).resolve().parents[2] / "target/debug/pisct")))
+
+def validate_tree(root, version):
+    return PackageValidator(VALIDATOR).validate_tree(root, version)
 
 
 class CliBundleContract(unittest.TestCase):
@@ -24,7 +32,7 @@ class CliBundleContract(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "must not distribute startup hooks"):
                 validate(root, True)
 
-    def package(self, root, *, dashboard=False):
+    def package(self, root, *, dashboard=False, binary=b"CLI executable fixture"):
         components = (
             "pisct-cli", "pisct-commit", "pisct-dashboard", "pisct-db",
             "pisct-host", "pisct-ledger", "pisct-process",
@@ -34,7 +42,7 @@ class CliBundleContract(unittest.TestCase):
         }
         files = {
             ".codex-plugin/plugin.json": json.dumps(manifest).encode(),
-            "bin/pisct": b"CLI executable fixture",
+            "bin/pisct": binary,
             "skills/example/SKILL.md": b"---\nname: example\ndescription: Example\n---\n",
             "licenses/upstream/LICENSE": b"upstream fixture license",
             **{name: b"fixture documentation" for name in (
@@ -75,11 +83,27 @@ class CliBundleContract(unittest.TestCase):
                 ["bin/pisct"],
             )
 
+    def test_validator_never_executes_payload_or_path_shadow(self):
+        with tempfile.TemporaryDirectory(prefix="pisct-validator-boundary-") as temporary:
+            base = Path(temporary)
+            marker = base / "executed"
+            script = f"#!/bin/sh\ntouch '{marker}'\nexit 99\n".encode()
+            root = base / "payload"
+            root.mkdir()
+            metadata = self.package(root, binary=script)
+            shadow = base / "shadow"
+            shadow.mkdir()
+            (shadow / "pisct").write_bytes(script)
+            (shadow / "pisct").chmod(0o755)
+            with patch.dict(os.environ, {"PATH": str(shadow)}):
+                self.assertEqual(validate_tree(root, "0.11.0"), metadata)
+            self.assertFalse(marker.exists())
+
     def test_historical_two_executable_package_is_rejected(self):
         with tempfile.TemporaryDirectory(prefix="pisct-cli-contract-") as temporary:
             root = Path(temporary)
             self.package(root, dashboard=True)
-            with self.assertRaisesRegex(ContractError, "unexpected payload file: bin/pisct-dashboard"):
+            with self.assertRaisesRegex(ReleaseError, "(unexpected payload file|unexpected payload file or directory): bin/pisct-dashboard"):
                 validate_tree(root, "0.11.0")
 
     def test_unlisted_dashboard_executable_is_rejected(self):
@@ -87,7 +111,7 @@ class CliBundleContract(unittest.TestCase):
             root = Path(temporary)
             self.package(root)
             (root / "bin/pisct-dashboard").write_bytes(b"unlisted executable fixture")
-            with self.assertRaisesRegex(ContractError, "unexpected payload file: bin/pisct-dashboard"):
+            with self.assertRaisesRegex(ReleaseError, "(unexpected payload file|unexpected payload file or directory): bin/pisct-dashboard"):
                 validate_tree(root, "0.11.0")
 
 

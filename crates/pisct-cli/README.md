@@ -93,6 +93,9 @@ error, and 1 file/output failure. See the [reference](../../docs/reference.md#ma
 pisct run --timeout-seconds 900 -- cargo test --offline --locked -p package
 pisct commit validate --file message.txt
 pisct self install
+pisct self install --archive /path/to/pisct-VERSION-aarch64-apple-darwin.tar.gz
+pisct self install --version VERSION --json
+pisct self package validate --directory /path/to/package --json
 pisct self uninstall
 pisct self update --check
 pisct self update

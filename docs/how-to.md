@@ -67,7 +67,25 @@ Run `pisct commit --help` for the supported validation form. It validates a prop
 
 ## Install a package
 
-Run `./bin/pisct self install` from an extracted package to install the executable into `~/.local/bin` without shell-profile edits. No startup hook is distributed. Before a fresh pre-stable install, manually remove any existing PISCT plugin and marketplace registration. The installer leaves old data, unrelated plugins, and configuration intact; malformed incoming packages remain rejected.
+From an extracted trusted release, run:
+
+```sh
+./bin/pisct self install --archive /absolute/path/pisct-VERSION-aarch64-apple-darwin.tar.gz
+```
+
+Keep the adjacent `.sha256` file beside the archive. Alternatively, use
+`./bin/pisct self install --version VERSION` to download an exact stable release
+through `gh`. Both forms require `codex` on PATH and install the complete plugin
+and executable; `--json` provides the result for automation. Restart Codex to
+load the skills. No Python or startup hook is used.
+
+A fresh install requires manual removal of existing PISCT plugin and marketplace
+registrations. Use `pisct self update` for an existing managed installation.
+Interrupted native installations retain the selected package for an exact retry.
+Data, unrelated plugins, and modified files are preserved.
+
+Bare `./bin/pisct self install` installs only the executable into `~/.local/bin`;
+it does not register a plugin. Add that directory to PATH if needed.
 
 The current package validator accepts the single-executable package shape. To install a historical archive containing a separate dashboard executable, use the installer from that archive's corresponding release.
 

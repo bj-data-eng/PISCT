@@ -479,6 +479,16 @@ fn inspect_archive(
             .strip_prefix(&format!("{stem}/"))
             .ok_or("archive root does not match release identity")?;
         if let Some(row) = expected.get(relative) {
+            if relative == ".codex-plugin/plugin.json" {
+                let mut bytes = Vec::new();
+                entry.read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+                require(
+                    digest(bytes.as_slice())? == row.sha256,
+                    "plugin manifest hash mismatch",
+                )?;
+                manifest(&bytes, &metadata)?;
+                continue;
+            }
             require(
                 digest(&mut entry)? == row.sha256,
                 format!("payload hash mismatch: {relative}"),
@@ -526,11 +536,7 @@ fn open_archive(
         flate2::read::GzDecoder::new(file).take(MAX_BYTES + 64 * 1024 * 1024),
     ))
 }
-pub(super) fn extract(
-    archive: &Path,
-    destination: &Path,
-    expected_version: &str,
-) -> Result<Metadata, String> {
+fn checked_archive(archive: &Path, expected_version: &str) -> Result<String, String> {
     require(
         plain_version(expected_version),
         "version must be plain exact SemVer",
@@ -566,6 +572,48 @@ pub(super) fn extract(
         digest(File::open(archive).map_err(|e| e.to_string())?)? == digest_value,
         "archive checksum mismatch",
     )?;
+    Ok(digest_value.to_owned())
+}
+
+pub(super) fn archive_version(archive: &Path) -> Result<String, String> {
+    let name = archive
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or("invalid archive filename")?;
+    let version = name
+        .strip_prefix("pisct-")
+        .and_then(|name| name.strip_suffix(&format!("-{TARGET}.tar.gz")))
+        .ok_or("invalid archive filename")?;
+    require(plain_version(version), "invalid archive version")?;
+    Ok(version.to_owned())
+}
+
+pub(super) fn validate_archive(archive: &Path, expected: Option<&str>) -> Result<Metadata, String> {
+    let version = archive_version(archive)?;
+    require(
+        expected.is_none_or(|expected| expected == version),
+        "release version mismatch",
+    )?;
+    let checksum = checked_archive(archive, &version)?;
+    let metadata = inspect_archive(archive, &version, None)?;
+    require(
+        digest(File::open(archive).map_err(|e| e.to_string())?)? == checksum,
+        "archive changed during validation",
+    )?;
+    Ok(metadata)
+}
+
+pub(super) fn contract() -> serde_json::Value {
+    serde_json::json!({"target":TARGET,"binary_names":["pisct"],"component_names":COMPONENTS,
+        "metadata":METADATA,"required_files":REQUIRED,"max_bytes":MAX_BYTES,"max_files":MAX_FILES})
+}
+
+pub(super) fn extract(
+    archive: &Path,
+    destination: &Path,
+    expected_version: &str,
+) -> Result<Metadata, String> {
+    let digest_value = checked_archive(archive, expected_version)?;
     let info = fs::symlink_metadata(destination).map_err(|e| e.to_string())?;
     require(
         info.is_dir()

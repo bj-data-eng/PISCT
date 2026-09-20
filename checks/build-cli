@@ -12,8 +12,7 @@ import tomllib
 from release_lib.common import ReleaseError, command, install_signal_handlers, restore_signal_handlers, SignalExit
 from release_lib.package import build_cli
 from release_lib.smoke import _probe
-from release_lib.source import require_target
-from lib.release_contract import TARGET
+from release_lib.source import TARGET, require_target
 
 
 def main():

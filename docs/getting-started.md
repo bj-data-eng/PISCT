@@ -4,8 +4,9 @@ PISCT stores work in explicitly named local workspaces. A new workspace receives
 
 The commands below assume `pisct` is on PATH. From an extracted package, use `./bin/pisct` instead. This one executable provides both the CLI and the native dashboard.
 
-Run `./bin/pisct self install` once to place it in `~/.local/bin`, and add that
-directory to PATH if needed. For an existing managed plugin, `pisct self update`
+Use [fresh installation](how-to.md#install-a-package) to register the plugin and
+install its executable. Bare `./bin/pisct self install` installs only the executable
+in `~/.local/bin`; add that directory to PATH if needed. For an existing managed plugin, `pisct self update`
 updates both the plugin and executable. Codex startup performs no installation.
 
 ## Inspect the workspace command

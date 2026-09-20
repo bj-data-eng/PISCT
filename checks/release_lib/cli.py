@@ -6,8 +6,6 @@ from pathlib import Path
 import sys
 import tarfile
 
-from lib.release_contract import validate_archive
-
 from .common import ReleaseError, SignalExit, install_signal_handlers, restore_signal_handlers
 from .package import create
 from .publish import preflight as publish_preflight, publish
@@ -27,7 +25,6 @@ def main(arguments: list[str], root: Path) -> int:
         if arguments:
             publish_preflight(source)
         archive, checksum = create(source)
-        validate_archive(archive, source.version)
         if arguments:
             publish(source, archive, checksum)
         print(f"Release archive: {archive}")

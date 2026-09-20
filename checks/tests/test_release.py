@@ -125,7 +125,7 @@ class Fixture:
             path = self.root / relative
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(contents)
-        members = ",\n".join(f'    "{path}",' for path in COMPONENTS.values())
+        members = "\n".join(f'    "{path}",' for path in COMPONENTS.values())
         (self.root / "Cargo.toml").write_text(
             f"[workspace]\nmembers = [\n{members}\n]\nresolver = \"3\"\n"
             "[profile.native-cli]\ninherits = \"release\"\nstrip = \"symbols\"\n"
@@ -144,6 +144,9 @@ class Fixture:
             #!/usr/bin/env python3
             import json, os, pathlib, sys
             name = pathlib.Path(sys.argv[0]).name
+            if sys.argv[1:3] == ["self", "package"]:
+                validator = os.environ["PISCT_TEST_VALIDATOR"]
+                os.execv(validator, [validator, *sys.argv[1:]])
             if sys.argv[1:] in (["--version"], ["-V"]):
                 print(f"{name} __VERSION__")
                 raise SystemExit(0)
@@ -329,6 +332,7 @@ class Fixture:
             "PISCT_TEST_ORIGIN": str(self.origin),
             "PISCT_TEST_REAL_GIT": self.real_git,
             "PYTHONDONTWRITEBYTECODE": "1",
+            "PISCT_TEST_VALIDATOR": os.environ.get("PISCT_TEST_VALIDATOR", str(SOURCE_ROOT / "target/debug/pisct")),
         })
         environment.update(updates)
         return environment
