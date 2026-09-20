@@ -208,17 +208,31 @@ fn rendered_table_cells_wrap_within_the_revision_view() {
         .trim()
         .to_owned();
     let snapshot = snapshot(&format!(
-        "| Details | Status |\n| --- | --- |\n| {paragraph} | Open |"
+        "| Owner/path under `crates/example/` | Required change |\n| --- | --- |\n| New `src/implementation.rs` and related tests | {paragraph} |\n| More | Open |\n\nAfter the table, paragraphs must stay within the window as well."
     ));
     let mut widgets = crate::widgets::WidgetState::default();
     widgets.accept(&snapshot);
     let mut search = String::new();
-    let harness = Harness::builder()
-        .with_size(egui::vec2(700.0, 700.0))
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(1000.0, 700.0))
         .build_ui(|ui| {
             widgets.show(ui, &snapshot, &mut search, false);
         });
+    harness.set_size(egui::vec2(700.0, 700.0));
+    harness.run();
+    assert!(harness.get_by_label("Open").rect().right() <= 700.0);
+    assert!(
+        harness
+            .get_by_label("After the table, paragraphs must stay within the window as well.")
+            .rect()
+            .right()
+            <= 700.0
+    );
     let rect = harness.get_by_label(paragraph.as_str()).rect();
+    assert!(
+        rect.width() >= 200.0,
+        "table must use available width: {rect:?}"
+    );
     assert!(
         rect.right() <= 700.0,
         "table text must fit viewport: {rect:?}"
