@@ -226,6 +226,9 @@ fn show_cell(
             _ => continue,
         };
         let mut rich = egui::RichText::new(text);
+        if matches!(event, Event::FootnoteReference(_)) {
+            rich = rich.raised().strong().small();
+        }
         if header || strong > 0 {
             rich = rich.strong();
         }
