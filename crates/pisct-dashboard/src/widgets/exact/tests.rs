@@ -168,3 +168,60 @@ fn clicking_task_marker_does_not_change_rendered_check_state_or_source() {
         )
     );
 }
+
+#[test]
+fn long_field_text_wraps_within_the_revision_view() {
+    let paragraph =
+        "Readable text should wrap within the field instead of extending beyond the window. "
+            .repeat(12)
+            .trim()
+            .to_owned();
+    for source in [false, true] {
+        let snapshot = snapshot(&paragraph);
+        let mut widgets = crate::widgets::WidgetState::default();
+        widgets.accept(&snapshot);
+        let mut search = String::new();
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(1200.0, 700.0))
+            .build_ui(|ui| {
+                widgets.show(ui, &snapshot, &mut search, false);
+            });
+        if source {
+            harness.get_by_label("Source").click();
+            harness.run();
+        }
+        harness.set_size(egui::vec2(600.0, 700.0));
+        harness.run();
+        let rect = harness.get_by_label(paragraph.as_str()).rect();
+        assert!(rect.right() <= 600.0, "field must fit viewport: {rect:?}");
+        assert!(
+            rect.height() > 40.0,
+            "long text must occupy multiple lines: {rect:?}"
+        );
+    }
+}
+
+#[test]
+fn rendered_table_cells_wrap_within_the_revision_view() {
+    let paragraph = "A long table value should remain readable inside the revision window. "
+        .repeat(8)
+        .trim()
+        .to_owned();
+    let snapshot = snapshot(&format!(
+        "| Details | Status |\n| --- | --- |\n| {paragraph} | Open |"
+    ));
+    let mut widgets = crate::widgets::WidgetState::default();
+    widgets.accept(&snapshot);
+    let mut search = String::new();
+    let harness = Harness::builder()
+        .with_size(egui::vec2(700.0, 700.0))
+        .build_ui(|ui| {
+            widgets.show(ui, &snapshot, &mut search, false);
+        });
+    let rect = harness.get_by_label(paragraph.as_str()).rect();
+    assert!(
+        rect.right() <= 700.0,
+        "table text must fit viewport: {rect:?}"
+    );
+    assert!(rect.height() > 40.0, "table text must wrap: {rect:?}");
+}
