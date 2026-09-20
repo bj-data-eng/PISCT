@@ -365,10 +365,10 @@ def _install(package):
             _json_write(base / "transaction.json", journal)
             _finish_transaction(base)
     print(f"Installed pisct@pisct {package.metadata['bundle']['version']}")
-    print("Dashboard after hook installation: pisct dashboard (or pisct dashboard --foreground).")
-    print("Trust the PISCT SessionStart hook explicitly to install pisct in ~/.local/bin.")
-    print("Add ~/.local/bin to PATH if needed; this installer does not edit your shell profile or hook trust.")
-    print("Restart Codex or start a new task to load the source skills and run the trusted startup hook. No MCP server is registered.")
+    executable = current / "plugins/pisct/bin/pisct"
+    print(f"Install the executable explicitly: {shlex.join([str(executable), 'self', 'install'])}")
+    print("Add ~/.local/bin to PATH if needed; this installer does not edit your shell profile.")
+    print("Restart Codex to load the skills. No startup hook or MCP server is registered.")
 
 
 def _acquire(options, directory):

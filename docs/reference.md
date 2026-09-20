@@ -13,7 +13,7 @@
 | `markdown validate` | Validate a bounded UTF-8 Markdown file; `--file PATH`, optional `--json` |
 | `run` | Supervise finite external commands and their cleanup |
 | `commit` | Validate commit-message grammar |
-| `self` | Manage PISCT's local executable and trusted startup-hook behavior |
+| `self` | Install, remove, or explicitly update PISCT |
 
 Use family and leaf help for exact arguments. Ordinary PISCT commands run directly. `pisct run` is only for finite subprocess-producing work.
 
@@ -89,7 +89,7 @@ initialize storage, or add Markdown-specific ledger types.
 
 ## Components
 
-The distributable workspace has seven components: `pisct-cli`, `pisct-commit`, `pisct-dashboard`, `pisct-db`, `pisct-host`, `pisct-ledger`, and `pisct-process`. The dashboard remains a presentation library linked into the sole `pisct` executable. The package contains that executable, plugin metadata, startup-hook configuration, skills, documentation, the project license, NOTICE, and bundled third-party license material. Release metadata records all seven component versions.
+The distributable workspace has seven components: `pisct-cli`, `pisct-commit`, `pisct-dashboard`, `pisct-db`, `pisct-host`, `pisct-ledger`, and `pisct-process`. The dashboard remains a presentation library linked into the sole `pisct` executable. The package contains that executable, plugin metadata, skills, documentation, the project license, NOTICE, and bundled third-party license material. Release metadata records all seven component versions. Current distributions contain no startup hooks; archive validation still recognizes the hook file in historical packages for upgrades.
 
 ## Package contract
 

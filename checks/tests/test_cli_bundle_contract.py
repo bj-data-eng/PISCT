@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import runpy
 from pathlib import Path
 import sys
 import tempfile
@@ -12,6 +13,17 @@ from lib.release_contract import ContractError, validate_tree
 
 
 class CliBundleContract(unittest.TestCase):
+    def test_current_plugin_distribution_rejects_startup_hooks(self):
+        validate = runpy.run_path(str(Path(__file__).resolve().parents[1] / "plugin-validation"))["structured"]
+        with tempfile.TemporaryDirectory(prefix="pisct-hook-contract-") as temporary:
+            root = Path(temporary)
+            self.package(root)
+            validate(root, True)
+            (root / "hooks").mkdir()
+            (root / "hooks/hooks.json").write_text('{"hooks":{}}')
+            with self.assertRaisesRegex(ValueError, "must not distribute startup hooks"):
+                validate(root, True)
+
     def package(self, root, *, dashboard=False):
         components = (
             "pisct-cli", "pisct-commit", "pisct-dashboard", "pisct-db",

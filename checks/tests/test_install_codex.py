@@ -162,7 +162,7 @@ class Installation(unittest.TestCase):
                          {"installation": "AVAILABLE", "authentication": "ON_INSTALL"})
         self.assertEqual(document["plugins"][0]["category"], "Developer Tools")
         self.assertIn("0.10.0", output)
-        self.assertIn("pisct dashboard", output)
+        self.assertIn("bin/pisct self install", output)
         self.assertNotIn("pisct-dashboard", output)
         plugin = marketplace / "plugins/pisct"
         self.assertEqual(sorted(path.name for path in (plugin / "bin").iterdir()), ["pisct"])

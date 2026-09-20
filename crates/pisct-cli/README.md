@@ -116,13 +116,12 @@ are recovered through exact owned identities on an unchanged retry. After the
 current CLI is published, a historical dashboard executable is retired only when
 its exact tracked identity still matches. Untracked dashboard paths are preserved.
 Retirement also completes when the CLI bytes were already current; repeated
-healthy installation is a no-op. The trusted session-start hook manages `pisct`;
-installation does not grant trust, edit shell profiles or download software.
+healthy installation is a no-op. Installation is explicit; no startup hook is
+distributed. Installation does not edit shell profiles or download software.
 Missing/shadowed PATH entries produce actionable notices.
 
 Uninstall removes only managed executables and ownership metadata, preserving
-databases and the tiny stable lock. Disable/remove the plugin first to prevent
-a future trusted hook from reinstalling it. Running commands are not interrupted
+databases and the tiny stable lock. Running commands are not interrupted
 by replacing/removing their pathname. These safeguards cover cooperating
 installers and detected external replacements, not hostile same-user races.
 

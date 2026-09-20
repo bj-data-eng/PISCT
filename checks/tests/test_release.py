@@ -105,7 +105,6 @@ class Fixture:
                 "version": self.bundle_version,
                 "skills": "./skills/",
             }),
-            "hooks/hooks.json": '{"hooks":{}}\n',
             "skills/example/SKILL.md": "---\nname: example\n---\n# Example\n",
             "skills/example/agents/openai.yaml": "interface:\n  display_name: Example\n",
             "README.md": "# PISCT\n",

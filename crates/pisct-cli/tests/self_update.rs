@@ -71,6 +71,9 @@ mod lifecycle {
     }
     fn package(root: &Path, version: &str) {
         let mut files = BTreeMap::new();
+        if version == "0.1.0" {
+            files.insert("hooks/hooks.json", b"{\"hooks\":{}}".to_vec());
+        }
         for path in [
             "README.md",
             "LICENSE",
@@ -89,7 +92,6 @@ mod lifecycle {
             serde_json::to_vec(&json!({"name":"pisct","version":version,"skills":"./skills/"}))
                 .unwrap(),
         );
-        files.insert("hooks/hooks.json", b"{}".to_vec());
         // Faithful executable-install edge: copy this exact target into the managed slot.
         // Ownership protection itself is exercised by the real install integration suite.
         files.insert("bin/pisct", b"#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'pisct 1.0.0'; exit 0; fi\nif [ -f \"$HOME/fail-install\" ]; then echo simulated-install-failure >&2; exit 1; fi\n/bin/mkdir -p \"$HOME/.local/bin\"\n/bin/cp \"$0\" \"$HOME/.local/bin/pisct\"\n".to_vec());
@@ -243,6 +245,7 @@ mod lifecycle {
         );
         let updated = fixture.call(&["--json"]);
         assert!(updated.status.success(), "{updated:?}");
+        assert!(!fixture.root.join("plugins/pisct/hooks").exists());
         assert_eq!(
             fs::read(fixture.home.join(".local/bin/pisct")).unwrap(),
             fs::read(fixture.root.join("plugins/pisct/bin/pisct")).unwrap()

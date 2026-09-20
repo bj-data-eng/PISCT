@@ -12,7 +12,7 @@ TARGET = "aarch64-apple-darwin"
 BINARY_NAMES = ("pisct",)
 COMPONENT_NAMES = tuple(sorted(("pisct-cli", "pisct-commit", "pisct-dashboard", "pisct-db",
     "pisct-host", "pisct-ledger", "pisct-process")))
-REQUIRED_FILES = frozenset((".codex-plugin/plugin.json", "hooks/hooks.json",
+REQUIRED_FILES = frozenset((".codex-plugin/plugin.json",
     "README.md", "LICENSE", "NOTICE.md",
     *(f"bin/{name}" for name in BINARY_NAMES),
     *(f"docs/{name}.md" for name in ("getting-started", "how-to", "reference", "explanation"))))
@@ -63,7 +63,8 @@ def safe_path(name):
 
 def allowed_file(name):
     safe_path(name)
-    if name in REQUIRED_FILES:
+    # Historical packages remain readable during upgrades.
+    if name in REQUIRED_FILES or name == "hooks/hooks.json":
         return True
     parts = name.split("/")
     if any(part.startswith(".") for part in parts):

@@ -21,7 +21,7 @@ native optimized, stripped executable into `bin/pisct`. Its replacement is atomi
 The isolated temporary Cargo target tree is removed after packaging; existing
 workspace caches are untouched. The executable includes the dashboard library
 and is generated and Git-ignored. Package it for the matching OS/architecture.
-The trusted session hook or explicit `bin/pisct self install` installs `pisct` into
+Explicit `bin/pisct self install` installs `pisct` into
 `~/.local/bin`. The process skill owns installed-CLI discovery and supported-version
 checks. Source packaging does not modify an installed plugin or global Codex
 configuration. See the [CLI setup guide](../../docs/getting-started.md).

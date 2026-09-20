@@ -14,7 +14,6 @@ const MAX_METADATA: u64 = 8 * 1024 * 1024;
 const MAX_FILES: usize = 10000;
 const REQUIRED: &[&str] = &[
     ".codex-plugin/plugin.json",
-    "hooks/hooks.json",
     "README.md",
     "LICENSE",
     "NOTICE.md",
@@ -99,7 +98,8 @@ fn allowed_file(name: &str) -> bool {
     if safe_path(name).is_err() {
         return false;
     }
-    if REQUIRED.contains(&name) {
+    // Existing installations may still contain the retired startup hook.
+    if REQUIRED.contains(&name) || name == "hooks/hooks.json" {
         return true;
     }
     let parts: Vec<_> = name.split('/').collect();

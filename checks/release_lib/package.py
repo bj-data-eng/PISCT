@@ -20,7 +20,7 @@ from .source import Source, require_target
 
 
 DATA_FILES = (
-    ".codex-plugin/plugin.json", "hooks/hooks.json", "README.md", "LICENSE", "NOTICE.md",
+    ".codex-plugin/plugin.json", "README.md", "LICENSE", "NOTICE.md",
     "docs/getting-started.md", "docs/how-to.md", "docs/reference.md", "docs/explanation.md",
 )
 

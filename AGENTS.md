@@ -15,7 +15,7 @@ PISCT is a Rust workspace for named local ledgers, a native read-only dashboard,
 | Native presentation | `crates/pisct-dashboard/` |
 | Markdown file validation | `crates/pisct-cli/src/markdown.rs` |
 | Process lifetime and commit grammar | `crates/pisct-process/`, `crates/pisct-commit/` |
-| Plugin distribution, installation, and startup hook | `.codex-plugin/plugin.json`, `hooks/hooks.json`, `checks/install-codex` |
+| Plugin distribution and installation | `.codex-plugin/plugin.json`, `checks/install-codex` |
 | Native release updates and recovery | `crates/pisct-cli/src/update/`, `crates/pisct-cli/src/update.rs` |
 | Package contract and verification | `checks/lib/release_contract.py`, `checks/release_lib/`, `checks/tests/`, `checks/plugin-validation` |
 | Reusable engineering guidance | `skills/` |

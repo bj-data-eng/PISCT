@@ -585,29 +585,17 @@ fn a_non_utf8_self_option_is_rejected_before_creating_files() {
     assert_eq!(fs::read_dir(&fixture.home).unwrap().count(), 0);
 }
 
-struct DeclaredHook {
+struct LegacyHook {
     command: String,
     timeout: Duration,
     plugin: PathBuf,
 }
 
-impl DeclaredHook {
+impl LegacyHook {
     fn new(fixture: &Fixture) -> Self {
-        // The declared hook is a distributed product artifact. Its real shell
-        // consumer exercises quoting and CLI dispatch after structured loading.
-        let hooks: serde_json::Value =
-            serde_json::from_str(include_str!("../../../hooks/hooks.json")).unwrap();
-        let sessions = hooks["hooks"]["SessionStart"]
-            .as_array()
-            .expect("session hooks");
-        assert_eq!(sessions.len(), 1);
-        assert_eq!(sessions[0]["matcher"], "^(startup|resume|clear)$");
-        let commands = sessions[0]["hooks"].as_array().unwrap();
-        assert_eq!(commands.len(), 1);
-        assert_eq!(commands[0]["type"], "command");
-        let command = commands[0]["command"].as_str().unwrap().to_owned();
-        let timeout = Duration::from_secs(commands[0]["timeout"].as_u64().unwrap());
-        assert_eq!(timeout, Duration::from_secs(10));
+        // Historical plugin caches may still invoke this supported CLI form.
+        let command = "\"$PLUGIN_ROOT/bin/pisct\" self install --hook".to_owned();
+        let timeout = Duration::from_secs(10);
         let plugin = fixture
             .directory
             .path()
@@ -635,9 +623,9 @@ impl DeclaredHook {
 }
 
 #[test]
-fn the_declared_hook_installs_from_a_spaced_plugin_path_and_repeats_quietly() {
+fn the_legacy_hook_installs_from_a_spaced_plugin_path_and_repeats_quietly() {
     let fixture = Fixture::new();
-    let hook = DeclaredHook::new(&fixture);
+    let hook = LegacyHook::new(&fixture);
     assert_success(&hook.start(&fixture).wait());
     fixture.assert_installed();
     let installed = FileState::read(&fixture.target());
@@ -656,9 +644,9 @@ fn the_declared_hook_installs_from_a_spaced_plugin_path_and_repeats_quietly() {
 }
 
 #[test]
-fn concurrent_declared_hooks_converge_on_one_usable_installation() {
+fn concurrent_legacy_hooks_converge_on_one_usable_installation() {
     let fixture = Fixture::new();
-    let hook = DeclaredHook::new(&fixture);
+    let hook = LegacyHook::new(&fixture);
     let processes: Vec<_> = (0..4).map(|_| hook.start(&fixture)).collect();
     let mut contended = 0;
     for process in processes {

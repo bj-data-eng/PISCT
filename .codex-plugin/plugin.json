@@ -19,7 +19,7 @@
   "interface": {
     "displayName": "PISCT",
     "shortDescription": "Named local ledgers and engineering skills",
-    "longDescription": "PISCT manages explicitly named local ledger workspaces with optional project groups. The pisct executable includes a read-only Markdown dashboard, Markdown and commit validation, and finite-command cleanup. An explicitly invoked planning skill stores plans as ordinary ledger revisions. After explicit hook trust, SessionStart manages pisct in ~/.local/bin without shell-profile edits or dependency downloads. This developer distribution targets Apple Silicon macOS and is not Developer ID signed or notarized.",
+    "longDescription": "PISCT manages explicitly named local ledger workspaces with optional project groups. The pisct executable includes a read-only Markdown dashboard, Markdown and commit validation, and finite-command cleanup. An explicitly invoked planning skill stores plans as ordinary ledger revisions. Explicit self install and self update commands manage pisct in ~/.local/bin without startup hooks or shell-profile edits. This developer distribution targets Apple Silicon macOS and is not Developer ID signed or notarized.",
     "developerName": "bj-data-eng",
     "category": "Developer Tools",
     "capabilities": [

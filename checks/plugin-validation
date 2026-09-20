@@ -34,24 +34,16 @@ def structured(root, packaged):
     if manifest.get("skills") != "./skills/" or "mcpServers" in manifest:
         raise ValueError("distribution paths do not resolve to the owned bundle")
     if any(key in manifest for key in ("agents", "agentProfiles", "hooks")):
-        raise ValueError("use default hook discovery and no custom profiles")
+        raise ValueError("plugin must not declare hooks or custom profiles")
     for name in ("agents", "agent-profiles", ".codex/agents", ".codex/config.toml"):
         path = root / name
         if path.exists() or path.is_symlink():
             raise ValueError(f"plugin must not distribute custom profiles: {path}")
     require_directory(root / "skills")
-    require_directory(root / "hooks")
+    if (root / "hooks").exists() or (root / "hooks").is_symlink():
+        raise ValueError("plugin must not distribute startup hooks")
     if (root / ".mcp.json").exists() or (root / ".mcp.json").is_symlink():
         raise ValueError("CLI-only distribution must not register an MCP server")
-    require_file(root / "hooks/hooks.json")
-    expected_hook = {"hooks": {"SessionStart": [{
-        "matcher": "^(startup|resume|clear)$",
-        "hooks": [{"type": "command",
-                   "command": '"$PLUGIN_ROOT/bin/pisct" self install --hook',
-                   "timeout": 10}],
-    }]}}
-    if json.loads((root / "hooks/hooks.json").read_text()) != expected_hook:
-        raise ValueError("unexpected hook events, command, matcher, or timeout")
     require_directory(root / "bin", optional=not packaged)
     require_file(root / "bin/pisct", optional=not packaged, executable=True)
     if packaged:

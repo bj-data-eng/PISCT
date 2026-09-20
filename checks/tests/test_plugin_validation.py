@@ -15,7 +15,7 @@ class PluginValidation(unittest.TestCase):
         self.addCleanup(self.temporary.cleanup)
         self.package = Path(self.temporary.name) / "pisct"
         self.package.mkdir()
-        for name in (".codex-plugin", "hooks", "skills"):
+        for name in (".codex-plugin", "skills"):
             shutil.copytree(ROOT / name, self.package / name)
         (self.package / "bin").mkdir()
         path = self.package / "bin/pisct"
