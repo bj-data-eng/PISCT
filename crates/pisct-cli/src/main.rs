@@ -4,15 +4,19 @@ mod commit;
 mod install;
 mod ledger_cli;
 mod markdown;
+mod update;
 
 use std::{io::Write, process::ExitCode};
 
 const SELF_HELP: &str = "Usage:
   pisct self install [--hook]
   pisct self uninstall
+  pisct self update [--version VERSION] [--check] [--json]
   pisct self --help
 
 Install the bundled pisct at ~/.local/bin, or remove its managed installation.
+Update the complete installed plugin and executable with self update; use
+self update --help for release selection, prerequisites, and recovery guidance.
 The executable is atomically replaced. An exact owned legacy dashboard companion
 is retired after publication, with ownership retained for interruption recovery.
 No symlinks or version history. Unowned legacy companions are left untouched.
@@ -48,6 +52,7 @@ fn main() -> ExitCode {
 fn self_command(mut args: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
     match args.next().as_deref().and_then(|value| value.to_str()) {
         Some("--help") if args.next().is_none() => output(SELF_HELP),
+        Some("update") => update::execute(args),
         Some(operation @ ("install" | "uninstall")) => {
             let uninstall = operation == "uninstall";
             match args.next().as_deref() {

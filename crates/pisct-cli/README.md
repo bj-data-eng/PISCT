@@ -94,9 +94,11 @@ pisct run --timeout-seconds 900 -- cargo test --offline --locked -p package
 pisct commit validate --file message.txt
 pisct self install
 pisct self uninstall
+pisct self update --check
+pisct self update
 ```
 
-Help, version, supervision, host status, Markdown and commit validation do not open ledger
+Help, version, supervision, self update, host status, Markdown and commit validation do not open ledger
 databases. `pisct-process` owns cleanup, native arguments, signals, parent loss
 and child status. `pisct-commit` owns pure grammar; validation reads bounded UTF-8
 without creating commits or establishing semantic truth. Their existing exit

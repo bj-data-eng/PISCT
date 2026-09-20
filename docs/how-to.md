@@ -70,3 +70,21 @@ Run `pisct commit --help` for the supported validation form. It validates a prop
 The startup hook installs the validated packaged `pisct` executable without shell-profile edits. Before a fresh pre-stable install, manually remove any existing PISCT plugin and marketplace registration. The installer leaves old data, unrelated plugins, and configuration intact; malformed incoming packages remain rejected.
 
 The current package validator accepts the single-executable package shape. To install a historical archive containing a separate dashboard executable, use the installer from that archive's corresponding release.
+
+## Update an installed package
+
+Run `pisct self update --check` to check the latest stable GitHub release, then
+`pisct self update` to update the managed PISCT plugin, skills, and executable.
+Use `--version 0.14.2` to select an exact published version, or `--json` for a
+machine-readable result. Downgrades are rejected. The command requires `gh` with
+access to the release repository and `codex` on PATH; the updater runs entirely
+in Rust and does not use Python.
+
+This explicit command may re-enable a disabled PISCT plugin. It preserves ledger
+databases, unrelated plugins, and Codex configuration. Restart Codex afterward
+to load the new skills. The startup hook does not check for updates.
+
+If interrupted, rerun the same command. A recorded update remains pinned to its
+selected release; a complete staged package is reused without another download.
+Modified or unrecognized installation files remain conflicts, with recovery
+files retained for inspection. Do not remove the update journal to bypass one.

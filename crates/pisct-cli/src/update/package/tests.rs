@@ -1,0 +1,324 @@
+use super::*;
+use tempfile::TempDir;
+
+fn fixture() -> TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o755)).unwrap();
+    let mut files = BTreeMap::new();
+    for path in REQUIRED {
+        files.insert(*path, b"payload\n".to_vec());
+    }
+    files.insert(
+        ".codex-plugin/plugin.json",
+        br#"{"name":"pisct","version":"1.2.3","skills":"./skills/"}"#.to_vec(),
+    );
+    files.insert("skills/example/SKILL.md", b"# Example\n".to_vec());
+    files.insert("licenses/example/LICENSE", b"license\n".to_vec());
+    let mut rows = Vec::new();
+    for (path, bytes) in files {
+        let output = dir.path().join(path);
+        fs::create_dir_all(output.parent().unwrap()).unwrap();
+        fs::write(&output, &bytes).unwrap();
+        let mode = if path.starts_with("bin/") {
+            0o755
+        } else {
+            0o644
+        };
+        fs::set_permissions(output, fs::Permissions::from_mode(mode)).unwrap();
+        rows.push(Payload {
+            path: path.into(),
+            size: bytes.len() as u64,
+            sha256: digest(bytes.as_slice()).unwrap(),
+            mode,
+        });
+    }
+    let metadata = Metadata {
+        schema_version: 1,
+        source_commit: "a".repeat(40),
+        target: TARGET.into(),
+        bundle: Bundle {
+            name: "pisct".into(),
+            version: "1.2.3".into(),
+        },
+        components: COMPONENTS
+            .iter()
+            .map(|name| ((*name).into(), "1.0.0".into()))
+            .collect(),
+        files: rows,
+    };
+    fs::write(
+        dir.path().join(METADATA),
+        serde_json::to_vec(&metadata).unwrap(),
+    )
+    .unwrap();
+    fs::set_permissions(dir.path().join(METADATA), fs::Permissions::from_mode(0o644)).unwrap();
+    dir
+}
+fn archive(root: &Path, output: &Path, extra: Option<(&str, tar::EntryType)>) {
+    let file = File::create(output).unwrap();
+    let encoder = flate2::write::GzEncoder::new(file, flate2::Compression::fast());
+    let mut builder = tar::Builder::new(encoder);
+    builder.mode(tar::HeaderMode::Deterministic);
+    builder
+        .append_dir_all("pisct-1.2.3-aarch64-apple-darwin", root)
+        .unwrap();
+    if let Some((path, kind)) = extra {
+        let mut header = tar::Header::new_gnu();
+        header.set_size(0);
+        header.set_mode(0o644);
+        header.set_entry_type(kind);
+        if kind.is_symlink() || kind.is_hard_link() {
+            header.set_link_name("README.md").unwrap();
+        }
+        header.set_cksum();
+        builder
+            .append_data(&mut header, path, std::io::empty())
+            .unwrap();
+    }
+    builder.into_inner().unwrap().finish().unwrap();
+    let hash = digest(File::open(output).unwrap()).unwrap();
+    fs::write(
+        output.with_file_name(format!(
+            "{}.sha256",
+            output.file_name().unwrap().to_str().unwrap()
+        )),
+        format!(
+            "{hash}  {}\n",
+            output.file_name().unwrap().to_str().unwrap()
+        ),
+    )
+    .unwrap();
+}
+#[test]
+fn valid_tree_and_archive_preserve_complete_package() {
+    let tree = fixture();
+    let target = tempfile::tempdir().unwrap();
+    let staging = tempfile::tempdir().unwrap();
+    let expected = validate_tree(tree.path()).unwrap();
+    let file = target
+        .path()
+        .join("pisct-1.2.3-aarch64-apple-darwin.tar.gz");
+    archive(tree.path(), &file, None);
+    assert_eq!(extract(&file, staging.path(), "1.2.3").unwrap(), expected);
+    assert_eq!(
+        fs::read(staging.path().join("README.md")).unwrap(),
+        b"payload\n"
+    );
+    assert_eq!(
+        fs::metadata(staging.path().join("bin/pisct"))
+            .unwrap()
+            .mode()
+            & 0o777,
+        0o755
+    );
+}
+#[test]
+fn corrupted_payload_and_foreign_entries_are_rejected() {
+    let tree = fixture();
+    fs::write(tree.path().join("README.md"), b"corrupt\n").unwrap();
+    assert!(
+        validate_tree(tree.path())
+            .unwrap_err()
+            .contains("hash mismatch")
+    );
+    let tree = fixture();
+    fs::write(tree.path().join("foreign"), "extra").unwrap();
+    assert!(
+        validate_tree(tree.path())
+            .unwrap_err()
+            .contains("unexpected payload")
+    );
+}
+#[test]
+fn filesystem_links_and_extra_directories_are_rejected() {
+    for hard in [false, true] {
+        let tree = fixture();
+        let file = tree.path().join("README.md");
+        fs::remove_file(&file).unwrap();
+        if hard {
+            fs::hard_link(tree.path().join("LICENSE"), &file).unwrap();
+        } else {
+            std::os::unix::fs::symlink(tree.path().join("LICENSE"), &file).unwrap();
+        }
+        assert!(validate_tree(tree.path()).unwrap_err().contains("linked"));
+    }
+    let tree = fixture();
+    fs::create_dir(tree.path().join("empty-extra")).unwrap();
+    assert!(
+        validate_tree(tree.path())
+            .unwrap_err()
+            .contains("unexpected package directory")
+    );
+}
+#[test]
+fn malformed_metadata_is_rejected_before_payload_use() {
+    let tree = fixture();
+    let bytes = fs::read(tree.path().join(METADATA)).unwrap();
+    for edit in [
+        "duplicate",
+        "case",
+        "size",
+        "mode",
+        "version",
+        "component",
+        "unknown",
+    ] {
+        let mut v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        match edit {
+            "duplicate" => {
+                let text = String::from_utf8(bytes.clone()).unwrap().replacen(
+                    '{',
+                    "{\"schemaVersion\":1,",
+                    1,
+                );
+                assert!(
+                    metadata(text.as_bytes())
+                        .unwrap_err()
+                        .contains("duplicate JSON key")
+                );
+                continue;
+            }
+            "case" => {
+                let row = v["files"][1].clone();
+                v["files"].as_array_mut().unwrap().push(row);
+            }
+            "size" => v["files"][0]["size"] = (MAX_BYTES + 1).into(),
+            "mode" => v["files"][0]["mode"] = 0o777.into(),
+            "version" => v["bundle"]["version"] = "01.2.3".into(),
+            "component" => {
+                v["components"].as_object_mut().unwrap().remove("pisct-cli");
+            }
+            "unknown" => v["extra"] = true.into(),
+            _ => unreachable!(),
+        }
+        assert!(
+            metadata(&serde_json::to_vec(&v).unwrap()).is_err(),
+            "{edit}"
+        );
+    }
+}
+#[test]
+fn archive_links_and_duplicate_paths_are_rejected_without_writes() {
+    for (path, kind) in [
+        (
+            "pisct-1.2.3-aarch64-apple-darwin/link",
+            tar::EntryType::Symlink,
+        ),
+        (
+            "pisct-1.2.3-aarch64-apple-darwin/link",
+            tar::EntryType::Link,
+        ),
+        (
+            "pisct-1.2.3-aarch64-apple-darwin/README.md",
+            tar::EntryType::Regular,
+        ),
+    ] {
+        let tree = fixture();
+        let download = tempfile::tempdir().unwrap();
+        let staging = tempfile::tempdir().unwrap();
+        let file = download
+            .path()
+            .join("pisct-1.2.3-aarch64-apple-darwin.tar.gz");
+        archive(tree.path(), &file, Some((path, kind)));
+        assert!(extract(&file, staging.path(), "1.2.3").is_err());
+        assert!(fs::read_dir(staging.path()).unwrap().next().is_none());
+    }
+}
+#[test]
+fn checksum_and_version_mismatches_are_rejected() {
+    let tree = fixture();
+    let download = tempfile::tempdir().unwrap();
+    let staging = tempfile::tempdir().unwrap();
+    let file = download
+        .path()
+        .join("pisct-1.2.3-aarch64-apple-darwin.tar.gz");
+    archive(tree.path(), &file, None);
+    assert!(
+        extract(&file, staging.path(), "1.2.4")
+            .unwrap_err()
+            .contains("filename")
+    );
+    fs::write(
+        file.with_file_name("pisct-1.2.3-aarch64-apple-darwin.tar.gz.sha256"),
+        format!(
+            "{}  pisct-1.2.3-aarch64-apple-darwin.tar.gz\n",
+            "0".repeat(64)
+        ),
+    )
+    .unwrap();
+    assert!(
+        extract(&file, staging.path(), "1.2.3")
+            .unwrap_err()
+            .contains("checksum mismatch")
+    );
+}
+#[test]
+fn unsafe_relative_paths_are_rejected() {
+    for path in [
+        "../escape",
+        "/absolute",
+        "ok/../escape",
+        "ok//double",
+        "ok/./dot",
+        "ok\\windows",
+        "ok/é",
+    ] {
+        assert!(safe_path(path).is_err());
+    }
+}
+
+#[test]
+fn archive_traversal_is_rejected_before_extraction() {
+    let download = tempfile::tempdir().unwrap();
+    let staging = tempfile::tempdir().unwrap();
+    let file = download
+        .path()
+        .join("pisct-1.2.3-aarch64-apple-darwin.tar.gz");
+    let encoder =
+        flate2::write::GzEncoder::new(File::create(&file).unwrap(), flate2::Compression::fast());
+    let mut builder = tar::Builder::new(encoder);
+    builder.mode(tar::HeaderMode::Deterministic);
+    let mut header = tar::Header::new_gnu();
+    header.set_size(0);
+    header.set_mode(0o644);
+    header.set_entry_type(tar::EntryType::Regular);
+    // A malicious header cannot be produced through Builder's checked path API.
+    header.as_mut_bytes()[..9].copy_from_slice(b"../escape");
+    header.set_cksum();
+    builder.append(&header, std::io::empty()).unwrap();
+    builder.into_inner().unwrap().finish().unwrap();
+    let hash = digest(File::open(&file).unwrap()).unwrap();
+    fs::write(
+        file.with_file_name("pisct-1.2.3-aarch64-apple-darwin.tar.gz.sha256"),
+        format!("{hash}  pisct-1.2.3-aarch64-apple-darwin.tar.gz\n"),
+    )
+    .unwrap();
+    assert!(
+        extract(&file, staging.path(), "1.2.3")
+            .unwrap_err()
+            .contains("unsafe package path")
+    );
+    assert!(fs::read_dir(staging.path()).unwrap().next().is_none());
+    assert!(!download.path().join("escape").exists());
+}
+
+#[test]
+#[ignore = "requires an explicitly selected published archive via PISCT_TEST_ARCHIVE"]
+fn real_published_archive_extracts_with_the_native_validator() {
+    let path = std::env::var_os("PISCT_TEST_ARCHIVE")
+        .expect("PISCT_TEST_ARCHIVE must name a published archive");
+    let path = Path::new(&path);
+    let version = path
+        .file_name()
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .strip_prefix("pisct-")
+        .unwrap()
+        .strip_suffix("-aarch64-apple-darwin.tar.gz")
+        .unwrap();
+    let staging = tempfile::tempdir().unwrap();
+    let result = extract(path, staging.path(), version).unwrap();
+    assert_eq!(result.bundle.version, version);
+    assert_eq!(validate_tree(staging.path()).unwrap(), result);
+}

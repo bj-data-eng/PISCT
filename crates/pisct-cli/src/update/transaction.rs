@@ -1,0 +1,924 @@
+//! Recoverable managed marketplace replacement. Codex owns registration and trust.
+use super::package::{self, Metadata};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::{
+    ffi::{OsStr, OsString},
+    fs::{self, File, OpenOptions},
+    path::{Path, PathBuf},
+};
+
+type Result<T> = std::result::Result<T, String>;
+const OWNER: &str = "pisct-release-installer";
+
+pub(super) struct Installed {
+    pub(super) version: String,
+    pub(super) pending: Option<String>,
+    pub(super) pending_package: Option<PathBuf>,
+}
+
+fn error(e: impl std::fmt::Display) -> String {
+    e.to_string()
+}
+fn ensure(condition: bool, message: &str) -> Result<()> {
+    if condition {
+        Ok(())
+    } else {
+        Err(message.into())
+    }
+}
+fn regular(path: &Path) -> Result<()> {
+    let m = fs::symlink_metadata(path).map_err(error)?;
+    ensure(
+        m.is_file() && m.nlink() == 1,
+        &format!("expected an unlinked regular file: {}", path.display()),
+    )
+}
+fn directory(path: &Path) -> Result<()> {
+    ensure(
+        fs::symlink_metadata(path).map_err(error)?.is_dir(),
+        &format!("expected a regular directory: {}", path.display()),
+    )
+}
+fn read_json(path: &Path) -> Result<Value> {
+    regular(path)?;
+    ensure(
+        fs::metadata(path).map_err(error)?.len() < 16 * 1024 * 1024,
+        "managed metadata exceeds size limit",
+    )?;
+    serde_json::from_slice(&fs::read(path).map_err(error)?).map_err(error)
+}
+fn sync(path: &Path) -> Result<()> {
+    File::open(path).and_then(|f| f.sync_all()).map_err(error)
+}
+fn write_json(path: &Path, value: &impl Serialize) -> Result<()> {
+    let parent = path.parent().ok_or("missing journal parent")?;
+    use std::io::Write;
+    let temporary = path.with_extension("json.tmp");
+    if temporary.try_exists().map_err(error)? {
+        regular(&temporary)?;
+        fs::remove_file(&temporary).map_err(error)?;
+    }
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temporary)
+        .map_err(error)?;
+    file.write_all(&serde_json::to_vec(value).map_err(error)?)
+        .map_err(error)?;
+    file.sync_all().map_err(error)?;
+    fs::rename(&temporary, path).map_err(error)?;
+    sync(parent)
+}
+fn base() -> Result<PathBuf> {
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .ok_or("HOME is missing")?;
+    let data = std::env::var_os("XDG_DATA_HOME")
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or(home.join(".local/share"));
+    ensure(data.is_absolute(), "application data path must be absolute")?;
+    let base = data.join("pisct/.plugin-install");
+    for ancestor in base.ancestors() {
+        directory(ancestor)?;
+    }
+    ensure(
+        read_json(&base.join("INSTALLER.json"))? == json!({"schemaVersion":2,"owner":OWNER}),
+        "unrecognized installer ownership; use a managed PISCT installation",
+    )?;
+    let m = fs::metadata(&base).map_err(error)?;
+    ensure(
+        m.uid() == rustix::process::getuid().as_raw() && m.mode() & 0o022 == 0,
+        "installer directory must be user-owned and not group/world writable",
+    )?;
+    let allowed = [
+        "INSTALLER.json",
+        "install.lock",
+        "stage",
+        "rollback",
+        "transaction.json",
+        "transaction.json.tmp",
+    ];
+    for entry in fs::read_dir(&base).map_err(error)? {
+        let entry = entry.map_err(error)?;
+        ensure(
+            allowed.iter().any(|n| entry.file_name() == OsStr::new(n)),
+            "unexpected files in installer directory",
+        )?;
+        ensure(
+            !entry.file_type().map_err(error)?.is_symlink(),
+            "symlink in installer state",
+        )?;
+    }
+    base.canonicalize().map_err(error)
+}
+fn command_json(args: &[&OsStr]) -> Result<Value> {
+    let args: Vec<OsString> = args.iter().map(|a| a.to_os_string()).collect();
+    let output = super::command(OsStr::new("codex"), &args)?;
+    serde_json::from_slice(&output.stdout).map_err(error)
+}
+fn codex_state(root: &Path, require_enabled: bool) -> Result<String> {
+    let markets = command_json(&[
+        OsStr::new("plugin"),
+        OsStr::new("marketplace"),
+        OsStr::new("list"),
+        OsStr::new("--json"),
+    ])?;
+    let plugins = command_json(&[
+        OsStr::new("plugin"),
+        OsStr::new("list"),
+        OsStr::new("--json"),
+    ])?;
+    let markets = markets["marketplaces"]
+        .as_array()
+        .ok_or("unexpected Codex marketplace response")?;
+    let ours: Vec<_> = markets.iter().filter(|v| v["name"] == "pisct").collect();
+    ensure(
+        ours.len() == 1
+            && ours[0]["root"]
+                .as_str()
+                .is_some_and(|p| Path::new(p) == root),
+        "PISCT marketplace is not the managed local installation",
+    )?;
+    let plugins = plugins["installed"]
+        .as_array()
+        .ok_or("unexpected Codex plugin response")?;
+    let ours: Vec<_> = plugins
+        .iter()
+        .filter(|v| {
+            v["name"] == "pisct"
+                || v["pluginId"]
+                    .as_str()
+                    .is_some_and(|s| s.starts_with("pisct@"))
+        })
+        .collect();
+    ensure(ours.len() == 1, "expected exactly one managed PISCT plugin")?;
+    let plugin = ours[0];
+    ensure(
+        plugin["pluginId"] == "pisct@pisct"
+            && plugin["installed"] == true
+            && plugin["source"] == json!({"source":"local","path":root.join("plugins/pisct")}),
+        "PISCT plugin has an unrecognized installation source",
+    )?;
+    ensure(
+        !require_enabled || plugin["enabled"] == true,
+        "Codex did not enable the updated plugin",
+    )?;
+    plugin["version"]
+        .as_str()
+        .map(str::to_owned)
+        .ok_or("missing installed plugin version".into())
+}
+fn marketplace() -> Value {
+    json!({"name":"pisct","interface":{"displayName":"PISCT"},"plugins":[{"name":"pisct","source":{"source":"local","path":"./plugins/pisct"},"policy":{"installation":"AVAILABLE","authentication":"ON_INSTALL"},"category":"Developer Tools"}]})
+}
+fn entries(path: &Path, allowed: &[&str]) -> Result<()> {
+    directory(path)?;
+    let names = fs::read_dir(path)
+        .map_err(error)?
+        .map(|e| e.map(|e| e.file_name()).map_err(error))
+        .collect::<Result<Vec<_>>>()?;
+    ensure(
+        names.len() == allowed.len()
+            && names
+                .iter()
+                .all(|n| allowed.iter().any(|a| n == OsStr::new(a))),
+        &format!("unexpected managed files: {}", path.display()),
+    )
+}
+fn validate_market(path: &Path) -> Result<Metadata> {
+    entries(path, &[".agents", "plugins"])?;
+    entries(&path.join(".agents"), &["plugins"])?;
+    entries(&path.join(".agents/plugins"), &["marketplace.json"])?;
+    entries(&path.join("plugins"), &["pisct"])?;
+    ensure(
+        read_json(&path.join(".agents/plugins/marketplace.json"))? == marketplace(),
+        "managed marketplace definition changed",
+    )?;
+    package::validate_tree(&path.join("plugins/pisct"))
+}
+fn metadata_value(metadata: &Metadata) -> Result<Value> {
+    serde_json::to_value(metadata).map_err(error)
+}
+fn matches(path: &Path, expected: &Value) -> Result<()> {
+    ensure(
+        metadata_value(&validate_market(path)?)? == *expected,
+        "managed package differs from transaction; preserve files and inspect the conflict",
+    )
+}
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Journal {
+    schema_version: u32,
+    phase: String,
+    old: Value,
+    target: Value,
+}
+fn journal(base: &Path) -> Result<Option<Journal>> {
+    let path = base.join("transaction.json");
+    if !path.try_exists().map_err(error)? {
+        return Ok(None);
+    }
+    let journal: Journal = serde_json::from_value(read_json(&path)?).map_err(error)?;
+    ensure(
+        journal.schema_version == 3
+            && ["preparing", "prepared", "complete"].contains(&journal.phase.as_str()),
+        "unrecognized installer transaction",
+    )?;
+    Ok(Some(journal))
+}
+pub(super) fn installed() -> Result<Installed> {
+    let base = base()?;
+    let root = base
+        .parent()
+        .ok_or("missing installer parent")?
+        .join("marketplace");
+    let recovery = journal(&base)?;
+    let version = if root.exists() {
+        codex_state(&root, false)?
+    } else {
+        missing_source_version(
+            &base,
+            recovery
+                .as_ref()
+                .ok_or("missing managed source without recovery journal")?,
+        )?
+    };
+    let pending = recovery
+        .as_ref()
+        .and_then(|j| j.target["bundle"]["version"].as_str().map(str::to_owned));
+    let pending_package = recovery.as_ref().and_then(|journal| {
+        [root.join("plugins/pisct"), base.join("stage/plugins/pisct")]
+            .into_iter()
+            .find(|path| {
+                package::validate_tree(path)
+                    .and_then(|m| metadata_value(&m))
+                    .is_ok_and(|m| m == journal.target)
+            })
+    });
+    if let Some(journal) = recovery {
+        if root.exists() {
+            let value = metadata_value(&validate_market(&root)?)?;
+            ensure(
+                value == journal.old || value == journal.target,
+                "current package conflicts with update journal",
+            )?;
+        } else {
+            matches(&base.join("rollback"), &journal.old)?;
+        }
+    } else {
+        validate_market(&root)?;
+    }
+    Ok(Installed {
+        version,
+        pending,
+        pending_package,
+    })
+}
+struct Lock(File);
+impl Drop for Lock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+fn lock(base: &Path) -> Result<Lock> {
+    let path = base.join("install.lock");
+    regular(&path)?;
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
+        .open(&path)
+        .map_err(error)?;
+    file.try_lock()
+        .map_err(|e| format!("another installer holds the update lock: {e}"))?;
+    let temporary = base.join("transaction.json.tmp");
+    if temporary.try_exists().map_err(error)? {
+        regular(&temporary)?;
+        fs::remove_file(temporary).map_err(error)?;
+    }
+    Ok(Lock(file))
+}
+fn copy_tree(from: &Path, to: &Path) -> Result<()> {
+    directory(from)?;
+    fs::create_dir(to).map_err(error)?;
+    for entry in fs::read_dir(from).map_err(error)? {
+        let entry = entry.map_err(error)?;
+        let source = entry.path();
+        let target = to.join(entry.file_name());
+        if entry.file_type().map_err(error)?.is_dir() {
+            copy_tree(&source, &target)?;
+        } else {
+            regular(&source)?;
+            let copying = target.with_file_name(format!(
+                "{}.copying",
+                target
+                    .file_name()
+                    .ok_or("missing payload name")?
+                    .to_string_lossy()
+            ));
+            fs::copy(&source, &copying).map_err(error)?;
+            File::open(&copying)
+                .and_then(|f| f.sync_all())
+                .map_err(error)?;
+            fs::rename(copying, target).map_err(error)?;
+        }
+    }
+    sync(to)
+}
+fn promote(base: &Path, journal: &Journal) -> Result<()> {
+    let current = base
+        .parent()
+        .ok_or("missing installer parent")?
+        .join("marketplace");
+    let rollback = base.join("rollback");
+    let stage = base.join("stage");
+    if rollback.exists() {
+        matches(&rollback, &journal.old)?;
+    }
+    if current.exists() {
+        let value = metadata_value(&validate_market(&current)?)?;
+        if value == journal.target {
+            if stage.exists() {
+                ensure(
+                    journal.old == journal.target && !rollback.exists(),
+                    "unexpected staged package after promotion",
+                )?;
+                matches(&stage, &journal.target)?;
+                fs::remove_dir_all(&stage).map_err(error)?;
+                sync(base)?;
+            }
+            return Ok(());
+        }
+        ensure(
+            value == journal.old && !rollback.exists(),
+            "unexpected current/rollback update state",
+        )?;
+        matches(&stage, &journal.target)?;
+        fs::rename(&current, &rollback).map_err(error)?;
+        sync(base)?;
+        sync(base.parent().ok_or("missing installer parent")?)?;
+    }
+    matches(&rollback, &journal.old)?;
+    matches(&stage, &journal.target)?;
+    fs::rename(stage, current).map_err(error)?;
+    sync(base)?;
+    sync(base.parent().ok_or("missing installer parent")?)
+}
+pub(super) fn apply(staged: &Path, metadata: &Metadata) -> Result<()> {
+    let base = base()?;
+    let guard = lock(&base)?;
+    let current = base
+        .parent()
+        .ok_or("missing installer parent")?
+        .join("marketplace");
+    let staged = staged.to_path_buf();
+    ensure(
+        metadata_value(&package::validate_tree(&staged)?)? == metadata_value(metadata)?,
+        "staged package metadata changed",
+    )?;
+    let staged = if !current.exists() {
+        let recovery = journal(&base)?.ok_or("missing managed source without recovery journal")?;
+        missing_source_version(&base, &recovery)?;
+        ensure(
+            recovery.target == metadata_value(metadata)?,
+            "unfinished update must use exact same release",
+        )?;
+        let source_was_stage = staged == base.join("stage/plugins/pisct");
+        promote(&base, &recovery)?;
+        if source_was_stage {
+            current.join("plugins/pisct")
+        } else {
+            staged
+        }
+    } else {
+        staged
+    };
+    let installed_version = codex_state(&current, false)?;
+    ensure(
+        version_key(&metadata.bundle.version)? >= version_key(&installed_version)?,
+        "refusing a release downgrade",
+    )?;
+    let target = metadata_value(metadata)?;
+    ensure(
+        metadata_value(&package::validate_tree(&staged)?)? == target,
+        "staged package metadata changed",
+    )?;
+    let mut journal = if let Some(journal) = journal(&base)? {
+        ensure(
+            journal.target == target,
+            "unfinished update must be retried with the exact same release",
+        )?;
+        journal
+    } else {
+        ensure(
+            !base.join("stage").exists() && !base.join("rollback").exists(),
+            "unrecognized staging or rollback residue",
+        )?;
+        let old = metadata_value(&validate_market(&current)?)?;
+        ensure(
+            old["bundle"]["version"] == installed_version,
+            "managed source and installed plugin versions differ",
+        )?;
+        ensure(
+            old["bundle"]["version"] != target["bundle"]["version"] || old == target,
+            "same-version release contents differ from installed package",
+        )?;
+        let journal = Journal {
+            schema_version: 3,
+            phase: "preparing".into(),
+            old,
+            target,
+        };
+        write_json(&base.join("transaction.json"), &journal)?;
+        journal
+    };
+    if journal.phase == "preparing" {
+        let market = base.join("stage");
+        prepare_stage(&market, &staged, &journal.target)?;
+        journal.phase = "prepared".into();
+        write_json(&base.join("transaction.json"), &journal)?;
+    }
+    if journal.phase == "complete" {
+        verify_completion(&current, &journal.target)?;
+        matches(&current, &journal.target)?;
+        cleanup(&base, &journal)?;
+        guard.0.unlock().map_err(error)?;
+        return Ok(());
+    }
+    promote(&base, &journal)?;
+    command_json(&[
+        OsStr::new("plugin"),
+        OsStr::new("add"),
+        OsStr::new("pisct@pisct"),
+        OsStr::new("--json"),
+    ])?;
+    let expected = journal.target["bundle"]["version"]
+        .as_str()
+        .ok_or("missing target version")?;
+    ensure(
+        codex_state(&current, true)? == expected,
+        "Codex did not confirm target plugin version; retry exact release",
+    )?;
+    let executable = current.join("plugins/pisct/bin/pisct");
+    super::command(
+        executable.as_os_str(),
+        &[OsString::from("self"), OsString::from("install")],
+    )?;
+    matches(&current, &journal.target)?;
+    verify_completion(&current, &journal.target)?;
+    journal.phase = "complete".into();
+    write_json(&base.join("transaction.json"), &journal)?;
+    cleanup(&base, &journal)?;
+    guard.0.unlock().map_err(error)?;
+    Ok(())
+}
+
+// Cleanup is restartable even after individual old payload files were removed.
+fn cleanup(base: &Path, journal: &Journal) -> Result<()> {
+    let backup = base.join("rollback");
+    if backup.exists() {
+        let mut expected = std::collections::BTreeMap::<PathBuf, Vec<u8>>::new();
+        expected.insert(
+            PathBuf::from(".agents/plugins/marketplace.json"),
+            serde_json::to_vec(&marketplace()).map_err(error)?,
+        );
+        clean_remaining(&backup, &backup, &journal.old, &expected)?;
+    }
+    fs::remove_file(base.join("transaction.json")).map_err(error)?;
+    sync(base)
+}
+fn clean_remaining(
+    root: &Path,
+    path: &Path,
+    metadata: &Value,
+    special: &std::collections::BTreeMap<PathBuf, Vec<u8>>,
+) -> Result<()> {
+    directory(path)?;
+    let relative = path.strip_prefix(root).map_err(error)?;
+    if !relative.as_os_str().is_empty() {
+        let prefix = format!(
+            "{}/",
+            relative.to_str().ok_or("non-UTF8 managed directory")?
+        );
+        let known = [".agents/", ".agents/plugins/", "plugins/", "plugins/pisct/"]
+            .contains(&prefix.as_str())
+            || metadata["files"].as_array().is_some_and(|files| {
+                files.iter().any(|v| {
+                    v["path"]
+                        .as_str()
+                        .is_some_and(|p| format!("plugins/pisct/{p}").starts_with(&prefix))
+                })
+            });
+        ensure(known, "unknown directory in managed cleanup")?;
+    }
+    for entry in fs::read_dir(path).map_err(error)? {
+        let entry = entry.map_err(error)?;
+        let file = entry.path();
+        if entry.file_type().map_err(error)?.is_dir() {
+            clean_remaining(root, &file, metadata, special)?;
+        } else {
+            regular(&file)?;
+            let relative = file.strip_prefix(root).map_err(error)?;
+            let spelling = relative.to_str().ok_or("non-UTF8 managed path")?;
+            if spelling == ".agents/plugins/marketplace.json.tmp"
+                || spelling.strip_suffix(".copying").is_some_and(|original| {
+                    original == "plugins/pisct/RELEASE-METADATA.json"
+                        || original.strip_prefix("plugins/pisct/").is_some_and(|p| {
+                            metadata["files"]
+                                .as_array()
+                                .is_some_and(|files| files.iter().any(|f| f["path"] == p))
+                        })
+                })
+            {
+                fs::remove_file(&file).map_err(error)?;
+                continue;
+            }
+            if special.contains_key(relative) {
+                ensure(
+                    read_json(&file)? == marketplace(),
+                    "modified rollback marketplace",
+                )?;
+            } else if relative == Path::new("plugins/pisct/RELEASE-METADATA.json") {
+                ensure(read_json(&file)? == *metadata, "modified rollback metadata")?;
+            } else {
+                let payload = relative
+                    .strip_prefix("plugins/pisct")
+                    .map_err(error)?
+                    .to_str()
+                    .ok_or("non-UTF8 backup filename")?;
+                let record = metadata["files"]
+                    .as_array()
+                    .ok_or("missing backup inventory")?
+                    .iter()
+                    .find(|v| v["path"] == payload)
+                    .ok_or("unknown backup file")?;
+                ensure(
+                    fs::metadata(&file).map_err(error)?.len()
+                        == record["size"].as_u64().ok_or("missing backup size")?,
+                    "modified rollback payload size",
+                )?;
+                let bytes = fs::read(&file).map_err(error)?;
+                ensure(
+                    record["size"].as_u64() == Some(bytes.len() as u64)
+                        && record["sha256"].as_str() == Some(digest(&bytes).as_str()),
+                    "modified rollback payload",
+                )?;
+            }
+            fs::remove_file(&file).map_err(error)?;
+        }
+    }
+    fs::remove_dir(path).map_err(error)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::symlink;
+
+    #[test]
+    fn copying_rejects_symlinks_instead_of_following_external_content() {
+        let temporary = tempfile::tempdir().unwrap();
+        let source = temporary.path().join("source");
+        fs::create_dir(&source).unwrap();
+        fs::write(temporary.path().join("external"), b"unchanged").unwrap();
+        symlink(temporary.path().join("external"), source.join("link")).unwrap();
+        assert!(copy_tree(&source, &temporary.path().join("target")).is_err());
+        assert_eq!(
+            fs::read(temporary.path().join("external")).unwrap(),
+            b"unchanged"
+        );
+    }
+    #[test]
+    fn stable_lock_is_nonblocking_and_explicitly_released_with_duplicate_descriptor() {
+        let temporary = tempfile::tempdir().unwrap();
+        File::create(temporary.path().join("install.lock")).unwrap();
+        let guard = lock(temporary.path()).unwrap();
+        let duplicate = guard.0.try_clone().unwrap();
+        assert!(lock(temporary.path()).is_err());
+        drop(guard);
+        let second = lock(temporary.path()).unwrap();
+        assert!(temporary.path().join("install.lock").is_file());
+        drop(second);
+        drop(duplicate);
+    }
+    #[test]
+    fn cleanup_restarts_after_prior_payload_files_were_removed() {
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path().join("rollback");
+        fs::create_dir_all(root.join("plugins/pisct")).unwrap();
+        fs::write(root.join("plugins/pisct/README.md"), b"old").unwrap();
+        let old = json!({"files":[{"path":"README.md","size":3,"sha256":digest(b"old")},{"path":"LICENSE","size":0,"sha256":digest(b"")}]});
+        let journal = Journal {
+            schema_version: 3,
+            phase: "complete".into(),
+            old,
+            target: json!({}),
+        };
+        write_json(&temporary.path().join("transaction.json"), &journal).unwrap();
+        cleanup(temporary.path(), &journal).unwrap();
+        assert!(!root.exists());
+        assert!(!temporary.path().join("transaction.json").exists());
+    }
+    #[test]
+    fn modified_remaining_backup_file_is_preserved_as_conflict() {
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path().join("rollback");
+        fs::create_dir_all(root.join("plugins/pisct")).unwrap();
+        fs::write(root.join("plugins/pisct/README.md"), b"user edit").unwrap();
+        let old = json!({"files":[{"path":"README.md","size":3,"sha256":digest(b"old")}]});
+        let journal = Journal {
+            schema_version: 3,
+            phase: "complete".into(),
+            old,
+            target: json!({}),
+        };
+        write_json(&temporary.path().join("transaction.json"), &journal).unwrap();
+        assert!(cleanup(temporary.path(), &journal).is_err());
+        assert_eq!(
+            fs::read(root.join("plugins/pisct/README.md")).unwrap(),
+            b"user edit"
+        );
+        assert!(temporary.path().join("transaction.json").exists());
+    }
+}
+
+fn digest(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+fn verify_completion(current: &Path, target: &Value) -> Result<()> {
+    let version = target["bundle"]["version"]
+        .as_str()
+        .ok_or("missing target bundle version")?;
+    ensure(
+        codex_state(current, true)? == version,
+        "Codex version changed during update",
+    )?;
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .ok_or("HOME missing")?;
+    let executable = home.join(".local/bin/pisct");
+    regular(&executable)?;
+    let record = target["files"]
+        .as_array()
+        .ok_or("missing package files")?
+        .iter()
+        .find(|r| r["path"] == "bin/pisct")
+        .ok_or("missing executable inventory")?;
+    ensure(
+        record["sha256"].as_str() == Some(digest(&fs::read(&executable).map_err(error)?).as_str()),
+        "installed executable does not match target release",
+    )?;
+    let output = super::command(executable.as_os_str(), &[OsString::from("--version")])?;
+    ensure(
+        String::from_utf8_lossy(&output.stdout).trim()
+            == format!(
+                "pisct {}",
+                target["components"]["pisct-cli"]
+                    .as_str()
+                    .ok_or("missing CLI version")?
+            ),
+        "installed CLI version did not match target",
+    )
+}
+fn clean_partial(path: &Path, metadata: &Value) -> Result<()> {
+    let mut special = std::collections::BTreeMap::new();
+    special.insert(
+        PathBuf::from(".agents/plugins/marketplace.json"),
+        Vec::new(),
+    );
+    clean_remaining(path, path, metadata, &special)
+}
+
+fn version_key(value: &str) -> Result<Vec<(usize, String)>> {
+    ensure(package::plain_version(value), "invalid version")?;
+    Ok(value.split('.').map(|s| (s.len(), s.to_owned())).collect())
+}
+
+#[cfg(test)]
+mod recovery_tests {
+    use super::*;
+    use std::{collections::BTreeMap, os::unix::fs::PermissionsExt};
+    fn fixture(market: &Path, version: &str) -> Value {
+        let root = market.join("plugins/pisct");
+        fs::create_dir_all(&root).unwrap();
+        let mut files = BTreeMap::new();
+        for name in [
+            "README.md",
+            "LICENSE",
+            "NOTICE.md",
+            "hooks/hooks.json",
+            "bin/pisct",
+            "docs/getting-started.md",
+            "docs/how-to.md",
+            "docs/reference.md",
+            "docs/explanation.md",
+            "skills/example/SKILL.md",
+            "licenses/example/LICENSE",
+        ] {
+            files.insert(name, b"fixture".to_vec());
+        }
+        files.insert(
+            ".codex-plugin/plugin.json",
+            serde_json::to_vec(&json!({"name":"pisct","version":version,"skills":"./skills/"}))
+                .unwrap(),
+        );
+        let mut inventory = Vec::new();
+        for (path, bytes) in files {
+            let file = root.join(path);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(&file, &bytes).unwrap();
+            let mode = if path == "bin/pisct" { 0o755 } else { 0o644 };
+            fs::set_permissions(file, fs::Permissions::from_mode(mode)).unwrap();
+            inventory
+                .push(json!({"path":path,"size":bytes.len(),"sha256":digest(&bytes),"mode":mode}));
+        }
+        let components: BTreeMap<_, _> = [
+            "pisct-cli",
+            "pisct-commit",
+            "pisct-dashboard",
+            "pisct-db",
+            "pisct-host",
+            "pisct-ledger",
+            "pisct-process",
+        ]
+        .into_iter()
+        .map(|s| (s, "1.0.0"))
+        .collect();
+        let metadata = json!({"schemaVersion":1,"sourceCommit":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","target":"aarch64-apple-darwin","bundle":{"name":"pisct","version":version},"components":components,"files":inventory});
+        fs::write(
+            root.join("RELEASE-METADATA.json"),
+            serde_json::to_vec(&metadata).unwrap(),
+        )
+        .unwrap();
+        fs::create_dir_all(market.join(".agents/plugins")).unwrap();
+        write_json(
+            &market.join(".agents/plugins/marketplace.json"),
+            &marketplace(),
+        )
+        .unwrap();
+        validate_market(market).unwrap();
+        metadata
+    }
+    #[test]
+    fn promotion_resumes_after_old_directory_was_moved() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path().join("installer");
+        fs::create_dir(&base).unwrap();
+        let current = temp.path().join("marketplace");
+        let old = fixture(&current, "1.0.0");
+        let target = fixture(&base.join("stage"), "1.1.0");
+        fs::rename(current, base.join("rollback")).unwrap();
+        let journal = Journal {
+            schema_version: 3,
+            phase: "prepared".into(),
+            old,
+            target,
+        };
+        assert_eq!(missing_source_version(&base, &journal).unwrap(), "1.0.0");
+        assert!(!temp.path().join("marketplace").exists());
+        promote(&base, &journal).unwrap();
+        matches(&temp.path().join("marketplace"), &journal.target).unwrap();
+        matches(&base.join("rollback"), &journal.old).unwrap();
+        promote(&base, &journal).unwrap();
+    }
+    #[test]
+    fn changed_staged_file_blocks_promotion_and_preserves_current() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path().join("installer");
+        fs::create_dir(&base).unwrap();
+        let current = temp.path().join("marketplace");
+        let old = fixture(&current, "1.0.0");
+        let target = fixture(&base.join("stage"), "1.1.0");
+        fs::write(base.join("stage/plugins/pisct/README.md"), b"changed").unwrap();
+        let journal = Journal {
+            schema_version: 3,
+            phase: "prepared".into(),
+            old,
+            target,
+        };
+        assert!(promote(&base, &journal).is_err());
+        matches(&current, &journal.old).unwrap();
+        assert!(!base.join("rollback").exists());
+    }
+    #[test]
+    fn retained_payload_completes_missing_envelope_without_deleting_its_own_input() {
+        let temp = tempfile::tempdir().unwrap();
+        let market = temp.path().join("stage");
+        let target = fixture(&market, "1.1.0");
+        fs::remove_dir_all(market.join(".agents")).unwrap();
+        let payload = market.join("plugins/pisct");
+        let inode = fs::metadata(payload.join("bin/pisct")).unwrap().ino();
+        prepare_stage(&market, &payload, &target).unwrap();
+        matches(&market, &target).unwrap();
+        assert_eq!(
+            fs::metadata(payload.join("bin/pisct")).unwrap().ino(),
+            inode
+        );
+    }
+    #[test]
+    fn retained_payload_completes_interrupted_manifest_write() {
+        let temp = tempfile::tempdir().unwrap();
+        let market = temp.path().join("stage");
+        let target = fixture(&market, "1.1.0");
+        fs::remove_file(market.join(".agents/plugins/marketplace.json")).unwrap();
+        fs::write(
+            market.join(".agents/plugins/marketplace.json.tmp"),
+            b"{incomplete",
+        )
+        .unwrap();
+        prepare_stage(&market, &market.join("plugins/pisct"), &target).unwrap();
+        matches(&market, &target).unwrap();
+        assert!(!market.join(".agents/plugins/marketplace.json.tmp").exists());
+    }
+    #[test]
+    fn interrupted_payload_copy_is_discarded_only_for_inventory_owned_path() {
+        let temp = tempfile::tempdir().unwrap();
+        let market = temp.path().join("stage");
+        let metadata = fixture(&market, "1.0.0");
+        fs::remove_file(market.join("plugins/pisct/README.md")).unwrap();
+        fs::write(market.join("plugins/pisct/README.md.copying"), b"partial").unwrap();
+        clean_partial(&market, &metadata).unwrap();
+        assert!(!market.exists());
+    }
+}
+
+fn missing_source_version(base: &Path, journal: &Journal) -> Result<String> {
+    ensure(
+        journal.phase == "prepared",
+        "missing source is not a recoverable promotion boundary",
+    )?;
+    matches(&base.join("rollback"), &journal.old)?;
+    matches(&base.join("stage"), &journal.target)?;
+    journal.old["bundle"]["version"]
+        .as_str()
+        .map(str::to_owned)
+        .ok_or("missing original version".into())
+}
+
+fn prepare_stage(market: &Path, staged: &Path, target: &Value) -> Result<()> {
+    if matches(market, target).is_ok() {
+        return Ok(());
+    }
+    let retained = market.join("plugins/pisct");
+    let complete_payload = package::validate_tree(&retained)
+        .and_then(|m| metadata_value(&m))
+        .is_ok_and(|m| m == *target);
+    if !complete_payload {
+        if market.exists() {
+            clean_partial(market, target)?;
+        }
+        fs::create_dir(market).map_err(error)?;
+        fs::create_dir(market.join("plugins")).map_err(error)?;
+        copy_tree(staged, &retained)?;
+    }
+    // A retained complete payload may itself be the retry input. Complete its
+    // envelope in place; never delete that input while preparing the same stage.
+    subset_entries(market, &["plugins", ".agents"])?;
+    entries(&market.join("plugins"), &["pisct"])?;
+    let agents = market.join(".agents");
+    if agents.try_exists().map_err(error)? {
+        subset_entries(&agents, &["plugins"])?;
+    } else {
+        fs::create_dir(&agents).map_err(error)?;
+    }
+    let definitions = agents.join("plugins");
+    if definitions.try_exists().map_err(error)? {
+        subset_entries(&definitions, &["marketplace.json", "marketplace.json.tmp"])?;
+    } else {
+        fs::create_dir(&definitions).map_err(error)?;
+    }
+    let manifest = definitions.join("marketplace.json");
+    if manifest.try_exists().map_err(error)? {
+        ensure(
+            read_json(&manifest)? == marketplace(),
+            "modified staged marketplace definition",
+        )?;
+    }
+    write_json(&manifest, &marketplace())?;
+    matches(market, target)
+}
+fn subset_entries(path: &Path, allowed: &[&str]) -> Result<()> {
+    directory(path)?;
+    for entry in fs::read_dir(path).map_err(error)? {
+        let entry = entry.map_err(error)?;
+        ensure(
+            allowed
+                .iter()
+                .any(|name| entry.file_name() == OsStr::new(name)),
+            "unexpected staged marketplace entries",
+        )?;
+        ensure(
+            !entry.file_type().map_err(error)?.is_symlink(),
+            "symlink in staged marketplace",
+        )?;
+    }
+    Ok(())
+}

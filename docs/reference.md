@@ -93,6 +93,27 @@ The distributable workspace has seven components: `pisct-cli`, `pisct-commit`, `
 
 ## Package contract
 
-`checks/lib/release_contract.py` owns the strict package shape. Incoming packages require the exact PISCT identity, version, Apple Silicon target, component inventory, checksums, safe regular archive members, and required documentation and license files. Existing PISCT identities or ambiguous installation residue require manual cleanup; the installer never treats legacy package contents as a valid current package.
+`checks/lib/release_contract.py` owns the build-time package shape;
+`crates/pisct-cli/src/update/package.rs` validates that contract in the native
+updater. Incoming packages require the exact PISCT identity, version, Apple
+Silicon target, component inventory, checksums, safe regular archive members,
+and required documentation and license files. Fresh installation requires manual
+removal of existing PISCT identities. `pisct self update` replaces a recognized
+managed installation and rejects ambiguous or modified state.
+
+`pisct self update [--version VERSION] [--check] [--json]` dispatches before ledger
+storage resolution. It uses GitHub releases through `gh` and plugin registration
+through `codex`, with bounded subprocess lifetimes. Exit codes are 0 for success,
+1 for update or output failure, and 2 for invalid invocation. JSON reports
+`action`, `previous_version`, `installed_version`, `release_version`,
+`update_available`, and `restart_required`. Checks do not mutate installation
+state. Successful updates verify the enabled plugin and installed executable.
+
+Update state shares the stable installer lock under
+`${XDG_DATA_HOME:-~/.local/share}/pisct/.plugin-install`. The updater retains the
+previous package until verification and supports retrying interrupted preparation,
+promotion, Codex registration, executable installation, and cleanup. An update
+journal is not supported by older Python fresh-installers; finish the update with
+the native updater. Executable ownership remains governed by `pisct self install`.
 
 The executable inventory is exactly `bin/pisct`. Historical two-executable archives are rejected by the current validator and require their corresponding historical installer.

@@ -66,7 +66,7 @@ enum Family {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         arguments: Vec<OsString>,
     },
-    /// Install/remove the combined executable; use self --help.
+    /// Install/remove the executable or update the complete plugin; use self --help.
     #[command(name = "self", disable_help_flag = true)]
     Install {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
@@ -142,7 +142,18 @@ pub(super) fn execute(arguments: Vec<OsString>) -> ExitCode {
         Family::Commit { arguments } => {
             return crate::commit::execute(arguments.clone().into_iter());
         }
-        Family::Install { arguments } => return crate::self_command(arguments.clone().into_iter()),
+        Family::Install { arguments } => {
+            let mut arguments = arguments.clone();
+            if cli.json
+                && arguments
+                    .first()
+                    .is_some_and(|argument| argument == "update")
+                && !arguments.iter().any(|argument| argument == "--json")
+            {
+                arguments.push("--json".into());
+            }
+            return crate::self_command(arguments.into_iter());
+        }
         Family::Dashboard(command) if command.foreground => {
             return match dashboard::foreground(cli.registry.as_deref()) {
                 Ok(()) => ExitCode::SUCCESS,

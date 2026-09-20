@@ -16,6 +16,7 @@ PISCT is a Rust workspace for named local ledgers, a native read-only dashboard,
 | Markdown file validation | `crates/pisct-cli/src/markdown.rs` |
 | Process lifetime and commit grammar | `crates/pisct-process/`, `crates/pisct-commit/` |
 | Plugin distribution, installation, and startup hook | `.codex-plugin/plugin.json`, `hooks/hooks.json`, `checks/install-codex` |
+| Native release updates and recovery | `crates/pisct-cli/src/update/`, `crates/pisct-cli/src/update.rs` |
 | Package contract and verification | `checks/lib/release_contract.py`, `checks/release_lib/`, `checks/tests/`, `checks/plugin-validation` |
 | Reusable engineering guidance | `skills/` |
 
@@ -33,6 +34,10 @@ typed rows and does not create an execution lifecycle.
 The dashboard presents ledger data read-only. The host composes its retained owners and does not perform repository mutations, testing, publication, or hidden background work. The startup admission guard covers only Turso startup; preserve its stable lock file, nonblocking acquisition, and bounded asynchronous admission wait.
 
 There is no server, MCP transport, execution engine, automatic migration, or hidden lifecycle service. Installation recognizes an existing PISCT plugin and requires manual removal before a fresh install; it never deletes unrelated plugins, configuration, or data.
+
+Explicit `pisct self update` updates a recognized managed installation from a
+validated release using Rust, `gh`, and Codex's plugin CLI. It preserves ledger
+storage and retains recovery state until plugin and executable readback succeeds.
 
 ## Generated artifacts
 
