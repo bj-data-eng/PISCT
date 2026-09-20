@@ -388,3 +388,41 @@ fn render_mixed_markdown_tables() {
             .unwrap();
     }
 }
+
+#[test]
+fn table_footnotes_remain_visually_distinct_from_cell_values() {
+    let snapshot = snapshot("| Value |\n| --- |\n| Result[^1] |\n\n[^1]: Supporting note\n");
+    let mut state = ExactState::default();
+    state.accept(&snapshot);
+    let mut harness = Harness::new_ui(|ui| {
+        state.show(ui, &snapshot.title, snapshot.exact_fields.as_ref().unwrap())
+    });
+    harness.run();
+    let job = harness
+        .output()
+        .shapes
+        .iter()
+        .find_map(|shape| match &shape.shape {
+            egui::epaint::Shape::Text(text) if text.galley.job.text == "Result1" => {
+                Some(&text.galley.job)
+            }
+            _ => None,
+        })
+        .expect("rendered cell");
+    let body = &job.sections[0].format;
+    let reference = &job
+        .sections
+        .iter()
+        .find(|section| section.byte_range.end.0 == job.text.len())
+        .expect("footnote marker format")
+        .format;
+    assert!(
+        reference.font_id.size < body.font_id.size,
+        "footnote marker must be smaller than the value"
+    );
+    assert_eq!(
+        reference.valign,
+        egui::Align::TOP,
+        "footnote marker must be raised"
+    );
+}
