@@ -101,6 +101,10 @@ Silicon target, component inventory, checksums, safe regular archive members,
 and required documentation and license files. Fresh installation requires manual
 removal of existing PISCT identities. `pisct self update` replaces a recognized
 managed installation and rejects ambiguous or modified state.
+Regular, single-link `.DS_Store` files created by Finder are tolerated in managed
+installation directories and may be discarded during replacement or cleanup.
+Release archives and package validation still reject these extra files; links,
+unexpected directories, other untracked files, and modified payloads remain conflicts.
 
 `pisct self update [--version VERSION] [--check] [--json]` dispatches before ledger
 storage resolution. It uses GitHub releases through `gh` and plugin registration

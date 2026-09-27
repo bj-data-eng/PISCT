@@ -124,7 +124,7 @@ fn run(options: Options) -> Result<(), String> {
     let action = if options.check {
         "checked"
     } else if let Some(staged) = &installed.pending_package {
-        let metadata = package::validate_tree(staged)?;
+        let metadata = package::validate_installed_tree(staged)?;
         transaction::apply(staged, &metadata)?;
         "updated"
     } else {

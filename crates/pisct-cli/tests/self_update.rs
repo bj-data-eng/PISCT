@@ -277,6 +277,49 @@ mod lifecycle {
         fixture.unchanged_data();
     }
     #[test]
+    fn finder_metadata_allows_update_and_offline_recovery() {
+        let fixture = Fixture::new();
+        let base = fixture.home.join(".local/share/pisct/.plugin-install");
+        fs::write(base.join(".DS_Store"), b"Finder preferences").unwrap();
+        for dir in [
+            "",
+            "plugins",
+            "plugins/pisct",
+            "plugins/pisct/skills/example",
+        ] {
+            fs::write(
+                fixture.root.join(dir).join(".DS_Store"),
+                b"Finder preferences",
+            )
+            .unwrap();
+        }
+        let check = fixture.call(&["--check"]);
+        assert!(check.status.success(), "{check:?}");
+        assert!(
+            fixture.root.join(".DS_Store").is_file(),
+            "check must not remove metadata"
+        );
+        fs::write(fixture.home.join("fail-install"), b"fail").unwrap();
+        let failed = fixture.call(&[]);
+        assert_eq!(failed.status.code(), Some(1), "{failed:?}");
+        assert!(
+            String::from_utf8_lossy(&failed.stderr).contains("simulated-install-failure"),
+            "{failed:?}"
+        );
+        for root in [&fixture.root, &base.join("rollback")] {
+            fs::write(root.join("plugins/pisct/.DS_Store"), b"Finder preferences").unwrap();
+        }
+        fs::remove_file(fixture.home.join("fail-install")).unwrap();
+        fs::remove_file(fixture.tools.join("gh")).unwrap();
+        let retry = fixture.call(&[]);
+        assert!(retry.status.success(), "{retry:?}");
+        assert!(!base.join("transaction.json").exists());
+        assert!(!base.join("rollback").exists());
+        assert!(base.join(".DS_Store").is_file());
+        fixture.unchanged_data();
+    }
+
+    #[test]
     fn partial_update_retains_recovery_and_retry_finishes_same_release() {
         let fixture = Fixture::new();
         fs::write(fixture.home.join("fail-install"), b"fail").unwrap();
@@ -487,7 +530,7 @@ esac
         );
     }
     #[test]
-    fn fresh_retry_uses_retained_release_after_executable_failure() {
+    fn finder_metadata_allows_fresh_retry_after_executable_failure() {
         let fixture = Fixture::fresh();
         write(&fixture.home.join("fail-install"), b"fail", 0o644);
         let failed = fixture.call_command(&["self", "install", "--version", "0.2.0"]);
@@ -498,6 +541,12 @@ esac
                 .join(".local/share/pisct/.plugin-install/transaction.json")
                 .exists()
         );
+        fs::write(fixture.root.join(".DS_Store"), b"Finder preferences").unwrap();
+        fs::write(
+            fixture.root.join("plugins/pisct/.DS_Store"),
+            b"Finder preferences",
+        )
+        .unwrap();
         fs::remove_file(fixture.home.join("fail-install")).unwrap();
         fs::remove_file(fixture.tools.join("gh")).unwrap();
         let retry = fixture.call_command(&["self", "install", "--version", "0.2.0"]);

@@ -106,6 +106,9 @@ fn base() -> Result<PathBuf> {
     ];
     for entry in fs::read_dir(&base).map_err(error)? {
         let entry = entry.map_err(error)?;
+        if package::finder_metadata(&entry.path())? {
+            continue;
+        }
         ensure(
             allowed.iter().any(|n| entry.file_name() == OsStr::new(n)),
             "unexpected files in installer directory",
@@ -179,10 +182,13 @@ fn marketplace() -> Value {
 }
 fn entries(path: &Path, allowed: &[&str]) -> Result<()> {
     directory(path)?;
-    let names = fs::read_dir(path)
-        .map_err(error)?
-        .map(|e| e.map(|e| e.file_name()).map_err(error))
-        .collect::<Result<Vec<_>>>()?;
+    let mut names = Vec::new();
+    for entry in fs::read_dir(path).map_err(error)? {
+        let entry = entry.map_err(error)?;
+        if !package::finder_metadata(&entry.path())? {
+            names.push(entry.file_name());
+        }
+    }
     ensure(
         names.len() == allowed.len()
             && names
@@ -200,7 +206,7 @@ fn validate_market(path: &Path) -> Result<Metadata> {
         read_json(&path.join(".agents/plugins/marketplace.json"))? == marketplace(),
         "managed marketplace definition changed",
     )?;
-    package::validate_tree(&path.join("plugins/pisct"))
+    package::validate_installed_tree(&path.join("plugins/pisct"))
 }
 fn metadata_value(metadata: &Metadata) -> Result<Value> {
     serde_json::to_value(metadata).map_err(error)
@@ -260,7 +266,7 @@ pub(super) fn installed() -> Result<Installed> {
         [root.join("plugins/pisct"), base.join("stage/plugins/pisct")]
             .into_iter()
             .find(|path| {
-                package::validate_tree(path)
+                package::validate_installed_tree(path)
                     .and_then(|m| metadata_value(&m))
                     .is_ok_and(|m| m == journal.target)
             })
@@ -314,6 +320,9 @@ fn copy_tree(from: &Path, to: &Path) -> Result<()> {
     for entry in fs::read_dir(from).map_err(error)? {
         let entry = entry.map_err(error)?;
         let source = entry.path();
+        if package::finder_metadata(&source)? {
+            continue;
+        }
         let target = to.join(entry.file_name());
         if entry.file_type().map_err(error)?.is_dir() {
             copy_tree(&source, &target)?;
@@ -399,7 +408,7 @@ pub(super) fn apply(staged: &Path, metadata: &Metadata) -> Result<()> {
         .join("marketplace");
     let staged = staged.to_path_buf();
     ensure(
-        metadata_value(&package::validate_tree(&staged)?)? == metadata_value(metadata)?,
+        metadata_value(&package::validate_installed_tree(&staged)?)? == metadata_value(metadata)?,
         "staged package metadata changed",
     )?;
     let staged = if !current.exists() {
@@ -426,7 +435,7 @@ pub(super) fn apply(staged: &Path, metadata: &Metadata) -> Result<()> {
     )?;
     let target = metadata_value(metadata)?;
     ensure(
-        metadata_value(&package::validate_tree(&staged)?)? == target,
+        metadata_value(&package::validate_installed_tree(&staged)?)? == target,
         "staged package metadata changed",
     )?;
     let mut journal = if let Some(journal) = journal(&base)? {
@@ -545,6 +554,10 @@ fn clean_remaining(
     for entry in fs::read_dir(path).map_err(error)? {
         let entry = entry.map_err(error)?;
         let file = entry.path();
+        if package::finder_metadata(&file)? {
+            fs::remove_file(&file).map_err(error)?;
+            continue;
+        }
         if entry.file_type().map_err(error)?.is_dir() {
             clean_remaining(root, &file, metadata, special)?;
         } else {
@@ -1017,7 +1030,7 @@ fn prepare_stage(market: &Path, staged: &Path, target: &Value) -> Result<()> {
         return Ok(());
     }
     let retained = market.join("plugins/pisct");
-    let complete_payload = package::validate_tree(&retained)
+    let complete_payload = package::validate_installed_tree(&retained)
         .and_then(|m| metadata_value(&m))
         .is_ok_and(|m| m == *target);
     if !complete_payload {
@@ -1058,6 +1071,9 @@ fn subset_entries(path: &Path, allowed: &[&str]) -> Result<()> {
     directory(path)?;
     for entry in fs::read_dir(path).map_err(error)? {
         let entry = entry.map_err(error)?;
+        if package::finder_metadata(&entry.path())? {
+            continue;
+        }
         ensure(
             allowed
                 .iter()
@@ -1100,7 +1116,7 @@ pub(super) fn fresh_preflight() -> Result<Option<PathBuf>> {
             ]
             .into_iter()
             .find(|p| {
-                package::validate_tree(p)
+                package::validate_installed_tree(p)
                     .and_then(|m| metadata_value(&m))
                     .is_ok_and(|m| m == journal.target)
             }));
@@ -1261,7 +1277,7 @@ fn initialize_base(path: &Path) -> Result<()> {
 pub(super) fn install_fresh(staged: &Path, metadata: &Metadata) -> Result<()> {
     let target = metadata_value(metadata)?;
     ensure(
-        metadata_value(&package::validate_tree(staged)?)? == target,
+        metadata_value(&package::validate_installed_tree(staged)?)? == target,
         "staged package changed",
     )?;
     let base = create_base()?;

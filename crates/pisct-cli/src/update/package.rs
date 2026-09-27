@@ -287,6 +287,30 @@ fn directories(metadata: &Metadata) -> BTreeSet<String> {
     result
 }
 pub(super) fn validate_tree(root: &Path) -> Result<Metadata, String> {
+    validate_tree_contents(root, false)
+}
+
+/// Finder metadata is local installation state, never part of a release package.
+pub(super) fn validate_installed_tree(root: &Path) -> Result<Metadata, String> {
+    validate_tree_contents(root, true)
+}
+
+pub(super) fn finder_metadata(path: &Path) -> Result<bool, String> {
+    if path.file_name() != Some(std::ffi::OsStr::new(".DS_Store")) {
+        return Ok(false);
+    }
+    let info = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
+    require(
+        info.is_file() && info.nlink() == 1,
+        format!(
+            "Finder metadata must be a regular single-link file: {}",
+            path.display()
+        ),
+    )?;
+    Ok(true)
+}
+
+fn validate_tree_contents(root: &Path, installed: bool) -> Result<Metadata, String> {
     let info = fs::symlink_metadata(root).map_err(|e| e.to_string())?;
     require(
         info.is_dir() && !info.is_symlink(),
@@ -307,6 +331,9 @@ pub(super) fn validate_tree(root: &Path) -> Result<Metadata, String> {
         for entry in fs::read_dir(directory).map_err(|e| e.to_string())? {
             let entry = entry.map_err(|e| e.to_string())?;
             let path = entry.path();
+            if installed && finder_metadata(&path)? {
+                continue;
+            }
             let name = path
                 .strip_prefix(root)
                 .map_err(|e| e.to_string())?

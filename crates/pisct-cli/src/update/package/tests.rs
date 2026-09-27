@@ -348,3 +348,29 @@ fn real_published_archive_extracts_with_the_native_validator() {
     assert_eq!(result.bundle.version, version);
     assert_eq!(validate_tree(staging.path()).unwrap(), result);
 }
+
+#[test]
+fn finder_metadata_is_only_tolerated_in_installed_trees() {
+    let tree = fixture();
+    let expected = validate_tree(tree.path()).unwrap();
+    fs::write(tree.path().join(".DS_Store"), b"Finder preferences").unwrap();
+    fs::write(
+        tree.path().join("skills/example/.DS_Store"),
+        b"Finder preferences",
+    )
+    .unwrap();
+    assert_eq!(validate_installed_tree(tree.path()).unwrap(), expected);
+    assert!(validate_tree(tree.path()).is_err());
+    let output = tempfile::tempdir().unwrap();
+    let file = output
+        .path()
+        .join("pisct-1.2.3-aarch64-apple-darwin.tar.gz");
+    archive(tree.path(), &file, None);
+    assert!(validate_archive(&file, None).is_err());
+    fs::write(tree.path().join("README.md"), b"corrupt\n").unwrap();
+    assert!(
+        validate_installed_tree(tree.path())
+            .unwrap_err()
+            .contains("hash mismatch")
+    );
+}

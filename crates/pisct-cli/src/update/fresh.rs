@@ -58,7 +58,7 @@ fn run(options: Options) -> Result<(), String> {
         .transpose()?;
     let retained = super::transaction::fresh_preflight()?;
     let installed = if let Some(path) = retained {
-        let metadata = super::package::validate_tree(&path)?;
+        let metadata = super::package::validate_installed_tree(&path)?;
         if supplied
             .as_ref()
             .is_some_and(|supplied| supplied != &metadata)
