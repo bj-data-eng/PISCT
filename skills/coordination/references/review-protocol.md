@@ -66,7 +66,8 @@ Each actionable finding must identify:
 
 - an exact source or document location;
 - the observed evidence;
-- the violated criterion or contract;
+- the violated requirement or contract for a blocking finding, or the applicable
+  improvement criterion for an advisory finding;
 - the material consequence; and
 - the smallest in-scope correction or ownership boundary.
 

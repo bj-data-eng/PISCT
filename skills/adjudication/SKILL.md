@@ -14,8 +14,9 @@ finding or severity, or substitute evidence from a different scope or revision.
 Decide only whether the original finding remains actionable under that same
 scope, evidence, and criterion:
 
-- **`uphold`** — the evidence establishes the violated criterion, material
-  consequence, and an in-scope correction or ownership boundary.
+- **`uphold`** — the evidence establishes the violated requirement or contract for
+  a blocking finding or applicable improvement criterion for an advisory finding,
+  material consequence, and an in-scope correction or ownership boundary.
 - **`dismiss`** — the evidence does not establish the criterion, the concern is
   outside the reviewed scope, or it identifies no actionable correction.
 - **`blocked`** — material original evidence or the exact criterion is unavailable,

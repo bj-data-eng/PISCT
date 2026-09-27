@@ -52,6 +52,13 @@ The finding's concern and `change_kind` are distinct from severity. Direction is
 not severity and never automatically demands a new crate or package. Prefer the
 smallest justified boundary; private modules may suffice.
 
+Assess physical module boundaries independently of runtime phases and crate
+ownership; distinct invariants or reasons to change can justify advisory
+separation without an existing defect. Before recommending or dismissing a
+candidate, examine helper dependencies, privacy, public paths, and extraction
+costs. Unfinished boundary analysis is a stated limitation, not evidence against
+decomposition.
+
 Inspect functional duplication, multi-responsibility functions and modules,
 repeated policy interpretation, coherent shared test setup, ripple-edit coupling,
 and obsolete indirection. Each finding must include the shared protocol's evidence
