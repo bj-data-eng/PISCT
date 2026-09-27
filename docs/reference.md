@@ -123,6 +123,16 @@ transactions with the same native install or update command. Pending historical
 installer journals require their original installer or explicit manual cleanup.
 Executable ownership remains governed by `pisct self install`.
 
+Saved executable ownership requires the recorded inode, size, and SHA-256 to
+match a regular, single-link file owned by the current user. Device numbers may
+change between mounts and are refreshed when the receipt is reconciled. Within
+an operation, full device/inode/content identities are rechecked before replacing
+or removing files. A replacement inode remains a conflict even with identical
+bytes; restored or copied installations may therefore require manual recovery.
+These checks prevent accidental replacement and redirection, not interference
+by a hostile process running as the same user. Incoming packages retain strict
+inventory and checksum validation.
+
 The executable inventory is exactly `bin/pisct`. Historical two-executable archives are rejected by the current validator and require their corresponding historical installer.
 
 `pisct self package contract --json` reports the Rust-owned package inventory and

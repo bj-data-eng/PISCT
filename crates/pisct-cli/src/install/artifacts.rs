@@ -212,24 +212,31 @@ pub(super) fn observed_owned(
     bin: &Directory,
     name: &str,
     current: &Option<Identity>,
-    pending: &Option<Pending>,
+    pending: &mut Option<Pending>,
 ) -> Result<Option<Identity>> {
     // The retired name is relevant only when a historical receipt owns it.
     if name == DASHBOARD && current.is_none() && pending.is_none() {
         return Ok(None);
     }
     let target = observe(bin, name)?;
-    if target.is_some()
-        && target.as_ref() != current.as_ref()
-        && target.as_ref() != pending.as_ref().map(|pending| &pending.identity)
+    if let Some(target) = &target
+        && !current
+            .as_ref()
+            .is_some_and(|old| target.matches_recorded(old))
+        && !pending
+            .as_ref()
+            .is_some_and(|old| target.matches_recorded(&old.identity))
     {
         return Err(Error::ForeignFile(bin.path.join(name)));
     }
     if let Some(pending) = pending
         && let Some(temporary) = observe(bin, &pending.temporary)?
-        && temporary != pending.identity
     {
-        return Err(Error::ForeignFile(bin.path.join(&pending.temporary)));
+        if !temporary.matches_recorded(&pending.identity) {
+            return Err(Error::ForeignFile(bin.path.join(&pending.temporary)));
+        }
+        // Subsequent deletion must check the full identity observed now.
+        pending.identity = temporary;
     }
     Ok(target)
 }

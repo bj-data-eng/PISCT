@@ -74,6 +74,12 @@ impl Identity {
         self.size == other.size && self.sha256 == other.sha256
     }
 
+    /// Device numbers can change between mounts. Use this only to admit saved
+    /// ownership; retain full equality for identities observed in this process.
+    pub(super) fn matches_recorded(&self, recorded: &Self) -> bool {
+        self.inode == recorded.inode && self.same_content(recorded)
+    }
+
     fn validate(&self) -> Result<()> {
         if self.inode == 0
             || self.sha256.len() != 64

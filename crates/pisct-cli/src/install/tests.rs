@@ -720,3 +720,44 @@ fn device_renumbering_does_not_adopt_replaced_or_modified_executables() {
         }
     }
 }
+
+#[test]
+fn device_renumbering_does_not_adopt_a_replaced_pending_executable() {
+    let mut fixture = Fixture::new();
+    fixture.config.interruption = Some(Checkpoint::BeforeRename);
+    assert!(matches!(
+        run(&fixture.config, false),
+        Err(Error::Interrupted(_))
+    ));
+    let temporary = fixture.target().with_file_name(pending_name(&fixture));
+    fs::rename(&temporary, temporary.with_extension("saved")).unwrap();
+    fs::copy(&fixture.config.source, &temporary).unwrap();
+    renumber_receipt_devices(&fixture);
+    fixture.config.interruption = None;
+    assert!(matches!(
+        run(&fixture.config, false),
+        Err(Error::ForeignFile(_))
+    ));
+    assert_eq!(fs::read(temporary).unwrap(), b"first executable");
+    assert!(!fixture.target().exists());
+}
+
+#[test]
+fn in_operation_identity_checks_still_reject_a_different_device() {
+    let fixture = Fixture::new();
+    run(&fixture.config, false).unwrap();
+    renumber_receipt_devices(&fixture);
+    let value: serde_json::Value =
+        serde_json::from_slice(&fs::read(receipt_path(&fixture)).unwrap()).unwrap();
+    let identity: Identity = serde_json::from_value(value["current"].clone()).unwrap();
+    let bin = Directory::open(fixture.target().parent().unwrap(), false).unwrap();
+    assert!(matches!(
+        require_identity(&bin, CLI, Some(&identity)),
+        Err(Error::ForeignFile(_))
+    ));
+    assert!(matches!(
+        remove_exact(&bin, CLI, &identity),
+        Err(Error::ForeignFile(_))
+    ));
+    assert_eq!(fs::read(fixture.target()).unwrap(), b"first executable");
+}

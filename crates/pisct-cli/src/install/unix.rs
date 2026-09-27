@@ -195,21 +195,26 @@ fn reconcile(
     let dashboard = receipt
         .as_ref()
         .and_then(|receipt| receipt.dashboard.clone());
-    let pending = receipt.as_ref().and_then(|receipt| receipt.pending.clone());
-    let pending_dashboard = receipt
+    let mut pending = receipt.as_ref().and_then(|receipt| receipt.pending.clone());
+    let mut pending_dashboard = receipt
         .as_ref()
         .and_then(|receipt| receipt.pending_dashboard.clone());
     // Validate both destinations and journalled stages before cleaning either.
     let current = Current {
-        cli: observed_owned(bin, CLI, &cli, &pending)?,
-        dashboard: observed_owned(bin, DASHBOARD, &dashboard, &pending_dashboard)?,
+        cli: observed_owned(bin, CLI, &cli, &mut pending)?,
+        dashboard: observed_owned(bin, DASHBOARD, &dashboard, &mut pending_dashboard)?,
     };
-    let recovered = pending
-        .as_ref()
-        .is_some_and(|pending| current.cli.as_ref() == Some(&pending.identity))
-        || pending_dashboard
+    let recovered = pending.as_ref().is_some_and(|pending| {
+        current
+            .cli
             .as_ref()
-            .is_some_and(|pending| current.dashboard.as_ref() == Some(&pending.identity));
+            .is_some_and(|now| now.matches_recorded(&pending.identity))
+    }) || pending_dashboard.as_ref().is_some_and(|pending| {
+        current
+            .dashboard
+            .as_ref()
+            .is_some_and(|now| now.matches_recorded(&pending.identity))
+    });
     if pending.is_some()
         || pending_dashboard.is_some()
         || current.cli != cli
