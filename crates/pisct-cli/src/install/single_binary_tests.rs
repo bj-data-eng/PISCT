@@ -380,3 +380,15 @@ fn a_shadowing_companion_does_not_make_a_healthy_cli_hook_noisy() {
             .is_none()
     );
 }
+
+#[test]
+fn device_renumbering_preserves_legacy_receipts_and_companion_retirement() {
+    for version in [1, 2] {
+        let fixture = Fixture::new();
+        legacy_install(&fixture, version, version == 2);
+        renumber_receipt_devices(&fixture);
+        fs::write(&fixture.config.source, b"combined executable").unwrap();
+        assert_eq!(run(&fixture.config, false).unwrap(), Change::Updated);
+        assert_single_binary_receipt(&fixture);
+    }
+}

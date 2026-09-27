@@ -641,3 +641,82 @@ fn group_or_other_writable_home_is_rejected_before_creating_installation_state()
             .expect("restore fixture home");
     }
 }
+
+// Model a persisted receipt written before the filesystem was renumbered.
+fn renumber_receipt_devices(fixture: &Fixture) {
+    fn renumber(value: &mut serde_json::Value) {
+        if let Some(object) = value.as_object_mut() {
+            if let Some(device) = object.get_mut("device") {
+                *device = (device.as_u64().unwrap() ^ 1).into();
+            }
+            for child in object.values_mut() {
+                renumber(child);
+            }
+        }
+    }
+    let path = receipt_path(fixture);
+    let mut value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    renumber(&mut value);
+    fs::write(path, serde_json::to_vec(&value).unwrap()).unwrap();
+}
+
+#[test]
+fn device_renumbering_preserves_install_update_and_uninstall_ownership() {
+    let fixture = Fixture::new();
+    run(&fixture.config, false).unwrap();
+    let inode = fs::metadata(fixture.target()).unwrap().ino();
+    renumber_receipt_devices(&fixture);
+    assert_eq!(run(&fixture.config, false).unwrap(), Change::Unchanged);
+    assert_eq!(fs::metadata(fixture.target()).unwrap().ino(), inode);
+    renumber_receipt_devices(&fixture);
+    fs::write(&fixture.config.source, b"updated executable").unwrap();
+    assert_eq!(run(&fixture.config, false).unwrap(), Change::Updated);
+    assert_eq!(fs::read(fixture.target()).unwrap(), b"updated executable");
+    renumber_receipt_devices(&fixture);
+    assert_eq!(run(&fixture.config, true).unwrap(), Change::Uninstalled);
+    assert!(!fixture.target().exists());
+}
+
+#[test]
+fn device_renumbering_recovers_before_and_after_executable_publication() {
+    for checkpoint in [Checkpoint::BeforeRename, Checkpoint::AfterRename] {
+        let mut fixture = Fixture::new();
+        run(&fixture.config, false).unwrap();
+        fs::write(&fixture.config.source, b"updated executable").unwrap();
+        fixture.config.interruption = Some(checkpoint);
+        assert!(matches!(
+            run(&fixture.config, false),
+            Err(Error::Interrupted(_))
+        ));
+        let temporary = fixture.target().with_file_name(pending_name(&fixture));
+        renumber_receipt_devices(&fixture);
+        fixture.config.interruption = None;
+        assert_eq!(run(&fixture.config, false).unwrap(), Change::Updated);
+        assert_eq!(fs::read(fixture.target()).unwrap(), b"updated executable");
+        assert!(!temporary.exists());
+        assert_eq!(run(&fixture.config, false).unwrap(), Change::Unchanged);
+    }
+}
+
+#[test]
+fn device_renumbering_does_not_adopt_replaced_or_modified_executables() {
+    for replacement in [false, true] {
+        let fixture = Fixture::new();
+        run(&fixture.config, false).unwrap();
+        renumber_receipt_devices(&fixture);
+        if replacement {
+            fs::rename(fixture.target(), fixture.target().with_extension("saved")).unwrap();
+            fs::copy(&fixture.config.source, fixture.target()).unwrap();
+        } else {
+            fs::write(fixture.target(), b"other executable").unwrap();
+        }
+        let bytes = fs::read(fixture.target()).unwrap();
+        for uninstall in [false, true] {
+            assert!(matches!(
+                run(&fixture.config, uninstall),
+                Err(Error::ForeignFile(_))
+            ));
+            assert_eq!(fs::read(fixture.target()).unwrap(), bytes);
+        }
+    }
+}
