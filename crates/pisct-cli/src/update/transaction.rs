@@ -819,6 +819,76 @@ mod recovery_tests {
         metadata
     }
     #[test]
+    fn finder_metadata_does_not_block_managed_update_and_cleanup() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path().join("installer");
+        fs::create_dir(&base).unwrap();
+        let current = temp.path().join("marketplace");
+        let old = fixture(&current, "1.0.0");
+        let target = fixture(&base.join("stage"), "1.0.1");
+        for root in [&current, &base.join("stage")] {
+            for directory in [
+                "",
+                ".agents",
+                ".agents/plugins",
+                "plugins",
+                "plugins/pisct",
+                "plugins/pisct/skills/example",
+            ] {
+                fs::write(
+                    root.join(directory).join(".DS_Store"),
+                    b"Finder view preferences",
+                )
+                .unwrap();
+            }
+        }
+        matches(&current, &old).expect("Finder files must not invalidate installed payload");
+        assert!(
+            package::validate_tree(&current.join("plugins/pisct")).is_err(),
+            "release package validation remains strict"
+        );
+        let journal = Journal {
+            schema_version: 3,
+            phase: "prepared".into(),
+            old,
+            target,
+        };
+        promote(&base, &journal).unwrap();
+        promote(&base, &journal).unwrap();
+        matches(&current, &journal.target).unwrap();
+        write_json(&base.join("transaction.json"), &journal).unwrap();
+        cleanup(&base, &journal).unwrap();
+        assert!(!base.join("rollback").exists());
+        assert!(!base.join("transaction.json").exists());
+        assert_eq!(
+            fs::read(current.join(".DS_Store")).unwrap(),
+            b"Finder view preferences"
+        );
+    }
+
+    #[test]
+    fn finder_exception_rejects_links_directories_and_other_unknown_files() {
+        for location in [".DS_Store", "plugins/pisct/.DS_Store"] {
+            for kind in ["symlink", "hardlink", "directory", "foreign"] {
+                let temp = tempfile::tempdir().unwrap();
+                let market = temp.path().join("marketplace");
+                fixture(&market, "1.0.0");
+                let path = market.join(location);
+                let external = temp.path().join("external");
+                fs::write(&external, b"preserve").unwrap();
+                match kind {
+                    "symlink" => std::os::unix::fs::symlink(&external, &path).unwrap(),
+                    "hardlink" => fs::hard_link(&external, &path).unwrap(),
+                    "directory" => fs::create_dir(&path).unwrap(),
+                    _ => fs::write(path.with_file_name(".foreign"), b"preserve").unwrap(),
+                }
+                assert!(validate_market(&market).is_err(), "{location}: {kind}");
+                assert_eq!(fs::read(&external).unwrap(), b"preserve");
+            }
+        }
+    }
+
+    #[test]
     fn fresh_promotion_is_restartable_without_a_rollback_package() {
         let temp = tempfile::tempdir().unwrap();
         let base = temp.path().join("installer");
