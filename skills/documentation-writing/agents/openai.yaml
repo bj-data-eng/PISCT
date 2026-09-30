@@ -1,0 +1,4 @@
+interface:
+  display_name: "Documentation Writing"
+  short_description: "Write readable technical guides for GitHub"
+  default_prompt: "Use $pisct:documentation-writing to write or revise human-readable technical documentation as interlinked Markdown for GitHub."

@@ -51,6 +51,7 @@ the authorized scope.
 | `$pisct:planning` | Explicitly requested plan authoring and Plans ledger storage. |
 | `$pisct:invariants` | Shared engineering constraints. |
 | `$pisct:design-and-writing` | Material design resolution and authoritative writing. |
+| `$pisct:documentation-writing` | Reader-facing handwritten technical narrative and examples; preserves technical authority and existing page roles. |
 | Focused worker/reviewer skills | Execution discipline and review rubrics. |
 | `review-protocol.md` | Shared independent review evidence, findings, and neutral conclusions. |
 | `$pisct:rust-modeling`, `$pisct:testing`, `$pisct:debugging` | Self-contained technical discipline; callers retain execution authority. |

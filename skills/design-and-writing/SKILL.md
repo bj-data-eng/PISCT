@@ -9,6 +9,10 @@ The caller owns authorization, scope, the artifact to create or edit, review
 cadence, commits, and publication. Resolve design decisions and write guidance
 within that scope.
 
+For reader-facing explanations and task guides, use
+`$pisct:documentation-writing` for narrative and examples while retaining this
+skill's authority and evidence requirements.
+
 ## Resolve Material Decisions
 
 A decision is material when its alternatives change observable behavior, public
