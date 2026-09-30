@@ -1,20 +1,31 @@
 # PISCT
 
-PISCT is a local Rust toolkit for named ledger workspaces, a native read-only dashboard, safe finite-command supervision, commit-message validation, and reusable engineering skills. It is an Apple Silicon macOS developer distribution and is not Developer ID signed or notarized. It has no cloud service, execution engine, automatic migration, or updater.
+PISCT gives developers and engineering agents a local place to keep typed records
+and inspect them in a native read-only dashboard. It also supervises finite
+commands, validates Markdown and commit messages, and supplies reusable
+engineering skills for Codex.
 
-The package provides one `pisct` executable, including the native dashboard. From an extracted package, inspect the available local commands:
+This is an Apple Silicon macOS developer distribution, without Developer ID
+signing or notarization. One `pisct` executable contains the CLI and dashboard.
+Storage stays local; PISCT has no cloud service, execution engine, or automatic
+database migration. Installation and release updates are explicit commands.
+
+From an extracted release package, inspect the integrated command entry point:
 
 ```sh
 ./bin/pisct --help
 ```
 
-The command prints the workspace, ledger, dashboard, Markdown, host, run, commit, and self-management families without opening a ledger. See [getting started](docs/getting-started.md) to create and inspect a named workspace.
+The command prints the workspace, ledger, dashboard, Markdown, host, run, commit,
+and self-management families without opening ledger storage. Follow
+[getting started](docs/getting-started.md) to create a workspace, define its first
+ledger, and read a stored row.
 
 | Documentation | Purpose |
 | --- | --- |
-| [Getting started](docs/getting-started.md) | Create a fresh named workspace and inspect its ledger |
-| [How-to](docs/how-to.md) | Group workspaces, store plans, read Markdown, and use local tools |
-| [Reference](docs/reference.md) | Commands, storage, package, and component facts |
-| [Explanation](docs/explanation.md) | Ownership boundaries and operational decisions |
+| [Getting started](docs/getting-started.md) | Store and read your first typed row |
+| [How-to](docs/how-to.md) | Filter and update rows, group workspaces, use local tools, and manage installation |
+| [Reference](docs/reference.md) | Command contracts, storage, compatibility, and package details |
+| [Explanation](docs/explanation.md) | How projects, workspaces, ledgers, revisions, and skills fit together |
 
 [Source and maintenance](https://github.com/bj-data-eng/PISCT) · [MIT license](LICENSE)

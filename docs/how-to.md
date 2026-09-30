@@ -1,108 +1,222 @@
 # How-to
 
+These procedures assume you have completed [Getting started](getting-started.md).
+Ledger examples build on its `demo` workspace and **Notes** ledger. Always use
+current returned guards when adapting a command to other data.
+
 ## Work with a named ledger
 
-Use `pisct workspace --help` to list, create, inspect, or remove explicitly named workspaces. Select a workspace only by its supplied name; PISCT never infers one from the current directory.
+Read the directory with `pisct --workspace demo ledger status`, or read a table
+with `pisct --workspace demo ledger table L01`. To show only open rows and the
+fields you need:
 
-Use `pisct ledger --help` for the `create`, `status`, and `apply-batch` operations. The same family owns `definition`, `table`, `row`, `update`, and `purge` administration. Each command reports its accepted input and output format through focused help.
+```sh
+pisct --workspace demo ledger table L01 --filter state=open --columns title,state
+```
 
-Use `ledger table --filter KEY=VALUE --columns KEY,...` to read matching rows and
-only the needed fields. Use `ledger update Lnn/Rnn/Vnn --revision N --set KEY=VALUE`
-for a guarded change to individual fields. See the [CLI guide](../crates/pisct-cli/README.md)
-for typed filtering, continuation, and optional-cell removal.
+The tutorial row appears with its title and `open` state. Filters use column
+keys and exact typed values. Progress counts still describe the whole ledger,
+including rows outside the filter.
+
+After the tutorial, the workspace guard is `2` and the row is `L01/R01/V01`.
+Change just its state:
+
+```sh
+pisct --workspace demo ledger update L01/R01/V01 --revision 2 --set state=closed
+pisct --workspace demo ledger row L01/R01/V02
+```
+
+The update reports guard `3` and revision `V02`. Its title is preserved and its
+state is `closed`. Reading `L01/R01/V01` still returns the original `open` value.
+If other writes have occurred, read the current row and guard before deciding
+whether the same edit is appropriate. A stale guard calls for a fresh read and
+reconsideration of the intended edit.
+
+Repeat `--set KEY=VALUE` to edit several fields. Use `--unset KEY` to remove an
+optional cell. For atomic changes to several rows or the schema, use
+`ledger apply-batch --help` for the complete batch format.
+
+Table text limits each cell to a single-line preview. Use `ledger row ADDRESS`
+for complete values from one row, or add `--json` for complete typed output.
+When a page has more results, run its printed `Next:` command unchanged. JSON
+provides that command in `value.next_command`. See
+[Ledger reads and pagination](reference.md#ledger-reads-and-pagination) for
+filter combinations, continuation, and output contracts.
+
+Before deleting ledger data, inspect `ledger purge preview L01` or
+`ledger purge preview L01/R01`. Confirm only the intended target with the exact
+workspace guard, using `ledger purge confirm --help`. Purge removes semantic
+history; it is not secure erasure.
 
 ## Group workspaces into projects
 
-Read `pisct workspace list` for registered names and the current registry revision.
-Assign a workspace using that revision, replacing the example values:
+Read `pisct workspace list` for registered names and the registry revision. To
+group `demo` under `tools`, use that registry revision. For example, if it is `1`:
 
 ```sh
-pisct --workspace demo workspace set-project --project tools --revision 2
+pisct --workspace demo workspace set-project --project tools --revision 1
+pisct --workspace demo workspace show
 ```
 
-Use `--clear` instead of `--project tools` to remove membership. Confirm the
-result through `workspace list` or `workspace show`. A stale guard requires a
-fresh read and reconsideration of the change. Grouping changes no workspace
-database, ledger address, or storage path.
+The write reports a new registry revision; show adds `[project: tools]`. The
+dashboard displays **tools → demo**. To remove membership, use `--clear` instead
+of `--project tools`, with the latest registry guard.
+
+Project names are created by assigning membership and disappear when their last
+member leaves. Grouping changes no database path, ledger address, or workspace
+ledger guard. A stale registry guard requires a fresh list and reconsideration.
+For registering, relocating, or unregistering a workspace, use the respective
+`workspace` leaf help; unregistering preserves its database files.
 
 ## Develop and store a plan
 
-Explicitly invoke `$pisct:planning` to investigate and refine a plan with the
-agent. It drafts Markdown in a unique `/tmp/pisct-plan-*/plan.md`, validates it,
-and stores complete proposals in an ordinary **Plans** ledger in the selected
-workspace. The ledger has `title`, `status`, and `body` fields; the status choices
-are `proposed`, `accepted`, `completed`, and `withdrawn`. Revisions retain earlier
-documents. Acceptance comes from the user, and implementation needs subsequent
-direction. Ordinary coordination does not automatically invoke this skill.
+Explicitly invoke `$pisct:planning` with your intended task and workspace. The
+skill investigates the current evidence, asks material questions, and drafts a
+complete Markdown proposal in a unique `/tmp/pisct-plan-*/plan.md`. It validates
+the draft before storing it in an ordinary **Plans** ledger. Its required fields
+are `title`, `status`, and `body`; status choices are `proposed`, `accepted`,
+`completed`, and `withdrawn`.
 
-To validate an independently authored document, run:
+The skill inspects existing ledgers before creating one and asks you to resolve
+ambiguous or incompatible candidates. It presents the proposal and its exact
+revision address. Substantive edits revise the same row, preserving earlier
+versions. Acceptance comes from you, and implementation needs subsequent
+direction. Ordinary coordination does not invoke planning automatically.
+
+To check an independently authored document before storing it:
 
 ```sh
 pisct markdown validate --file /tmp/plan.md --json
 ```
 
-The command leaves the file and ledger storage unchanged. Fix reported errors in
-the document before storing it. See [validation semantics](reference.md#markdown-validation)
-for the checks and limits. Validation does not establish that a plan is complete.
+Fix the reported diagnostics in the file, then validate again. Validation does
+not rewrite the file or access ledger storage. It checks Markdown syntax and
+ledger-compatible text, not the plan's engineering completeness. See
+[Markdown validation](reference.md#markdown-validation) for exact checks and limits.
 
 ## Open the dashboard
 
-Run `pisct dashboard --help` to inspect dashboard options, then launch it with the selected registry. Choose a workspace inside the window. The launcher starts another instance of `pisct` and returns after that instance establishes its independent session. Successful launch confirms session readiness; it does not prove that the window has rendered. Close the dashboard normally to end its work.
+```sh
+pisct dashboard
+```
 
-Use `pisct dashboard --foreground` to keep the native application attached to the terminal until it closes. Both forms run directly and select the same registry. Foreground mode cannot be combined with `--json`.
+Choose a workspace and ledger in the navigation rail. Expand project groups to
+reach grouped workspaces; ungrouped ones remain at the root. Select a row to
+open its details, then click **Open exact revision** for the full view. Each Text
+field has **Rendered / Source** controls and **Copy source**. Table cells and
+the side pane remain compact text views.
 
-Expand project groups to select their workspaces; ungrouped workspaces stay at
-the navigation root. Select a row and click **Open exact revision** to read Text
-fields as Markdown. Use each field's **Source** control or **Copy source** to
-inspect or copy the original document. Table cells and the details pane remain
-compact text views.
+Refresh reloads navigation and the selected ledger. Choice pills filter rows;
+use **Clear filters** to remove those choice filters. The dashboard never writes data.
+
+The normal launcher starts another instance of `pisct` and returns when that
+instance establishes an independent session. This acknowledgement does not prove
+that a window rendered. Close the window normally to end the application.
+
+Use `pisct dashboard --foreground` to stay attached to the terminal until the
+window closes. Both forms select the same registry, and foreground mode cannot
+be combined with `--json`. Registry overrides are described in
+[Storage and selection](reference.md#storage-and-selection).
 
 ## Supervise a finite command
 
-Run a build or test through `pisct run --help` and use the displayed form. `pisct run` owns the finite command group and cleanup. Do not use it around ordinary PISCT commands or an independently running dashboard.
+Before a build or test, inspect the host:
+
+```sh
+pisct host status
+```
+
+Use host recommendations to decide whether to reduce test parallelism or defer
+heavy work. When ready, run the test command through the wrapper. For a Rust
+workspace with available locked dependencies:
+
+```sh
+pisct run --timeout-seconds 900 -- cargo test --offline --locked
+```
+
+The wrapper inherits the working directory, environment, and output
+streams. Pass the executable and arguments after `--`; no shell is implicit,
+and stdin is closed. A successful child retains its exit status; timeouts and
+cleanup failures have separate diagnostics and statuses.
+
+Run ordinary PISCT commands directly. Neither dashboard form belongs inside a
+finite-command wrapper. See [Process supervision](reference.md#process-supervision)
+for limits and cleanup boundaries.
 
 ## Validate a commit message
 
-Run `pisct commit --help` for the supported validation form. It validates a proposed message and does not create, amend, or publish a commit.
+Save a proposed message as `message.txt`, for example:
+
+```text
+docs(guide): explain the first ledger
+```
+
+Then validate it:
+
+```sh
+pisct commit validate --file message.txt
+```
+
+`valid` with exit `0` means the message meets the grammar. Invalid messages
+report codes and source lines so you can correct the file and retry. Validation
+never creates, amends, or publishes a commit, and grammar acceptance does not
+prove the message accurately describes a change. The
+[commit grammar reference](../crates/pisct-commit/README.md#accepted-syntax)
+describes the accepted syntax.
 
 ## Install a package
 
-From an extracted trusted release, run:
+A fresh complete installation requires a trusted release archive with its
+adjacent `.sha256` file, `codex` on PATH, and manual removal of any existing PISCT
+plugin and marketplace registrations. Use [Update an installed package](#update-an-installed-package)
+for a recognized managed installation instead.
+
+From the extracted release directory, replace the archive path below with the
+actual downloaded path:
 
 ```sh
 ./bin/pisct self install --archive /absolute/path/pisct-VERSION-aarch64-apple-darwin.tar.gz
 ```
 
-Keep the adjacent `.sha256` file beside the archive. Alternatively, use
-`./bin/pisct self install --version VERSION` to download an exact stable release
-through `gh`. Both forms require `codex` on PATH and install the complete plugin
-and executable; `--json` provides the result for automation. Restart Codex to
-load the skills. No Python or startup hook is used.
-
-A fresh install requires manual removal of existing PISCT plugin and marketplace
-registrations. Use `pisct self update` for an existing managed installation.
-Interrupted native installations retain the selected package for an exact retry.
-Data, unrelated plugins, and modified files are preserved.
+Alternatively, `./bin/pisct self install --version VERSION` downloads an exact
+stable release through `gh`, which must have access to the release repository.
+Both forms install the complete plugin and executable. Add `--json` for structured
+results. Restart Codex to load the skills, and ensure `~/.local/bin` is on PATH.
+Verify command availability with `pisct --version`.
 
 Bare `./bin/pisct self install` installs only the executable into `~/.local/bin`;
-it does not register a plugin. Add that directory to PATH if needed.
+it does not register a plugin or edit shell profiles. No Python installer or
+Codex startup hook is used. Interrupted native installations retain their
+selected package for an unchanged retry. Ledger data and unrelated plugins are
+preserved; modified installation files remain conflicts.
 
-The current package validator accepts the single-executable package shape. To install a historical archive containing a separate dashboard executable, use the installer from that archive's corresponding release.
+Historical archives with a separate dashboard executable require the installer
+from their corresponding release. The current validator accepts one executable.
 
 ## Update an installed package
 
-Run `pisct self update --check` to check the latest stable GitHub release, then
-`pisct self update` to update the managed PISCT plugin, skills, and executable.
-Use `--version 0.14.2` to select an exact published version, or `--json` for a
-machine-readable result. Downgrades are rejected. The command requires `gh` with
-access to the release repository and `codex` on PATH; the updater runs entirely
-in Rust and does not use Python.
+For an existing managed installation, with `gh` authorized to access the release
+repository and `codex` on PATH:
 
-This explicit command may re-enable a disabled PISCT plugin. It preserves ledger
-databases, unrelated plugins, and Codex configuration. Restart Codex afterward
-to load the new skills. Updates run only when explicitly requested.
+```sh
+pisct self update --check
+pisct self update
+```
 
-If interrupted, rerun the same command. A recorded update remains pinned to its
-selected release; a complete staged package is reused without another download.
-Modified or unrecognized installation files remain conflicts, with recovery
-files retained for inspection. Do not remove the update journal to bypass one.
+The first command checks the latest stable release without mutating installation
+state. The second downloads, validates, and installs the selected release, then
+verifies the enabled plugin and installed executable. Use `--version VERSION`
+on either command to select an exact published version; downgrades are rejected.
+Use `--json` for automation.
+
+An update may re-enable a disabled PISCT plugin. It preserves ledger databases,
+unrelated plugins, and unrelated Codex configuration. Restart Codex to load new
+skills. Updates run only when explicitly requested and use Rust, `gh`, and
+`codex`, without Python.
+
+After interruption, rerun the same command. The recorded operation stays pinned
+to its selected release and reuses a complete staged package without downloading
+again. If a file conflict blocks progress, inspect the reported path and retained
+recovery state; do not delete the journal to bypass ownership checks. See
+[Installation ownership and recovery](reference.md#installation-ownership-and-recovery)
+for compatibility and collision rules.
