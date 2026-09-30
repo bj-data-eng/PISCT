@@ -1,5 +1,6 @@
 """Consume the packaged plugin's structured configuration, not skill prose."""
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -21,15 +22,37 @@ class PluginValidation(unittest.TestCase):
         path = self.package / "bin/pisct"
         path.write_text("#!/bin/sh\nexit 0\n")
         path.chmod(0o755)
+        system = Path(os.environ.get("CODEX_HOME", str(Path.home() / ".codex"))) / "skills/.system"
+        self.codex_home = Path(self.temporary.name) / "codex"
+        validator = self.codex_home / "skills/.system/skill-creator/scripts/quick_validate.py"
+        validator.parent.mkdir(parents=True)
+        shutil.copyfile(system / "skill-creator/scripts/quick_validate.py", validator)
 
     def validate(self):
         return subprocess.run([str(ROOT / "checks/plugin-validation"), "--package",
                                str(self.package)], capture_output=True, text=True,
-                              timeout=60)
+                              timeout=60, env={**os.environ, "CODEX_HOME": str(self.codex_home)})
 
     def test_packaged_bundle_needs_no_cargo_or_build_sources(self):
         result = self.validate()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_invalid_skill_is_rejected_without_plugin_creator(self):
+        invalid = self.package / "skills/invalid-fixture"
+        invalid.mkdir()
+        (invalid / "SKILL.md").write_text("No frontmatter\n")
+        result = self.validate()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("No YAML frontmatter found", result.stdout)
+
+    def test_wrong_plugin_identity_is_rejected(self):
+        path = self.package / ".codex-plugin/plugin.json"
+        manifest = json.loads(path.read_text())
+        manifest["name"] = "foreign-plugin"
+        path.write_text(json.dumps(manifest))
+        result = self.validate()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("unexpected plugin identity", result.stderr)
 
     def test_server_registration_is_rejected(self):
         path = self.package / ".mcp.json"
