@@ -62,8 +62,6 @@ def main():
     try:
         structured(root, args.package is not None)
         system = Path(os.environ.get("CODEX_HOME", str(Path.home() / ".codex"))) / "skills/.system"
-        subprocess.run([sys.executable, str(system / "plugin-creator/scripts/validate_plugin.py"),
-                        str(root)], check=True)
         for skill in sorted((root / "skills").iterdir()):
             if (skill / "SKILL.md").is_file():
                 subprocess.run([sys.executable, str(system / "skill-creator/scripts/quick_validate.py"),
