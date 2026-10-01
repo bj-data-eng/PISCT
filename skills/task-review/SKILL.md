@@ -19,9 +19,10 @@ tests are green:
    reduction.
 2. Resulting behavior handles relevant normal, edge, invalid, and failure paths.
 3. Behavior work satisfies `$pisct:testing`'s focused evidence and applicable
-   committed-checkpoint review. Tests assert outcomes through a real front door,
-   introduce no production surface solely for testing, and characterization
-   covers affected behavior-preserving refactors.
+   committed-checkpoint evidence review, including its conditional replay criteria.
+   Tests assert outcomes through a real front door, introduce no production
+   surface solely for testing, and characterization covers affected
+   behavior-preserving refactors.
 4. Types encode intended semantics and phases; invalid states, conversions, and
    errors are constrained and explicitly owned.
 5. Repository ownership, component roles, dependency direction, adapters, and

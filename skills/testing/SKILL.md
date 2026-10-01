@@ -93,24 +93,36 @@ to produce a RED commit.
 ## Review Reproducible Checkpoints
 
 For applicable commit-based work, identify the test-only RED commit and GREEN
-descendant inside the supplied implementation range. Inspect their diff and
-reproduce the named focused command at each exact Git state in invocation-owned
-temporary checkouts. This permits temporary extraction and build artifacts, not
-changes to the active worktree, its Git administration, or reviewed history.
-Use existing offline tooling and close/remove only owned temporary resources.
+descendant inside the supplied implementation range. Inspect their ancestry,
+diff, test expectations, coverage, and supplied execution evidence, including
+the exact commands, source states, configuration, and failure reasons.
+
+Reviewer replay is conditional. Run narrow, already-authorized checks when
+evidence is missing, stale, or contradictory, behavior is environment-sensitive,
+or investigation identifies a concrete uncovered case. State the question the
+check will resolve and select the relevant state: replay RED when its claimed
+failure or the test's ability to detect the original defect is in doubt; replay
+GREEN when the corrected behavior needs verification. Honor an explicit
+requirement for independent execution. Sufficient matching evidence may be reused
+without replay; source inspection alone does not establish that a command ran.
+
+When replaying historical checkpoints, use their exact Git states in
+invocation-owned temporary checkouts. This permits temporary extraction and build
+artifacts, not changes to the active worktree, its Git administration, or reviewed
+history. Use existing offline tooling and close/remove only owned temporary
+resources.
 
 For Cargo archive comparisons, use a separate target directory for each revision.
 Preserved archive timestamps can let a shared target reuse stale artifacts. If
 reuse contaminates an attempt, discard its results and rerun the affected checks
 with fresh targets before claiming evidence.
 
-Require the expected behavioral failure at RED and the same test passing at
-GREEN. Git supplies reproducible source states, not proof that a past command
-ran. Do not require committed command logs or a coordination service to store
-diagnostics. If historical work combines tests and implementation, preserve it:
-an explicitly authorized isolated backtest may supply regression evidence but
-must not be described as a historical RED commit. Unavailable proof is an
-evidence limitation; a finding requires a demonstrated violated criterion.
+Require evidence of the expected behavioral failure at RED and the same test
+passing at GREEN. Do not require committed command logs or a coordination service
+to store diagnostics. If historical work combines tests and implementation,
+preserve it: an explicitly authorized isolated backtest may supply regression
+evidence but must not be described as a historical RED commit. Unavailable proof
+is an evidence limitation; a finding requires a demonstrated violated criterion.
 
 ## Test-Double Discipline
 
