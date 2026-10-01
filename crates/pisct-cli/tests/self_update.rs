@@ -127,6 +127,9 @@ mod lifecycle {
     }
     impl Fixture {
         fn new() -> Self {
+            Self::with_target_metadata(|_| {})
+        }
+        fn with_target_metadata(edit: impl FnOnce(&mut serde_json::Value)) -> Self {
             let temp = tempfile::tempdir().unwrap();
             let base = temp.path().canonicalize().unwrap();
             let home = base.join("home");
@@ -160,6 +163,11 @@ mod lifecycle {
             );
             let source = base.join("source");
             package(&source, "0.2.0");
+            let metadata_path = source.join("RELEASE-METADATA.json");
+            let mut metadata: serde_json::Value =
+                serde_json::from_slice(&fs::read(&metadata_path).unwrap()).unwrap();
+            edit(&mut metadata);
+            fs::write(&metadata_path, serde_json::to_vec(&metadata).unwrap()).unwrap();
             let stem = "pisct-0.2.0-aarch64-apple-darwin";
             let archive = base.join(format!("{stem}.tar.gz"));
             let encoder = flate2::write::GzEncoder::new(
@@ -239,6 +247,37 @@ mod lifecycle {
                 fs::read(self.home.join("ledger/registry.db")).unwrap(),
                 b"preserve database"
             );
+        }
+    }
+    #[test]
+    fn update_completes_without_relying_on_component_metadata() {
+        for components in [
+            None,
+            Some(json!({"pisct-cli": "wrong", "pisct-loc": "future"})),
+            Some(json!({})),
+        ] {
+            let fixture = Fixture::with_target_metadata(|metadata| {
+                if let Some(components) = components {
+                    metadata["components"] = components;
+                } else {
+                    metadata.as_object_mut().unwrap().remove("components");
+                }
+            });
+            let update = fixture.call(&["--json"]);
+            assert!(update.status.success(), "{update:?}");
+            let report: serde_json::Value = serde_json::from_slice(&update.stdout).unwrap();
+            assert_eq!(report["installed_version"], "0.2.0");
+            assert_eq!(
+                fs::read(fixture.home.join(".local/bin/pisct")).unwrap(),
+                fs::read(fixture.root.join("plugins/pisct/bin/pisct")).unwrap()
+            );
+            assert!(
+                !fixture
+                    .home
+                    .join(".local/share/pisct/.plugin-install/transaction.json")
+                    .exists()
+            );
+            fixture.unchanged_data();
         }
     }
     #[test]

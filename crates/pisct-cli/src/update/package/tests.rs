@@ -180,15 +180,7 @@ fn filesystem_links_and_extra_directories_are_rejected() {
 fn malformed_metadata_is_rejected_before_payload_use() {
     let tree = fixture();
     let bytes = fs::read(tree.path().join(METADATA)).unwrap();
-    for edit in [
-        "duplicate",
-        "case",
-        "size",
-        "mode",
-        "version",
-        "component",
-        "unknown",
-    ] {
+    for edit in ["duplicate", "case", "size", "mode", "version", "unknown"] {
         let mut v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         match edit {
             "duplicate" => {
@@ -211,9 +203,6 @@ fn malformed_metadata_is_rejected_before_payload_use() {
             "size" => v["files"][0]["size"] = (MAX_BYTES + 1).into(),
             "mode" => v["files"][0]["mode"] = 0o777.into(),
             "version" => v["bundle"]["version"] = "01.2.3".into(),
-            "component" => {
-                v["components"].as_object_mut().unwrap().remove("pisct-cli");
-            }
             "unknown" => v["extra"] = true.into(),
             _ => unreachable!(),
         }
@@ -221,6 +210,36 @@ fn malformed_metadata_is_rejected_before_payload_use() {
             metadata(&serde_json::to_vec(&v).unwrap()).is_err(),
             "{edit}"
         );
+    }
+}
+
+#[test]
+fn component_metadata_does_not_restrict_package_acceptance() {
+    for components in [
+        None,
+        Some(serde_json::json!({})),
+        Some(serde_json::json!({"future-library": "development"})),
+        Some(serde_json::json!({"pisct-cli": "not-a-version", "extra": 42})),
+    ] {
+        let tree = fixture();
+        let path = tree.path().join(METADATA);
+        let mut value: serde_json::Value =
+            serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        if let Some(components) = components {
+            value["components"] = components;
+        } else {
+            value.as_object_mut().unwrap().remove("components");
+        }
+        fs::write(&path, serde_json::to_vec(&value).unwrap()).unwrap();
+        let expected = validate_tree(tree.path()).expect("component metadata is informational");
+        let download = tempfile::tempdir().unwrap();
+        let staging = tempfile::tempdir().unwrap();
+        let file = download
+            .path()
+            .join("pisct-1.2.3-aarch64-apple-darwin.tar.gz");
+        archive(tree.path(), &file, None);
+        assert_eq!(validate_archive(&file, None).unwrap(), expected);
+        assert_eq!(extract(&file, staging.path(), "1.2.3").unwrap(), expected);
     }
 }
 #[test]
