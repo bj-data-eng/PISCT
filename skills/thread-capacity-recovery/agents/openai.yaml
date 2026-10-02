@@ -1,0 +1,4 @@
+interface:
+  display_name: "PISCT Thread Capacity Recovery"
+  short_description: "Recover from subagent thread-capacity failures"
+  default_prompt: "Use $pisct:thread-capacity-recovery to handle this agent thread limit while preserving active work and review independence."

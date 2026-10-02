@@ -73,6 +73,7 @@ After dispatch, perform independent work or use available event waits. Exchange
 factual updates and process results promptly; do not poll unchanged state or
 abandon owned work. A returned finding may require planning refinement, not an
 automatic scope expansion or another implementation pass.
+For an agent thread-capacity failure, use `$pisct:thread-capacity-recovery`.
 
 ## Route The Actual Discipline
 
