@@ -92,6 +92,9 @@ pub struct CountResult {
     pub total: Locs,
     /// Per-crate statistics (if workspace)
     pub crates: Vec<CrateStats>,
+    /// Files outside Cargo members, retained for crate and module grouping.
+    #[serde(default)]
+    pub repository_files: Vec<FileStats>,
     /// Per-file statistics (if requested)
     pub files: Vec<FileStats>,
     /// Per-module statistics (if requested)
@@ -118,6 +121,11 @@ impl CountResult {
             file_count: self.file_count,
             total: self.total.filter(types),
             crates: self.crates.iter().map(|c| c.filter(types)).collect(),
+            repository_files: self
+                .repository_files
+                .iter()
+                .map(|f| f.filter(types))
+                .collect(),
             files: self.files.iter().map(|f| f.filter(types)).collect(),
             modules: self.modules.iter().map(|m| m.filter(types)).collect(),
             unmatched_globs: self.unmatched_globs.clone(),
@@ -129,8 +137,10 @@ impl CountResult {
 /// Count LOC in a Cargo workspace.
 ///
 /// A member directory or manifest restricts the report to that member. A
-/// workspace-root directory or manifest counts every workspace member, including
-/// members outside the root directory. Crate and glob filters narrow that set.
+/// workspace-root directory or manifest discovers eligible source throughout
+/// the root and every member, including members outside the root directory.
+/// Cargo membership groups files; it does not restrict discovery to target
+/// directories. Crate selection excludes files outside the selected members.
 ///
 /// The module graph loads from the workspace root for `cfg(test)` classification.
 /// [`CountResult::root`] remains the workspace root, preserving per-file labels
@@ -230,28 +240,76 @@ pub fn count_workspace(path: impl AsRef<Path>, options: CountOptions) -> Result<
         Aggregation::ByCrate | Aggregation::ByModule | Aggregation::ByFile
     );
 
-    // Every file the count considered, across all members. A glob is only
-    // silent if it matched nothing here, so the audit spans the whole
-    // workspace rather than one member at a time.
-    let mut candidates: Vec<PathBuf> = Vec::new();
+    // Discover the requested tree, rather than Cargo's conventional target
+    // directories. Explicit member selections bound traversal to their roots.
+    // Root requests retain external workspace members as before.
+    let roots: Vec<&Path> = if options.crate_filter.is_empty() {
+        match scope.as_deref() {
+            Some(scope) => vec![scope],
+            None => std::iter::once(workspace.root.as_path())
+                .chain(
+                    crates
+                        .iter()
+                        .filter(|c| !c.root.starts_with(&workspace.root))
+                        .map(|c| c.root.as_path()),
+                )
+                .collect(),
+        }
+    } else {
+        crates
+            .iter()
+            .filter_map(|c| match CrateScope::resolve(&c.root, scope.as_deref()) {
+                CrateScope::Outside => None,
+                CrateScope::Whole => Some(c.root.as_path()),
+                CrateScope::Part(under) => Some(under),
+            })
+            .collect()
+    };
+    let mut candidates = discover_candidates_in_dirs(&roots, &options.file_filter)?;
+    candidates.retain(|path| {
+        options.crate_filter.is_empty()
+            || workspace
+                .crate_for_path(path)
+                .is_some_and(|c| options.crate_filter.contains(&c.name))
+    });
+    let mut grouped: HashMap<&str, CrateStats> = crates
+        .iter()
+        .map(|c| {
+            (
+                c.name.as_str(),
+                CrateStats::new(c.name.clone(), c.root.clone()),
+            )
+        })
+        .collect();
+    let registry = BackendRegistry::new();
+    let mut repository_files = Vec::new();
+    for path in candidates.iter().filter(|p| options.file_filter.matches(p)) {
+        let Some(stats) = analyze_file_stats(&registry, path, &project)? else {
+            continue;
+        };
+        let file = FileStats::new(path.clone(), stats);
+        result.total += stats;
+        result.file_count += 1;
+        if include_files {
+            result.files.push(file.clone());
+        }
+        match workspace.crate_for_path(path) {
+            Some(owner) => grouped
+                .get_mut(owner.name.as_str())
+                .expect("selected owner has a group")
+                .add_file(file),
+            None => repository_files.push(file),
+        }
+    }
 
     for crate_info in &crates {
-        let files_under = match CrateScope::resolve(&crate_info.root, scope.as_deref()) {
+        let crate_stats = grouped
+            .remove(crate_info.name.as_str())
+            .expect("selected crate has a group");
+        match CrateScope::resolve(&crate_info.root, scope.as_deref()) {
             CrateScope::Outside => continue,
-            CrateScope::Whole => None,
-            CrateScope::Part(under) => Some(under),
-        };
-        let (crate_stats, crate_candidates) =
-            count_crate(crate_info, &options, &project, files_under)?;
-        candidates.extend(crate_candidates);
-        if files_under.is_some() && crate_stats.files.is_empty() {
-            continue;
-        }
-        result.total += crate_stats.stats;
-        result.file_count += crate_stats.files.len();
-
-        if include_files {
-            result.files.extend(crate_stats.files.clone());
+            CrateScope::Part(_) if crate_stats.files.is_empty() => continue,
+            CrateScope::Whole | CrateScope::Part(_) => {}
         }
 
         // Compute module stats per-crate if requested
@@ -263,6 +321,20 @@ pub fn count_workspace(path: impl AsRef<Path>, options: CountOptions) -> Result<
         if include_crates {
             result.crates.push(crate_stats);
         }
+    }
+
+    if include_modules {
+        result.modules.extend(
+            aggregate_directory_modules(&repository_files, &workspace.root)
+                .into_iter()
+                .map(|mut module| {
+                    module.name = format!("Repository::{}", module.name);
+                    module
+                }),
+        );
+    }
+    if include_crates {
+        result.repository_files = repository_files;
     }
 
     // Sort modules by name for consistent output
@@ -430,38 +502,6 @@ impl<'a> CrateScope<'a> {
             Self::Outside
         }
     }
-}
-
-/// Count LOC in a single crate, and report the files it considered.
-///
-/// `files_under` bounds the count to one path inside the crate; `None`
-/// counts every discovered file.
-///
-/// The returned candidates are the in-scope source files an enabled backend
-/// supports, before the include/exclude globs narrowed them — the evidence
-/// [`FilterConfig::unmatched_globs`] weighs a glob against.
-fn count_crate(
-    crate_info: &CrateInfo,
-    options: &CountOptions,
-    project: &ProjectClassification,
-    files_under: Option<&Path>,
-) -> Result<(CrateStats, Vec<PathBuf>)> {
-    let dirs: Vec<&Path> = crate_info.all_dirs();
-    let mut candidates = discover_candidates_in_dirs(&dirs, &options.file_filter)?;
-    candidates
-        .retain(|path| files_under.is_none_or(|under| canonical_path(path).starts_with(under)));
-    let registry = BackendRegistry::new();
-
-    let mut crate_stats = CrateStats::new(crate_info.name.clone(), crate_info.root.clone());
-
-    for file_path in candidates.iter().filter(|p| options.file_filter.matches(p)) {
-        if let Some(stats) = analyze_file_stats(&registry, file_path, project)? {
-            let file_stats = FileStats::new(file_path.clone(), stats);
-            crate_stats.add_file(file_stats);
-        }
-    }
-
-    Ok((crate_stats, candidates))
 }
 
 /// Count LOC in a directory (non-workspace mode).
@@ -973,12 +1013,10 @@ fn foo() {
         let selected =
             count_workspace(temp.path(), options.clone().crates(vec!["crate-a".into()])).unwrap();
         assert_eq!(selected.file_count, 2);
-        assert!(
-            selected
-                .files
-                .iter()
-                .all(|f| f.path.starts_with(temp.path().join("crate-a")))
-        );
+        assert!(selected.files.iter().all(|f| {
+            f.path
+                .starts_with(temp.path().join("crate-a").canonicalize().unwrap())
+        }));
 
         let filtered = count_workspace(
             temp.path(),

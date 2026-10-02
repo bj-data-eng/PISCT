@@ -37,6 +37,14 @@ every line of `archive_tests.rs` belongs to the test build, and pisct_loc
 counts them as tests. Cargo test targets and the modules only they reach are
 test code for the same reason.
 
+Discovery scans eligible source throughout the requested directory, including
+tooling outside conventional Cargo target directories. Cargo membership supplies
+grouping and classification, rather than limiting discovery. Files outside members
+form the Repository query group; `--crate` selections exclude them. Nested
+members own their files, and workspace-root counts retain external members.
+The library's default filter selects Rust; the `pisct loc` CLI defaults to all
+available language backends and accepts `--lang` to narrow them.
+
 A crate whose whole purpose is testing other crates — a published test
 harness, a shared fixture crate, an unpublished tooling crate — compiles as an
 ordinary library, so the module graph cannot tell. Such a crate declares its

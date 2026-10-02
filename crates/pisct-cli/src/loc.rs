@@ -11,7 +11,7 @@ use std::{io::Write, path::PathBuf, process::ExitCode};
 
 #[derive(Debug, Args)]
 #[command(
-    after_help = "Rust is the default language. Cargo probes are offline, locked, and read-only: no build scripts, compilation, or procedural macro execution. Git comparisons use gix and do not require Git on PATH. Include/exclude globs are relative to the reported root. JSON retains complete statistics; --types selects text columns. Filters and --top reduce result rows without changing totals. For bounded analysis, use pisct run --timeout-seconds 900 -- pisct loc ...\nExit: 0 successful report (including warned classification fallback), 2 invalid invocation, 1 operational/output failure."
+    after_help = "All language backends are enabled by default; --lang narrows the selection. Counts discover eligible source throughout the requested tree. Cargo membership groups files; files outside members appear under Repository. --crate restricts counts to selected members. Cargo probes are offline, locked, and read-only: no build scripts, compilation, or procedural macro execution. Git comparisons use gix and do not require Git on PATH. Include/exclude globs are relative to the reported root. JSON retains complete statistics; --types selects text columns. Filters and --top reduce result rows without changing totals. For bounded analysis, use pisct run --timeout-seconds 900 -- pisct loc ...\nExit: 0 successful report (including warned classification fallback), 2 invalid invocation, 1 operational/output failure."
 )]
 pub(super) struct Command {
     /// Workspace, member, directory, or source file; defaults to the current directory.
@@ -53,7 +53,7 @@ struct Options {
     #[arg(long, global = true, value_enum)]
     group: Option<Group>,
     /// Comma-separated language backends: rust, python, typescript, generic, all.
-    #[arg(long, global = true, default_value = "rust", value_parser = parse_languages)]
+    #[arg(long, global = true, default_value = "all", value_parser = parse_languages)]
     lang: LanguageSelection,
     /// Select a Cargo workspace member; repeat for multiple members.
     #[arg(long = "crate", global = true)]

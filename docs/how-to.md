@@ -146,7 +146,7 @@ for limits and cleanup boundaries.
 
 ## Count source and compare changes
 
-From a Cargo workspace, count Rust source by member crate:
+From a Cargo workspace, count source by member crate and Repository group:
 
 ```sh
 pisct run --timeout-seconds 900 -- pisct loc .
@@ -176,8 +176,10 @@ pisct run --timeout-seconds 900 -- pisct loc commit HEAD
 
 Diff reports added, removed, and net counts. `diff --staged` compares HEAD with
 the index; `diff HEAD~1 HEAD` compares two revisions. Repeatable report flags
-apply to both counts and comparisons. Use `--lang python`, `--lang typescript`,
-`--lang generic`, or `--lang all` to opt into other parsers; Rust is the default.
+apply to both counts and comparisons. All language backends are enabled by
+default. Use `--lang rust`, `--lang python`, `--lang typescript`, or `--lang generic`
+to narrow the selection. Root counts include repository tooling such as
+`checks/` alongside Cargo members; files outside members form a Repository group.
 
 The wrapper supervises finite analysis and Cargo/toolchain probes. Analysis
 uses installed tooling with offline, locked Cargo metadata and never installs a

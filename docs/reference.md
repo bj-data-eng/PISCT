@@ -187,7 +187,7 @@ registry/workspace resolution and creates no ledger storage.
 | Option | Meaning |
 | --- | --- |
 | `--group` | `crate`, `module`, `file`, or `total`; `commit` additionally for revision diffs |
-| `--lang` | Comma-separated `rust`, `python`, `typescript`, `generic`, or `all`; default Rust |
+| `--lang` | Comma-separated `rust`, `python`, `typescript`, `generic`, or `all`; default all |
 | `--crate` | Repeatable Cargo-member selection |
 | `--include`, `--exclude` | Repeatable globs relative to the analysis root |
 | `--types` | Display `code`, `tests`, `examples`, `docs`, `comments`, `blanks`, and/or `total`; default all |
@@ -197,7 +197,15 @@ registry/workspace resolution and creates no ledger storage.
 | `--json` | Complete typed statistics and report metadata; valid before or after the command |
 
 Default grouping is per crate when Cargo membership is available, otherwise a
-total summary. Default sorting is `label:asc`; per-commit reports retain history
+total summary. Counts discover eligible source throughout the requested tree,
+including tooling outside conventional Cargo target directories. Files beneath
+a member belong to that crate; nested members own their files. Files outside
+members appear under **Repository**, or `Repository::directory` in module groups.
+A workspace-root request also includes members outside the root. `--crate`
+restricts discovery and counts to the selected members; member-directory requests
+remain scoped to that directory.
+
+Default sorting is `label:asc`; per-commit reports retain history
 order unless explicitly sorted. Filters support `>`, `>=`, `==`, `!=`, `<`, and
 `<=`, for example `--filter 'code>=100'`. Numeric diff filtering and sorting use
 signed net changes. Type selection changes displayed columns, not collection;

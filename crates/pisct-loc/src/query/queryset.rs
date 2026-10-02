@@ -397,11 +397,21 @@ fn build_count_items(
         // Counts have no commits; a by-commit count degrades to totals-only
         // rather than inventing rows.
         Aggregation::Total | Aggregation::ByCommit => return vec![],
-        Aggregation::ByCrate => result
-            .crates
-            .iter()
-            .map(|c| (c.name.clone(), c.stats))
-            .collect(),
+        Aggregation::ByCrate => {
+            let mut groups: Vec<_> = result
+                .crates
+                .iter()
+                .map(|c| (c.name.clone(), c.stats))
+                .collect();
+            if !result.repository_files.is_empty() {
+                let stats = result
+                    .repository_files
+                    .iter()
+                    .fold(Locs::new(), |sum, file| sum + file.stats);
+                groups.push(("Repository".into(), stats));
+            }
+            groups
+        }
         Aggregation::ByModule => result
             .modules
             .iter()
@@ -631,6 +641,7 @@ mod tests {
             ],
             files: vec![],
             modules: vec![],
+            repository_files: vec![],
             unmatched_globs: Vec::new(),
             warnings: Vec::new(),
         }
@@ -795,6 +806,7 @@ mod tests {
             ],
             files: vec![],
             modules: vec![],
+            repository_files: vec![],
             unmatched_globs: Vec::new(),
             warnings: Vec::new(),
         }
@@ -1015,6 +1027,7 @@ mod tests {
                 ),
             ],
             modules: vec![],
+            repository_files: vec![],
             unmatched_globs: Vec::new(),
             warnings: Vec::new(),
         };

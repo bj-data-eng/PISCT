@@ -228,10 +228,12 @@ impl WorkspaceInfo {
     /// 4. Apply crate filter via `filter_by_names()` check
     ///
     /// The path can be absolute or relative to the workspace root.
+    /// Nested members own their files in preference to enclosing members.
     pub fn crate_for_path(&self, path: &Path) -> Option<&CrateInfo> {
         self.crates
             .iter()
-            .find(|c| c.contains_path(path, &self.root))
+            .filter(|c| c.contains_path(path, &self.root))
+            .max_by_key(|c| c.root.components().count())
     }
 }
 
