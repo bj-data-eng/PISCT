@@ -281,6 +281,34 @@ mod lifecycle {
         }
     }
     #[test]
+    fn changed_installed_executable_blocks_completion_and_retains_recovery() {
+        let fixture = Fixture::new();
+        let codex = fs::read_to_string(fixture.tools.join("codex")).unwrap();
+        write(
+            &fixture.tools.join("codex"),
+            codex.replacen(
+                "#!/bin/sh\n",
+                "#!/bin/sh\nif [ -f \"$HOME/.local/bin/pisct\" ]; then echo corruption >> \"$HOME/.local/bin/pisct\"; fi\n",
+                1,
+            ).as_bytes(),
+            0o755,
+        );
+        let failed = fixture.call(&[]);
+        assert_eq!(failed.status.code(), Some(1), "{failed:?}");
+        assert!(
+            String::from_utf8_lossy(&failed.stderr)
+                .contains("installed executable does not match target release"),
+            "{failed:?}"
+        );
+        assert!(
+            fixture
+                .home
+                .join(".local/share/pisct/.plugin-install/transaction.json")
+                .exists()
+        );
+        fixture.unchanged_data();
+    }
+    #[test]
     fn check_is_read_only_and_update_verifies_both_components() {
         let fixture = Fixture::new();
         let check = fixture.call(&["--check", "--json"]);

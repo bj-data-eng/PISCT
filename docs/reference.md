@@ -193,8 +193,9 @@ The [Cargo workspace](../Cargo.toml) has seven distributable components:
 `pisct-ledger`, and `pisct-process`. The dashboard is a presentation library
 linked into the sole executable. Packages also contain plugin metadata, skills,
 documentation, the project license, NOTICE, and third-party license material.
-Release metadata records all seven component versions. Current distributions
-contain no startup hooks; validation still recognizes a hook file in historical
+Release metadata records component versions as optional build information;
+installation and updates do not use them as acceptance criteria. Current
+distributions contain no startup hooks; validation still recognizes a hook file in historical
 packages for upgrades.
 
 ## Package contract
@@ -203,7 +204,7 @@ packages for upgrades.
 contract shared by fresh installation, updates, and release tooling. Release
 scripts invoke the validator in the executable built from the exact release
 source. Incoming packages require the exact PISCT identity, version, Apple
-Silicon target, component inventory, checksums, safe regular archive members,
+Silicon target, checksums, safe regular archive members,
 and required documentation and license files. Fresh installation requires manual
 removal of existing PISCT identities. `pisct self update` replaces a recognized
 managed installation and rejects ambiguous or modified state.

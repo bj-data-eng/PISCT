@@ -739,17 +739,6 @@ fn verify_completion(current: &Path, target: &Value) -> Result<()> {
     ensure(
         record["sha256"].as_str() == Some(digest(&fs::read(&executable).map_err(error)?).as_str()),
         "installed executable does not match target release",
-    )?;
-    let output = super::command(executable.as_os_str(), &[OsString::from("--version")])?;
-    ensure(
-        String::from_utf8_lossy(&output.stdout).trim()
-            == format!(
-                "pisct {}",
-                target["components"]["pisct-cli"]
-                    .as_str()
-                    .ok_or("missing CLI version")?
-            ),
-        "installed CLI version did not match target",
     )
 }
 fn clean_partial(path: &Path, metadata: &Value) -> Result<()> {

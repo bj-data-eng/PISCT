@@ -96,6 +96,7 @@ fn contract_and_invocation_are_available_without_storage() {
     assert!(output.status.success(), "{output:?}");
     let contract: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(contract["binary_names"], json!(["pisct"]));
+    assert_eq!(contract["component_names"], json!([]));
     assert_eq!(contract["target"], "aarch64-apple-darwin");
     assert_eq!(contract["max_bytes"], 512 * 1024 * 1024);
     for args in [

@@ -23,15 +23,6 @@ const REQUIRED: &[&str] = &[
     "docs/reference.md",
     "docs/explanation.md",
 ];
-const COMPONENTS: &[&str] = &[
-    "pisct-cli",
-    "pisct-commit",
-    "pisct-dashboard",
-    "pisct-db",
-    "pisct-host",
-    "pisct-ledger",
-    "pisct-process",
-];
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -40,7 +31,9 @@ pub(super) struct Metadata {
     pub source_commit: String,
     pub target: String,
     pub bundle: Bundle,
-    pub components: BTreeMap<String, String>,
+    /// Optional build information; never an installation acceptance criterion.
+    #[serde(default, skip_serializing_if = "serde_json::Value::is_null")]
+    pub components: serde_json::Value,
     pub files: Vec<Payload>,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -183,15 +176,6 @@ fn metadata(data: &[u8]) -> Result<Metadata, String> {
     require(
         value.bundle.name == "pisct" && plain_version(&value.bundle.version),
         "invalid bundle identity/version",
-    )?;
-    require(
-        value
-            .components
-            .keys()
-            .map(String::as_str)
-            .eq(COMPONENTS.iter().copied())
-            && value.components.values().all(|v| plain_version(v)),
-        "component version inventory mismatch",
     )?;
     require(
         !value.files.is_empty() && value.files.len() <= MAX_FILES,
@@ -631,7 +615,7 @@ pub(super) fn validate_archive(archive: &Path, expected: Option<&str>) -> Result
 }
 
 pub(super) fn contract() -> serde_json::Value {
-    serde_json::json!({"target":TARGET,"binary_names":["pisct"],"component_names":COMPONENTS,
+    serde_json::json!({"target":TARGET,"binary_names":["pisct"],"component_names":[],
         "metadata":METADATA,"required_files":REQUIRED,"max_bytes":MAX_BYTES,"max_files":MAX_FILES})
 }
 

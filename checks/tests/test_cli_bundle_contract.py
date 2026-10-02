@@ -72,7 +72,7 @@ class CliBundleContract(unittest.TestCase):
         (root / "RELEASE-METADATA.json").chmod(0o644)
         return metadata
 
-    def test_one_executable_retains_all_seven_component_versions(self):
+    def test_one_executable_retains_informational_component_versions(self):
         with tempfile.TemporaryDirectory(prefix="pisct-cli-contract-") as temporary:
             root = Path(temporary)
             metadata = self.package(root)
@@ -82,6 +82,18 @@ class CliBundleContract(unittest.TestCase):
                 sorted(row["path"] for row in result["files"] if row["path"].startswith("bin/")),
                 ["bin/pisct"],
             )
+
+    def test_component_metadata_is_optional_and_not_an_acceptance_criterion(self):
+        for components in (None, {}, {"pisct-cli": "wrong", "pisct-loc": "future"}):
+            with self.subTest(components=components), tempfile.TemporaryDirectory(prefix="pisct-component-info-") as temporary:
+                root = Path(temporary)
+                metadata = self.package(root)
+                if components is None:
+                    metadata.pop("components")
+                else:
+                    metadata["components"] = components
+                (root / "RELEASE-METADATA.json").write_text(json.dumps(metadata))
+                self.assertEqual(validate_tree(root, "0.11.0"), metadata)
 
     def test_validator_never_executes_payload_or_path_shadow(self):
         with tempfile.TemporaryDirectory(prefix="pisct-validator-boundary-") as temporary:

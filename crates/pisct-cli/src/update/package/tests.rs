@@ -40,10 +40,15 @@ fn fixture() -> TempDir {
             name: "pisct".into(),
             version: "1.2.3".into(),
         },
-        components: COMPONENTS
-            .iter()
-            .map(|name| ((*name).into(), "1.0.0".into()))
-            .collect(),
+        components: serde_json::json!({
+            "pisct-cli": "1.0.0",
+            "pisct-commit": "1.0.0",
+            "pisct-dashboard": "1.0.0",
+            "pisct-db": "1.0.0",
+            "pisct-host": "1.0.0",
+            "pisct-ledger": "1.0.0",
+            "pisct-process": "1.0.0",
+        }),
         files: rows,
     };
     fs::write(
@@ -220,6 +225,12 @@ fn component_metadata_does_not_restrict_package_acceptance() {
         Some(serde_json::json!({})),
         Some(serde_json::json!({"future-library": "development"})),
         Some(serde_json::json!({"pisct-cli": "not-a-version", "extra": 42})),
+        Some(serde_json::json!({
+            "pisct-cli": "1.0.0", "pisct-commit": "1.0.0",
+            "pisct-dashboard": "1.0.0", "pisct-db": "1.0.0",
+            "pisct-host": "1.0.0", "pisct-ledger": "1.0.0",
+            "pisct-process": "1.0.0", "pisct-loc": "0.1.0",
+        })),
     ] {
         let tree = fixture();
         let path = tree.path().join(METADATA);
