@@ -3,7 +3,7 @@
 use std::path::Path;
 use std::process::Command;
 
-use pisct_loc::{DiffOptions, FilterConfig, diff_revspec};
+use pisct_loc::{DiffOptions, FilterConfig, WorkdirDiffMode, diff_revspec, diff_workdir};
 use tempfile::TempDir;
 
 fn git(root: &Path, args: &[&str]) -> String {
@@ -20,7 +20,7 @@ fn git(root: &Path, args: &[&str]) -> String {
     String::from_utf8(output.stdout).unwrap()
 }
 
-fn renamed_source(destination: &str) -> TempDir {
+fn pending_renamed_source(destination: &str) -> TempDir {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
     git(root, &["init", "-q", "--initial-branch=main"]);
@@ -39,12 +39,60 @@ fn renamed_source(destination: &str) -> TempDir {
     )
     .unwrap();
     git(root, &["add", "-A"]);
+    temp
+}
+
+fn renamed_source(destination: &str) -> TempDir {
+    let temp = pending_renamed_source(destination);
+    let root = temp.path();
     git(root, &["commit", "-qm", "rename with addition"]);
     // Git independently recognizes a rename with precisely one added source line.
     let oracle = git(root, &["diff", "--numstat", "HEAD~1", "HEAD"]);
     assert!(oracle.starts_with("1\t0\t"), "{oracle}");
     assert!(oracle.contains("=>"), "{oracle}");
     temp
+}
+
+#[test]
+fn pending_rename_with_changes_matches_committed_textual_churn() {
+    let temp = pending_renamed_source("after.rs");
+    let oracle = git(temp.path(), &["diff", "--cached", "--numstat"]);
+    assert!(oracle.starts_with("1\t0\t"), "{oracle}");
+    assert!(oracle.contains("=>"), "{oracle}");
+    for mode in [WorkdirDiffMode::Staged, WorkdirDiffMode::All] {
+        let report = diff_workdir(temp.path(), mode, DiffOptions::new()).unwrap();
+        assert_eq!(report.total.added.code, 1, "{mode:?}");
+        assert_eq!(report.total.removed.code, 0, "{mode:?}");
+        assert_eq!(report.file_count, 1, "{mode:?}");
+    }
+}
+
+#[test]
+fn pending_rename_without_changes_has_zero_textual_churn() {
+    let temp = pending_renamed_source("after.rs");
+    let original: String = (0..10).map(|n| format!("fn item_{n}() {{}}\n")).collect();
+    std::fs::write(temp.path().join("after.rs"), original).unwrap();
+    git(temp.path(), &["add", "-A"]);
+    let oracle = git(temp.path(), &["diff", "--cached", "--numstat"]);
+    assert!(oracle.starts_with("0\t0\t"), "{oracle}");
+    assert!(oracle.contains("=>"), "{oracle}");
+    for mode in [WorkdirDiffMode::Staged, WorkdirDiffMode::All] {
+        let report = diff_workdir(temp.path(), mode, DiffOptions::new()).unwrap();
+        assert_eq!(report.total.added.total, 0, "{mode:?}");
+        assert_eq!(report.total.removed.total, 0, "{mode:?}");
+    }
+}
+
+#[test]
+fn pending_rename_uses_original_and_destination_classifications() {
+    let temp = pending_renamed_source("tests/after.rs");
+    for mode in [WorkdirDiffMode::Staged, WorkdirDiffMode::All] {
+        let report = diff_workdir(temp.path(), mode, DiffOptions::new()).unwrap();
+        assert_eq!(report.total.removed.code, 10, "{mode:?}");
+        assert_eq!(report.total.added.tests, 11, "{mode:?}");
+        assert_eq!(report.total.added.code, 0, "{mode:?}");
+        assert_eq!(report.total.removed.tests, 0, "{mode:?}");
+    }
 }
 
 #[test]
