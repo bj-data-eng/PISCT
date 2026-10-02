@@ -15,6 +15,11 @@ distribution, plus the adapted/vendored material identified below. It is not a
 complete inventory of transitive dependencies. Versions identify the selected
 packages; license links resolve to accompanying files and homepages lead upstream.
 
+This product depends on cargo_metadata 0.18.1 by Oliver Schneider:
+
+* License: [MIT](licenses/cargo-metadata/LICENSE-MIT)
+* Homepage: [cargo_metadata](https://github.com/oli-obk/cargo_metadata)
+
 This product depends on clap 4.6.6, copyright its individual contributors:
 
 * License: [MIT](licenses/clap/LICENSE-MIT) OR [Apache-2.0](licenses/clap/LICENSE-APACHE)
@@ -40,21 +45,67 @@ This product depends on flate2 1.1.10 by Alex Crichton and Josh Triplett:
 * License: [MIT](licenses/flate2/LICENSE-MIT) OR [Apache-2.0](licenses/flate2/LICENSE-APACHE)
 * Homepage: [flate2](https://github.com/rust-lang/flate2-rs)
 
+This product depends on get-size2 0.10.1 by Denis Kerp and Nicolas:
+
+* License: [MIT](licenses/get-size2/LICENSE)
+* Homepage: [get-size2](https://github.com/bircni/get-size2)
+
+The selected package supplies MIT license text; its manifest also declares
+Apache-2.0 as an alternative, without accompanying Apache license material.
+
+This product depends on gix 0.80.0 by Sebastian Thiel:
+
+* License: [MIT](licenses/gitoxide/LICENSE-MIT) OR [Apache-2.0](licenses/gitoxide/LICENSE-APACHE)
+* Homepage: [gitoxide](https://github.com/GitoxideLabs/gitoxide)
+
+This product depends on glob 0.3.4 by The Rust Project Developers:
+
+* License: [MIT](licenses/glob/LICENSE-MIT) OR [Apache-2.0](licenses/glob/LICENSE-APACHE)
+* Homepage: [glob](https://github.com/rust-lang/glob)
+
+This product depends on imara-diff 0.1.8 by pascalkuthe:
+
+* License: [Apache-2.0](licenses/imara-diff/LICENSE)
+* Homepage: [imara-diff](https://github.com/pascalkuthe/imara-diff)
+
 This product depends on objc2-foundation 0.3.2, distributed by the objc2 project:
 
 * License: [Upstream licensing notice (MIT)](licenses/objc2/LICENSE.md)
 * Homepage: [objc2](https://github.com/madsmtm/objc2)
+
+This product depends on oxc_allocator, oxc_parser, and oxc_span 0.138.0 by Boshen and Oxc contributors:
+
+* License: [MIT](licenses/oxc/LICENSE)
+* Homepage: [Oxc](https://github.com/oxc-project/oxc)
 
 This product depends on pulldown-cmark 0.13.4 by Raph Levien and Marcus Klaas de Vries:
 
 * License: [MIT](licenses/pulldown-cmark/LICENSE)
 * Homepage: [pulldown-cmark](https://github.com/raphlinus/pulldown-cmark)
 
+This product depends on ra_ap_hir, ra_ap_ide_db, ra_ap_load-cargo,
+ra_ap_paths, ra_ap_project_model, ra_ap_syntax, and ra_ap_vfs 0.0.349,
+distributed by the rust-analyzer team:
+
+* License: [MIT](licenses/rust-analyzer/LICENSE-MIT) OR [Apache-2.0](licenses/rust-analyzer/LICENSE-APACHE)
+* Homepage: [rust-analyzer](https://github.com/rust-lang/rust-analyzer)
+
+This product depends on ruff_python_ast and ruff_text_size 0.0.3 by Charlie Marsh,
+and ruff_python_parser 0.0.3 by Charlie Marsh and the RustPython Team:
+
+* License: [MIT and upstream third-party notices](licenses/ruff/LICENSE)
+* Homepage: [Ruff](https://github.com/astral-sh/ruff)
+
 This product depends on rustix 1.1.4 by Dan Gohman and Jakub Konka:
 
 * License: [Apache-2.0 WITH LLVM-exception](licenses/rustix/LICENSE-Apache-2.0_WITH_LLVM-exception) OR [Apache-2.0](licenses/rustix/LICENSE-APACHE) OR [MIT](licenses/rustix/LICENSE-MIT)
 * Attribution: [COPYRIGHT](licenses/rustix/COPYRIGHT)
 * Homepage: [rustix](https://github.com/bytecodealliance/rustix)
+
+This product depends on salsa and salsa-macro-rules 0.28.2, distributed by Salsa developers:
+
+* License: [MIT](licenses/salsa/LICENSE-MIT) OR [Apache-2.0](licenses/salsa/LICENSE-APACHE)
+* Homepage: [Salsa](https://github.com/salsa-rs/salsa)
 
 This product depends on serde 1.0.229 by Erick Tryzelaar and David Tolnay:
 
@@ -86,6 +137,11 @@ This product depends on tempfile 3.27.0 by Steven Allen, The Rust Project Develo
 * License: [MIT](licenses/tempfile/LICENSE-MIT) OR [Apache-2.0](licenses/tempfile/LICENSE-APACHE)
 * Homepage: [tempfile](https://github.com/Stebalien/tempfile)
 
+This product depends on thiserror 1.0.69 by David Tolnay:
+
+* License: [MIT](licenses/thiserror/LICENSE-MIT) OR [Apache-2.0](licenses/thiserror/LICENSE-APACHE)
+* Homepage: [thiserror](https://github.com/dtolnay/thiserror)
+
 This product depends on tokio 1.53.1 and tokio-util 0.7.18 by Tokio Contributors:
 
 * License: [MIT](licenses/tokio/LICENSE)
@@ -96,8 +152,35 @@ This product depends on turso 0.8.0-pre.8 by the Turso authors:
 * License: [MIT](licenses/turso/LICENSE.md)
 * Homepage: [Turso](https://github.com/tursodatabase/turso)
 
+This product depends on unicode-ident 1.0.24 by David Tolnay:
+
+* License: ([MIT](licenses/unicode-ident/LICENSE-MIT) OR [Apache-2.0](licenses/unicode-ident/LICENSE-APACHE)) AND [Unicode-3.0](licenses/unicode-ident/LICENSE-UNICODE)
+* Homepage: [unicode-ident](https://github.com/dtolnay/unicode-ident)
+
+This product depends on unicode-properties 0.1.4 by Charles Lew and Manish Goregaokar:
+
+* License: [MIT](licenses/unicode-properties/LICENSE-MIT) OR [Apache-2.0](licenses/unicode-properties/LICENSE-APACHE)
+* Attribution: [COPYRIGHT](licenses/unicode-properties/COPYRIGHT)
+* Homepage: [unicode-properties](https://github.com/unicode-rs/unicode-properties)
+
+This product depends on walkdir 2.5.0 by Andrew Gallant:
+
+* License: [Unlicense](licenses/walkdir/UNLICENSE) OR [MIT](licenses/walkdir/LICENSE-MIT)
+* Attribution: [COPYING](licenses/walkdir/COPYING)
+* Homepage: [walkdir](https://github.com/BurntSushi/walkdir)
+
 Adapted And Vendored Material
 ============================
+
+The pisct-loc counting library adapts rustloclib from rustloc 0.29.0,
+commit `f3e87fe8ffd1a24882d6d9d6817f60b7b91b554c`, copyright (c) 2025 Arthur Debert.
+PISCT adapts discovery, Git reads, reporting, and Cargo-probe behavior while
+preserving the language counting and classification pipeline and library tests:
+
+* License: [MIT](licenses/rustloc/LICENSE)
+* Homepage: [rustloc](https://github.com/arthur-debert/rustloc)
+* Source: [selected commit](https://github.com/arthur-debert/rustloc/tree/f3e87fe8ffd1a24882d6d9d6817f60b7b91b554c)
+
 
 The dashboard embeds the unmodified InterVariable font from Inter 4.1,
 copyright (c) 2016 The Inter Project Authors:

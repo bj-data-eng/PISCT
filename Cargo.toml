@@ -6,6 +6,7 @@ members = [
     "crates/pisct-db",
     "crates/pisct-host",
     "crates/pisct-ledger",
+    "crates/pisct-loc",
     "crates/pisct-process",
 ]
 default-members = [
@@ -15,6 +16,7 @@ default-members = [
     "crates/pisct-db",
     "crates/pisct-host",
     "crates/pisct-ledger",
+    "crates/pisct-loc",
     "crates/pisct-process",
 ]
 resolver = "3"

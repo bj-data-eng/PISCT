@@ -1,0 +1,50 @@
+[package]
+name = "pisct-loc"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97"
+license = "MIT"
+publish = false
+description = "Language-aware source counts and Git comparisons"
+
+[dependencies]
+glob = "0.3"
+walkdir = "2.5"
+cargo_metadata = "0.18"
+thiserror = "1.0"
+serde = { version = "1.0", features = ["derive"] }
+gix = { version = "=0.80.0", default-features = false, features = ["basic", "blob-diff", "excludes", "revparse-regex"] }
+imara-diff = "0.1.8"
+ra_ap_syntax = "=0.0.349"
+tempfile = "3.10"
+ruff_python_ast = "0.0.3"
+ruff_python_parser = "0.0.3"
+ruff_text_size = "0.0.3"
+# Ruff 0.0.3 stores compact_str 0.9 values; get-size2 0.10.2 switched
+# its implementation to compact_str 0.10 and breaks Ruff derives.
+get-size2 = "=0.10.1"
+# ra-ap-rustc_lexer requires matching Unicode versions. Unicode-ident 1.0.25
+# moved to Unicode 18 while unicode-properties 0.1.4 remains on Unicode 17.
+unicode-ident = ">=1.0.22, <1.0.25"
+unicode-properties = { version = "=0.1.4", default-features = false }
+# RA 0.0.349 requires the pre-0.28.3 HashEqLike and macro interfaces.
+salsa = { version = "=0.28.2", default-features = false }
+salsa-macro-rules = "=0.28.2"
+oxc_allocator = "=0.138.0"
+oxc_parser = "=0.138.0"
+oxc_span = "=0.138.0"
+ra_ap_load-cargo = { version = "=0.0.349", default-features = false }
+ra_ap_project_model = { version = "=0.0.349", default-features = false }
+ra_ap_hir = { version = "=0.0.349", default-features = false }
+ra_ap_ide_db = { version = "=0.0.349", default-features = false }
+ra_ap_vfs = { version = "=0.0.349", default-features = false }
+ra_ap_paths = { version = "=0.0.349", default-features = false }
+
+
+[lints.rust]
+unsafe_code = "forbid"
+unfulfilled_lint_expectations = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+disallowed_methods = "deny"
