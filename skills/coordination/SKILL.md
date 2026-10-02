@@ -45,12 +45,32 @@ to track ordinary implementation.
 ## Delegate Deliberately
 
 Do useful bounded work locally and delegate independent work when it improves
-time or quality. Select subagent model, reasoning effort, context inheritance,
-and reuse according to complexity, risk, and relevant existing knowledge. Prefer
-economical adequate configurations; escalate when evidence warrants it. An
-explicitly required unavailable model is a blocker, not a silent substitution.
+time or quality. Before first delegation, establish the project's subagent model
+policy from existing user direction or resolve it with the user, then record it
+in `AGENTS.md`: the selected model or assignment-specific selection rules and any
+allowed alternatives. Reuse an existing recorded decision; revisit only when
+requirements or model availability change. A required unavailable model is a
+blocker, not permission for silent substitution. In read-only work, report a
+missing decision to the caller instead of editing policy.
 Use actual available launch capabilities; no custom profile installation is
 required or authorized by this skill.
+
+Select reasoning effort for each assignment from its reasoning demands, not its
+role alone. Explicitly set the selected model and `reasoning_effort` on every
+subagent launch. Choose a context mode that permits those overrides and supply
+the necessary context. Use these starting points, then reassess when conflicting
+requirements, unexpected complexity, or verification findings warrant more effort:
+
+| Effort | Typical assignment |
+| --- | --- |
+| `low` | Mechanical edits, repetitive refactors with fully specified transformations, and routine check execution |
+| `medium` | Well-scoped implementation, exploration, and focused reviews with clear contracts and acceptance criteria |
+| `high` | Ambiguous requirements, complex correctness reasoning, cross-component tradeoffs, and final integration review |
+| `xhigh` | Especially difficult architectural decisions or unusually complex composed behavior |
+
+Use levels supported by the selected model. Do not assign blanket effort levels
+by role. Clear scope, source evidence, acceptance criteria, and independent review
+remain required at every effort level where applicable.
 
 - Inherit context when important scattered decisions are costly to reconstruct.
 - Use a clean context for self-contained work, noisy histories, or independent
@@ -62,8 +82,8 @@ required or authorized by this skill.
   Give requirements, exact artifacts/range, evidence, and the matching rubric;
   do not supply a persuasive implementation conclusion as the expected verdict.
 
-Model and effort belong in spawn parameters. A brief establishes scope,
-ownership, acceptance, available evidence, prohibited changes, commit authority,
+A brief establishes scope, ownership, acceptance, available evidence,
+prohibited changes, commit authority,
 and expected result; do not repeat history already supplied and still relevant.
 Tell implementation agents they share the workspace and must preserve others'
 edits. Context isolation is not filesystem isolation: coordinate disjoint writes
