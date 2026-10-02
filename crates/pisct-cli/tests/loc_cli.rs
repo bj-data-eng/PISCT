@@ -45,7 +45,7 @@ fn plain_directory_text_and_json_contracts_are_independent_of_storage() {
         )
     );
     let expected = json!({
-        "schema_version":1,"operation":"count","root":root,"languages":["rust"],
+        "schema_version":1,"operation":"count","root":root,"languages":["rust","python","typescript","generic"],
         "filter_applied":false,"ordering":{"by":"Label","direction":"Ascending"},
         "aggregation":"Total", "line_types":{"code":true,"tests":true,"examples":true,"docs":true,"comments":true,"blanks":true,"total":true},
         "items":[],"total":{"code":1,"tests":0,"examples":0,"docs":0,"comments":0,"blanks":0,"total":1},
@@ -93,6 +93,99 @@ fn display_types_filters_sort_and_limits_preserve_full_statistics() {
 }
 
 #[test]
+fn cargo_members_group_sources_without_hiding_repository_tooling() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    write(
+        root,
+        "Cargo.toml",
+        "[workspace]\nmembers = [\"member\"]\nresolver = \"2\"\n",
+    );
+    write(
+        root,
+        "member/Cargo.toml",
+        "[package]\nname = \"member\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[lib]\npath = \"custom/library.rs\"\n",
+    );
+    write(root, "member/custom/library.rs", "pub fn library() {}\n");
+    write(root, "member/tools/tool.py", "print('tool')\n");
+    write(root, "checks/check.py", "print('check')\n");
+    write(root, "checks/check.ts", "export const check = true;\n");
+    write(root, "checks/check.c", "int check(void) { return 1; }\n");
+    let report = valid_json(&invoke(root, &["loc", "--json"]));
+    assert_eq!(report["file_count"], 5);
+    assert_eq!(report["total"]["code"], 5);
+    assert_eq!(report["aggregation"], "ByCrate");
+    assert_eq!(report["items"][0]["label"], "Repository");
+    assert_eq!(report["items"][0]["stats"]["code"], 3);
+    assert_eq!(report["items"][1]["label"], "member");
+    assert_eq!(report["items"][1]["stats"]["code"], 2);
+
+    let selected = valid_json(&invoke(root, &["loc", "--crate", "member", "--json"]));
+    assert_eq!(selected["file_count"], 2);
+    assert_eq!(selected["items"].as_array().unwrap().len(), 1);
+    assert_eq!(selected["items"][0]["label"], "member");
+
+    let rust = valid_json(&invoke(root, &["loc", "--lang", "rust", "--json"]));
+    assert_eq!(rust["file_count"], 1);
+    assert_eq!(rust["items"].as_array().unwrap().len(), 1);
+    assert_eq!(rust["items"][0]["label"], "member");
+
+    let modules = valid_json(&invoke(root, &["loc", "--group", "module", "--json"]));
+    let labels: Vec<_> = modules["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["label"].as_str().unwrap())
+        .collect();
+    assert!(labels.contains(&"Repository::checks"));
+    assert!(labels.contains(&"member::custom"));
+    assert!(!root.join("must-not-create").exists());
+}
+
+#[test]
+fn repository_sources_honor_git_ignores_and_report_read_failures() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    write(
+        root,
+        "Cargo.toml",
+        "[workspace]\nmembers = [\"member\"]\nresolver = \"2\"\n",
+    );
+    write(
+        root,
+        "member/Cargo.toml",
+        "[package]\nname = \"member\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    );
+    write(root, "member/src/lib.rs", "pub fn library() {}\n");
+    write(root, "checks/tracked.py", "print('tracked')\n");
+    git(root, &["init", "--quiet"]);
+    git(root, &["add", "."]);
+    write(
+        root,
+        ".gitignore",
+        "checks/tracked.py\nchecks/ignored.py\ntarget/\n",
+    );
+    write(root, "checks/ignored.py", "print('ignored')\n");
+    write(root, "checks/visible.py", "print('visible')\n");
+    let report = valid_json(&invoke(
+        root,
+        &["loc", "--lang", "python", "--group", "file", "--json"],
+    ));
+    let labels: Vec<_> = report["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["label"].as_str().unwrap())
+        .collect();
+    assert_eq!(labels, ["checks/tracked.py", "checks/visible.py"]);
+    fs::write(root.join("checks/broken.py"), [0xff]).unwrap();
+    let broken = invoke(root, &["loc", "--lang", "python"]);
+    assert_eq!(broken.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&broken.stderr).contains("UTF-8"));
+    assert!(!root.join("must-not-create").exists());
+}
+
+#[test]
 fn explicit_language_backends_and_single_file_scoping_work() {
     let temp = tempfile::tempdir().unwrap();
     write(temp.path(), "a.rs", "pub fn a() {}\n");
@@ -100,7 +193,11 @@ fn explicit_language_backends_and_single_file_scoping_work() {
     write(temp.path(), "c.ts", "export function c() { return 1; }\n");
     write(temp.path(), "d.c", "int d(void) { return 1; }\n");
     let default = valid_json(&invoke(temp.path(), &["loc", "--json"]));
-    assert_eq!(default["file_count"], 1);
+    assert_eq!(default["file_count"], 4);
+    assert_eq!(
+        default["languages"],
+        json!(["rust", "python", "typescript", "generic"])
+    );
     let all = valid_json(&invoke(
         temp.path(),
         &["loc", "--lang", "all", "--group", "file", "--json"],
@@ -296,7 +393,7 @@ fn git_reports_match_endpoint_counts_and_retain_signed_filters_without_git_on_pa
         report,
         json!({
             "schema_version":1,"operation":"diff","root":root.canonicalize().unwrap(),
-            "languages":["rust"],"filter_applied":true,
+            "languages":["rust","python","typescript","generic"],"filter_applied":true,
             "ordering":{"by":"Code","direction":"Ascending"},"aggregation":"ByFile",
             "line_types":{"code":true,"tests":true,"examples":true,"docs":true,"comments":true,"blanks":true,"total":true},
             "items":[{"label":"lib.rs","change_type":"Modified","stats":{"added":zero,"removed":removed}}],

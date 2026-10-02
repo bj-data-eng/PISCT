@@ -940,6 +940,103 @@ fn foo() {
     }
 
     #[test]
+    fn workspace_discovery_includes_repository_and_nonstandard_member_sources() {
+        let temp = tempdir().unwrap();
+        create_workspace(temp.path());
+        create_rust_file(&temp.path().join("checks/check.rs"), "fn check() {}\n");
+        create_rust_file(&temp.path().join("crate-a/tools/tool.rs"), "fn tool() {}\n");
+        fs::write(temp.path().join("checks/check.py"), "print('check')\n").unwrap();
+        let options = CountOptions::new()
+            .filter(FilterConfig::new().languages(crate::data::LanguageSelection::all()))
+            .aggregation(Aggregation::ByFile);
+        let result = count_workspace(temp.path(), options.clone()).unwrap();
+        assert_eq!(result.file_count, 5);
+        assert_eq!(result.total.code, 9);
+        assert_eq!(result.crates.len(), 2);
+        assert_eq!(
+            result
+                .crates
+                .iter()
+                .find(|c| c.name == "crate-a")
+                .unwrap()
+                .files
+                .len(),
+            2
+        );
+        assert!(
+            result
+                .files
+                .iter()
+                .any(|f| f.path.ends_with("checks/check.py"))
+        );
+
+        let selected =
+            count_workspace(temp.path(), options.clone().crates(vec!["crate-a".into()])).unwrap();
+        assert_eq!(selected.file_count, 2);
+        assert!(
+            selected
+                .files
+                .iter()
+                .all(|f| f.path.starts_with(temp.path().join("crate-a")))
+        );
+
+        let filtered = count_workspace(
+            temp.path(),
+            options.filter(
+                FilterConfig::new()
+                    .languages(crate::data::LanguageSelection::all())
+                    .include("checks/**")
+                    .unwrap(),
+            ),
+        )
+        .unwrap();
+        assert_eq!(filtered.file_count, 2);
+        assert!(filtered.unmatched_globs.is_empty());
+    }
+
+    #[test]
+    fn nested_members_own_their_files_once() {
+        let temp = tempdir().unwrap();
+        create_workspace(temp.path());
+        let manifest = temp.path().join("Cargo.toml");
+        let workspace = fs::read_to_string(&manifest).unwrap();
+        fs::write(
+            manifest,
+            format!(
+                "[package]\nname = \"parent\"\nversion = \"0.1.0\"\nedition = \"2021\"\n{workspace}"
+            ),
+        )
+        .unwrap();
+        create_rust_file(&temp.path().join("src/lib.rs"), "pub fn parent() {}\n");
+        create_rust_file(&temp.path().join("crate-a/tools/tool.rs"), "fn tool() {}\n");
+        let options = CountOptions::new().aggregation(Aggregation::ByFile);
+        let result = count_workspace(temp.path(), options.clone()).unwrap();
+        assert_eq!(result.file_count, 4);
+        assert_eq!(
+            result
+                .crates
+                .iter()
+                .find(|c| c.name == "parent")
+                .unwrap()
+                .files
+                .len(),
+            1
+        );
+        assert_eq!(
+            result
+                .crates
+                .iter()
+                .find(|c| c.name == "crate-a")
+                .unwrap()
+                .files
+                .len(),
+            2
+        );
+        let parent = count_workspace(temp.path(), options.crates(vec!["parent".into()])).unwrap();
+        assert_eq!(parent.file_count, 1);
+    }
+
+    #[test]
     fn test_count_workspace_member_scope_intersects_the_crate_filter() {
         let temp = tempdir().unwrap();
         create_workspace(temp.path());
