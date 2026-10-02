@@ -4,7 +4,7 @@ Use the smallest focused `$pisct:<skill>` for an authorized task. `$pisct:coordi
 
 ## Ownership and discovery
 
-PISCT is a Rust workspace for named local ledgers, a native read-only dashboard, process supervision, commit-message validation, and reusable engineering skills.
+PISCT is a Rust workspace for named local ledgers, a native read-only dashboard, source counting and Git comparisons, process supervision, commit-message validation, and reusable engineering skills.
 
 | Fact | Authoritative source |
 | --- | --- |
@@ -13,6 +13,7 @@ PISCT is a Rust workspace for named local ledgers, a native read-only dashboard,
 | Ledger records and storage | `crates/pisct-ledger/`, `crates/pisct-db/` |
 | Application composition and named-workspace administration | `crates/pisct-host/`, `crates/pisct-cli/` |
 | Native presentation | `crates/pisct-dashboard/` |
+| Source counting and Git comparisons | `crates/pisct-loc/`, `crates/pisct-cli/src/loc.rs` |
 | Markdown file validation | `crates/pisct-cli/src/markdown.rs` |
 | Process lifetime and commit grammar | `crates/pisct-process/`, `crates/pisct-commit/` |
 | Plugin distribution and installation | `.codex-plugin/plugin.json`, `crates/pisct-cli/src/update/` |
@@ -41,7 +42,7 @@ storage and retains recovery state until plugin and executable readback succeeds
 
 ## Generated artifacts
 
-The native `bin/pisct` executable and `release/` archives are generated and Git-ignored. The dashboard remains a library linked into `pisct`; current packages contain only that executable and retain all seven component versions. Build and package through the owning `checks/` scripts; never hand-edit generated package output. Installation validates the incoming package and copies it only after its manual-removal and collision checks pass.
+The native `bin/pisct` executable and `release/` archives are generated and Git-ignored. The dashboard remains a library linked into `pisct`; current packages contain only that executable and record all eight component versions as informational metadata. Build and package through the owning `checks/` scripts; never hand-edit generated package output. Installation validates the incoming package and copies it only after its manual-removal and collision checks pass.
 
 ## Command inventory
 
@@ -57,4 +58,4 @@ cargo build --offline --locked -p pisct-cli
 python3 -m unittest discover -s checks/tests
 ```
 
-Keep dependencies locked and offline. Run `pisct --help` and family help for current CLI syntax. `pisct run` supervises finite external commands; help, version, workspace administration, ledger commands, Markdown validation, host status, dashboard launch, commit validation, and self-management run directly. `pisct dashboard` launches another instance of the same executable and returns after it establishes an independent session; successful launch does not prove that a window rendered. `pisct dashboard --foreground` runs directly and stays attached until the native application closes.
+Keep dependencies locked and offline. Run `pisct --help` and family help for current CLI syntax. `pisct run` supervises finite external commands and Cargo-backed LOC analysis (`pisct run --timeout-seconds 900 -- pisct loc ...`); help, version, workspace administration, ledger commands, Markdown validation, host status, dashboard launch, commit validation, and self-management run directly. `pisct dashboard` launches another instance of the same executable and returns after it establishes an independent session; successful launch does not prove that a window rendered. `pisct dashboard --foreground` runs directly and stays attached until the native application closes.

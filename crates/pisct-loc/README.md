@@ -54,9 +54,9 @@ ignored. Diffs read the declaration from each revision they compare, so a
 commit that adds the role shows the crate's lines leaving code and entering
 tests.
 
-`count_directory` and `count_file` stay file-local: given a directory or one
-path, pisct_loc does not search parent directories for a manifest, so those
-entry points classify each file on its own syntax.
+`count_directory` loads project classification when the requested directory
+contains `Cargo.toml`; it does not search parent directories for a manifest.
+`count_file` classifies the selected file using its own syntax.
 
 ### Count a single file
 

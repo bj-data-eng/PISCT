@@ -30,8 +30,8 @@ These records can hold findings, inventories, or plans. An explicitly invoked
 planning skill guides an external agent through investigation, clarification,
 and authoring, then stores a complete document in an ordinary Plans ledger.
 Plan statuses are informational, and revisions supply history without a special
-planning storage model. PISCT itself does not run agents, inspect Git, track
-repository state, generate project artifacts, or coordinate delivery.
+planning storage model. PISCT itself does not run agents, track an execution
+lifecycle, generate project artifacts, or coordinate delivery.
 
 ## Presentation preserves the original text
 
@@ -55,9 +55,18 @@ keeps that viewer attached to the terminal. Session readiness is an acknowledgem
 from the child, not evidence that a window rendered.
 
 Process supervision serves a different purpose. `pisct run` owns a finite
-external command's process group and cleanup. Ordinary PISCT commands and both
+external command's process group and cleanup. LOC analysis can probe Cargo and
+Rust tooling, so it uses that wrapper too. Ordinary PISCT commands and both
 dashboard forms run directly. The wrapper manages lifetime, not permissions or
 isolation from a hostile process.
+
+Source counting has a separate library owner. `pisct loc` classifies lines using
+language parsers and, for Cargo projects, module reachability. Git comparisons
+read revisions and the index through `gix`; no Git executable is needed. Cargo
+analysis may require the inspected repository's installed toolchain, but never
+compiles its code or executes its build scripts or procedural macros. A failed
+Cargo analysis produces a warning and less precise syntax-based classification.
+Counts and reports do not become ledger records automatically.
 
 ## Installation keeps ownership explicit
 

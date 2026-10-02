@@ -15,11 +15,14 @@ write, use [Getting started](getting-started.md); for individual tasks, use
 | `dashboard` | Launch the native read-only dashboard; `--foreground` keeps it attached |
 | `host status` | Report thermal, memory, and disk pressure with recommended actions; optional `--json` |
 | `markdown validate` | Validate a bounded UTF-8 Markdown file; `--file PATH`, optional `--json` |
+| `loc` | Count source; `diff` compares trees and `commit` inspects one commit |
 | `run` | Supervise finite external commands and their cleanup |
 | `commit` | Validate commit-message grammar |
 | `self` | Install, remove, or explicitly update PISCT |
 
-Use family and leaf help for exact arguments. Ordinary PISCT commands run directly. `pisct run` is only for finite subprocess-producing work.
+Use family and leaf help for exact arguments. Ordinary PISCT commands run directly. Use `pisct run` for finite subprocess-producing
+work, including LOC analysis that can probe Cargo and Rust tooling. LOC help runs
+directly.
 
 ## Ledger definitions and addresses
 
@@ -169,6 +172,64 @@ blockquotes, code, tables, and read-only task lists. Explicitly clicked HTTP(S)
 links may open in a browser; other schemes are intercepted. Images are not
 loaded, raw HTML is displayed as text, and Source preserves the original syntax.
 
+## Source counting
+
+```sh
+pisct loc [PATH] [OPTIONS]
+pisct loc diff [FROM [TO]] [--path PATH] [--staged] [OPTIONS]
+pisct loc commit REV [--path PATH] [OPTIONS]
+```
+
+Paths default to the current directory. Run analysis through `pisct run` for
+bounded lifetime and cleanup of tooling probes. The command dispatches before
+registry/workspace resolution and creates no ledger storage.
+
+| Option | Meaning |
+| --- | --- |
+| `--group` | `crate`, `module`, `file`, or `total`; `commit` additionally for revision diffs |
+| `--lang` | Comma-separated `rust`, `python`, `typescript`, `generic`, or `all`; default Rust |
+| `--crate` | Repeatable Cargo-member selection |
+| `--include`, `--exclude` | Repeatable globs relative to the analysis root |
+| `--types` | Display `code`, `tests`, `examples`, `docs`, `comments`, `blanks`, and/or `total`; default all |
+| `--sort FIELD[:asc\|desc]` | Sort by label or a statistic; omitted direction is ascending |
+| `--top N` | Limit displayed result rows |
+| `--filter` | Repeatable numeric comparisons combined with AND |
+| `--json` | Complete typed statistics and report metadata; valid before or after the command |
+
+Default grouping is per crate when Cargo membership is available, otherwise a
+total summary. Default sorting is `label:asc`; per-commit reports retain history
+order unless explicitly sorted. Filters support `>`, `>=`, `==`, `!=`, `<`, and
+`<=`, for example `--filter 'code>=100'`. Numeric diff filtering and sorting use
+signed net changes. Type selection changes displayed columns, not collection;
+filters and limits preserve the underlying totals and report result reduction.
+
+Tracked files remain eligible even if an ignore rule matches them. Untracked
+files honor Git ignores; Git administrative storage is never traversed. Plain
+directories exclude hidden directories and `target`. Unmatched explicit patterns
+are reported. Traversal and read failures are errors rather than silent omissions.
+
+Cargo metadata runs offline, locked, and without dependency resolution. Build
+scripts, compilation, and procedural macros are disabled, and probes cannot
+implicitly install toolchains. Missing or rejected Cargo analysis warns and
+falls back to syntax classification. If membership discovery fails too, the
+fallback covers only the requested directory, and `--crate` is rejected. Plain
+directories do not receive a Cargo warning. Inspected sources, index, manifests,
+and lockfiles remain unchanged; historical analysis uses owned temporary exports.
+
+Git reads use `gix`, without an external Git fallback. Default diff is HEAD to
+the working tree; `--staged` is HEAD to the index. One revision compares it with
+HEAD. `A..B` compares endpoints; `A...B` compares the merge base with B. A commit
+compares with its first parent, or the empty tree for a root commit. Per-commit
+grouping measures accumulated first-parent churn in date/topological history
+order; its total is accumulated churn rather than the endpoint difference.
+Staged mode cannot be combined with revisions and rejects an unmerged index.
+Unsupported revisions and unavailable objects are errors.
+
+Text presents concise counts or added/removed/net statistics. JSON includes
+complete statistics and metadata, and both formats include classification
+warnings. Exits are `0` success (including warned fallback), `2` invalid
+invocation, and `1` operational/output failure.
+
 ## Process supervision
 
 `pisct run --timeout-seconds N -- PROGRAM ARGS` runs a finite command on macOS or
@@ -188,9 +249,9 @@ The [process crate](../crates/pisct-process/README.md) owns the detailed contrac
 
 ## Components
 
-The [Cargo workspace](../Cargo.toml) has seven distributable components:
+The [Cargo workspace](../Cargo.toml) has eight distributable components:
 `pisct-cli`, `pisct-commit`, `pisct-dashboard`, `pisct-db`, `pisct-host`,
-`pisct-ledger`, and `pisct-process`. The dashboard is a presentation library
+`pisct-ledger`, `pisct-loc`, and `pisct-process`. The dashboard is a presentation library
 linked into the sole executable. Packages also contain plugin metadata, skills,
 documentation, the project license, NOTICE, and third-party license material.
 Release metadata records component versions as optional build information;

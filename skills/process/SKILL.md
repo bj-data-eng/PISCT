@@ -23,9 +23,14 @@ asking again, then repeat discovery before using this skill.
 Invoke ordinary `pisct` commands directly after preflight. This includes help,
 version, commit validation, and the `workspace`, `ledger`, `markdown`, `host`, and
 `self` families.
-These commands perform their work in-process and await their own cleanup. Preserve
-their exact registry, workspace, guard, input, and documented retry semantics;
+These commands own their completion and cleanup. Preserve their exact registry,
+workspace, guard, input, and documented retry semantics;
 an outer process supervisor adds no authority or recovery guarantee.
+
+Use `pisct run` for `pisct loc` analysis, which may probe Cargo and Rust tooling;
+help still runs directly. For example,
+`pisct run --timeout-seconds 900 -- pisct loc . --group crate`. The wrapper owns
+the analysis process and any probes in its process group.
 
 Use `pisct run` for an already-authorized finite test, build, or other external
 tool that may create subprocesses and needs bounded process-group cleanup. Never

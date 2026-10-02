@@ -58,7 +58,7 @@ This product depends on gix 0.80.0 by Sebastian Thiel:
 * License: [MIT](licenses/gitoxide/LICENSE-MIT) OR [Apache-2.0](licenses/gitoxide/LICENSE-APACHE)
 * Homepage: [gitoxide](https://github.com/GitoxideLabs/gitoxide)
 
-This product depends on glob 0.3.4 by The Rust Project Developers:
+This product depends on glob 0.3.3 by The Rust Project Developers:
 
 * License: [MIT](licenses/glob/LICENSE-MIT) OR [Apache-2.0](licenses/glob/LICENSE-APACHE)
 * Homepage: [glob](https://github.com/rust-lang/glob)

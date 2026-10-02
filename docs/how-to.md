@@ -140,8 +140,50 @@ and stdin is closed. A successful child retains its exit status; timeouts and
 cleanup failures have separate diagnostics and statuses.
 
 Run ordinary PISCT commands directly. Neither dashboard form belongs inside a
-finite-command wrapper. See [Process supervision](reference.md#process-supervision)
+finite-command wrapper. LOC analysis belongs inside the wrapper because it can
+probe Cargo and Rust tooling. See [Process supervision](reference.md#process-supervision)
 for limits and cleanup boundaries.
+
+## Count source and compare changes
+
+From a Cargo workspace, count Rust source by member crate:
+
+```sh
+pisct run --timeout-seconds 900 -- pisct loc .
+```
+
+The path defaults to the current directory. Cargo membership selects per-crate
+reporting; a plain directory defaults to a total summary. The report separates
+production code, tests, examples, documentation, comments, and blank lines.
+For the twenty files with the most production code:
+
+```sh
+pisct run --timeout-seconds 900 -- pisct loc . --group file --sort code:desc --top 20
+```
+
+Use `--crate NAME` to select a Cargo member, or `--include` and `--exclude` for
+paths relative to the reported analysis root. Quote shell-sensitive globs and
+filters. For example, `--filter 'code>=100'` keeps sufficiently large results.
+`--types code,tests` selects displayed columns; totals still represent the complete
+selected source. Add `--json` for full structured statistics and report metadata.
+
+To compare HEAD with your working tree, or inspect one commit:
+
+```sh
+pisct run --timeout-seconds 900 -- pisct loc diff
+pisct run --timeout-seconds 900 -- pisct loc commit HEAD
+```
+
+Diff reports added, removed, and net counts. `diff --staged` compares HEAD with
+the index; `diff HEAD~1 HEAD` compares two revisions. Repeatable report flags
+apply to both counts and comparisons. Use `--lang python`, `--lang typescript`,
+`--lang generic`, or `--lang all` to opt into other parsers; Rust is the default.
+
+The wrapper supervises finite analysis and Cargo/toolchain probes. Analysis
+uses installed tooling with offline, locked Cargo metadata and never installs a
+toolchain or executes build scripts. A Cargo failure warns before falling back
+to syntax-based classification. See [Source counting](reference.md#source-counting)
+for grouping, history semantics, and failure behavior.
 
 ## Validate a commit message
 
@@ -208,6 +250,11 @@ state. The second downloads, validates, and installs the selected release, then
 verifies the enabled plugin and installed executable. Use `--version VERSION`
 on either command to select an exact published version; downgrades are rejected.
 Use `--json` for automation.
+
+Updaters older than plugin `0.15.4` enforce an exact seven-component inventory.
+Before updating to a package containing LOC, explicitly install the compatible
+updater first with `pisct self update --version 0.15.4`, then run the desired
+update. Component versions are informational in `0.15.4` and later.
 
 An update may re-enable a disabled PISCT plugin. It preserves ledger databases,
 unrelated plugins, and unrelated Codex configuration. Restart Codex to load new

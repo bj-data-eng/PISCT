@@ -2,8 +2,8 @@
 
 PISCT gives developers and engineering agents a local place to keep typed records
 and inspect them in a native read-only dashboard. It also supervises finite
-commands, validates Markdown and commit messages, and supplies reusable
-engineering skills for Codex.
+commands, counts source code and Git changes, validates Markdown and commit
+messages, and supplies reusable engineering skills for Codex.
 
 This is an Apple Silicon macOS developer distribution, without Developer ID
 signing or notarization. One `pisct` executable contains the CLI and dashboard.
@@ -16,8 +16,8 @@ From an extracted release package, inspect the integrated command entry point:
 ./bin/pisct --help
 ```
 
-The command prints the workspace, ledger, dashboard, Markdown, host, run, commit,
-and self-management families without opening ledger storage. Follow
+The command prints the workspace, ledger, dashboard, Markdown, host, LOC, run,
+commit, and self-management families without opening ledger storage. Follow
 [getting started](docs/getting-started.md) to create a workspace, define its first
 ledger, and read a stored row.
 
