@@ -3337,7 +3337,7 @@ dependencies = [
 
 [[package]]
 name = "pisct-cli"
-version = "0.5.6"
+version = "0.5.7"
 dependencies = [
  "clap",
  "flate2",
