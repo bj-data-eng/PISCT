@@ -4,6 +4,9 @@ Use the smallest focused `$pisct:<skill>` for an authorized task. `$pisct:coordi
 
 ## Ownership and discovery
 
+Use GPT-6.1 Sol for every subagent, with no automatic alternatives. Choose each
+assignment's reasoning effort under `$pisct:coordination`.
+
 PISCT is a Rust workspace for named local ledgers, a native read-only dashboard, source counting and Git comparisons, process supervision, commit-message validation, and reusable engineering skills.
 
 | Fact | Authoritative source |
