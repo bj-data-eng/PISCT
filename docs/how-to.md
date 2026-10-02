@@ -146,7 +146,7 @@ for limits and cleanup boundaries.
 
 ## Count source and compare changes
 
-From a Cargo workspace, count source by member crate and Repository group:
+From a Cargo workspace, count source by member crate in separate language tables:
 
 ```sh
 pisct run --timeout-seconds 900 -- pisct loc .
@@ -179,7 +179,11 @@ the index; `diff HEAD~1 HEAD` compares two revisions. Repeatable report flags
 apply to both counts and comparisons. All language backends are enabled by
 default. Use `--lang rust`, `--lang python`, `--lang typescript`, or `--lang generic`
 to narrow the selection. Root counts include repository tooling such as
-`checks/` alongside Cargo members; files outside members form a Repository group.
+`checks/` alongside Cargo members. Counts and Git comparisons separate Rust,
+Python, TypeScript, and Generic into tables with simple row labels. Files outside
+Cargo members appear as `Unassigned` with crate grouping. For directory groups
+such as `checks::tests`, use `--group module`; use `--lang python` to inspect only
+Python source. `--top` limits rows across all tables, preserving their full totals.
 
 The wrapper supervises finite analysis and Cargo/toolchain probes. Analysis
 uses installed tooling with offline, locked Cargo metadata and never installs a

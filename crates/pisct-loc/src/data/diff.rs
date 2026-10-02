@@ -42,7 +42,7 @@ use crate::source::filter::FilterConfig;
 use crate::source::project::{AnalysisWarning, ProjectClassification};
 use crate::source::workspace::WorkspaceInfo;
 
-use super::backend::{BackendRegistry, FileAnalysis, LineClass};
+use super::backend::{BackendRegistry, FileAnalysis, LanguageName, LineClass};
 use super::stats::Locs;
 
 /// Lines of code diff (added vs removed).
@@ -141,6 +141,8 @@ impl std::ops::AddAssign for LocsDiff {
 /// Diff statistics for a single file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileDiffStats {
+    /// Backend that classified this change, including deleted source.
+    pub language: LanguageName,
     /// Path to the file (relative to repo root).
     pub path: PathBuf,
     /// The type of change.
@@ -153,6 +155,7 @@ impl FileDiffStats {
     /// Return a filtered copy with only the specified line types included.
     pub fn filter(&self, types: LineTypes) -> Self {
         Self {
+            language: self.language,
             path: self.path.clone(),
             change_type: self.change_type,
             diff: self.diff.filter(types),
@@ -219,6 +222,8 @@ impl CrateDiffStats {
 /// `"<hash> <subject>"` and treat the result as plain data, never as markup.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CommitDiffStats {
+    /// Classified file changes retained for language partitioning.
+    pub files: Vec<FileDiffStats>,
     /// First eight lowercase hexadecimal characters of the commit ID.
     pub hash: String,
     /// The commit subject: the message's first logical line with
@@ -235,6 +240,7 @@ impl CommitDiffStats {
     /// Return a filtered copy with only the specified line types included.
     pub fn filter(&self, types: LineTypes) -> Self {
         Self {
+            files: self.files.iter().map(|file| file.filter(types)).collect(),
             hash: self.hash.clone(),
             subject: self.subject.clone(),
             diff: self.diff.filter(types),
@@ -286,6 +292,70 @@ pub struct DiffResult {
 }
 
 impl DiffResult {
+    /// Partition retained file changes by their original backend identity.
+    /// Collect endpoint diffs with `ByFile`; history retains each commit's
+    /// classified changes. No repository or source is read by this operation.
+    pub fn split_by_language(&self) -> std::collections::BTreeMap<LanguageName, Self> {
+        let mut results = std::collections::BTreeMap::new();
+        for file in self
+            .files
+            .iter()
+            .chain(self.commits.iter().flat_map(|c| &c.files))
+        {
+            let result = results.entry(file.language).or_insert_with(|| Self {
+                root: self.root.clone(),
+                from_commit: self.from_commit.clone(),
+                to_commit: self.to_commit.clone(),
+                total: LocsDiff::new(),
+                file_count: 0,
+                crates: vec![],
+                files: vec![],
+                commits: vec![],
+                non_rust_added: 0,
+                non_rust_removed: 0,
+                unmatched_globs: vec![],
+                warnings: vec![],
+            });
+            result.total += file.diff;
+            result.files.push(file.clone());
+        }
+        for (&language, result) in &mut results {
+            result.file_count = result
+                .files
+                .iter()
+                .map(|f| &f.path)
+                .collect::<std::collections::HashSet<_>>()
+                .len();
+            for owner in &self.crates {
+                let mut part = CrateDiffStats::new(owner.name.clone(), owner.path.clone());
+                for file in owner.files.iter().filter(|f| f.language == language) {
+                    part.add_file(file.clone());
+                }
+                if !part.files.is_empty() {
+                    result.crates.push(part);
+                }
+            }
+            for commit in &self.commits {
+                let files: Vec<_> = commit
+                    .files
+                    .iter()
+                    .filter(|f| f.language == language)
+                    .cloned()
+                    .collect();
+                let diff = files
+                    .iter()
+                    .fold(LocsDiff::new(), |sum, file| sum + file.diff);
+                result.commits.push(CommitDiffStats {
+                    hash: commit.hash.clone(),
+                    subject: commit.subject.clone(),
+                    diff,
+                    files,
+                });
+            }
+        }
+        results
+    }
+
     /// Return a filtered copy with only the specified line types included.
     pub fn filter(&self, types: LineTypes) -> Self {
         Self {
@@ -517,33 +587,38 @@ pub fn diff_workdir(
             &new_project,
             &options.file_filter,
         )?;
-        if change.old_content == change.new_content && file_diff.diff == LocsDiff::new() {
+        if change.old_content == change.new_content
+            && file_diff.iter().all(|file| file.diff == LocsDiff::new())
+        {
             continue;
         }
 
         // Aggregate into total
-        total += file_diff.diff;
+        total += file_diff
+            .iter()
+            .fold(LocsDiff::new(), |sum, file| sum + file.diff);
         file_count += 1;
+        for file_diff in file_diff {
+            // Aggregate into crate stats if applicable
+            if include_crates && let Some(crate_info) = crate_info {
+                let crate_stats_entry =
+                    crate_stats
+                        .entry(crate_info.name.clone())
+                        .or_insert_with(|| {
+                            CrateDiffStats::new(crate_info.name.clone(), crate_info.root.clone())
+                        });
 
-        // Aggregate into crate stats if applicable
-        if include_crates && let Some(crate_info) = crate_info {
-            let crate_stats_entry =
-                crate_stats
-                    .entry(crate_info.name.clone())
-                    .or_insert_with(|| {
-                        CrateDiffStats::new(crate_info.name.clone(), crate_info.root.clone())
-                    });
-
-            if include_files {
-                crate_stats_entry.add_file(file_diff.clone());
-            } else {
-                crate_stats_entry.diff += file_diff.diff;
+                if include_files {
+                    crate_stats_entry.add_file(file_diff.clone());
+                } else {
+                    crate_stats_entry.diff += file_diff.diff;
+                }
             }
-        }
 
-        // Collect file stats if requested
-        if include_files {
-            files.push(file_diff);
+            // Collect file stats if requested
+            if include_files {
+                files.push(file_diff);
+            }
         }
     }
 
@@ -1145,7 +1220,51 @@ fn compute_workdir_file_diff(
     old_project: &ProjectClassification,
     new_project: &ProjectClassification,
     filter: &FilterConfig,
-) -> Result<FileDiffStats> {
+) -> Result<Vec<FileDiffStats>> {
+    let registry = BackendRegistry::new();
+    let old_path = change.old_path.as_deref().unwrap_or(path);
+    let old_language = change
+        .old_content
+        .as_ref()
+        .filter(|_| filter.supports(old_path))
+        .and_then(|_| registry.language_for_path(old_path));
+    let new_language = change
+        .new_content
+        .as_ref()
+        .filter(|_| filter.supports(path))
+        .and_then(|_| registry.language_for_path(path));
+    if let (Some(old), Some(new)) = (old_language, new_language)
+        && old != new
+    {
+        return Ok(vec![
+            FileDiffStats {
+                language: old,
+                path: old_path.to_path_buf(),
+                change_type: FileChangeType::Deleted,
+                diff: LocsDiff {
+                    added: Locs::new(),
+                    removed: analyze_content_stats(
+                        old_path,
+                        change.old_content.as_ref().unwrap(),
+                        old_project,
+                    )?,
+                },
+            },
+            FileDiffStats {
+                language: new,
+                path: path.to_path_buf(),
+                change_type: FileChangeType::Added,
+                diff: LocsDiff {
+                    added: analyze_content_stats(
+                        path,
+                        change.new_content.as_ref().unwrap(),
+                        new_project,
+                    )?,
+                    removed: Locs::new(),
+                },
+            },
+        ]);
+    }
     let diff = match change.change_type {
         FileChangeType::Added => {
             let stats =
@@ -1186,11 +1305,19 @@ fn compute_workdir_file_diff(
         }
     };
 
-    Ok(FileDiffStats {
-        path: path.to_path_buf(),
+    Ok(vec![FileDiffStats {
+        language: new_language
+            .or(old_language)
+            .expect("selected source has a backend"),
+        path: if new_language.is_none() {
+            old_path
+        } else {
+            path
+        }
+        .to_path_buf(),
         change_type: change.change_type,
         diff,
-    })
+    }])
 }
 
 /// Compute LOC diff from a git revision specification.
@@ -1404,30 +1531,35 @@ fn diff_trees(
             &to_project,
             &options.file_filter,
         )?;
-        if change.old_oid == change.new_oid && file_diff.diff == LocsDiff::new() {
+        if change.old_oid == change.new_oid
+            && file_diff.iter().all(|file| file.diff == LocsDiff::new())
+        {
             continue;
         }
 
-        total += file_diff.diff;
+        total += file_diff
+            .iter()
+            .fold(LocsDiff::new(), |sum, file| sum + file.diff);
         file_count += 1;
+        for file_diff in file_diff {
+            if include_crates && let Some(crate_info) = crate_info {
+                let crate_stats_entry =
+                    crate_stats
+                        .entry(crate_info.name.clone())
+                        .or_insert_with(|| {
+                            CrateDiffStats::new(crate_info.name.clone(), crate_info.root.clone())
+                        });
 
-        if include_crates && let Some(crate_info) = crate_info {
-            let crate_stats_entry =
-                crate_stats
-                    .entry(crate_info.name.clone())
-                    .or_insert_with(|| {
-                        CrateDiffStats::new(crate_info.name.clone(), crate_info.root.clone())
-                    });
+                if include_files {
+                    crate_stats_entry.add_file(file_diff.clone());
+                } else {
+                    crate_stats_entry.diff += file_diff.diff;
+                }
+            }
 
             if include_files {
-                crate_stats_entry.add_file(file_diff.clone());
-            } else {
-                crate_stats_entry.diff += file_diff.diff;
+                files.push(file_diff);
             }
-        }
-
-        if include_files {
-            files.push(file_diff);
         }
     }
 
@@ -1576,6 +1708,7 @@ pub fn diff_by_commit(
         );
 
         let mut commit_diff = LocsDiff::new();
+        let mut commit_files = Vec::new();
         for change in
             compute_classified_tree_diff(&repo, &from_tree, &to_tree, &from_project, &to_project)?
         {
@@ -1638,15 +1771,21 @@ pub fn diff_by_commit(
                 &to_project,
                 &options.file_filter,
             )?;
-            if change.old_oid == change.new_oid && file_diff.diff == LocsDiff::new() {
+            if change.old_oid == change.new_oid
+                && file_diff.iter().all(|file| file.diff == LocsDiff::new())
+            {
                 continue;
             }
-            commit_diff += file_diff.diff;
+            for file in file_diff {
+                commit_diff += file.diff;
+                commit_files.push(file);
+            }
             touched.insert(path);
         }
 
         total += commit_diff;
         commits.push(CommitDiffStats {
+            files: commit_files,
             hash,
             subject,
             diff: commit_diff,
@@ -1992,51 +2131,15 @@ fn compute_file_diff(
     old_project: &ProjectClassification,
     new_project: &ProjectClassification,
     filter: &FilterConfig,
-) -> Result<FileDiffStats> {
-    let diff = match change.change_type {
-        FileChangeType::Added => {
-            let content = read_blob(repo, change.new_oid.unwrap())?;
-            let stats = analyze_content_stats(path, &content, new_project)?;
-            compute_locs_diff(&Locs::new(), &stats)
-        }
-        FileChangeType::Deleted => {
-            let content = read_blob(repo, change.old_oid.unwrap())?;
-            let stats = analyze_content_stats(path, &content, old_project)?;
-            compute_locs_diff(&stats, &Locs::new())
-        }
-        FileChangeType::Modified => {
-            let old_content = read_blob(repo, change.old_oid.unwrap())?;
-            let new_content = read_blob(repo, change.new_oid.unwrap())?;
-            let old_path = change.old_path.as_deref().unwrap_or(path);
-            let old_selected = filter.supports(old_path);
-            let new_selected = filter.supports(path);
-            match (old_selected, new_selected) {
-                (true, true) => compute_modified_locs_diff_paths(
-                    old_path,
-                    path,
-                    &old_content,
-                    &new_content,
-                    old_project,
-                    new_project,
-                )?,
-                (true, false) => compute_locs_diff(
-                    &analyze_content_stats(old_path, &old_content, old_project)?,
-                    &Locs::new(),
-                ),
-                (false, true) => compute_locs_diff(
-                    &Locs::new(),
-                    &analyze_content_stats(path, &new_content, new_project)?,
-                ),
-                (false, false) => LocsDiff::new(),
-            }
-        }
-    };
-
-    Ok(FileDiffStats {
+) -> Result<Vec<FileDiffStats>> {
+    let change = WorkdirFileChange {
         path: path.to_path_buf(),
+        old_path: change.old_path.clone(),
         change_type: change.change_type,
-        diff,
-    })
+        old_content: change.old_oid.map(|oid| read_blob(repo, oid)).transpose()?,
+        new_content: change.new_oid.map(|oid| read_blob(repo, oid)).transpose()?,
+    };
+    compute_workdir_file_diff(&change, path, old_project, new_project, filter)
 }
 
 /// Whether the command's language selection has a backend for this path.
@@ -2971,6 +3074,7 @@ mod tests {
     #[test]
     fn test_file_diff_stats_filter_preserves_path_and_change_type() {
         let stats = FileDiffStats {
+            language: Default::default(),
             path: PathBuf::from("src/a.rs"),
             change_type: FileChangeType::Modified,
             diff: LocsDiff {
@@ -3002,6 +3106,7 @@ mod tests {
     fn test_crate_diff_stats_add_file_accumulates_diff() {
         let mut c = CrateDiffStats::new("foo".to_string(), PathBuf::from("/tmp/foo"));
         c.add_file(FileDiffStats {
+            language: Default::default(),
             path: PathBuf::from("a.rs"),
             change_type: FileChangeType::Added,
             diff: LocsDiff {
@@ -3014,6 +3119,7 @@ mod tests {
             },
         });
         c.add_file(FileDiffStats {
+            language: Default::default(),
             path: PathBuf::from("b.rs"),
             change_type: FileChangeType::Modified,
             diff: LocsDiff {
@@ -3039,6 +3145,7 @@ mod tests {
     fn test_crate_diff_stats_filter_recurses_into_files() {
         let mut c = CrateDiffStats::new("foo".to_string(), PathBuf::from("/tmp/foo"));
         c.add_file(FileDiffStats {
+            language: Default::default(),
             path: PathBuf::from("a.rs"),
             change_type: FileChangeType::Added,
             diff: LocsDiff {
@@ -3079,6 +3186,7 @@ mod tests {
                 PathBuf::from("/r/foo"),
             )],
             files: vec![FileDiffStats {
+                language: Default::default(),
                 path: PathBuf::from("a.rs"),
                 change_type: FileChangeType::Added,
                 diff: LocsDiff {
@@ -3092,6 +3200,7 @@ mod tests {
                 },
             }],
             commits: vec![CommitDiffStats {
+                files: Vec::new(),
                 hash: "0123abcd".to_string(),
                 subject: "add docs".to_string(),
                 diff: LocsDiff {

@@ -192,7 +192,7 @@ registry/workspace resolution and creates no ledger storage.
 | `--include`, `--exclude` | Repeatable globs relative to the analysis root |
 | `--types` | Display `code`, `tests`, `examples`, `docs`, `comments`, `blanks`, and/or `total`; default all |
 | `--sort FIELD[:asc\|desc]` | Sort by label or a statistic; omitted direction is ascending |
-| `--top N` | Limit displayed result rows |
+| `--top N` | Limit displayed result rows across all language tables |
 | `--filter` | Repeatable numeric comparisons combined with AND |
 | `--json` | Complete typed statistics and report metadata; valid before or after the command |
 
@@ -200,7 +200,11 @@ Default grouping is per crate when Cargo membership is available, otherwise a
 total summary. Counts discover eligible source throughout the requested tree,
 including tooling outside conventional Cargo target directories. Files beneath
 a member belong to that crate; nested members own their files. Files outside
-members appear under **Repository**, or `Repository::directory` in module groups.
+members appear as **Unassigned** in crate grouping. Counts, diffs, and commit
+reports have separate Rust, Python, TypeScript, and Generic tables, omitting
+languages with no matching files. Row labels identify crates, modules, or files;
+the table identifies the language. Module groups outside crates use relative
+directory names such as `checks::release_lib`, without a repository prefix.
 A workspace-root request also includes members outside the root. `--crate`
 restricts discovery and counts to the selected members; member-directory requests
 remain scoped to that directory.
@@ -209,7 +213,19 @@ Default sorting is `label:asc`; per-commit reports retain history
 order unless explicitly sorted. Filters support `>`, `>=`, `==`, `!=`, `<`, and
 `<=`, for example `--filter 'code>=100'`. Numeric diff filtering and sorting use
 signed net changes. Type selection changes displayed columns, not collection;
-filters and limits preserve the underlying totals and report result reduction.
+filters and limits preserve each language's underlying totals and the report
+totals. `--top` selects rows across the whole report after filtering and sorting;
+ties use label and language order (Rust, Python, TypeScript, Generic). History
+without explicit sorting keeps commit order, with language order breaking ties.
+Languages with matching files retain their totals even if all their rows are
+filtered or limited out. JSON schema version 2 places rows in `tables`, each
+with a `language` identifier and typed statistics; report-wide totals and
+metadata remain at the top level. The previous flat `items` field is replaced
+by each table's `items`. `languages` records the requested backend selection;
+`tables` contains only languages with analyzed files. A rename between language
+backends transfers the complete source from the old table to the new table,
+even if its bytes are unchanged. Each table counts that file once; the combined
+report counts the rename once.
 
 Tracked files remain eligible even if an ignore rule matches them. Untracked
 files honor Git ignores; Git administrative storage is never traversed. Plain

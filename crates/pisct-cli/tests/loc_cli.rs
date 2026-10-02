@@ -150,6 +150,84 @@ fn git_language_tables_preserve_signed_changes_and_history() {
 }
 
 #[test]
+fn renaming_between_languages_transfers_source_to_the_correct_tables() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    git(root, &["init", "--quiet"]);
+    write(root, "source.py", "value = 1\n");
+    git(root, &["add", "."]);
+    git(root, &["commit", "--quiet", "-m", "initial"]);
+    git(root, &["mv", "source.py", "source.ts"]);
+    for args in [
+        vec!["loc", "diff", "--group", "file", "--json"],
+        vec!["loc", "diff", "--staged", "--group", "file", "--json"],
+    ] {
+        let report = valid_json(&invoke(root, &args));
+        assert_eq!(table(&report, "python")["items"][0]["label"], "source.py");
+        assert_eq!(
+            table(&report, "python")["items"][0]["change_type"],
+            "Deleted"
+        );
+        assert_eq!(table(&report, "python")["total"]["removed"]["code"], 1);
+        assert_eq!(
+            table(&report, "typescript")["items"][0]["label"],
+            "source.ts"
+        );
+        assert_eq!(
+            table(&report, "typescript")["items"][0]["change_type"],
+            "Added"
+        );
+        assert_eq!(table(&report, "typescript")["total"]["added"]["code"], 1);
+        assert_eq!(report["file_count"], 1);
+    }
+    git(root, &["commit", "--quiet", "-m", "rename"]);
+    for args in [
+        vec!["loc", "commit", "HEAD", "--json"],
+        vec!["loc", "diff", "HEAD~1", "--group", "commit", "--json"],
+    ] {
+        let report = valid_json(&invoke(root, &args));
+        assert_eq!(table(&report, "python")["total"]["removed"]["code"], 1);
+        assert_eq!(table(&report, "typescript")["total"]["added"]["code"], 1);
+    }
+}
+
+#[test]
+fn filtered_history_top_preserves_commit_order_across_languages() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    git(root, &["init", "--quiet"]);
+    write(root, "lib.rs", "pub fn a() {}\n");
+    git(root, &["add", "."]);
+    git(root, &["commit", "--quiet", "-m", "initial"]);
+    write(root, "lib.rs", "pub fn a() {}\npub fn b() {}\n");
+    git(root, &["add", "."]);
+    git(root, &["commit", "--quiet", "-m", "rust addition"]);
+    write(root, "script.py", "print('newer')\n");
+    git(root, &["add", "."]);
+    git(root, &["commit", "--quiet", "-m", "python addition"]);
+    let report = valid_json(&invoke(
+        root,
+        &[
+            "loc", "diff", "HEAD~2", "--group", "commit", "--filter", "code>0", "--top", "1",
+            "--json",
+        ],
+    ));
+    assert_eq!(table(&report, "rust")["items"].as_array().unwrap().len(), 0);
+    assert_eq!(
+        table(&report, "python")["items"].as_array().unwrap().len(),
+        1
+    );
+    assert!(
+        table(&report, "python")["items"][0]["label"]
+            .as_str()
+            .unwrap()
+            .ends_with("python addition")
+    );
+    assert_eq!(table(&report, "rust")["total"]["added"]["code"], 1);
+    assert_eq!(table(&report, "python")["total"]["added"]["code"], 1);
+}
+
+#[test]
 fn plain_directory_text_and_json_contracts_are_independent_of_storage() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().canonicalize().unwrap();
@@ -160,16 +238,20 @@ fn plain_directory_text_and_json_contracts_are_independent_of_storage() {
     assert_eq!(
         String::from_utf8(text.stdout).unwrap(),
         format!(
-            "Source counts: {}\nLabel  code  tests  examples  docs  comments  blanks  total\nTotal     1      0         0     0         0       0      1\n1 files\n",
+            "Source counts: {}\n\nRust\nLabel  code  tests  examples  docs  comments  blanks  total\nTotal     1      0         0     0         0       0      1\n1 files\n",
             root.display()
         )
     );
     let expected = json!({
-        "schema_version":1,"operation":"count","root":root,"languages":["rust","python","typescript","generic"],
+        "schema_version":2,"operation":"count","root":root,"languages":["rust","python","typescript","generic"],
         "filter_applied":false,"ordering":{"by":"Label","direction":"Ascending"},
         "aggregation":"Total", "line_types":{"code":true,"tests":true,"examples":true,"docs":true,"comments":true,"blanks":true,"total":true},
-        "items":[],"total":{"code":1,"tests":0,"examples":0,"docs":0,"comments":0,"blanks":0,"total":1},
-        "file_count":1,"total_items":0,"top_applied":false,"warnings":[]
+        "total":{"code":1,"tests":0,"examples":0,"docs":0,"comments":0,"blanks":0,"total":1},
+        "file_count":1,"total_items":0,"top_applied":false,"warnings":[],
+    "tables":[{"language":"rust","aggregation":"Total",
+    "line_types":{"code":true,"tests":true,"examples":true,"docs":true,"comments":true,"blanks":true,"total":true},
+    "items":[],"total":{"code":1,"tests":0,"examples":0,"docs":0,"comments":0,"blanks":0,"total":1},
+    "file_count":1,"total_items":0,"top_applied":false,"warnings":[]}]
     });
     assert_eq!(valid_json(&invoke(&root, &["--json", "loc"])), expected);
     assert_eq!(valid_json(&invoke(&root, &["loc", "--json"])), expected);
@@ -200,9 +282,9 @@ fn display_types_filters_sort_and_limits_preserve_full_statistics() {
             "--json",
         ],
     ));
-    assert_eq!(report["items"].as_array().unwrap().len(), 1);
-    assert_eq!(report["items"][0]["label"], "b.rs");
-    assert_eq!(report["items"][0]["stats"]["code"], 2);
+    assert_eq!(table(&report, "rust")["items"].as_array().unwrap().len(), 1);
+    assert_eq!(table(&report, "rust")["items"][0]["label"], "b.rs");
+    assert_eq!(table(&report, "rust")["items"][0]["stats"]["code"], 2);
     assert_eq!(report["total"]["code"], 3);
     assert_eq!(report["total"]["comments"], 1);
     assert_eq!(report["total_items"], 2);
@@ -237,60 +319,51 @@ fn cargo_members_group_sources_without_hiding_repository_tooling() {
     assert_eq!(report["file_count"], 7);
     assert_eq!(report["total"]["code"], 7);
     assert_eq!(report["aggregation"], "ByCrate");
-    let groups: Vec<_> = report["items"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|item| {
-            (
-                item["label"].as_str().unwrap(),
-                item["stats"]["code"].as_u64().unwrap(),
-            )
-        })
-        .collect();
-    assert_eq!(
-        groups,
-        [
-            ("generic", 2),
-            ("member", 2),
-            ("python", 1),
-            ("rust", 1),
-            ("typescript", 1),
-        ]
-    );
+    assert_eq!(table(&report, "rust")["items"][0]["label"], "Unassigned");
+    assert_eq!(table(&report, "rust")["items"][1]["label"], "member");
+    assert_eq!(table(&report, "python")["items"][0]["stats"]["code"], 1);
+    assert_eq!(table(&report, "python")["items"][1]["label"], "member");
+    assert_eq!(table(&report, "generic")["total"]["code"], 2);
     let text = invoke(root, &["loc", "--types", "code"]);
     assert!(text.status.success());
     assert_eq!(text.stderr, b"");
     assert_eq!(
         String::from_utf8(text.stdout).unwrap(),
         format!(
-            "Source counts: {}\nLabel       code\ngeneric        2\nmember         2\npython         1\nrust           1\ntypescript     1\nTotal          7\n7 files; 5 of 5 result rows\n",
+            "Source counts: {}\n\nRust\nLabel       code\nUnassigned     1\nmember         1\nTotal          2\n2 files; 2 of 2 result rows\n\nPython\nLabel       code\nUnassigned     1\nmember         1\nTotal          2\n2 files; 2 of 2 result rows\n\nTypeScript\nLabel       code\nUnassigned     1\nTotal          1\n1 files; 1 of 1 result rows\n\nGeneric\nLabel       code\nUnassigned     2\nTotal          2\n2 files; 1 of 1 result rows\n\nAll languages: 7 files; 6 of 6 result rows\n",
             root.canonicalize().unwrap().display()
         )
     );
-
     let reduced = valid_json(&invoke(
         root,
         &["loc", "--filter", "code>=2", "--top", "1", "--json"],
     ));
-    assert_eq!(reduced["items"].as_array().unwrap().len(), 1);
-    assert_eq!(reduced["items"][0]["label"], "generic");
+    assert_eq!(
+        table(&reduced, "generic")["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        table(&reduced, "generic")["items"][0]["label"],
+        "Unassigned"
+    );
     assert_eq!(reduced["total"]["code"], 7);
-    assert_eq!(reduced["total_items"], 5);
-
+    assert_eq!(reduced["total_items"], 6);
     let selected = valid_json(&invoke(root, &["loc", "--crate", "member", "--json"]));
     assert_eq!(selected["file_count"], 2);
-    assert_eq!(selected["items"].as_array().unwrap().len(), 1);
-    assert_eq!(selected["items"][0]["label"], "member");
+    assert_eq!(selected["tables"].as_array().unwrap().len(), 2);
+    assert_eq!(table(&selected, "rust")["items"][0]["label"], "member");
 
     let rust = valid_json(&invoke(root, &["loc", "--lang", "rust", "--json"]));
     assert_eq!(rust["file_count"], 2);
-    assert_eq!(rust["items"].as_array().unwrap().len(), 2);
-    assert_eq!(rust["items"][0]["label"], "member");
-    assert_eq!(rust["items"][1]["label"], "rust");
+    assert_eq!(table(&rust, "rust")["items"].as_array().unwrap().len(), 2);
+    assert_eq!(table(&rust, "rust")["items"][0]["label"], "Unassigned");
+    assert_eq!(table(&rust, "rust")["items"][1]["label"], "member");
 
     let modules = valid_json(&invoke(root, &["loc", "--group", "module", "--json"]));
-    let labels: Vec<_> = modules["items"]
+    let labels: Vec<_> = table(&modules, "rust")["items"]
         .as_array()
         .unwrap()
         .iter()
@@ -324,14 +397,15 @@ fn cargo_module_counts_use_relative_directory_labels() {
         "def test_worker():\n    assert True\n",
     );
     let report = valid_json(&invoke(root, &["loc", "--group", "module", "--json"]));
-    let labels: Vec<_> = report["items"]
+    let labels: Vec<_> = table(&report, "python")["items"]
         .as_array()
         .unwrap()
         .iter()
         .map(|item| item["label"].as_str().unwrap())
         .collect();
-    assert_eq!(labels, ["checks::lib", "checks::tests", "member"]);
-    assert_eq!(report["items"][0]["stats"]["code"], 2);
+    assert_eq!(labels, ["checks::lib", "checks::tests"]);
+    assert_eq!(table(&report, "rust")["items"][0]["label"], "member");
+    assert_eq!(table(&report, "python")["items"][0]["stats"]["code"], 2);
     assert_eq!(report["file_count"], 4);
     assert_eq!(report["total"]["total"], 5);
 }
@@ -365,7 +439,7 @@ fn repository_sources_honor_git_ignores_and_report_read_failures() {
         root,
         &["loc", "--lang", "python", "--group", "file", "--json"],
     ));
-    let labels: Vec<_> = report["items"]
+    let labels: Vec<_> = table(&report, "python")["items"]
         .as_array()
         .unwrap()
         .iter()
@@ -408,7 +482,7 @@ fn explicit_language_backends_and_single_file_scoping_work() {
             &["loc", path, "--lang", lang, "--group", "file", "--json"],
         ));
         assert_eq!(one["file_count"], 1);
-        assert_eq!(one["items"][0]["label"], path);
+        assert_eq!(table(&one, lang)["items"][0]["label"], path);
     }
 }
 
@@ -577,8 +651,14 @@ fn git_reports_match_endpoint_counts_and_retain_signed_filters_without_git_on_pa
             "code<=-1", "--sort", "code",
         ],
     ));
-    assert_eq!(report["items"][0]["stats"]["removed"]["code"], 1);
-    assert_eq!(report["items"][0]["stats"]["added"]["code"], 0);
+    assert_eq!(
+        table(&report, "rust")["items"][0]["stats"]["removed"]["code"],
+        1
+    );
+    assert_eq!(
+        table(&report, "rust")["items"][0]["stats"]["added"]["code"],
+        0
+    );
     assert_eq!(report["operation"], "diff");
     let zero = json!({"code":0,"tests":0,"examples":0,"docs":0,"comments":0,"blanks":0,"total":0});
     let removed =
@@ -586,14 +666,20 @@ fn git_reports_match_endpoint_counts_and_retain_signed_filters_without_git_on_pa
     assert_eq!(
         report,
         json!({
-            "schema_version":1,"operation":"diff","root":root.canonicalize().unwrap(),
+            "schema_version":2,"operation":"diff","root":root.canonicalize().unwrap(),
             "languages":["rust","python","typescript","generic"],"filter_applied":true,
             "ordering":{"by":"Code","direction":"Ascending"},"aggregation":"ByFile",
             "line_types":{"code":true,"tests":true,"examples":true,"docs":true,"comments":true,"blanks":true,"total":true},
-            "items":[{"label":"lib.rs","change_type":"Modified","stats":{"added":zero,"removed":removed}}],
+
             "total":{"added":zero,"removed":removed},"file_count":1,
             "from_commit":"HEAD~1","to_commit":"HEAD","non_rust_added":0,"non_rust_removed":0,
-            "total_items":1,"top_applied":false,"warnings":[]
+            "total_items":1,"top_applied":false,"warnings":[],
+        "tables":[{"language":"rust","aggregation":"ByFile",
+        "line_types":{"code":true,"tests":true,"examples":true,"docs":true,"comments":true,"blanks":true,"total":true},
+        "items":[{"label":"lib.rs","change_type":"Modified","stats":{"added":zero,"removed":removed}}],
+        "total":{"added":zero,"removed":removed},"file_count":1,
+        "from_commit":"HEAD~1","to_commit":"HEAD","non_rust_added":0,"non_rust_removed":0,
+        "total_items":1,"top_applied":false,"warnings":[]}]
         })
     );
     let text = invoke(
@@ -607,7 +693,7 @@ fn git_reports_match_endpoint_counts_and_retain_signed_filters_without_git_on_pa
     assert_eq!(
         String::from_utf8(text.stdout).unwrap(),
         format!(
-            "Source diff: {}\nHEAD~1 -> HEAD\nLabel   code+  code-  code net\nlib.rs      0      1        -1\nTotal       0      1        -1\n1 files; 1 of 1 result rows\n",
+            "Source diff: {}\nHEAD~1 -> HEAD\n\nRust\nLabel   code+  code-  code net\nlib.rs      0      1        -1\nTotal       0      1        -1\n1 files; 1 of 1 result rows\n",
             root.canonicalize().unwrap().display()
         )
     );
@@ -627,7 +713,10 @@ fn git_reports_match_endpoint_counts_and_retain_signed_filters_without_git_on_pa
     ));
     assert_eq!(history["operation"], "history");
     assert_eq!(history["ordering"], Value::Null);
-    assert_eq!(history["items"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        table(&history, "rust")["items"].as_array().unwrap().len(),
+        1
+    );
     write(root, "lib.rs", "pub fn a() {}\npub fn c() {}\n");
     git(root, &["add", "lib.rs"]);
     write(root, "new.rs", "pub fn new() {}\n");
@@ -661,13 +750,13 @@ fn cargo_membership_defaults_to_crates_and_member_requests_keep_workspace_root()
     let root = temp.path().canonicalize().unwrap();
     let report = valid_json(&invoke(&root, &["loc", "--json"]));
     assert_eq!(report["aggregation"], "ByCrate");
-    assert_eq!(report["items"].as_array().unwrap().len(), 2);
+    assert_eq!(table(&report, "rust")["items"].as_array().unwrap().len(), 2);
     let selected = valid_json(&invoke(&root, &["loc", "--crate", "b", "--json"]));
-    assert_eq!(selected["items"][0]["label"], "b");
+    assert_eq!(table(&selected, "rust")["items"][0]["label"], "b");
     assert_eq!(selected["file_count"], 1);
     let member = valid_json(&invoke(&root, &["loc", "a", "--group", "file", "--json"]));
     assert_eq!(member["root"], root.to_str().unwrap());
-    assert_eq!(member["items"][0]["label"], "a/src/lib.rs");
+    assert_eq!(table(&member, "rust")["items"][0]["label"], "a/src/lib.rs");
     assert_eq!(
         invoke(&root, &["loc", "--crate", "unknown"]).status.code(),
         Some(2)

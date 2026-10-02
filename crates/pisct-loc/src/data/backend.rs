@@ -30,8 +30,9 @@ pub enum LanguageId {
 }
 
 /// User-selectable language backend group.
-#[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Debug, Default, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum LanguageName {
+    #[default]
     Rust,
     Python,
     TypeScript,
@@ -478,19 +479,28 @@ impl BackendRegistry {
         path: &Path,
         languages: &LanguageSelection,
     ) -> Option<&dyn LanguageBackend> {
-        let backends: [(LanguageName, &dyn LanguageBackend); 4] = [
-            (LanguageName::Rust, &self.rust),
-            (LanguageName::Python, &self.python),
-            (LanguageName::TypeScript, &self.typescript),
-            (LanguageName::Generic, &self.generic),
-        ];
-        backends.into_iter().find_map(|(language, backend)| {
+        self.backends().into_iter().find_map(|(language, backend)| {
             if languages.contains(language) && backend.supports_path(path) {
                 Some(backend)
             } else {
                 None
             }
         })
+    }
+
+    pub(crate) fn language_for_path(&self, path: &Path) -> Option<LanguageName> {
+        self.backends()
+            .into_iter()
+            .find_map(|(language, backend)| backend.supports_path(path).then_some(language))
+    }
+
+    fn backends(&self) -> [(LanguageName, &dyn LanguageBackend); 4] {
+        [
+            (LanguageName::Rust, &self.rust),
+            (LanguageName::Python, &self.python),
+            (LanguageName::TypeScript, &self.typescript),
+            (LanguageName::Generic, &self.generic),
+        ]
     }
 
     pub fn supports_path(&self, path: &Path) -> bool {

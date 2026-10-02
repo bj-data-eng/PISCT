@@ -64,11 +64,13 @@ fn signed_diff_filters_and_ordering_preserve_unsigned_extremes() {
         warnings: vec![],
         files: vec![
             FileDiffStats {
+                language: Default::default(),
                 path: "one.rs".into(),
                 change_type: FileChangeType::Modified,
                 diff: exact,
             },
             FileDiffStats {
+                language: Default::default(),
                 path: "two.rs".into(),
                 change_type: FileChangeType::Modified,
                 diff: decrease,

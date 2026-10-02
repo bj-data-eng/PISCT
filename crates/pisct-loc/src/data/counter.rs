@@ -109,6 +109,72 @@ pub struct CountResult {
 }
 
 impl CountResult {
+    /// Partition retained file statistics by language without rescanning source.
+    /// Collect with `ByModule` to retain the files and module identities needed
+    /// for every report grouping. Empty language partitions are omitted.
+    pub fn split_by_language(&self) -> std::collections::BTreeMap<super::LanguageName, Self> {
+        let registry = BackendRegistry::new();
+        let files: std::collections::BTreeMap<_, _> = self
+            .files
+            .iter()
+            .chain(self.repository_files.iter())
+            .chain(self.crates.iter().flat_map(|c| &c.files))
+            .map(|f| (f.path.clone(), f.clone()))
+            .collect();
+        let mut results = std::collections::BTreeMap::new();
+        for file in files.into_values() {
+            let Some(language) = registry.language_for_path(&file.path) else {
+                continue;
+            };
+            let result = results.entry(language).or_insert_with(|| Self {
+                root: self.root.clone(),
+                ..Self::default()
+            });
+            result.total += file.stats;
+            result.file_count += 1;
+            result.files.push(file);
+        }
+        for result in results.values_mut() {
+            let selected: HashMap<_, _> = result
+                .files
+                .iter()
+                .map(|file| (&file.path, file.stats))
+                .collect();
+            for owner in &self.crates {
+                let mut part = CrateStats::new(owner.name.clone(), owner.path.clone());
+                for file in &owner.files {
+                    if selected.contains_key(&file.path) {
+                        part.add_file(file.clone());
+                    }
+                }
+                if !part.files.is_empty() {
+                    result.crates.push(part);
+                }
+            }
+            result.repository_files = if self.crates.is_empty() {
+                result.files.clone()
+            } else {
+                self.repository_files
+                    .iter()
+                    .filter(|file| selected.contains_key(&file.path))
+                    .cloned()
+                    .collect()
+            };
+            for module in &self.modules {
+                let mut part = ModuleStats::new(module.name.clone());
+                for path in &module.files {
+                    if let Some(&stats) = selected.get(path) {
+                        part.add_file(path.clone(), stats);
+                    }
+                }
+                if !part.files.is_empty() {
+                    result.modules.push(part);
+                }
+            }
+        }
+        results
+    }
+
     /// Create a new empty result.
     pub fn new() -> Self {
         Self::default()
@@ -324,14 +390,10 @@ pub fn count_workspace(path: impl AsRef<Path>, options: CountOptions) -> Result<
     }
 
     if include_modules {
-        result.modules.extend(
-            aggregate_directory_modules(&repository_files, &workspace.root)
-                .into_iter()
-                .map(|mut module| {
-                    module.name = format!("Repository::{}", module.name);
-                    module
-                }),
-        );
+        result.modules.extend(aggregate_directory_modules(
+            &repository_files,
+            &workspace.root,
+        ));
     }
     if include_crates {
         result.repository_files = repository_files;
@@ -592,7 +654,6 @@ pub fn count_directory_with_options(
 
     if matches!(options.aggregation, Aggregation::ByModule) {
         result.modules = aggregate_directory_modules(&result.files, path);
-        result.files.clear();
     }
 
     Ok(result.filter(options.line_types))

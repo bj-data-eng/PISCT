@@ -408,7 +408,7 @@ fn build_count_items(
                     .repository_files
                     .iter()
                     .fold(Locs::new(), |sum, file| sum + file.stats);
-                groups.push(("Repository".into(), stats));
+                groups.push(("Unassigned".into(), stats));
             }
             groups
         }
@@ -440,7 +440,7 @@ fn build_count_items(
             items.sort_by(|a, b| {
                 let key_a = count_sort_key(&a.1, &ordering.by);
                 let key_b = count_sort_key(&b.1, &ordering.by);
-                key_a.cmp(&key_b)
+                key_a.cmp(&key_b).then_with(|| a.0.cmp(&b.0))
             });
         }
     }
@@ -503,55 +503,66 @@ fn build_diff_items(
             .iter()
             .map(|c| (format!("{} {}", c.hash, c.subject), c.diff, None))
             .collect(),
-        Aggregation::ByCrate => result
-            .crates
-            .iter()
-            .map(|c| (c.name.clone(), c.diff, None))
-            .collect(),
-        Aggregation::ByModule => {
-            let mut module_map: HashMap<String, LocsDiff> = HashMap::new();
-            if result.crates.is_empty() {
-                for file in &result.files {
-                    let abs_path = if file.path.is_absolute() {
-                        file.path.clone()
-                    } else {
-                        result.root.join(&file.path)
-                    };
-                    let module_name = compute_module_name(&abs_path, &result.root);
-                    let full_name = if module_name.is_empty() {
-                        "(root)".to_string()
-                    } else {
-                        module_name
-                    };
-                    let entry = module_map.entry(full_name).or_default();
-                    *entry += file.diff;
-                }
-            } else {
-                for crate_diff in &result.crates {
-                    let src_root = crate_diff.path.join("src");
-                    let effective_root = if src_root.exists() {
-                        src_root
-                    } else {
-                        crate_diff.path.clone()
-                    };
-                    for file in &crate_diff.files {
-                        let abs_path = if file.path.is_absolute() {
-                            file.path.clone()
-                        } else {
-                            result.root.join(&file.path)
-                        };
-                        let local_module = compute_module_name(&abs_path, &effective_root);
-                        let full_name = if local_module.is_empty() {
-                            crate_diff.name.clone()
-                        } else {
-                            format!("{}::{}", crate_diff.name, local_module)
-                        };
-                        let entry = module_map.entry(full_name).or_default();
-                        *entry += file.diff;
-                    }
-                }
+        Aggregation::ByCrate => {
+            let mut groups: Vec<_> = result
+                .crates
+                .iter()
+                .map(|c| (c.name.clone(), c.diff, None))
+                .collect();
+            let unassigned: Vec<_> = result
+                .files
+                .iter()
+                .filter(|file| {
+                    !result
+                        .crates
+                        .iter()
+                        .any(|owner| owner.files.iter().any(|owned| owned.path == file.path))
+                })
+                .collect();
+            if !unassigned.is_empty() {
+                groups.push((
+                    "Unassigned".into(),
+                    unassigned
+                        .iter()
+                        .fold(LocsDiff::new(), |sum, file| sum + file.diff),
+                    None,
+                ));
             }
-            module_map
+            groups
+        }
+        Aggregation::ByModule => {
+            let owners: HashMap<_, _> = result
+                .crates
+                .iter()
+                .flat_map(|owner| owner.files.iter().map(move |file| (&file.path, owner)))
+                .collect();
+            let mut modules: HashMap<String, LocsDiff> = HashMap::new();
+            for file in &result.files {
+                let path = if file.path.is_absolute() {
+                    file.path.clone()
+                } else {
+                    result.root.join(&file.path)
+                };
+                let label = if let Some(owner) = owners.get(&file.path) {
+                    let src = owner.path.join("src");
+                    let root = if src.exists() { &src } else { &owner.path };
+                    let local = compute_module_name(&path, root);
+                    if local.is_empty() {
+                        owner.name.clone()
+                    } else {
+                        format!("{}::{}", owner.name, local)
+                    }
+                } else {
+                    let local = compute_module_name(&path, &result.root);
+                    if local.is_empty() {
+                        "(root)".into()
+                    } else {
+                        local
+                    }
+                };
+                *modules.entry(label).or_default() += file.diff;
+            }
+            modules
                 .into_iter()
                 .map(|(label, stats)| (label, stats, None))
                 .collect()
@@ -579,7 +590,7 @@ fn build_diff_items(
                 items.sort_by(|a, b| {
                     let key_a = diff_sort_key(&a.1, &ordering.by);
                     let key_b = diff_sort_key(&b.1, &ordering.by);
-                    key_a.cmp(&key_b)
+                    key_a.cmp(&key_b).then_with(|| a.0.cmp(&b.0))
                 });
             }
         }
@@ -1097,11 +1108,13 @@ mod tests {
         };
 
         let big_file = FileDiffStats {
+            language: Default::default(),
             path: PathBuf::from("big.rs"),
             change_type: FileChangeType::Modified,
             diff: big,
         };
         let small_file = FileDiffStats {
+            language: Default::default(),
             path: PathBuf::from("small.rs"),
             change_type: FileChangeType::Modified,
             diff: small,
@@ -1188,6 +1201,7 @@ mod tests {
         use crate::data::diff::{DiffResult, FileChangeType, FileDiffStats, LocsDiff};
 
         let added = FileDiffStats {
+            language: Default::default(),
             path: PathBuf::from("added.rs"),
             change_type: FileChangeType::Added,
             diff: LocsDiff {
@@ -1196,6 +1210,7 @@ mod tests {
             },
         };
         let deleted = FileDiffStats {
+            language: Default::default(),
             path: PathBuf::from("gone.rs"),
             change_type: FileChangeType::Deleted,
             diff: LocsDiff {
@@ -1205,6 +1220,7 @@ mod tests {
         };
         // Additions-only modified file: status must not be inferred from counts.
         let modified = FileDiffStats {
+            language: Default::default(),
             path: PathBuf::from("kept.rs"),
             change_type: FileChangeType::Modified,
             diff: LocsDiff {
@@ -1317,6 +1333,7 @@ mod tests {
         use crate::data::diff::{CommitDiffStats, DiffResult, LocsDiff};
 
         let commit = |hash: &str, subject: &str, added: u64, removed: u64| CommitDiffStats {
+            files: Vec::new(),
             hash: hash.to_string(),
             subject: subject.to_string(),
             diff: LocsDiff {

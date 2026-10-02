@@ -40,10 +40,17 @@ test code for the same reason.
 Discovery scans eligible source throughout the requested directory, including
 tooling outside conventional Cargo target directories. Cargo membership supplies
 grouping and classification, rather than limiting discovery. Files outside members
-form the Repository query group; `--crate` selections exclude them. Nested
+form the `Unassigned` crate query group; module groups use relative directory
+names without a repository prefix. `--crate` selections exclude these files. Nested
 members own their files, and workspace-root counts retain external members.
 The library's default filter selects Rust; the `pisct loc` CLI defaults to all
 available language backends and accepts `--lang` to narrow them.
+
+The CLI displays separate language tables for counts and Git comparisons.
+`CountResult::split_by_language` partitions retained file/module statistics;
+`DiffResult::split_by_language` partitions classified changes, including deleted
+files and per-commit churn, without rereading source. Collect counts with
+`ByModule` and endpoint diffs with `ByFile` to retain the necessary detail.
 
 A crate whose whole purpose is testing other crates — a published test
 harness, a shared fixture crate, an unpublished tooling crate — compiles as an

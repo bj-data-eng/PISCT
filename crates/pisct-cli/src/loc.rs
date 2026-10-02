@@ -11,7 +11,7 @@ use std::{io::Write, path::PathBuf, process::ExitCode};
 
 #[derive(Debug, Args)]
 #[command(
-    after_help = "All language backends are enabled by default; --lang narrows the selection. Counts discover eligible source throughout the requested tree. Cargo membership groups files; files outside members appear under Repository. --crate restricts counts to selected members. Cargo probes are offline, locked, and read-only: no build scripts, compilation, or procedural macro execution. Git comparisons use gix and do not require Git on PATH. Include/exclude globs are relative to the reported root. JSON retains complete statistics; --types selects text columns. Filters and --top reduce result rows without changing totals. For bounded analysis, use pisct run --timeout-seconds 900 -- pisct loc ...\nExit: 0 successful report (including warned classification fallback), 2 invalid invocation, 1 operational/output failure."
+    after_help = "All language backends are enabled by default; --lang narrows the selection. Counts discover eligible source throughout the requested tree. Counts and Git comparisons have separate Rust, Python, TypeScript, and Generic tables. Cargo membership groups files; files outside members appear as Unassigned with crate grouping. Module groups use relative directory names without a repository prefix. --crate restricts counts to selected members. Cargo probes are offline, locked, and read-only: no build scripts, compilation, or procedural macro execution. Git comparisons use gix and do not require Git on PATH. Include/exclude globs are relative to the reported root. JSON retains complete statistics; --types selects text columns. Filters and report-wide --top reduce result rows without changing totals. JSON schema version 2 groups rows in tables. For bounded analysis, use pisct run --timeout-seconds 900 -- pisct loc ...\nExit: 0 successful report (including warned classification fallback), 2 invalid invocation, 1 operational/output failure."
 )]
 pub(super) struct Command {
     /// Workspace, member, directory, or source file; defaults to the current directory.
@@ -70,7 +70,7 @@ struct Options {
     /// label or a count field, optionally :asc or :desc; default label:asc.
     #[arg(long, global = true, value_parser = parse_ordering)]
     sort: Option<Ordering>,
-    /// Limit result rows after sorting and filtering; totals remain complete.
+    /// Limit rows across all language tables after sorting and filtering; totals remain complete.
     #[arg(long, global = true)]
     top: Option<usize>,
     /// AND-combined numeric comparisons, for example code>=100 or tests<-5.
@@ -194,8 +194,119 @@ struct Report<T, M> {
     languages: Vec<String>,
     filter_applied: bool,
     ordering: Option<Ordering>,
+    tables: Vec<LanguageTable<T, M>>,
+    aggregation: Aggregation,
+    line_types: LineTypes,
+    total: T,
+    file_count: usize,
+    total_items: usize,
+    top_applied: bool,
+    #[serde(flatten)]
+    metadata: M,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    unmatched_globs: Vec<String>,
+    warnings: Vec<pisct_loc::AnalysisWarning>,
+}
+
+#[derive(Serialize)]
+struct LanguageTable<T, M> {
+    #[serde(serialize_with = "serialize_language")]
+    language: LanguageName,
     #[serde(flatten)]
     query: ReportQuerySet<T, M>,
+}
+
+fn serialize_language<S: serde::Serializer>(
+    language: &LanguageName,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.serialize_str(language.name())
+}
+
+impl<T, M> Report<T, M> {
+    fn new(
+        root: PathBuf,
+        operation: &'static str,
+        languages: Vec<String>,
+        options: &Options,
+        ordering: Option<Ordering>,
+        query: ReportQuerySet<T, M>,
+        tables: Vec<LanguageTable<T, M>>,
+    ) -> Self {
+        let total_items = tables.iter().map(|t| t.query.total_items).sum();
+        let top_applied = options.top.is_some();
+        Self {
+            schema_version: 2,
+            operation,
+            root,
+            languages,
+            filter_applied: !options.filter.is_empty(),
+            ordering,
+            tables,
+            aggregation: query.aggregation,
+            line_types: query.line_types,
+            total: query.total,
+            file_count: query.file_count,
+            total_items,
+            top_applied,
+            metadata: query.metadata,
+            unmatched_globs: query.unmatched_globs,
+            warnings: query.warnings,
+        }
+    }
+}
+
+fn limit_tables<T, M>(
+    tables: &mut [LanguageTable<T, M>],
+    options: &Options,
+    ordering: Option<Ordering>,
+    history: &[pisct_loc::QueryItem<T>],
+    key: impl Fn(&T, OrderBy) -> i128,
+) {
+    let Some(limit) = options.top else { return };
+    let history_order: std::collections::HashMap<_, _> = history
+        .iter()
+        .enumerate()
+        .map(|(index, item)| (item.label.as_str(), index))
+        .collect();
+    let mut rows: Vec<_> = tables
+        .iter()
+        .enumerate()
+        .flat_map(|(t, table)| (0..table.query.items.len()).map(move |r| (t, r)))
+        .collect();
+    rows.sort_by(|&(at, ar), &(bt, br)| {
+        let a = &tables[at].query.items[ar];
+        let b = &tables[bt].query.items[br];
+        let comparison = match ordering {
+            Some(order) => {
+                let comparison = if order.by == OrderBy::Label {
+                    a.label.cmp(&b.label)
+                } else {
+                    key(&a.stats, order.by)
+                        .cmp(&key(&b.stats, order.by))
+                        .then_with(|| a.label.cmp(&b.label))
+                };
+                if order.direction == OrderDirection::Descending {
+                    comparison.reverse()
+                } else {
+                    comparison
+                }
+            }
+            None => history_order[a.label.as_str()].cmp(&history_order[b.label.as_str()]),
+        };
+        comparison.then_with(|| at.cmp(&bt))
+    });
+    rows.truncate(limit);
+    let kept: std::collections::HashSet<_> = rows.into_iter().collect();
+    for (t, table) in tables.iter_mut().enumerate() {
+        let mut r = 0;
+        table.query.items.retain(|_| {
+            let keep = kept.contains(&(t, r));
+            r += 1;
+            keep
+        });
+        table.query.top_applied = true;
+    }
 }
 
 enum Collected {
@@ -277,7 +388,7 @@ fn collect(command: &Command) -> Result<Collected, Failure> {
             let count_options = CountOptions::new()
                 .crates(options.crates.clone())
                 .filter(filter)
-                .aggregation(aggregation)
+                .aggregation(Aggregation::ByModule)
                 .line_types(LineTypes::everything());
             let result =
                 if path.is_file() && path.file_name().is_none_or(|name| name != "Cargo.toml") {
@@ -328,21 +439,32 @@ fn collect(command: &Command) -> Result<Collected, Failure> {
                 aggregation
             };
             let ordering = options.sort.unwrap_or_default();
-            let mut query =
-                CountQuerySet::from_result(&result, aggregation, options.types, ordering)
-                    .filter(&options.filter);
-            if let Some(top) = options.top {
-                query = query.top(top);
-            }
-            Ok(Collected::Count(Report {
-                schema_version: 1,
-                operation: "count",
-                root: result.root,
+            let query = CountQuerySet::from_result(&result, aggregation, options.types, ordering);
+            let mut tables: Vec<_> = result
+                .split_by_language()
+                .into_iter()
+                .map(|(language, part)| LanguageTable {
+                    language,
+                    query: CountQuerySet::from_result(&part, aggregation, options.types, ordering)
+                        .filter(&options.filter),
+                })
+                .collect();
+            limit_tables(
+                &mut tables,
+                options,
+                Some(ordering),
+                &query.items,
+                |stats, field| i128::from(value(stats, sort_field(field))),
+            );
+            Ok(Collected::Count(Report::new(
+                result.root,
+                "count",
                 languages,
-                filter_applied: !options.filter.is_empty(),
-                ordering: Some(ordering),
+                options,
+                Some(ordering),
                 query,
-            }))
+                tables,
+            )))
         }
         operation => {
             let (path, group_commit) = match operation {
@@ -372,7 +494,11 @@ fn collect(command: &Command) -> Result<Collected, Failure> {
             let diff_options = DiffOptions::new()
                 .crates(options.crates.clone())
                 .filter(filter)
-                .aggregation(aggregation)
+                .aggregation(if group_commit {
+                    Aggregation::ByCommit
+                } else {
+                    Aggregation::ByFile
+                })
                 .line_types(LineTypes::everything());
             let (result, kind) = match operation {
                 Some(Operation::Diff {
@@ -419,21 +545,35 @@ fn collect(command: &Command) -> Result<Collected, Failure> {
             let ordering = options
                 .sort
                 .or_else(|| (!group_commit).then(Ordering::default));
-            let mut query =
-                DiffQuerySet::from_result(&result, aggregation, options.types, ordering)
-                    .filter(&options.filter);
-            if let Some(top) = options.top {
-                query = query.top(top);
-            }
-            Ok(Collected::Diff(Report {
-                schema_version: 1,
-                operation: kind,
-                root: result.root,
+            let query = DiffQuerySet::from_result(&result, aggregation, options.types, ordering);
+            let mut tables: Vec<_> = result
+                .split_by_language()
+                .into_iter()
+                .map(|(language, part)| LanguageTable {
+                    language,
+                    query: DiffQuerySet::from_result(&part, aggregation, options.types, ordering)
+                        .filter(&options.filter),
+                })
+                .collect();
+            limit_tables(
+                &mut tables,
+                options,
+                ordering,
+                &query.items,
+                |stats, field| {
+                    i128::from(value(&stats.added, sort_field(field)))
+                        - i128::from(value(&stats.removed, sort_field(field)))
+                },
+            );
+            Ok(Collected::Diff(Report::new(
+                result.root,
+                kind,
                 languages,
-                filter_applied: !options.filter.is_empty(),
+                options,
                 ordering,
                 query,
-            }))
+                tables,
+            )))
         }
     }
 }
@@ -478,6 +618,63 @@ pub(super) fn execute(command: &Command, json: bool) -> ExitCode {
     }
 }
 
+fn sort_field(field: OrderBy) -> Field {
+    match field {
+        OrderBy::Label | OrderBy::Total => Field::Total,
+        OrderBy::Code => Field::Code,
+        OrderBy::Tests => Field::Tests,
+        OrderBy::Examples => Field::Examples,
+        OrderBy::Docs => Field::Docs,
+        OrderBy::Comments => Field::Comments,
+        OrderBy::Blanks => Field::Blanks,
+    }
+}
+fn language_heading(language: &LanguageName) -> &'static str {
+    match language {
+        LanguageName::Rust => "Rust",
+        LanguageName::Python => "Python",
+        LanguageName::TypeScript => "TypeScript",
+        LanguageName::Generic => "Generic",
+    }
+}
+fn write_report_footer<T, M>(
+    report: &Report<T, M>,
+    stdout: &mut impl Write,
+    stderr: &mut impl Write,
+) -> std::io::Result<()> {
+    if report.tables.len() != 1 && report.aggregation == Aggregation::Total {
+        writeln!(stdout, "\nAll languages: {} files", report.file_count)?;
+    } else if report.tables.len() != 1 {
+        writeln!(
+            stdout,
+            "\nAll languages: {} files; {} of {} result rows{}{}",
+            report.file_count,
+            report
+                .tables
+                .iter()
+                .map(|t| t.query.items.len())
+                .sum::<usize>(),
+            report.total_items,
+            if report.filter_applied {
+                "; filtered"
+            } else {
+                ""
+            },
+            if report.top_applied { "; limited" } else { "" }
+        )?;
+    }
+    for warning in &report.warnings {
+        writeln!(stderr, "warning [{}]: {}", warning.code, warning.message)?;
+    }
+    for glob in &report.unmatched_globs {
+        writeln!(
+            stderr,
+            "warning [unmatched_glob]: {}",
+            glob.escape_default()
+        )?;
+    }
+    Ok(())
+}
 fn value(stats: &Locs, field: Field) -> u64 {
     match field {
         Field::Code => stats.code,
@@ -537,28 +734,32 @@ fn write_text(
     match report {
         Collected::Count(report) => {
             writeln!(stdout, "Source counts: {}", report.root.display())?;
-            let fields = displayed(report.query.line_types);
-            let mut rows = vec![
-                std::iter::once("Label".to_owned())
-                    .chain(fields.iter().map(|f| f.name().to_owned()))
-                    .collect(),
-            ];
-            rows.extend(report.query.items.iter().map(|item| {
-                std::iter::once(item.label.escape_default().to_string())
-                    .chain(fields.iter().map(|&f| value(&item.stats, f).to_string()))
-                    .collect()
-            }));
-            rows.push(
-                std::iter::once("Total".to_owned())
-                    .chain(
-                        fields
-                            .iter()
-                            .map(|&f| value(&report.query.total, f).to_string()),
-                    )
-                    .collect(),
-            );
-            write_table(rows, stdout)?;
-            write_footer(&report.query, report.filter_applied, stdout, stderr)?;
+            for table in &report.tables {
+                writeln!(stdout, "\n{}", language_heading(&table.language))?;
+                let fields = displayed(table.query.line_types);
+                let mut rows = vec![
+                    std::iter::once("Label".to_owned())
+                        .chain(fields.iter().map(|f| f.name().to_owned()))
+                        .collect(),
+                ];
+                rows.extend(table.query.items.iter().map(|item| {
+                    std::iter::once(item.label.escape_default().to_string())
+                        .chain(fields.iter().map(|&f| value(&item.stats, f).to_string()))
+                        .collect()
+                }));
+                rows.push(
+                    std::iter::once("Total".to_owned())
+                        .chain(
+                            fields
+                                .iter()
+                                .map(|&f| value(&table.query.total, f).to_string()),
+                        )
+                        .collect(),
+                );
+                write_table(rows, stdout)?;
+                write_footer(&table.query, report.filter_applied, stdout, stderr)?;
+            }
+            write_report_footer(report, stdout, stderr)?;
         }
         Collected::Diff(report) => {
             writeln!(
@@ -570,57 +771,59 @@ fn write_text(
             writeln!(
                 stdout,
                 "{} -> {}",
-                report.query.metadata.from_commit.escape_default(),
-                report.query.metadata.to_commit.escape_default()
+                report.metadata.from_commit.escape_default(),
+                report.metadata.to_commit.escape_default()
             )?;
             if report.operation == "history" {
                 writeln!(stdout, "Totals measure accumulated first-parent churn.")?;
             }
-            let fields = displayed(report.query.line_types);
-            let mut rows = vec![
-                std::iter::once("Label".to_owned())
-                    .chain(fields.iter().flat_map(|f| {
-                        [
-                            format!("{}+", f.name()),
-                            format!("{}-", f.name()),
-                            format!("{} net", f.name()),
-                        ]
-                    }))
-                    .collect(),
-            ];
-            let cells = |stats: &LocsDiff| {
-                fields
-                    .iter()
-                    .flat_map(|&f| {
-                        let added = value(&stats.added, f);
-                        let removed = value(&stats.removed, f);
-                        [
-                            added.to_string(),
-                            removed.to_string(),
-                            format!("{:+}", i128::from(added) - i128::from(removed)),
-                        ]
-                    })
-                    .collect::<Vec<_>>()
-            };
-            rows.extend(report.query.items.iter().map(|item| {
-                std::iter::once(item.label.escape_default().to_string())
-                    .chain(cells(&item.stats))
-                    .collect()
-            }));
-            rows.push(
-                std::iter::once("Total".to_owned())
-                    .chain(cells(&report.query.total))
-                    .collect(),
-            );
-            write_table(rows, stdout)?;
-            write_footer(&report.query, report.filter_applied, stdout, stderr)?;
-            if report.query.metadata.non_rust_added != 0
-                || report.query.metadata.non_rust_removed != 0
-            {
+            for table in &report.tables {
+                writeln!(stdout, "\n{}", language_heading(&table.language))?;
+                let fields = displayed(table.query.line_types);
+                let mut rows = vec![
+                    std::iter::once("Label".to_owned())
+                        .chain(fields.iter().flat_map(|f| {
+                            [
+                                format!("{}+", f.name()),
+                                format!("{}-", f.name()),
+                                format!("{} net", f.name()),
+                            ]
+                        }))
+                        .collect(),
+                ];
+                let cells = |stats: &LocsDiff| {
+                    fields
+                        .iter()
+                        .flat_map(|&f| {
+                            let added = value(&stats.added, f);
+                            let removed = value(&stats.removed, f);
+                            [
+                                added.to_string(),
+                                removed.to_string(),
+                                format!("{:+}", i128::from(added) - i128::from(removed)),
+                            ]
+                        })
+                        .collect::<Vec<_>>()
+                };
+                rows.extend(table.query.items.iter().map(|item| {
+                    std::iter::once(item.label.escape_default().to_string())
+                        .chain(cells(&item.stats))
+                        .collect()
+                }));
+                rows.push(
+                    std::iter::once("Total".to_owned())
+                        .chain(cells(&table.query.total))
+                        .collect(),
+                );
+                write_table(rows, stdout)?;
+                write_footer(&table.query, report.filter_applied, stdout, stderr)?;
+            }
+            write_report_footer(report, stdout, stderr)?;
+            if report.metadata.non_rust_added != 0 || report.metadata.non_rust_removed != 0 {
                 writeln!(
                     stdout,
                     "Unselected-language lines: +{} / -{}",
-                    report.query.metadata.non_rust_added, report.query.metadata.non_rust_removed
+                    report.metadata.non_rust_added, report.metadata.non_rust_removed
                 )?;
             }
         }
