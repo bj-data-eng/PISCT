@@ -388,12 +388,16 @@ fn cargo_membership_defaults_to_crates_and_member_requests_keep_workspace_root()
 #[cfg(unix)]
 #[test]
 fn output_failure_exits_one() {
+    use std::io::Write;
     use std::os::{fd::OwnedFd, unix::net::UnixStream};
     let temp = tempfile::tempdir().unwrap();
     write(temp.path(), "lib.rs", "pub fn a() {}\n");
-    let (writer, reader) = UnixStream::pair().unwrap();
-    reader.shutdown(std::net::Shutdown::Both).unwrap();
-    drop(reader);
+    let (mut writer, _reader) = UnixStream::pair().unwrap();
+    writer.shutdown(std::net::Shutdown::Write).unwrap();
+    assert_eq!(
+        writer.write_all(b"probe").unwrap_err().kind(),
+        std::io::ErrorKind::BrokenPipe
+    );
     let writer: OwnedFd = writer.into();
     let output = Command::new(env!("CARGO_BIN_EXE_pisct"))
         .current_dir(temp.path())

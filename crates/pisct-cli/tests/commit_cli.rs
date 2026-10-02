@@ -339,18 +339,22 @@ fn non_utf8_arguments_are_rejected_without_panicking_or_echoing_bytes() {
 #[test]
 fn unavailable_stdout_is_an_output_failure() {
     use std::fs::File;
+    use std::io::Write;
     use std::os::fd::OwnedFd;
     use std::os::unix::net::UnixStream;
 
     let fixture = Fixture::new();
     let path = fixture.write("message.txt", "fix(parser): report output failure");
-    let (writer, reader) = UnixStream::pair().expect("create output channel");
-    // Explicitly close the peer even if another concurrently spawning fixture
-    // temporarily inherited its descriptor before exec.
-    reader
-        .shutdown(std::net::Shutdown::Both)
-        .expect("close output peer");
-    drop(reader);
+    let (mut writer, _reader) = UnixStream::pair().expect("create output channel");
+    // Disable this endpoint's writes; failure must not depend on peer closure
+    // or descriptors temporarily inherited by concurrent subprocesses.
+    writer
+        .shutdown(std::net::Shutdown::Write)
+        .expect("disable output writes");
+    assert_eq!(
+        writer.write_all(b"probe").unwrap_err().kind(),
+        std::io::ErrorKind::BrokenPipe
+    );
     let writer: OwnedFd = writer.into();
     let output = fixture
         .command()
