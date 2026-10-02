@@ -29,6 +29,126 @@ fn valid_json(output: &Output) -> Value {
     serde_json::from_slice(&output.stdout).unwrap()
 }
 
+fn table<'a>(report: &'a Value, language: &str) -> &'a Value {
+    report["tables"]
+        .as_array()
+        .expect("language tables")
+        .iter()
+        .find(|table| table["language"] == language)
+        .expect("selected language table")
+}
+
+#[test]
+fn language_tables_separate_colliding_names_and_mixed_directories() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    write(
+        root,
+        "Cargo.toml",
+        "[workspace]\nmembers = [\"python\"]\nresolver = \"2\"\n",
+    );
+    write(
+        root,
+        "python/Cargo.toml",
+        "[package]\nname = \"python\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    );
+    write(root, "python/src/lib.rs", "pub fn library() {}\n");
+    write(root, "python/tools/tool.py", "print('tool')\n");
+    write(root, "checks/lib/check.py", "print('check')\n");
+    write(root, "checks/lib/check.ts", "export const check = true;\n");
+    write(
+        root,
+        "checks/lib/check.c",
+        "int check(void) { return 1; }\n",
+    );
+    let crates = valid_json(&invoke(root, &["loc", "--json"]));
+    assert_eq!(table(&crates, "rust")["items"][0]["label"], "python");
+    assert_eq!(table(&crates, "python")["items"][0]["label"], "Unassigned");
+    assert_eq!(table(&crates, "python")["items"][1]["label"], "python");
+    assert_eq!(crates["total"]["code"], 5);
+    assert_eq!(crates["file_count"], 5);
+    let modules = valid_json(&invoke(root, &["loc", "--group", "module", "--json"]));
+    for language in ["python", "typescript", "generic"] {
+        assert_eq!(
+            table(&modules, language)["items"][0]["label"],
+            "checks::lib"
+        );
+        assert_eq!(table(&modules, language)["items"][0]["stats"]["code"], 1);
+    }
+    assert_eq!(table(&modules, "rust")["items"][0]["label"], "python");
+    let files = valid_json(&invoke(
+        root,
+        &["loc", "--group", "file", "--top", "1", "--json"],
+    ));
+    assert_eq!(
+        files["tables"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["items"].as_array().unwrap().len())
+            .sum::<usize>(),
+        1
+    );
+    assert_eq!(files["total_items"], 5);
+    assert_eq!(files["total"]["code"], 5);
+    assert_eq!(files["top_applied"], true);
+    assert_eq!(table(&files, "python")["total"]["code"], 2);
+    assert!(!root.join("must-not-create").exists());
+}
+
+#[test]
+fn git_language_tables_preserve_signed_changes_and_history() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    git(root, &["init", "--quiet"]);
+    write(root, "lib.rs", "pub fn a() {}\npub fn b() {}\n");
+    write(root, "checks/lib/a.py", "print('a')\n");
+    git(root, &["add", "."]);
+    git(root, &["commit", "--quiet", "-m", "initial"]);
+    write(root, "lib.rs", "pub fn a() {}\n");
+    write(root, "checks/lib/a.py", "print('a')\nprint('b')\n");
+    write(root, "checks/lib/a.ts", "export const a = true;\n");
+    write(root, "checks/lib/a.c", "int a(void) { return 1; }\n");
+    git(root, &["add", "."]);
+    let staged = valid_json(&invoke(
+        root,
+        &["loc", "diff", "--staged", "--group", "module", "--json"],
+    ));
+    assert_eq!(table(&staged, "rust")["total"]["removed"]["code"], 1);
+    for language in ["python", "typescript", "generic"] {
+        assert_eq!(table(&staged, language)["items"][0]["label"], "checks::lib");
+        assert_eq!(table(&staged, language)["total"]["added"]["code"], 1);
+    }
+    git(root, &["commit", "--quiet", "-m", "mixed"]);
+    for args in [
+        vec!["loc", "diff", "HEAD~1", "--group", "file", "--json"],
+        vec!["loc", "commit", "HEAD", "--group", "file", "--json"],
+        vec!["loc", "diff", "HEAD~1", "--group", "commit", "--json"],
+    ] {
+        let report = valid_json(&invoke(root, &args));
+        assert_eq!(report["tables"].as_array().unwrap().len(), 4);
+        assert_eq!(table(&report, "rust")["total"]["removed"]["code"], 1);
+        assert_eq!(table(&report, "python")["total"]["added"]["code"], 1);
+        assert_eq!(report["total"]["added"]["code"], 3);
+    }
+    let reduced = valid_json(&invoke(
+        root,
+        &[
+            "loc", "diff", "HEAD~1", "--group", "file", "--filter", "code<0", "--top", "1",
+            "--json",
+        ],
+    ));
+    assert_eq!(
+        table(&reduced, "rust")["items"].as_array().unwrap().len(),
+        1
+    );
+    assert_eq!(
+        table(&reduced, "python")["items"].as_array().unwrap().len(),
+        0
+    );
+    assert_eq!(reduced["total"]["added"]["code"], 3);
+}
+
 #[test]
 fn plain_directory_text_and_json_contracts_are_independent_of_storage() {
     let temp = tempfile::tempdir().unwrap();
