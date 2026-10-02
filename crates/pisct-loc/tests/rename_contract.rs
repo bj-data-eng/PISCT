@@ -96,6 +96,48 @@ fn pending_rename_uses_original_and_destination_classifications() {
 }
 
 #[test]
+fn pending_rename_matches_original_name_without_mutating_inspected_storage() {
+    let temp = pending_renamed_source("after.rs");
+    let snapshot = |root: &Path| {
+        walkdir::WalkDir::new(root)
+            .into_iter()
+            .map(|entry| {
+                let entry = entry.unwrap();
+                (
+                    entry.path().strip_prefix(root).unwrap().to_path_buf(),
+                    entry
+                        .file_type()
+                        .is_file()
+                        .then(|| std::fs::read(entry.path()).unwrap()),
+                )
+            })
+            .collect::<std::collections::BTreeMap<_, _>>()
+    };
+    let before = snapshot(temp.path());
+    for mode in [WorkdirDiffMode::Staged, WorkdirDiffMode::All] {
+        let options = DiffOptions::new().filter(FilterConfig::new().include("before.rs").unwrap());
+        let report = diff_workdir(temp.path(), mode, options).unwrap();
+        assert_eq!(report.total.added.code, 1, "{mode:?}");
+        assert_eq!(report.total.removed.code, 0, "{mode:?}");
+        assert!(report.unmatched_globs.is_empty());
+    }
+    assert_eq!(before, snapshot(temp.path()));
+}
+
+#[test]
+fn pending_copy_counts_destination_as_added_source() {
+    let temp = pending_renamed_source("after.rs");
+    let original: String = (0..10).map(|n| format!("fn item_{n}() {{}}\n")).collect();
+    std::fs::write(temp.path().join("before.rs"), original).unwrap();
+    git(temp.path(), &["add", "-A"]);
+    for mode in [WorkdirDiffMode::Staged, WorkdirDiffMode::All] {
+        let report = diff_workdir(temp.path(), mode, DiffOptions::new()).unwrap();
+        assert_eq!(report.total.added.code, 11, "{mode:?}");
+        assert_eq!(report.total.removed.code, 0, "{mode:?}");
+    }
+}
+
+#[test]
 fn modified_rename_preserves_textual_changes() {
     let temp = renamed_source("after.rs");
     let report = diff_revspec(temp.path(), "HEAD~1..HEAD", DiffOptions::new()).unwrap();

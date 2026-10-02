@@ -480,16 +480,29 @@ pub fn diff_workdir(
         // Collection already dropped the files no backend analyzes, so every
         // change reaching here is a candidate for the globs.
         candidates.push(path.clone());
+        if let Some(old) = &change.old_path {
+            candidates.push(old.clone());
+        }
 
         // Apply glob filter
-        if !options.file_filter.matches(&path) {
+        if !options.file_filter.matches(&path)
+            && !change
+                .old_path
+                .as_ref()
+                .is_some_and(|old| options.file_filter.matches(old))
+        {
             continue;
         }
 
         // Determine which crate this file belongs to
-        let crate_info = filtered_workspace
-            .as_ref()
-            .and_then(|ws| ws.crate_for_path(&path));
+        let crate_info = filtered_workspace.as_ref().and_then(|ws| {
+            ws.crate_for_path(&path).or_else(|| {
+                change
+                    .old_path
+                    .as_ref()
+                    .and_then(|old| ws.crate_for_path(old))
+            })
+        });
 
         // If crate filter is active and file doesn't belong to a filtered crate, skip
         if !options.crate_filter.is_empty() && crate_info.is_none() {
@@ -497,8 +510,13 @@ pub fn diff_workdir(
         }
 
         // Compute file diff
-        let file_diff =
-            compute_workdir_file_diff(&change, &path, &committed_project, &new_project)?;
+        let file_diff = compute_workdir_file_diff(
+            &change,
+            &path,
+            &committed_project,
+            &new_project,
+            &options.file_filter,
+        )?;
         if change.old_content == change.new_content && file_diff.diff == LocsDiff::new() {
             continue;
         }
@@ -559,11 +577,172 @@ pub fn diff_workdir(
 }
 
 /// Internal representation of a working directory file change
+#[derive(Clone)]
 struct WorkdirFileChange {
     path: PathBuf,
+    old_path: Option<PathBuf>,
     change_type: FileChangeType,
     old_content: Option<String>,
     new_content: Option<String>,
+}
+
+/// Pair pending renames before language, glob, or crate selection. The memory
+/// object store lets gix compare working files without writing Git objects.
+fn select_pending_changes(
+    repo: &gix::Repository,
+    changes: Vec<WorkdirFileChange>,
+    filter: &FilterConfig,
+) -> Result<(Vec<WorkdirFileChange>, u64, u64)> {
+    let changes = pair_pending_renames(repo, changes)?;
+    let mut selected = Vec::new();
+    let (mut added, mut removed) = (0, 0);
+    for change in changes {
+        let old_path = change.old_path.as_deref().unwrap_or(&change.path);
+        if filter.supports(&change.path)
+            || (change.old_content.is_some() && filter.supports(old_path))
+        {
+            selected.push(change);
+        } else {
+            let old = change.old_content.as_deref().map(count_lines).unwrap_or(0);
+            let new = change.new_content.as_deref().map(count_lines).unwrap_or(0);
+            added += new.saturating_sub(old);
+            removed += old.saturating_sub(new);
+        }
+    }
+    Ok((selected, added, removed))
+}
+
+#[derive(Clone)]
+struct PendingRewrite {
+    position: usize,
+    id: gix::ObjectId,
+    kind: gix::diff::rewrites::tracker::ChangeKind,
+}
+
+impl gix::diff::rewrites::tracker::Change for PendingRewrite {
+    fn id(&self) -> &gix::hash::oid {
+        &self.id
+    }
+    fn relation(&self) -> Option<gix::diff::tree::visit::Relation> {
+        None
+    }
+    fn kind(&self) -> gix::diff::rewrites::tracker::ChangeKind {
+        self.kind
+    }
+    fn entry_mode(&self) -> gix::objs::tree::EntryMode {
+        gix::objs::tree::EntryKind::Blob.into()
+    }
+    fn id_and_entry_mode(&self) -> (&gix::hash::oid, gix::objs::tree::EntryMode) {
+        (self.id(), self.entry_mode())
+    }
+}
+
+struct PendingObjects<'a> {
+    repo: &'a gix::Repository,
+    blobs: HashMap<gix::ObjectId, &'a [u8]>,
+}
+
+impl gix::objs::Find for PendingObjects<'_> {
+    fn try_find<'a>(
+        &self,
+        id: &gix::hash::oid,
+        buffer: &'a mut Vec<u8>,
+    ) -> std::result::Result<Option<gix::objs::Data<'a>>, gix::objs::find::Error> {
+        if let Some(bytes) = self.blobs.get(id) {
+            buffer.clear();
+            buffer.extend_from_slice(bytes);
+            Ok(Some(gix::objs::Data {
+                kind: gix::objs::Kind::Blob,
+                data: buffer,
+            }))
+        } else {
+            gix::objs::Find::try_find(&self.repo.objects, id, buffer)
+        }
+    }
+}
+
+impl gix::objs::FindHeader for PendingObjects<'_> {
+    fn try_header(
+        &self,
+        id: &gix::hash::oid,
+    ) -> std::result::Result<Option<gix::objs::Header>, gix::objs::find::Error> {
+        if let Some(bytes) = self.blobs.get(id) {
+            Ok(Some(gix::objs::Header {
+                kind: gix::objs::Kind::Blob,
+                size: bytes.len() as u64,
+            }))
+        } else {
+            gix::objs::FindHeader::try_header(&self.repo.objects, id)
+        }
+    }
+}
+
+fn pair_pending_renames(
+    repo: &gix::Repository,
+    changes: Vec<WorkdirFileChange>,
+) -> Result<Vec<WorkdirFileChange>> {
+    use gix::diff::rewrites::tracker::{ChangeKind, visit::SourceKind};
+    let (configured, explicit) = gix::diff::new_rewrites(repo.config_snapshot().plumbing(), false)
+        .map_err(|error| LocError::GitError(format!("Invalid rename configuration: {error}")))?;
+    let Some(mut rewrites) = configured.or_else(|| (!explicit).then(gix::diff::Rewrites::default))
+    else {
+        return Ok(changes);
+    };
+    // Copies remain additions. Only deleted sources can reduce textual churn.
+    rewrites.copies = None;
+    let mut tracker = gix::diff::rewrites::Tracker::new(rewrites);
+    let mut objects = PendingObjects {
+        repo,
+        blobs: HashMap::new(),
+    };
+    let mut output = Vec::new();
+    for (position, change) in changes.iter().enumerate() {
+        let (kind, content) = match change.change_type {
+            FileChangeType::Added => (ChangeKind::Addition, change.new_content.as_deref()),
+            FileChangeType::Deleted => (ChangeKind::Deletion, change.old_content.as_deref()),
+            FileChangeType::Modified => {
+                output.push(change.clone());
+                continue;
+            }
+        };
+        let bytes = content.unwrap_or_default().as_bytes();
+        let id = gix::objs::compute_hash(repo.object_hash(), gix::objs::Kind::Blob, bytes)
+            .map_err(|error| LocError::GitError(format!("Failed to hash pending blob: {error}")))?;
+        objects.blobs.insert(id, bytes);
+        let item = PendingRewrite { position, id, kind };
+        if tracker
+            .try_push_change(item, &gix::path::into_bstr(change.path.as_path()))
+            .is_some()
+        {
+            output.push(change.clone());
+        }
+    }
+    let mut cache = repo.diff_resource_cache_for_tree_diff().map_err(|error| {
+        LocError::GitError(format!("Failed to prepare rename comparison: {error}"))
+    })?;
+    tracker
+        .emit(
+            |destination, source| {
+                let mut change = changes[destination.change.position].clone();
+                if let Some(source) = source
+                    && source.kind == SourceKind::Rename
+                {
+                    let original = &changes[source.change.position];
+                    change.old_path = Some(original.path.clone());
+                    change.old_content = original.old_content.clone();
+                    change.change_type = FileChangeType::Modified;
+                }
+                output.push(change);
+                gix::diff::tree::visit::Action::Continue(())
+            },
+            &mut cache,
+            &objects,
+            |_| Ok::<(), std::io::Error>(()),
+        )
+        .map_err(|error| {
+            LocError::GitError(format!("Failed to compare pending renames: {error}"))
+        })?;
+    Ok(output)
 }
 
 /// Collect staged changes (HEAD vs index)
@@ -579,8 +758,6 @@ fn collect_staged_changes(
 
     let mut changes = Vec::new();
     let mut seen_paths: HashSet<PathBuf> = HashSet::new();
-    let mut non_rust_added: u64 = 0;
-    let mut non_rust_removed: u64 = 0;
 
     // Build a map of HEAD tree entries
     let mut head_entries: HashMap<PathBuf, gix::ObjectId> = HashMap::new();
@@ -597,23 +774,6 @@ fn collect_staged_changes(
         }
         let path = PathBuf::from(gix::path::from_bstr(entry.path(index)));
 
-        if !is_analyzed_source_path(&path, filter) {
-            // Track source lines outside the command's active language set.
-            let index_oid = entry.id;
-            if let Some(&head_oid) = head_entries.get(&path) {
-                if head_oid != index_oid {
-                    let old_lines = count_lines(&read_blob(repo, head_oid)?);
-                    let new_lines = count_lines(&read_blob(repo, index_oid)?);
-                    non_rust_added += new_lines.saturating_sub(old_lines);
-                    non_rust_removed += old_lines.saturating_sub(new_lines);
-                }
-            } else {
-                non_rust_added += count_lines(&read_blob(repo, index_oid)?);
-            }
-            seen_paths.insert(path);
-            continue;
-        }
-
         seen_paths.insert(path.clone());
         let index_oid = entry.id;
 
@@ -623,6 +783,7 @@ fn collect_staged_changes(
                 let new_content = read_blob(repo, index_oid)?;
                 changes.push(WorkdirFileChange {
                     path,
+                    old_path: None,
                     change_type: FileChangeType::Modified,
                     old_content: Some(old_content),
                     new_content: Some(new_content),
@@ -632,6 +793,7 @@ fn collect_staged_changes(
             let new_content = read_blob(repo, index_oid)?;
             changes.push(WorkdirFileChange {
                 path,
+                old_path: None,
                 change_type: FileChangeType::Added,
                 old_content: None,
                 new_content: Some(new_content),
@@ -641,16 +803,11 @@ fn collect_staged_changes(
 
     // Check for deleted files
     for (path, head_oid) in head_entries {
-        if !is_analyzed_source_path(&path, filter) {
-            if !seen_paths.contains(&path) {
-                non_rust_removed += count_lines(&read_blob(repo, head_oid)?);
-            }
-            continue;
-        }
         if !seen_paths.contains(&path) {
             let old_content = read_blob(repo, head_oid)?;
             changes.push(WorkdirFileChange {
                 path,
+                old_path: None,
                 change_type: FileChangeType::Deleted,
                 old_content: Some(old_content),
                 new_content: None,
@@ -658,7 +815,7 @@ fn collect_staged_changes(
         }
     }
 
-    Ok((changes, non_rust_added, non_rust_removed))
+    select_pending_changes(repo, changes, filter)
 }
 
 /// Collect all uncommitted changes (HEAD vs working directory)
@@ -674,8 +831,6 @@ fn collect_workdir_changes(
 
     let mut changes = Vec::new();
     let mut seen_paths: HashSet<PathBuf> = HashSet::new();
-    let mut non_rust_added: u64 = 0;
-    let mut non_rust_removed: u64 = 0;
 
     // Build a map of HEAD tree entries
     let mut head_entries: HashMap<PathBuf, gix::ObjectId> = HashMap::new();
@@ -738,26 +893,18 @@ fn collect_workdir_changes(
             continue;
         }
         seen_paths.insert(rel_path.clone());
-        if !is_analyzed_source_path(abs_path, filter) {
+        let workdir_content = if is_analyzed_source_path(abs_path, filter) {
+            std::fs::read_to_string(abs_path).map_err(|source| LocError::FileRead {
+                path: abs_path.to_path_buf(),
+                source,
+            })?
+        } else {
             let bytes = std::fs::read(abs_path).map_err(|source| LocError::FileRead {
                 path: abs_path.to_path_buf(),
                 source,
             })?;
-            let new_lines = count_lines(&String::from_utf8_lossy(&bytes));
-            if let Some(&head_oid) = head_entries.get(&rel_path) {
-                let old_lines = count_lines(&read_blob(repo, head_oid)?);
-                non_rust_added += new_lines.saturating_sub(old_lines);
-                non_rust_removed += old_lines.saturating_sub(new_lines);
-            } else {
-                non_rust_added += new_lines;
-            }
-            continue;
-        }
-        let workdir_content =
-            std::fs::read_to_string(abs_path).map_err(|source| LocError::FileRead {
-                path: abs_path.to_path_buf(),
-                source,
-            })?;
+            String::from_utf8_lossy(&bytes).into_owned()
+        };
 
         if let Some(&head_oid) = head_entries.get(&rel_path) {
             let head_content = read_blob(repo, head_oid)?;
@@ -766,6 +913,7 @@ fn collect_workdir_changes(
             {
                 changes.push(WorkdirFileChange {
                     path: rel_path,
+                    old_path: None,
                     change_type: FileChangeType::Modified,
                     old_content: Some(head_content),
                     new_content: Some(workdir_content),
@@ -774,6 +922,7 @@ fn collect_workdir_changes(
         } else {
             changes.push(WorkdirFileChange {
                 path: rel_path,
+                old_path: None,
                 change_type: FileChangeType::Added,
                 old_content: None,
                 new_content: Some(workdir_content),
@@ -783,16 +932,11 @@ fn collect_workdir_changes(
 
     // Check for deleted files
     for (path, head_oid) in head_entries {
-        if !is_analyzed_source_path(&path, filter) {
-            if !seen_paths.contains(&path) {
-                non_rust_removed += count_lines(&read_blob(repo, head_oid)?);
-            }
-            continue;
-        }
         if !seen_paths.contains(&path) {
             let old_content = read_blob(repo, head_oid)?;
             changes.push(WorkdirFileChange {
                 path,
+                old_path: None,
                 change_type: FileChangeType::Deleted,
                 old_content: Some(old_content),
                 new_content: None,
@@ -800,7 +944,7 @@ fn collect_workdir_changes(
         }
     }
 
-    Ok((changes, non_rust_added, non_rust_removed))
+    select_pending_changes(repo, changes, filter)
 }
 
 /// Recursively collect all blob entries from a tree
@@ -1000,6 +1144,7 @@ fn compute_workdir_file_diff(
     path: &Path,
     old_project: &ProjectClassification,
     new_project: &ProjectClassification,
+    filter: &FilterConfig,
 ) -> Result<FileDiffStats> {
     let diff = match change.change_type {
         FileChangeType::Added => {
@@ -1012,13 +1157,33 @@ fn compute_workdir_file_diff(
                 analyze_content_stats(path, change.old_content.as_ref().unwrap(), old_project)?;
             compute_locs_diff(&stats, &Locs::new())
         }
-        FileChangeType::Modified => compute_modified_locs_diff(
-            path,
-            change.old_content.as_ref().unwrap(),
-            change.new_content.as_ref().unwrap(),
-            old_project,
-            new_project,
-        )?,
+        FileChangeType::Modified => {
+            let old_path = change.old_path.as_deref().unwrap_or(path);
+            let old = change.old_content.as_ref().unwrap();
+            let new = change.new_content.as_ref().unwrap();
+            match (filter.supports(old_path), filter.supports(path)) {
+                (true, true) if old_path == path => {
+                    compute_modified_locs_diff(path, old, new, old_project, new_project)?
+                }
+                (true, true) => compute_modified_locs_diff_paths(
+                    old_path,
+                    path,
+                    old,
+                    new,
+                    old_project,
+                    new_project,
+                )?,
+                (true, false) => compute_locs_diff(
+                    &analyze_content_stats(old_path, old, old_project)?,
+                    &Locs::new(),
+                ),
+                (false, true) => compute_locs_diff(
+                    &Locs::new(),
+                    &analyze_content_stats(path, new, new_project)?,
+                ),
+                (false, false) => LocsDiff::new(),
+            }
+        }
     };
 
     Ok(FileDiffStats {
