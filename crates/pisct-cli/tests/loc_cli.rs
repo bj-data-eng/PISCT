@@ -111,14 +111,52 @@ fn cargo_members_group_sources_without_hiding_repository_tooling() {
     write(root, "checks/check.py", "print('check')\n");
     write(root, "checks/check.ts", "export const check = true;\n");
     write(root, "checks/check.c", "int check(void) { return 1; }\n");
+    write(root, "checks/other.cpp", "int other() { return 2; }\n");
+    write(root, "checks/check.rs", "pub fn check() {}\n");
     let report = valid_json(&invoke(root, &["loc", "--json"]));
-    assert_eq!(report["file_count"], 5);
-    assert_eq!(report["total"]["code"], 5);
+    assert_eq!(report["file_count"], 7);
+    assert_eq!(report["total"]["code"], 7);
     assert_eq!(report["aggregation"], "ByCrate");
-    assert_eq!(report["items"][0]["label"], "Repository");
-    assert_eq!(report["items"][0]["stats"]["code"], 3);
-    assert_eq!(report["items"][1]["label"], "member");
-    assert_eq!(report["items"][1]["stats"]["code"], 2);
+    let groups: Vec<_> = report["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| {
+            (
+                item["label"].as_str().unwrap(),
+                item["stats"]["code"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        groups,
+        [
+            ("generic", 2),
+            ("member", 2),
+            ("python", 1),
+            ("rust", 1),
+            ("typescript", 1),
+        ]
+    );
+    let text = invoke(root, &["loc", "--types", "code"]);
+    assert!(text.status.success());
+    assert_eq!(text.stderr, b"");
+    assert_eq!(
+        String::from_utf8(text.stdout).unwrap(),
+        format!(
+            "Source counts: {}\nLabel       code\ngeneric        2\nmember         2\npython         1\nrust           1\ntypescript     1\nTotal          7\n7 files; 5 of 5 result rows\n",
+            root.canonicalize().unwrap().display()
+        )
+    );
+
+    let reduced = valid_json(&invoke(
+        root,
+        &["loc", "--filter", "code>=2", "--top", "1", "--json"],
+    ));
+    assert_eq!(reduced["items"].as_array().unwrap().len(), 1);
+    assert_eq!(reduced["items"][0]["label"], "generic");
+    assert_eq!(reduced["total"]["code"], 7);
+    assert_eq!(reduced["total_items"], 5);
 
     let selected = valid_json(&invoke(root, &["loc", "--crate", "member", "--json"]));
     assert_eq!(selected["file_count"], 2);
@@ -126,9 +164,10 @@ fn cargo_members_group_sources_without_hiding_repository_tooling() {
     assert_eq!(selected["items"][0]["label"], "member");
 
     let rust = valid_json(&invoke(root, &["loc", "--lang", "rust", "--json"]));
-    assert_eq!(rust["file_count"], 1);
-    assert_eq!(rust["items"].as_array().unwrap().len(), 1);
+    assert_eq!(rust["file_count"], 2);
+    assert_eq!(rust["items"].as_array().unwrap().len(), 2);
     assert_eq!(rust["items"][0]["label"], "member");
+    assert_eq!(rust["items"][1]["label"], "rust");
 
     let modules = valid_json(&invoke(root, &["loc", "--group", "module", "--json"]));
     let labels: Vec<_> = modules["items"]
@@ -137,9 +176,44 @@ fn cargo_members_group_sources_without_hiding_repository_tooling() {
         .iter()
         .map(|i| i["label"].as_str().unwrap())
         .collect();
-    assert!(labels.contains(&"Repository::checks"));
+    assert!(labels.contains(&"checks"));
     assert!(labels.contains(&"member::custom"));
     assert!(!root.join("must-not-create").exists());
+}
+
+#[test]
+fn cargo_module_counts_use_relative_directory_labels() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    write(
+        root,
+        "Cargo.toml",
+        "[workspace]\nmembers = [\"member\"]\nresolver = \"2\"\n",
+    );
+    write(
+        root,
+        "member/Cargo.toml",
+        "[package]\nname = \"member\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    );
+    write(root, "member/src/lib.rs", "pub fn library() {}\n");
+    write(root, "checks/lib/__init__.py", "VALUE = 1\n");
+    write(root, "checks/lib/worker.py", "VALUE = 2\n");
+    write(
+        root,
+        "checks/tests/test_worker.py",
+        "def test_worker():\n    assert True\n",
+    );
+    let report = valid_json(&invoke(root, &["loc", "--group", "module", "--json"]));
+    let labels: Vec<_> = report["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["label"].as_str().unwrap())
+        .collect();
+    assert_eq!(labels, ["checks::lib", "checks::tests", "member"]);
+    assert_eq!(report["items"][0]["stats"]["code"], 2);
+    assert_eq!(report["file_count"], 4);
+    assert_eq!(report["total"]["total"], 5);
 }
 
 #[test]
