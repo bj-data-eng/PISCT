@@ -37,6 +37,8 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Family {
+    /// Count source lines or compare Git revisions without accessing ledger storage.
+    Loc(crate::loc::Command),
     /// Validate Markdown without accessing ledger storage.
     #[command(subcommand)]
     Markdown(MarkdownCommand),
@@ -93,6 +95,7 @@ impl Family {
         !matches!(
             self,
             Self::Dashboard(_)
+                | Self::Loc(_)
                 | Self::Markdown(_)
                 | Self::Host(_)
                 | Self::Workspace(workspace::Command::List | workspace::Command::Show)
@@ -135,6 +138,7 @@ pub(super) fn execute(arguments: Vec<OsString>) -> ExitCode {
         );
     }
     match &cli.command {
+        Family::Loc(command) => return crate::loc::execute(command, cli.json),
         Family::Markdown(MarkdownCommand::Validate { file }) => {
             return crate::markdown::execute(file, cli.json);
         }
@@ -233,6 +237,7 @@ async fn invoke(cli: &Cli) -> Result<Response> {
             .await
         }
         Family::Run { .. }
+        | Family::Loc(_)
         | Family::Markdown(_)
         | Family::Commit { .. }
         | Family::Install { .. }

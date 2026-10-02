@@ -40,7 +40,7 @@ class PackagedApplication(unittest.TestCase):
 
     def test_retained_families_are_available_and_retired_families_are_rejected(self):
         self.invoke("--help")
-        for family in ("workspace", "ledger", "markdown", "dashboard", "host", "run", "commit", "self"):
+        for family in ("workspace", "ledger", "markdown", "dashboard", "host", "loc", "run", "commit", "self"):
             self.invoke(family, "--help")
         for removed in ("plan", "action", "repository", "read", "purge", "status"):
             result = self.call(removed, "--help")
@@ -83,6 +83,22 @@ class PackagedApplication(unittest.TestCase):
 
     def test_dashboard_help_exposes_foreground_mode(self):
         self.assertIn("--foreground", self.invoke("dashboard", "--help"))
+
+    def test_loc_report_and_help_are_independent_of_storage(self):
+        self.assertIn("--staged", self.invoke("loc", "diff", "--help"))
+        self.assertIn("--lang", self.invoke("loc", "--help"))
+        with tempfile.TemporaryDirectory(prefix="pisct-package-loc-") as directory:
+            root = Path(directory)
+            (root / "fixture.rs").write_text("pub fn counted() {}\n", encoding="utf-8")
+            registry = root / "unused" / "registry.db"
+            result = self.call("--registry", str(registry), "loc", str(root), "--json")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            report = json.loads(result.stdout)
+            self.assertEqual(report["operation"], "count")
+            self.assertEqual(report["file_count"], 1)
+            self.assertEqual(report["total"]["code"], 1)
+            self.assertEqual(report["warnings"], [])
+            self.assertFalse(registry.parent.exists())
 
 
 if __name__ == "__main__":

@@ -1,6 +1,6 @@
 [package]
 name = "pisct-cli"
-version = "0.5.7"
+version = "0.5.8"
 edition = "2024"
 rust-version = "1.97"
 license = "MIT"
@@ -21,6 +21,7 @@ pisct-commit = { path = "../pisct-commit" }
 pisct-process = { path = "../pisct-process" }
 pisct-ledger = { path = "../pisct-ledger" }
 pisct-host = { path = "../pisct-host" }
+pisct-loc = { path = "../pisct-loc" }
 tokio = { version = "1.48", features = ["rt", "signal", "time", "process", "io-util"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"

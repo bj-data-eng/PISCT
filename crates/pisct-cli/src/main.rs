@@ -3,6 +3,7 @@
 mod commit;
 mod install;
 mod ledger_cli;
+mod loc;
 mod markdown;
 mod update;
 
