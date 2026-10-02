@@ -14,6 +14,7 @@ repository guide contains none of them.
 | `[[repository-name]]` | Exact repository or package name from current Git and manifest evidence. |
 | `[[domain-summary]]` | Concrete implementation and public-contract ownership proven by README and source. |
 | `[[boundary-exclusions]]` | Nearest responsibilities owned by callers, hosts, services, or separately scoped repositories. |
+| `[[compatibility-policy]]` | Project decision established under `$pisct:invariants`, Dependencies And Compatibility; supported contracts and versions, or explicitly none. |
 | `[[fact-rows]]` | Current authoritative source paths for identity, entry points, dependencies, checks, and generated artifacts when present. |
 | `[[command-lines]]` | Commands supported by manifests or tracked task, check, or CI configuration. |
 | `[[command-notes]]` | Optional constraints required to interpret commands safely; remove when absent. |
@@ -21,6 +22,7 @@ repository guide contains none of them.
 
 Adjust grammar around a resolved field rather than preserving awkward template
 syntax. Omit an inapplicable field. Report a source conflict instead of guessing.
+An unknown compatibility decision is unresolved, not inapplicable.
 
 ## Repository Layout
 
@@ -66,6 +68,10 @@ rewrite another authority, or widen the task to reconcile them.
 For work involving another repository, resolve each repository's ownership from
 its current committed policy and source. Inspecting another repository never
 grants write authority there.
+
+## Backward Compatibility
+
+[[compatibility-policy]]
 
 ## Generated Artifacts
 

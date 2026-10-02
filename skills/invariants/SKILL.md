@@ -43,6 +43,10 @@ symbolic values unresolved until their owner has context, and fake and productio
 semantics aligned. Prefer semantic types and errors; use traits, enums, typestates,
 and newtypes only when their constraints justify them.
 
+Name APIs for their semantic roles. Do not use version or temporal qualifiers
+solely to distinguish successive designs; retain them for genuine domain,
+protocol, format, lifecycle, or required external-contract distinctions.
+
 Expose intentional public front doors and keep internals private. Classify a
 change as additive, breaking, or internal, then inspect affected exports,
 protocol shapes, implementations, errors, features, defaults, documentation,
@@ -71,6 +75,15 @@ For repositories not governed by PISCT, follow their authoritative safety policy
 this skill does not invent permission to alter it.
 
 ## Dependencies And Compatibility
+
+Establish once per project: does it require backward compatibility, and with
+what? Reuse the decision in `AGENTS.md`; if absent, inspect existing contracts
+and resolve remaining product choices with the user. Record the decision there,
+including the supported contracts and versions or an explicit absence of
+obligations. Revisit only when requirements change. A pre-1.0 version alone does
+not answer this question. In a read-only assignment, report a missing decision
+to the caller instead of editing policy. Add or retain compatibility shims and
+migration machinery only for the recorded obligations.
 
 - Prefer already-owned workspace or repository dependencies. Justify a new
   dependency by API need, ownership layer, license and advisory posture,

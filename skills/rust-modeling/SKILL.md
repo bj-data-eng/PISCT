@@ -153,6 +153,9 @@ conditions with bounded diagnostic deadlines.
 
 ## Public Surface And Evidence
 
+Apply [the shared API naming and compatibility rules](../invariants/SKILL.md)
+under Models And Public APIs and Dependencies And Compatibility.
+
 Expose intentional front doors and keep implementation private. Public surface
 includes types, constructors, fields, reexports, traits/impls, errors, defaults,
 serialization, features, docs, examples, and MSRV. Classify compatibility for each
