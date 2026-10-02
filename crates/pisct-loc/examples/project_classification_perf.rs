@@ -24,7 +24,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Instant;
 
-use pisct_loc::{count_workspace, Aggregation, CountOptions};
+use pisct_loc::{Aggregation, CountOptions, count_workspace};
 
 fn main() {
     let mut args = std::env::args().skip(1);

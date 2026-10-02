@@ -2,8 +2,8 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 use ruff_python_ast::{
-    visitor::{self, Visitor},
     Alias, Arguments, ExceptHandler, Expr, Stmt, Suite,
+    visitor::{self, Visitor},
 };
 use ruff_python_parser::parse_module;
 use ruff_text_size::{Ranged, TextRange};

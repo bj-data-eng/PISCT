@@ -12,7 +12,7 @@ use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Result, LocError};
+use crate::{LocError, Result};
 
 use super::python::PythonBackend;
 use super::rust::analyze_rust_source;
@@ -427,10 +427,10 @@ fn classify_generic_line(
     }
 
     if *in_block_comment {
-        if let Some((_, end)) = language.block_comment {
-            if trimmed.contains(end) {
-                *in_block_comment = false;
-            }
+        if let Some((_, end)) = language.block_comment
+            && trimmed.contains(end)
+        {
+            *in_block_comment = false;
         }
         return LineClass::Comments;
     }
@@ -443,13 +443,13 @@ fn classify_generic_line(
         return LineClass::Comments;
     }
 
-    if let Some((start, end)) = language.block_comment {
-        if trimmed.starts_with(start) {
-            if !trimmed.contains(end) {
-                *in_block_comment = true;
-            }
-            return LineClass::Comments;
+    if let Some((start, end)) = language.block_comment
+        && trimmed.starts_with(start)
+    {
+        if !trimmed.contains(end) {
+            *in_block_comment = true;
         }
+        return LineClass::Comments;
     }
 
     LineClass::Logic(context)

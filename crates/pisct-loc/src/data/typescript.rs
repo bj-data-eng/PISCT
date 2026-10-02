@@ -7,7 +7,7 @@ use oxc_span::SourceType;
 use crate::Result;
 
 use super::backend::{
-    generic_context_from_path, FileAnalysis, LanguageBackend, LanguageId, LineClass, LogicContext,
+    FileAnalysis, LanguageBackend, LanguageId, LineClass, LogicContext, generic_context_from_path,
 };
 use super::stats::Locs;
 

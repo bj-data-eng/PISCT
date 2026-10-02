@@ -334,9 +334,8 @@ impl Op {
 
     /// Apply the operator to a pair of integer values.
     ///
-    /// Inputs are `i64` so this works uniformly for raw line counts (always
-    /// non-negative) and diff net values (which can be negative).
-    pub fn evaluate(&self, lhs: i64, rhs: i64) -> bool {
+    /// Exact signed integers cover every unsigned count and signed net change.
+    pub fn evaluate(&self, lhs: i128, rhs: i128) -> bool {
         match self {
             Op::Gt => lhs > rhs,
             Op::Gte => lhs >= rhs,
@@ -356,12 +355,16 @@ impl Op {
 pub struct Predicate {
     pub field: Field,
     pub op: Op,
-    pub value: u64,
+    pub value: i128,
 }
 
 impl Predicate {
-    pub fn new(field: Field, op: Op, value: u64) -> Self {
-        Self { field, op, value }
+    pub fn new(field: Field, op: Op, value: impl Into<i128>) -> Self {
+        Self {
+            field,
+            op,
+            value: value.into(),
+        }
     }
 }
 

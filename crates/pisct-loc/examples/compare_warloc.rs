@@ -1,6 +1,6 @@
 //! Compare pisct_loc results with warloc output.
 
-use pisct_loc::{count_workspace, CountOptions};
+use pisct_loc::{CountOptions, count_workspace};
 use std::env;
 
 fn main() {

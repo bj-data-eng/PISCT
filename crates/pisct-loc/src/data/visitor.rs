@@ -8,8 +8,8 @@ use std::fs::File;
 use std::io::Read;
 use std::path::Path;
 
-use crate::error::LocError;
 use crate::Result;
+use crate::error::LocError;
 
 use super::backend::{FileAnalysis, LanguageId, LineClass, LogicContext};
 use super::rust::analyze_rust_source;

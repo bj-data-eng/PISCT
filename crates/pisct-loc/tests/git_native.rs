@@ -3,6 +3,8 @@
 use std::path::Path;
 use std::process::{Command, Output};
 
+use pisct_loc::data::diff::diff_commit;
+
 use pisct_loc::{
     DiffOptions, WorkdirDiffMode, diff_by_commit, diff_revspec, diff_workdir, sat_sub_u64,
 };
@@ -116,4 +118,72 @@ fn native_git_unreadable_source_is_reported_instead_of_omitted() {
 fn native_git_signed_counts_preserve_close_unsigned_extremes() {
     assert_eq!(sat_sub_u64(u64::MAX, u64::MAX - 1), 1);
     assert_eq!(sat_sub_u64(u64::MAX - 1, u64::MAX), -1);
+}
+
+#[test]
+fn native_git_root_commit_compares_with_empty_tree() {
+    let temp = repository();
+    let result = diff_commit(temp.path(), "HEAD", DiffOptions::new()).unwrap();
+    assert_eq!(result.from_commit, "empty tree");
+    assert_eq!(result.total.added.code, 1);
+    assert_eq!(result.total.removed.code, 0);
+    assert_eq!(result.file_count, 1);
+}
+
+#[test]
+fn native_git_merge_commit_compares_with_first_parent() {
+    let temp = repository();
+    git(temp.path(), &["checkout", "-qb", "feature"]);
+    std::fs::write(temp.path().join("feature.rs"), "fn feature() {}\n").unwrap();
+    git(temp.path(), &["add", "feature.rs"]);
+    git(temp.path(), &["commit", "-qm", "feature"]);
+    git(temp.path(), &["checkout", "-q", "main"]);
+    std::fs::write(temp.path().join("main.rs"), "fn main_branch() {}\n").unwrap();
+    git(temp.path(), &["add", "main.rs"]);
+    git(temp.path(), &["commit", "-qm", "main"]);
+    git(
+        temp.path(),
+        &["merge", "-q", "--no-ff", "-m", "merge", "feature"],
+    );
+    let result = diff_commit(temp.path(), "HEAD", DiffOptions::new()).unwrap();
+    assert_eq!(result.from_commit, "HEAD^1");
+    assert_eq!(result.total.added.code, 1);
+    assert_eq!(result.total.removed.code, 0);
+    assert_eq!(result.file_count, 1);
+}
+
+#[test]
+fn native_git_rename_and_deletion_preserve_endpoint_counts() {
+    let temp = repository();
+    git(temp.path(), &["mv", "a.rs", "renamed.rs"]);
+    git(temp.path(), &["commit", "-qm", "rename"]);
+    let oracle = git_output(temp.path(), &["diff", "--numstat", "HEAD~1", "HEAD"]);
+    assert!(oracle.status.success());
+    assert!(
+        String::from_utf8(oracle.stdout)
+            .unwrap()
+            .starts_with("0\t0\t")
+    );
+    let renamed = diff_revspec(temp.path(), "HEAD~1..HEAD", DiffOptions::new()).unwrap();
+    assert_eq!(renamed.total.added.code, 0);
+    assert_eq!(renamed.total.removed.code, 0);
+    git(temp.path(), &["rm", "-q", "renamed.rs"]);
+    git(temp.path(), &["commit", "-qm", "delete"]);
+    let deleted = diff_commit(temp.path(), "HEAD", DiffOptions::new()).unwrap();
+    assert_eq!(deleted.total.added.code, 0);
+    assert_eq!(deleted.total.removed.code, 1);
+}
+
+#[test]
+fn native_git_annotated_tags_and_regex_revisions_are_peeled() {
+    let temp = repository();
+    git(temp.path(), &["tag", "-a", "base-tag", "-m", "tag"]);
+    std::fs::write(temp.path().join("a.rs"), "fn a() {}\nfn added() {}\n").unwrap();
+    git(temp.path(), &["add", "a.rs"]);
+    git(temp.path(), &["commit", "-qm", "second"]);
+    for revision in ["base-tag", ":/base", "HEAD~1"] {
+        let result = diff_revspec(temp.path(), revision, DiffOptions::new()).unwrap();
+        assert_eq!(result.total.added.code, 1, "{revision}");
+        assert_eq!(result.total.removed.code, 0, "{revision}");
+    }
 }

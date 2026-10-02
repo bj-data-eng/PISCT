@@ -71,7 +71,7 @@ use serde::{Deserialize, Serialize};
 
 use std::collections::HashMap;
 
-use crate::data::counter::{compute_module_name, CountResult};
+use crate::data::counter::{CountResult, compute_module_name};
 use crate::data::diff::{DiffResult, FileChangeType, LocsDiff};
 use crate::data::stats::Locs;
 
@@ -133,6 +133,9 @@ pub struct ReportQuerySet<T, M = CountReportMetadata> {
     /// glob matched, so a clean run's machine schema is unchanged.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unmatched_globs: Vec<String>,
+    /// Classification fallback and discovery warnings.
+    #[serde(default)]
+    pub warnings: Vec<crate::source::project::AnalysisWarning>,
 }
 
 /// No extra metadata is needed for count query sets.
@@ -226,6 +229,7 @@ impl ReportQuerySet<Locs, CountReportMetadata> {
             total_items,
             top_applied: false,
             unmatched_globs: result.unmatched_globs.clone(),
+            warnings: result.warnings.clone(),
         }
     }
 
@@ -246,21 +250,13 @@ impl ReportQuerySet<Locs, CountReportMetadata> {
     }
 }
 
-/// Saturating `u64 -> i64`. Values past `i64::MAX` clamp to `i64::MAX`
-/// rather than wrapping into the negative range. The cap is ~9.2 × 10^18 —
-/// well past any realistic LOC count, but better to clamp than to silently
-/// produce wrong filter results if a caller passes a huge value.
-fn u64_to_i64_sat(v: u64) -> i64 {
-    i64::try_from(v).unwrap_or(i64::MAX)
-}
-
 /// Resolve the integer value a predicate's field refers to in a `Locs`.
 ///
 /// `Field::Total` reads `Locs::total` directly — the same precomputed
 /// all-types sum that the displayed `Total` column shows. Filtering on
 /// `total` matches what the user sees, regardless of which line types
 /// the active `LineTypes` happens to enable for column display.
-fn locs_field_value(locs: &Locs, field: Field) -> i64 {
+fn locs_field_value(locs: &Locs, field: Field) -> i128 {
     let v: u64 = match field {
         Field::Code => locs.code,
         Field::Tests => locs.tests,
@@ -270,19 +266,19 @@ fn locs_field_value(locs: &Locs, field: Field) -> i64 {
         Field::Blanks => locs.blanks,
         Field::Total => locs.total,
     };
-    u64_to_i64_sat(v)
+    i128::from(v)
 }
 
 fn matches_locs(pred: &Predicate, locs: &Locs) -> bool {
     let lhs = locs_field_value(locs, pred.field);
-    pred.op.evaluate(lhs, u64_to_i64_sat(pred.value))
+    pred.op.evaluate(lhs, pred.value)
 }
 
 /// Resolve the (signed) net diff value a predicate's field refers to.
 ///
 /// `Field::Total` uses `LocsDiff::net_total()` — the all-types net change.
 /// Same WYSIWYF rationale as `locs_field_value`.
-fn diff_field_value(diff: &LocsDiff, field: Field) -> i64 {
+fn diff_field_value(diff: &LocsDiff, field: Field) -> i128 {
     match field {
         Field::Code => diff.net_code(),
         Field::Tests => diff.net_tests(),
@@ -296,7 +292,7 @@ fn diff_field_value(diff: &LocsDiff, field: Field) -> i64 {
 
 fn matches_diff(pred: &Predicate, diff: &LocsDiff) -> bool {
     let lhs = diff_field_value(diff, pred.field);
-    pred.op.evaluate(lhs, u64_to_i64_sat(pred.value))
+    pred.op.evaluate(lhs, pred.value)
 }
 
 /// Compute a relative path label for a file.
@@ -352,6 +348,7 @@ impl ReportQuerySet<LocsDiff, DiffReportMetadata> {
             total_items,
             top_applied: false,
             unmatched_globs: result.unmatched_globs.clone(),
+            warnings: result.warnings.clone(),
         }
     }
 
@@ -458,7 +455,7 @@ fn build_count_items(
 ///
 /// `OrderBy::Total` uses `LocsDiff::net_total()` for the same WYSIWYF
 /// rationale as the count side — sort order matches the displayed Total.
-fn diff_sort_key(diff: &LocsDiff, order_by: &OrderBy) -> i64 {
+fn diff_sort_key(diff: &LocsDiff, order_by: &OrderBy) -> i128 {
     match order_by {
         OrderBy::Label => 0, // Label sorting handled separately
         OrderBy::Code => diff.net_code(),
@@ -635,6 +632,7 @@ mod tests {
             files: vec![],
             modules: vec![],
             unmatched_globs: Vec::new(),
+            warnings: Vec::new(),
         }
     }
 
@@ -798,6 +796,7 @@ mod tests {
             files: vec![],
             modules: vec![],
             unmatched_globs: Vec::new(),
+            warnings: Vec::new(),
         }
     }
 
@@ -1017,6 +1016,7 @@ mod tests {
             ],
             modules: vec![],
             unmatched_globs: Vec::new(),
+            warnings: Vec::new(),
         };
 
         let qs = CountQuerySet::from_result(
@@ -1029,10 +1029,11 @@ mod tests {
         // Labels should be relative to workspace root
         assert_eq!(qs.items.len(), 2);
         assert!(qs.items.iter().any(|item| item.label == "src/main.rs"));
-        assert!(qs
-            .items
-            .iter()
-            .any(|item| item.label == "crate-a/src/lib.rs"));
+        assert!(
+            qs.items
+                .iter()
+                .any(|item| item.label == "crate-a/src/lib.rs")
+        );
     }
 
     fn sample_diff_result_two_files() -> crate::data::diff::DiffResult {
@@ -1110,6 +1111,7 @@ mod tests {
             non_rust_added: 0,
             non_rust_removed: 0,
             unmatched_globs: Vec::new(),
+            warnings: Vec::new(),
         }
     }
 
@@ -1210,6 +1212,7 @@ mod tests {
             non_rust_added: 0,
             non_rust_removed: 0,
             unmatched_globs: Vec::new(),
+            warnings: Vec::new(),
         }
     }
 
@@ -1326,6 +1329,7 @@ mod tests {
             non_rust_added: 4,
             non_rust_removed: 1,
             unmatched_globs: Vec::new(),
+            warnings: Vec::new(),
         }
     }
 

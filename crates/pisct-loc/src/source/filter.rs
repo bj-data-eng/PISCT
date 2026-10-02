@@ -20,14 +20,17 @@
 //! mistyped pattern. [`FilterConfig::unmatched_globs`] names those globs so a
 //! caller can say so.
 
-use std::path::{Path, PathBuf};
+use std::{
+    collections::HashSet,
+    path::{Path, PathBuf},
+};
 
 use glob::Pattern;
 use walkdir::WalkDir;
 
+use crate::Result;
 use crate::data::{BackendRegistry, LanguageSelection};
 use crate::error::LocError;
-use crate::Result;
 
 /// Configuration for file filtering.
 #[derive(Debug, Clone, Default)]
@@ -50,23 +53,21 @@ impl FilterConfig {
 
     /// Add an include pattern.
     pub fn include(mut self, pattern: &str) -> Result<Self> {
-        self.include.push(
-            Pattern::new(pattern).map_err(|e| LocError::InvalidGlob {
+        self.include
+            .push(Pattern::new(pattern).map_err(|e| LocError::InvalidGlob {
                 pattern: pattern.to_string(),
                 message: e.to_string(),
-            })?,
-        );
+            })?);
         Ok(self)
     }
 
     /// Add an exclude pattern.
     pub fn exclude(mut self, pattern: &str) -> Result<Self> {
-        self.exclude.push(
-            Pattern::new(pattern).map_err(|e| LocError::InvalidGlob {
+        self.exclude
+            .push(Pattern::new(pattern).map_err(|e| LocError::InvalidGlob {
                 pattern: pattern.to_string(),
                 message: e.to_string(),
-            })?,
-        );
+            })?);
         Ok(self)
     }
 
@@ -234,29 +235,117 @@ pub fn discover_candidates(root: impl AsRef<Path>, filter: &FilterConfig) -> Res
         return Ok(files);
     }
 
-    let walker = WalkDir::new(root).follow_links(true).into_iter();
-
-    for entry in walker.filter_entry(|e| {
-        // Always include the root directory
-        if e.depth() == 0 {
-            return true;
-        }
-        // For non-root entries, skip hidden dirs and target/
-        if e.file_type().is_dir() {
-            let name = e.file_name().to_str().unwrap_or("");
-            return !should_skip_dir(name);
-        }
-        // Include files
-        true
-    }) {
-        let entry = match entry {
-            Ok(e) => e,
-            Err(_) => continue,
-        };
-
+    let repo = match gix::discover(root) {
+        Ok(repo) => Some(repo),
+        Err(gix::discover::Error::Discover(
+            gix::discover::upwards::Error::NoGitRepository { .. }
+            | gix::discover::upwards::Error::NoGitRepositoryWithinCeiling { .. }
+            | gix::discover::upwards::Error::NoGitRepositoryWithinFs { .. },
+        )) => None,
+        Err(error) => return Err(LocError::GitError(error.to_string())),
+    };
+    let index = repo
+        .as_ref()
+        .map(|repo| {
+            repo.index_or_empty()
+                .map_err(|error| LocError::GitError(error.to_string()))
+        })
+        .transpose()?;
+    let tracked: HashSet<PathBuf> = index
+        .as_ref()
+        .map(|index| {
+            index
+                .entries()
+                .iter()
+                .map(|entry| gix::path::from_byte_slice(entry.path(index)).to_path_buf())
+                .collect()
+        })
+        .unwrap_or_default();
+    let tracked_directories: HashSet<PathBuf> = tracked
+        .iter()
+        .flat_map(|path| path.ancestors().skip(1).map(Path::to_path_buf))
+        .collect();
+    let workdir = repo
+        .as_ref()
+        .and_then(gix::Repository::workdir)
+        .map(std::fs::canonicalize)
+        .transpose()?;
+    let administrative_dir = repo
+        .as_ref()
+        .map(|repo| std::fs::canonicalize(repo.git_dir()))
+        .transpose()?;
+    let common_dir = repo
+        .as_ref()
+        .map(|repo| std::fs::canonicalize(repo.common_dir()))
+        .transpose()?;
+    let relative_root = match workdir.as_ref() {
+        Some(workdir) => std::fs::canonicalize(root)?
+            .strip_prefix(workdir)
+            .map_err(|error| LocError::GitError(error.to_string()))?
+            .to_path_buf(),
+        None => PathBuf::new(),
+    };
+    let mut excludes = match (repo.as_ref(), index.as_ref(), workdir.as_ref()) {
+        (Some(repo), Some(index), Some(_)) => Some(
+            repo.excludes(
+                index,
+                None,
+                gix::worktree::stack::state::ignore::Source::WorktreeThenIdMappingIfNotSkipped,
+            )
+            .map_err(|error| LocError::GitError(error.to_string()))?,
+        ),
+        _ => None,
+    };
+    // A Git worktree may contain directory symlinks into administrative storage
+    // or another repository; do not traverse them. Plain-directory traversal
+    // retains upstream symlink support and reports loops as errors.
+    let mut walker = WalkDir::new(root)
+        .follow_links(workdir.is_none())
+        .into_iter();
+    while let Some(entry) = walker.next() {
+        let entry = entry.map_err(|error| LocError::Traversal {
+            path: error.path().unwrap_or(root).to_path_buf(),
+            message: error.to_string(),
+        })?;
         let path = entry.path();
-
-        if path.is_file() && filter.supports(path) {
+        let relative = relative_root.join(path.strip_prefix(root).unwrap_or(path));
+        let is_dir = entry.file_type().is_dir();
+        if is_dir
+            && (entry.file_name() == ".git"
+                || std::fs::canonicalize(path)?
+                    .components()
+                    .any(|part| part.as_os_str() == ".git"))
+        {
+            walker.skip_current_dir();
+            continue;
+        }
+        if is_dir && let Some(admin) = &administrative_dir {
+            let candidate = std::fs::canonicalize(path)?;
+            if candidate == *admin || common_dir.as_ref() == Some(&candidate) {
+                walker.skip_current_dir();
+                continue;
+            }
+        }
+        if let Some(excludes) = excludes.as_mut() {
+            let tracked_entry = tracked.contains(&relative);
+            let tracked_below = is_dir && tracked_directories.contains(&relative);
+            let mode = is_dir.then_some(gix::index::entry::Mode::DIR);
+            if !tracked_entry && !tracked_below && excludes.at_path(&relative, mode)?.is_excluded()
+            {
+                if is_dir {
+                    walker.skip_current_dir();
+                }
+                continue;
+            }
+        } else if is_dir
+            && entry.depth() != 0
+            && should_skip_dir(entry.file_name().to_str().unwrap_or(""))
+        {
+            walker.skip_current_dir();
+            continue;
+        }
+        if (entry.file_type().is_file() || entry.file_type().is_symlink()) && filter.supports(path)
+        {
             files.push(path.to_path_buf());
         }
     }
@@ -466,9 +555,11 @@ mod tests {
     fn test_a_filter_without_globs_has_nothing_unmatched() {
         let filter = FilterConfig::new();
 
-        assert!(filter
-            .unmatched_globs([Path::new("src/main.rs")])
-            .is_empty());
+        assert!(
+            filter
+                .unmatched_globs([Path::new("src/main.rs")])
+                .is_empty()
+        );
     }
 
     #[test]
@@ -501,9 +592,11 @@ mod tests {
 
         // Should not find files in target/ or .hidden/
         assert!(!files.iter().any(|p| p.to_string_lossy().contains("target")));
-        assert!(!files
-            .iter()
-            .any(|p| p.to_string_lossy().contains(".hidden")));
+        assert!(
+            !files
+                .iter()
+                .any(|p| p.to_string_lossy().contains(".hidden"))
+        );
     }
 
     #[test]
@@ -539,12 +632,16 @@ mod tests {
 
         let candidates = discover_candidates(temp.path(), &filter).unwrap();
 
-        assert!(candidates
-            .iter()
-            .any(|p| p.ends_with("tests/integration.rs")));
-        assert!(filter
-            .unmatched_globs(candidates.iter().map(PathBuf::as_path))
-            .is_empty());
+        assert!(
+            candidates
+                .iter()
+                .any(|p| p.ends_with("tests/integration.rs"))
+        );
+        assert!(
+            filter
+                .unmatched_globs(candidates.iter().map(PathBuf::as_path))
+                .is_empty()
+        );
     }
 
     #[test]

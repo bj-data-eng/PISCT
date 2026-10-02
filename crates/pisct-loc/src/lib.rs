@@ -157,19 +157,19 @@ pub mod error;
 
 // Re-export all public types at crate root for convenience
 pub use data::{
-    available_languages, count_directory, count_directory_with_options, count_file,
-    count_file_with_filter, count_workspace, default_languages, diff_by_commit, diff_revspec,
-    diff_workdir, gather_stats, gather_stats_for_path, sat_sub_u64, CommitDiffStats, CountOptions,
-    CountResult, CrateDiffStats, CrateStats, DiffOptions, DiffResult, FileChangeType,
-    FileDiffStats, FileStats, LanguageName, LanguageSelection, Locs, LocsDiff, ModuleStats,
-    VisitorContext, WorkdirDiffMode,
+    CommitDiffStats, CountOptions, CountResult, CrateDiffStats, CrateStats, DiffOptions,
+    DiffResult, FileChangeType, FileDiffStats, FileStats, LanguageName, LanguageSelection, Locs,
+    LocsDiff, ModuleStats, VisitorContext, WorkdirDiffMode, available_languages, count_directory,
+    count_directory_with_options, count_file, count_file_with_filter, count_workspace,
+    default_languages, diff_by_commit, diff_commit, diff_revspec, diff_workdir, gather_stats,
+    gather_stats_for_path, sat_sub_u64,
 };
 pub use error::LocError;
 pub use query::{
     Aggregation, CountQuerySet, CountReportMetadata, DiffQuerySet, DiffReportMetadata, Field,
     LineTypes, Op, OrderBy, OrderDirection, Ordering, Predicate, QueryItem, ReportQuerySet,
 };
-pub use source::{CrateInfo, FilterConfig, ProjectClassification, WorkspaceInfo};
+pub use source::{AnalysisWarning, CrateInfo, FilterConfig, ProjectClassification, WorkspaceInfo};
 
 /// Result type for pisct_loc operations
 pub type Result<T> = std::result::Result<T, LocError>;

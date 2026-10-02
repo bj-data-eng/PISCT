@@ -28,21 +28,19 @@
 //! 4. Applies crate filter via workspace's existing mechanisms
 
 use std::collections::HashMap;
-use std::io::ErrorKind;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 
 use imara_diff::intern::InternedInput;
-use imara_diff::{diff, Algorithm};
+use imara_diff::{Algorithm, diff};
 use serde::{Deserialize, Serialize};
 
+use crate::Result;
 use crate::error::LocError;
 use crate::query::options::{Aggregation, LineTypes};
 use crate::source::filter::FilterConfig;
-use crate::source::project::ProjectClassification;
+use crate::source::project::{AnalysisWarning, ProjectClassification};
 use crate::source::workspace::WorkspaceInfo;
-use crate::Result;
 
 use super::backend::{BackendRegistry, FileAnalysis, LineClass};
 use super::stats::Locs;
@@ -58,23 +56,18 @@ pub struct LocsDiff {
     pub removed: Locs,
 }
 
-/// Saturating signed subtraction `u64 - u64 -> i64`. Each side is clamped
-/// to `i64::MAX` before subtracting and the difference saturates rather
-/// than wrapping. Realistic LOC counts never hit `i64::MAX` (~9.2 × 10^18),
-/// but the `net_total` case is a sum-of-fields and downstream
-/// predicate/sort code consumes the result as a signed int — saturating
-/// here means any pathological input degrades gracefully into a clamped
-/// (still correctly-signed) value rather than a sign-flipped wrap.
+/// Exact signed subtraction across the complete unsigned count range.
+///
+/// The inherited function name remains, but neither operand is clamped:
+/// `i128` represents every possible difference of two `u64` counts.
 ///
 /// This is the one net-of-two-counts rule in the codebase, and it is public so
 /// that every net a reader can see is computed by it. The [`LocsDiff`] `net_*`
 /// accessors are its in-library callers; the CLI's diff view uses it directly
 /// for the cells and the non-Rust summary, whose added/removed pairs arrive on
 /// the query set as bare `u64`s rather than a `LocsDiff`.
-pub fn sat_sub_u64(a: u64, b: u64) -> i64 {
-    let a = i64::try_from(a).unwrap_or(i64::MAX);
-    let b = i64::try_from(b).unwrap_or(i64::MAX);
-    a.saturating_sub(b)
+pub fn sat_sub_u64(a: u64, b: u64) -> i128 {
+    i128::from(a) - i128::from(b)
 }
 
 impl LocsDiff {
@@ -84,37 +77,37 @@ impl LocsDiff {
     }
 
     /// Net change for code lines.
-    pub fn net_code(&self) -> i64 {
+    pub fn net_code(&self) -> i128 {
         sat_sub_u64(self.added.code, self.removed.code)
     }
 
     /// Net change for test lines.
-    pub fn net_tests(&self) -> i64 {
+    pub fn net_tests(&self) -> i128 {
         sat_sub_u64(self.added.tests, self.removed.tests)
     }
 
     /// Net change for example lines.
-    pub fn net_examples(&self) -> i64 {
+    pub fn net_examples(&self) -> i128 {
         sat_sub_u64(self.added.examples, self.removed.examples)
     }
 
     /// Net change for doc comment lines.
-    pub fn net_docs(&self) -> i64 {
+    pub fn net_docs(&self) -> i128 {
         sat_sub_u64(self.added.docs, self.removed.docs)
     }
 
     /// Net change for regular comment lines.
-    pub fn net_comments(&self) -> i64 {
+    pub fn net_comments(&self) -> i128 {
         sat_sub_u64(self.added.comments, self.removed.comments)
     }
 
     /// Net change for blank lines.
-    pub fn net_blanks(&self) -> i64 {
+    pub fn net_blanks(&self) -> i128 {
         sat_sub_u64(self.added.blanks, self.removed.blanks)
     }
 
     /// Net change for total lines.
-    pub fn net_total(&self) -> i64 {
+    pub fn net_total(&self) -> i128 {
         sat_sub_u64(self.added.total(), self.removed.total())
     }
 
@@ -273,7 +266,7 @@ pub struct DiffResult {
     pub crates: Vec<CrateDiffStats>,
     /// Per-file diff (optional, for detailed output).
     pub files: Vec<FileDiffStats>,
-    /// Per-commit diff breakdown, in `git rev-list` traversal order.
+    /// Per-commit diff breakdown, in topological descending-date order.
     /// Populated only by [`diff_by_commit`]; empty for every other entry point.
     #[serde(default)]
     pub commits: Vec<CommitDiffStats>,
@@ -287,6 +280,9 @@ pub struct DiffResult {
     /// files this diff considered. Empty when every glob found something.
     #[serde(default)]
     pub unmatched_globs: Vec<String>,
+    /// Explicit Cargo classification and membership fallback warnings.
+    #[serde(default)]
+    pub warnings: Vec<AnalysisWarning>,
 }
 
 impl DiffResult {
@@ -304,6 +300,7 @@ impl DiffResult {
             non_rust_added: self.non_rust_added,
             non_rust_removed: self.non_rust_removed,
             unmatched_globs: self.unmatched_globs.clone(),
+            warnings: self.warnings.clone(),
         }
     }
 }
@@ -417,10 +414,10 @@ pub fn diff_workdir(
         .index()
         .map_err(|e| LocError::GitError(format!("Failed to read index: {}", e)))?;
 
-    let committed_project = classify_tree(&repo, &head_tree);
+    let committed_project = classify_tree(&repo, &head_tree)?;
     let new_project = match mode {
         WorkdirDiffMode::All => ProjectClassification::load(&repo_root),
-        WorkdirDiffMode::Staged => classify_index(&repo, &index),
+        WorkdirDiffMode::Staged => classify_index(&repo, &index)?,
     };
 
     let (changes, non_rust_added, non_rust_removed) = match mode {
@@ -442,7 +439,11 @@ pub fn diff_workdir(
         )?,
     };
 
-    let workspace = WorkspaceInfo::discover(&repo_root).ok();
+    let mut warnings = Vec::new();
+    let workspace = discover_diff_workspace(&repo_root, &options, &mut warnings)?;
+
+    add_project_warnings(&mut warnings, &committed_project, "HEAD");
+    add_project_warnings(&mut warnings, &new_project, "new snapshot");
 
     // Apply crate filter if specified
     let filtered_workspace = workspace.as_ref().map(|ws| {
@@ -507,20 +508,18 @@ pub fn diff_workdir(
         file_count += 1;
 
         // Aggregate into crate stats if applicable
-        if include_crates {
-            if let Some(crate_info) = crate_info {
-                let crate_stats_entry =
-                    crate_stats
-                        .entry(crate_info.name.clone())
-                        .or_insert_with(|| {
-                            CrateDiffStats::new(crate_info.name.clone(), crate_info.root.clone())
-                        });
+        if include_crates && let Some(crate_info) = crate_info {
+            let crate_stats_entry =
+                crate_stats
+                    .entry(crate_info.name.clone())
+                    .or_insert_with(|| {
+                        CrateDiffStats::new(crate_info.name.clone(), crate_info.root.clone())
+                    });
 
-                if include_files {
-                    crate_stats_entry.add_file(file_diff.clone());
-                } else {
-                    crate_stats_entry.diff += file_diff.diff;
-                }
+            if include_files {
+                crate_stats_entry.add_file(file_diff.clone());
+            } else {
+                crate_stats_entry.diff += file_diff.diff;
             }
         }
 
@@ -548,6 +547,7 @@ pub fn diff_workdir(
         crates,
         files,
         commits: Vec::new(),
+        warnings,
         non_rust_added,
         non_rust_removed,
         unmatched_globs: options
@@ -587,7 +587,14 @@ fn collect_staged_changes(
     collect_tree_entries(repo, head_tree, PathBuf::new(), &mut head_entries)?;
 
     // Check each entry in the index against HEAD
+    reject_unmerged_index(index)?;
     for entry in index.entries() {
+        if !matches!(
+            entry.mode,
+            gix::index::entry::Mode::FILE | gix::index::entry::Mode::FILE_EXECUTABLE
+        ) {
+            continue;
+        }
         let path = PathBuf::from(gix::path::from_bstr(entry.path(index)));
 
         if !is_analyzed_source_path(&path, filter) {
@@ -684,56 +691,73 @@ fn collect_workdir_changes(
         .map(|e| PathBuf::from(gix::path::from_bstr(e.path(&index))))
         .collect();
 
-    // Walk the working directory
-    let walker = walkdir::WalkDir::new(repo_root)
-        .into_iter()
-        .filter_entry(|e| {
-            let name = e.file_name().to_str();
-            name.is_none_or(|s| s != ".git" && s != "target")
-        });
-
-    for entry in walker.filter_map(|e| e.ok()) {
-        if !entry.file_type().is_file() {
-            continue;
-        }
-
+    let worktree = repo
+        .worktree()
+        .ok_or_else(|| LocError::GitError("Repository has no work directory".to_string()))?;
+    let mut excludes = worktree
+        .excludes(None)
+        .map_err(|error| LocError::GitError(format!("Failed to load Git ignore rules: {error}")))?;
+    let tracked_directories: HashSet<PathBuf> = tracked_paths
+        .iter()
+        .chain(head_entries.keys())
+        .flat_map(|path| path.ancestors().skip(1).map(Path::to_path_buf))
+        .collect();
+    let mut walker = walkdir::WalkDir::new(repo_root).into_iter();
+    while let Some(entry) = walker.next() {
+        let entry = entry.map_err(|error| {
+            LocError::GitError(format!("Failed to traverse working tree: {error}"))
+        })?;
         let abs_path = entry.path();
         let rel_path = abs_path
             .strip_prefix(repo_root)
-            .unwrap_or(abs_path)
+            .map_err(|error| LocError::GitError(format!("Invalid working-tree path: {error}")))?
             .to_path_buf();
-
-        // Skip untracked files
-        if !tracked_paths.contains(&rel_path) && !head_entries.contains_key(&rel_path) {
+        if entry.file_type().is_dir() {
+            if entry.depth() == 0 {
+                continue;
+            }
+            let administrative =
+                entry.file_name() == ".git" || abs_path.starts_with(repo.git_dir());
+            let ignored = !tracked_directories.contains(&rel_path)
+                && excludes
+                    .at_path(&rel_path, Some(gix::index::entry::Mode::DIR))?
+                    .is_excluded();
+            if administrative || ignored {
+                walker.skip_current_dir();
+            }
             continue;
         }
-
+        if !entry.file_type().is_file()
+            || entry.file_name() == ".git"
+            || abs_path.starts_with(repo.git_dir())
+        {
+            continue;
+        }
+        let tracked = tracked_paths.contains(&rel_path) || head_entries.contains_key(&rel_path);
+        if !tracked && excludes.at_path(&rel_path, None)?.is_excluded() {
+            continue;
+        }
+        seen_paths.insert(rel_path.clone());
         if !is_analyzed_source_path(abs_path, filter) {
-            // Track source lines outside the command's active language set.
-            seen_paths.insert(rel_path.clone());
-            let workdir_content = match std::fs::read_to_string(abs_path) {
-                Ok(content) => content,
-                Err(_) => continue,
-            };
-            let new_lines = count_lines(&workdir_content);
+            let bytes = std::fs::read(abs_path).map_err(|source| LocError::FileRead {
+                path: abs_path.to_path_buf(),
+                source,
+            })?;
+            let new_lines = count_lines(&String::from_utf8_lossy(&bytes));
             if let Some(&head_oid) = head_entries.get(&rel_path) {
                 let old_lines = count_lines(&read_blob(repo, head_oid)?);
-                if old_lines != new_lines {
-                    non_rust_added += new_lines.saturating_sub(old_lines);
-                    non_rust_removed += old_lines.saturating_sub(new_lines);
-                }
+                non_rust_added += new_lines.saturating_sub(old_lines);
+                non_rust_removed += old_lines.saturating_sub(new_lines);
             } else {
                 non_rust_added += new_lines;
             }
             continue;
         }
-
-        seen_paths.insert(rel_path.clone());
-
-        let workdir_content = match std::fs::read_to_string(abs_path) {
-            Ok(content) => content,
-            Err(_) => continue,
-        };
+        let workdir_content =
+            std::fs::read_to_string(abs_path).map_err(|source| LocError::FileRead {
+                path: abs_path.to_path_buf(),
+                source,
+            })?;
 
         if let Some(&head_oid) = head_entries.get(&rel_path) {
             let head_content = read_blob(repo, head_oid)?;
@@ -787,8 +811,8 @@ fn collect_tree_entries(
     entries: &mut HashMap<PathBuf, gix::ObjectId>,
 ) -> Result<()> {
     for entry in tree.iter() {
-        let entry = entry
-            .map_err(|e| LocError::GitError(format!("Failed to read tree entry: {}", e)))?;
+        let entry =
+            entry.map_err(|e| LocError::GitError(format!("Failed to read tree entry: {}", e)))?;
 
         let name = gix::path::from_bstr(entry.filename());
         let path = prefix.join(name);
@@ -807,26 +831,28 @@ fn collect_tree_entries(
     Ok(())
 }
 
-/// Classify the Cargo project a git tree holds.
-fn classify_tree(repo: &gix::Repository, tree: &gix::Tree<'_>) -> ProjectClassification {
+/// Classify the complete immutable tree, propagating export/object failures.
+fn classify_tree(repo: &gix::Repository, tree: &gix::Tree<'_>) -> Result<ProjectClassification> {
     let mut entries: HashMap<PathBuf, gix::ObjectId> = HashMap::new();
-    if collect_tree_entries(repo, tree, PathBuf::new(), &mut entries).is_err() {
-        return ProjectClassification::empty();
-    }
+    collect_tree_entries(repo, tree, PathBuf::new(), &mut entries)?;
     classify_blobs(repo, &entries)
 }
 
-/// Classify the Cargo project the index holds.
-///
-/// The index names a blob for every tracked path, so it is a complete
-/// snapshot of what a commit made now would contain — which is the project
-/// `Staged` mode's new-side content belongs to. Paths staged for deletion are
-/// absent from the index and so from the export, exactly as they would be
-/// absent from that commit.
-fn classify_index(repo: &gix::Repository, index: &gix::worktree::Index) -> ProjectClassification {
+/// Classify the unconflicted index as a complete immutable snapshot.
+fn classify_index(
+    repo: &gix::Repository,
+    index: &gix::worktree::Index,
+) -> Result<ProjectClassification> {
+    reject_unmerged_index(index)?;
     let entries: HashMap<PathBuf, gix::ObjectId> = index
         .entries()
         .iter()
+        .filter(|entry| {
+            matches!(
+                entry.mode,
+                gix::index::entry::Mode::FILE | gix::index::entry::Mode::FILE_EXECUTABLE
+            )
+        })
         .map(|entry| {
             (
                 PathBuf::from(gix::path::from_bstr(entry.path(index))),
@@ -837,31 +863,97 @@ fn classify_index(repo: &gix::Repository, index: &gix::worktree::Index) -> Proje
     classify_blobs(repo, &entries)
 }
 
-/// Write `entries` to a temporary directory and load the project it forms.
-///
-/// Module reachability is a property of the whole project — a `mod`
-/// declaration in one file decides whether another file exists at all — and a
-/// crate's `role = "tests"` declaration lives in its manifest rather than in
-/// its sources, so a snapshot cannot be classified from the changed blobs
-/// alone. It is written out complete, loaded once, and thrown away. Each
-/// revision is therefore read with the roles that revision declared.
-///
-/// Any failure, and any snapshot without a root `Cargo.toml`, yields an empty
-/// classification, which leaves the diff with its file-local numbers.
 fn classify_blobs(
     repo: &gix::Repository,
     entries: &HashMap<PathBuf, gix::ObjectId>,
-) -> ProjectClassification {
+) -> Result<ProjectClassification> {
     if !entries.contains_key(Path::new("Cargo.toml")) {
-        return ProjectClassification::empty();
+        return Ok(ProjectClassification::empty());
     }
-    let Ok(export) = tempfile::tempdir() else {
-        return ProjectClassification::empty();
-    };
-    if export_blobs(repo, entries, export.path()).is_err() {
-        return ProjectClassification::empty();
+    let export = tempfile::tempdir()?;
+    let result = export_blobs(repo, entries, export.path())
+        .map(|()| ProjectClassification::load(export.path()));
+    export.close()?;
+    result
+}
+
+fn reject_unmerged_index(index: &gix::worktree::Index) -> Result<()> {
+    if let Some(entry) = index
+        .entries()
+        .iter()
+        .find(|entry| entry.stage() != gix::index::entry::Stage::Unconflicted)
+    {
+        return Err(LocError::GitError(format!(
+            "Cannot analyze an unmerged index; resolve staged conflicts first: {}",
+            gix::path::from_bstr(entry.path(index)).display()
+        )));
     }
-    ProjectClassification::load(export.path())
+    if index.is_sparse() {
+        return Err(LocError::GitError(
+            "Cannot analyze a sparse index; expand it before comparing staged changes".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+fn discover_diff_workspace(
+    root: &Path,
+    options: &DiffOptions,
+    warnings: &mut Vec<AnalysisWarning>,
+) -> Result<Option<WorkspaceInfo>> {
+    match WorkspaceInfo::discover(root) {
+        Ok(workspace) => {
+            for name in &options.crate_filter {
+                if !workspace.crates.iter().any(|member| member.name == *name) {
+                    return Err(LocError::UnknownCrate(name.clone()));
+                }
+            }
+            Ok(Some(workspace))
+        }
+        Err(error) if !options.crate_filter.is_empty() => Err(LocError::CargoMetadata(format!(
+            "cannot resolve crate selection: {error}"
+        ))),
+        Err(LocError::CargoTomlNotFound(_)) => Ok(None),
+        Err(error) => {
+            warnings.push(AnalysisWarning {
+                code: "cargo_membership_unavailable".to_string(),
+                message: format!("Cargo membership unavailable; directory-only fallback: {error}"),
+            });
+            Ok(None)
+        }
+    }
+}
+
+fn add_project_warnings(
+    warnings: &mut Vec<AnalysisWarning>,
+    project: &ProjectClassification,
+    context: &str,
+) {
+    for warning in project.warnings() {
+        let warning = AnalysisWarning {
+            code: warning.code.clone(),
+            message: format!("{context}: {}", warning.message),
+        };
+        if !warnings.contains(&warning) {
+            warnings.push(warning);
+        }
+    }
+}
+
+fn first_parent_tree<'repo>(
+    repo: &'repo gix::Repository,
+    parent: gix::ObjectId,
+    child: &str,
+) -> Result<gix::Tree<'repo>> {
+    repo.find_object(parent)
+        .map_err(|error| LocError::GitError(format!(
+            "Failed to read first parent {} of commit {}: {} (missing parents can come from a shallow clone)",
+            short_hex(&parent), child, error
+        )))?
+        .peel_to_commit()
+        .map_err(|error| LocError::GitError(format!("First parent of commit {child} is not a commit: {error}")))?
+        .tree()
+        .map_err(|error| LocError::GitError(format!("Failed to read first-parent tree of commit {child}: {error}")))
 }
 
 /// Write each blob of `entries` under `dest`, preserving its path.
@@ -871,6 +963,16 @@ fn export_blobs(
     dest: &Path,
 ) -> Result<()> {
     for (path, oid) in entries {
+        if path.as_os_str().is_empty()
+            || !path
+                .components()
+                .all(|component| matches!(component, std::path::Component::Normal(_)))
+        {
+            return Err(LocError::GitError(format!(
+                "Invalid snapshot path: {}",
+                path.display()
+            )));
+        }
         let object = repo
             .find_object(*oid)
             .map_err(|e| LocError::GitError(format!("Failed to find object {}: {}", oid, e)))?;
@@ -937,9 +1039,9 @@ fn compute_workdir_file_diff(
 /// branches, short or full hashes, `HEAD~N`, `@{-N}`, `:/regex`, and so on.
 /// Tag objects are peeled to their target commit transparently.
 ///
-/// Revision *resolution* shells out to `git rev-parse` in `repo_path` (the
-/// caller's `-p` / `.`), so a revspec diff requires `git` on `PATH`. Tree,
-/// blob, and working-tree diffs stay on gix and do not.
+/// Revision resolution, tree/blob reads, and comparisons use gix directly.
+/// Unsupported revision syntax produces an explicit error; no external Git
+/// executable or fallback is required.
 pub fn diff_revspec(
     repo_path: impl AsRef<Path>,
     revspec: &str,
@@ -957,7 +1059,7 @@ pub fn diff_revspec(
         .to_path_buf();
 
     // Resolve the revspec into two commit endpoints + display labels
-    let resolved = resolve_revspec(&repo, repo_path, revspec)?;
+    let resolved = resolve_revspec(&repo, revspec)?;
 
     // Get the trees for both commits
     let from_tree = resolved.from.tree().map_err(|e| {
@@ -973,16 +1075,78 @@ pub fn diff_revspec(
         ))
     })?;
 
+    diff_trees(
+        &repo,
+        &repo_root,
+        &from_tree,
+        &to_tree,
+        resolved.from_label,
+        resolved.to_label,
+        options,
+    )
+}
+
+/// Compare one commit with its first parent, or the empty tree for a root.
+pub fn diff_commit(
+    repo_path: impl AsRef<Path>,
+    revision: &str,
+    options: DiffOptions,
+) -> Result<DiffResult> {
+    let repo = gix::discover(repo_path.as_ref()).map_err(|error| {
+        LocError::GitError(format!("Failed to discover git repository: {error}"))
+    })?;
+    let root = repo
+        .workdir()
+        .ok_or_else(|| LocError::GitError("Repository has no work directory".to_string()))?;
+    let id = repo
+        .rev_parse_single(revision)
+        .map_err(|error| revspec_resolve_error(revision, &error.to_string()))?
+        .detach();
+    let commit = peel_oid_to_commit(&repo, id, revision)?;
+    let to_tree = commit
+        .tree()
+        .map_err(|error| LocError::GitError(format!("Failed to read commit tree: {error}")))?;
+    let (from_tree, from_label) = match commit.parent_ids().next() {
+        Some(parent) => (
+            first_parent_tree(&repo, parent.detach(), &short_hex(&id))?,
+            format!("{}^1", revision),
+        ),
+        None => (repo.empty_tree(), "empty tree".to_string()),
+    };
+    diff_trees(
+        &repo,
+        root,
+        &from_tree,
+        &to_tree,
+        from_label,
+        revision.to_string(),
+        options,
+    )
+}
+
+fn diff_trees(
+    repo: &gix::Repository,
+    repo_root: &Path,
+    from_tree: &gix::Tree<'_>,
+    to_tree: &gix::Tree<'_>,
+    from_label: String,
+    to_label: String,
+    options: DiffOptions,
+) -> Result<DiffResult> {
     // A `mod` declaration can move between revisions, so each endpoint is
     // classified against its own complete tree rather than against the
     // checkout the command happens to run in.
-    let from_project = classify_tree(&repo, &from_tree);
-    let to_project = classify_tree(&repo, &to_tree);
+    let from_project = classify_tree(repo, from_tree)?;
+    let to_project = classify_tree(repo, to_tree)?;
     let changes =
-        compute_classified_tree_diff(&repo, &from_tree, &to_tree, &from_project, &to_project)?;
+        compute_classified_tree_diff(repo, from_tree, to_tree, &from_project, &to_project)?;
 
     // Try to discover workspace info
-    let workspace = WorkspaceInfo::discover(&repo_root).ok();
+    let mut warnings = Vec::new();
+    let workspace = discover_diff_workspace(repo_root, &options, &mut warnings)?;
+
+    add_project_warnings(&mut warnings, &from_project, &from_label);
+    add_project_warnings(&mut warnings, &to_project, &to_label);
 
     // Apply crate filter
     let filtered_workspace = workspace.as_ref().map(|ws| {
@@ -1018,14 +1182,22 @@ pub fn diff_revspec(
         let path = change.path.clone();
 
         // Track source lines outside the command's active language set.
-        if !is_analyzed_source_path(&path, &options.file_filter) {
+        if !is_analyzed_source_path(&path, &options.file_filter)
+            && !(change.old_oid.is_some()
+                && change
+                    .old_path
+                    .as_ref()
+                    .is_some_and(|old| is_analyzed_source_path(old, &options.file_filter)))
+        {
             let old_lines = change
                 .old_oid
-                .and_then(|oid| read_blob(&repo, oid).ok().map(|c| count_lines(&c)))
+                .map(|oid| read_blob(repo, oid).map(|content| count_lines(&content)))
+                .transpose()?
                 .unwrap_or(0);
             let new_lines = change
                 .new_oid
-                .and_then(|oid| read_blob(&repo, oid).ok().map(|c| count_lines(&c)))
+                .map(|oid| read_blob(repo, oid).map(|content| count_lines(&content)))
+                .transpose()?
                 .unwrap_or(0);
             non_rust_added += new_lines.saturating_sub(old_lines);
             non_rust_removed += old_lines.saturating_sub(new_lines);
@@ -1033,20 +1205,40 @@ pub fn diff_revspec(
         }
 
         candidates.push(path.clone());
+        if let Some(old) = &change.old_path {
+            candidates.push(old.clone());
+        }
 
-        if !options.file_filter.matches(&path) {
+        if !options.file_filter.matches(&path)
+            && !change
+                .old_path
+                .as_ref()
+                .is_some_and(|old| options.file_filter.matches(old))
+        {
             continue;
         }
 
-        let crate_info = filtered_workspace
-            .as_ref()
-            .and_then(|ws| ws.crate_for_path(&path));
+        let crate_info = filtered_workspace.as_ref().and_then(|ws| {
+            ws.crate_for_path(&path).or_else(|| {
+                change
+                    .old_path
+                    .as_ref()
+                    .and_then(|old| ws.crate_for_path(old))
+            })
+        });
 
         if !options.crate_filter.is_empty() && crate_info.is_none() {
             continue;
         }
 
-        let file_diff = compute_file_diff(&repo, &change, &path, &from_project, &to_project)?;
+        let file_diff = compute_file_diff(
+            repo,
+            &change,
+            &path,
+            &from_project,
+            &to_project,
+            &options.file_filter,
+        )?;
         if change.old_oid == change.new_oid && file_diff.diff == LocsDiff::new() {
             continue;
         }
@@ -1054,20 +1246,18 @@ pub fn diff_revspec(
         total += file_diff.diff;
         file_count += 1;
 
-        if include_crates {
-            if let Some(crate_info) = crate_info {
-                let crate_stats_entry =
-                    crate_stats
-                        .entry(crate_info.name.clone())
-                        .or_insert_with(|| {
-                            CrateDiffStats::new(crate_info.name.clone(), crate_info.root.clone())
-                        });
+        if include_crates && let Some(crate_info) = crate_info {
+            let crate_stats_entry =
+                crate_stats
+                    .entry(crate_info.name.clone())
+                    .or_insert_with(|| {
+                        CrateDiffStats::new(crate_info.name.clone(), crate_info.root.clone())
+                    });
 
-                if include_files {
-                    crate_stats_entry.add_file(file_diff.clone());
-                } else {
-                    crate_stats_entry.diff += file_diff.diff;
-                }
+            if include_files {
+                crate_stats_entry.add_file(file_diff.clone());
+            } else {
+                crate_stats_entry.diff += file_diff.diff;
             }
         }
 
@@ -1079,14 +1269,15 @@ pub fn diff_revspec(
     let crates: Vec<CrateDiffStats> = crate_stats.into_values().collect();
 
     let result = DiffResult {
-        root: repo_root,
-        from_commit: resolved.from_label,
-        to_commit: resolved.to_label,
+        root: repo_root.to_path_buf(),
+        from_commit: from_label,
+        to_commit: to_label,
         total,
         file_count,
         crates,
         files,
         commits: Vec::new(),
+        warnings,
         non_rust_added,
         non_rust_removed,
         unmatched_globs: options
@@ -1112,9 +1303,9 @@ pub fn diff_revspec(
 /// [`CommitDiffStats`] record — merge commits (still a first-parent
 /// comparison), root commits (compared with the empty tree), empty commits,
 /// and commits whose changes the language/glob/crate filters skip (a zero
-/// record). Records arrive in `git rev-list` traversal order: every commit
-/// precedes its parents, otherwise descending commit timestamp with git's
-/// own tie-break.
+/// record). Records arrive in topological descending-date order, equivalent
+/// to `git rev-list --date-order`: children precede parents, and independent
+/// branches use descending commit timestamps.
 ///
 /// [`DiffResult::total`] sums the per-commit diffs (churn, not the endpoint
 /// difference), [`DiffResult::file_count`] counts distinct analyzed files the
@@ -1125,8 +1316,8 @@ pub fn diff_revspec(
 /// Project classification is cached per tree object, so adjacent comparisons
 /// that share a tree (the common linear-history case) classify it once.
 ///
-/// Like [`diff_revspec`], revision resolution and commit enumeration shell
-/// out to git, so this requires `git` on `PATH`. A selected commit whose
+/// Like [`diff_revspec`], revision resolution and enumeration use gix.
+/// A selected commit whose
 /// first parent object is missing (a shallow clone's history boundary) is an
 /// error, never a silently dropped row.
 pub fn diff_by_commit(
@@ -1148,13 +1339,14 @@ pub fn diff_by_commit(
         .to_path_buf();
 
     // The same endpoint resolution as diff_revspec, so `a...b` excludes the
-    // merge base git already computed and a single rev is measured to HEAD.
-    let resolved = resolve_revspec(&repo, repo_path, revspec)?;
+    // merge base gix computed and a single rev is measured to HEAD.
+    let resolved = resolve_revspec(&repo, revspec)?;
     let from_id = resolved.from.id().detach();
     let to_id = resolved.to.id().detach();
-    let commit_ids = git_rev_list(repo_path, &to_id, &from_id)?;
+    let commit_ids = native_rev_list(&repo, &to_id, &from_id)?;
 
-    let workspace = WorkspaceInfo::discover(&repo_root).ok();
+    let mut warnings = Vec::new();
+    let workspace = discover_diff_workspace(&repo_root, &options, &mut warnings)?;
     let filtered_workspace = workspace.as_ref().map(|ws| {
         if options.crate_filter.is_empty() {
             ws.clone()
@@ -1169,12 +1361,15 @@ pub fn diff_by_commit(
     // the cache is what keeps runtime proportional to unique trees rather
     // than to two full classifications per row.
     let mut classifications: HashMap<gix::ObjectId, Rc<ProjectClassification>> = HashMap::new();
-    let mut classify_cached = |repo: &gix::Repository, tree: &gix::Tree<'_>| {
-        classifications
-            .entry(tree.id)
-            .or_insert_with(|| Rc::new(classify_tree(repo, tree)))
-            .clone()
-    };
+    let mut classify_cached =
+        |repo: &gix::Repository, tree: &gix::Tree<'_>| -> Result<Rc<ProjectClassification>> {
+            if let Some(project) = classifications.get(&tree.id) {
+                return Ok(project.clone());
+            }
+            let project = Rc::new(classify_tree(repo, tree)?);
+            classifications.insert(tree.id, project.clone());
+            Ok(project)
+        };
 
     let mut total = LocsDiff::new();
     let mut touched: HashSet<PathBuf> = HashSet::new();
@@ -1199,40 +1394,21 @@ pub fn diff_by_commit(
         // selection already includes this commit and a silent omission would
         // misreport the range.
         let from_tree = match commit.parent_ids().next() {
-            Some(parent_id) => {
-                let parent_oid = parent_id.detach();
-                repo.find_object(parent_oid)
-                    .map_err(|e| {
-                        LocError::GitError(format!(
-                            "Failed to read first parent {} of commit {}: {} \
-                             (missing parents can come from a shallow clone)",
-                            short_hex(&parent_oid),
-                            hash,
-                            e
-                        ))
-                    })?
-                    .peel_to_commit()
-                    .map_err(|e| {
-                        LocError::GitError(format!(
-                            "First parent {} of commit {} is not a commit: {}",
-                            short_hex(&parent_oid),
-                            hash,
-                            e
-                        ))
-                    })?
-                    .tree()
-                    .map_err(|e| {
-                        LocError::GitError(format!(
-                            "Failed to get tree for parent of commit {}: {}",
-                            hash, e
-                        ))
-                    })?
-            }
+            Some(parent_id) => first_parent_tree(&repo, parent_id.detach(), &hash)?,
             None => repo.empty_tree(),
         };
-
-        let from_project = classify_cached(&repo, &from_tree);
-        let to_project = classify_cached(&repo, &to_tree);
+        let from_project = classify_cached(&repo, &from_tree)?;
+        let to_project = classify_cached(&repo, &to_tree)?;
+        add_project_warnings(
+            &mut warnings,
+            &from_project,
+            &format!("tree {}", short_hex(&from_tree.id)),
+        );
+        add_project_warnings(
+            &mut warnings,
+            &to_project,
+            &format!("tree {}", short_hex(&to_tree.id)),
+        );
 
         let mut commit_diff = LocsDiff::new();
         for change in
@@ -1241,14 +1417,22 @@ pub fn diff_by_commit(
             let path = change.path.clone();
 
             // Track source lines outside the command's active language set.
-            if !is_analyzed_source_path(&path, &options.file_filter) {
+            if !is_analyzed_source_path(&path, &options.file_filter)
+                && !(change.old_oid.is_some()
+                    && change
+                        .old_path
+                        .as_ref()
+                        .is_some_and(|old| is_analyzed_source_path(old, &options.file_filter)))
+            {
                 let old_lines = change
                     .old_oid
-                    .and_then(|oid| read_blob(&repo, oid).ok().map(|c| count_lines(&c)))
+                    .map(|oid| read_blob(&repo, oid).map(|content| count_lines(&content)))
+                    .transpose()?
                     .unwrap_or(0);
                 let new_lines = change
                     .new_oid
-                    .and_then(|oid| read_blob(&repo, oid).ok().map(|c| count_lines(&c)))
+                    .map(|oid| read_blob(&repo, oid).map(|content| count_lines(&content)))
+                    .transpose()?
                     .unwrap_or(0);
                 non_rust_added += new_lines.saturating_sub(old_lines);
                 non_rust_removed += old_lines.saturating_sub(new_lines);
@@ -1256,19 +1440,39 @@ pub fn diff_by_commit(
             }
 
             candidates.insert(path.clone());
+            if let Some(old) = &change.old_path {
+                candidates.insert(old.clone());
+            }
 
-            if !options.file_filter.matches(&path) {
+            if !options.file_filter.matches(&path)
+                && !change
+                    .old_path
+                    .as_ref()
+                    .is_some_and(|old| options.file_filter.matches(old))
+            {
                 continue;
             }
 
-            let crate_info = filtered_workspace
-                .as_ref()
-                .and_then(|ws| ws.crate_for_path(&path));
+            let crate_info = filtered_workspace.as_ref().and_then(|ws| {
+                ws.crate_for_path(&path).or_else(|| {
+                    change
+                        .old_path
+                        .as_ref()
+                        .and_then(|old| ws.crate_for_path(old))
+                })
+            });
             if !options.crate_filter.is_empty() && crate_info.is_none() {
                 continue;
             }
 
-            let file_diff = compute_file_diff(&repo, &change, &path, &from_project, &to_project)?;
+            let file_diff = compute_file_diff(
+                &repo,
+                &change,
+                &path,
+                &from_project,
+                &to_project,
+                &options.file_filter,
+            )?;
             if change.old_oid == change.new_oid && file_diff.diff == LocsDiff::new() {
                 continue;
             }
@@ -1293,6 +1497,7 @@ pub fn diff_by_commit(
         crates: Vec::new(),
         files: Vec::new(),
         commits,
+        warnings,
         non_rust_added,
         non_rust_removed,
         unmatched_globs: options
@@ -1327,74 +1532,47 @@ fn commit_subject(message: &str) -> String {
     }
 }
 
-/// Run `git -C <repo_path> rev-list <to> ^<from>` and return the selected
-/// commit ids in git's own traversal order.
-///
-/// The order is the feature's default row order, so it is delegated to git
-/// rather than re-implemented: children precede parents, otherwise commits
-/// sort by descending commit timestamp with git's tie-break.
-///
-/// Unlike [`git_rev_parse_with`], empty stdout is a valid result — a range
-/// whose endpoints coincide selects no commits.
-fn git_rev_list(
-    repo_path: &Path,
+/// Enumerate the right endpoint's ancestors, excluding the left side and
+/// its ancestry. Children precede parents; independent branches use descending
+/// commit dates, equivalent to Git's explicit `--date-order` traversal.
+fn native_rev_list(
+    repo: &gix::Repository,
     to: &gix::ObjectId,
     from: &gix::ObjectId,
 ) -> Result<Vec<gix::ObjectId>> {
-    let output = match Command::new("git")
-        .arg("-C")
-        .arg(repo_path)
-        .arg("rev-list")
-        .arg(to.to_string())
-        .arg(format!("^{}", from))
-        .stdin(Stdio::null())
-        .output()
-    {
-        Ok(output) => output,
-        Err(err) if err.kind() == ErrorKind::NotFound => {
-            return Err(rev_list_error(to, from, "git is not on PATH"));
-        }
-        Err(err) => return Err(rev_list_error(to, from, &err.to_string())),
-    };
-
-    if !output.status.success() {
-        return Err(rev_list_error(
-            to,
-            from,
-            &String::from_utf8_lossy(&output.stderr),
-        ));
+    if to == from {
+        return Ok(Vec::new());
     }
-
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let mut ids = Vec::new();
-    for line in stdout.lines() {
-        let line = line.trim();
-        if line.is_empty() {
-            continue;
-        }
-        ids.push(gix::ObjectId::from_hex(line.as_bytes()).map_err(|e| {
-            LocError::GitError(format!("Could not parse git rev-list object id: {e}"))
-        })?);
-    }
-    Ok(ids)
+    let walk = gix::traverse::commit::topo::Builder::new(&repo.objects)
+        .with_tips([*to])
+        .with_ends([*from])
+        .sorting(gix::traverse::commit::topo::Sorting::DateOrder)
+        .build()
+        .map_err(|error| history_error(to, from, &error))?;
+    walk.map(|item| {
+        item.map(|commit| commit.id)
+            .map_err(|error| history_error(to, from, &error))
+    })
+    .collect()
 }
 
-/// One wrapper line naming the failed enumeration, then git's error text
-/// un-rephrased — the same shape as [`revspec_resolve_error`].
-fn rev_list_error(to: &gix::ObjectId, from: &gix::ObjectId, detail: &str) -> LocError {
-    let detail = detail.trim_end();
-    let range = format!("{}..{}", short_hex(from), short_hex(to));
-    let msg = if detail.is_empty() {
-        format!("Could not enumerate commits in '{range}'.")
-    } else {
-        format!("Could not enumerate commits in '{range}'.\n{detail}")
-    };
-    LocError::GitError(msg)
+fn history_error(
+    to: &gix::ObjectId,
+    from: &gix::ObjectId,
+    error: &impl std::fmt::Display,
+) -> LocError {
+    LocError::GitError(format!(
+        "Could not enumerate commits in '{}..{}': {} (missing history can come from a shallow clone)",
+        short_hex(from),
+        short_hex(to),
+        error
+    ))
 }
 
 /// Internal representation of a file change
 struct FileChange {
     path: PathBuf,
+    old_path: Option<PathBuf>,
     change_type: FileChangeType,
     old_oid: Option<gix::ObjectId>,
     new_oid: Option<gix::ObjectId>,
@@ -1408,174 +1586,75 @@ struct ResolvedSpec<'repo> {
     to_label: String,
 }
 
-/// One line of `git rev-parse` rev-list notation: a positive object or `^oid`.
-enum RevParseLine {
-    Include(gix::ObjectId),
-    Exclude(gix::ObjectId),
-}
-
-/// Resolve a revspec string into a pair of commits.
-///
-/// Shells out to `git -C <repo_path> rev-parse --end-of-options <spec>` and
-/// maps Git's stdout (rev-list notation) onto diff endpoints without inspecting
-/// `..` / `...` in the user's string:
-///
-/// - one SHA → that commit against `HEAD`
-/// - `B` plus `^A` → two-dot `A` → `B`
-/// - `B`, `A`, `^merge-base` → three-dot merge-base → `B`
-///
-/// Display labels still use the user string when it has both ends. A missing
-/// `git` binary or a non-zero/`empty` rev-parse is a git error, not a gix
-/// fallback.
+/// Resolve revision endpoints with gix's parser; no subprocess or fallback.
 fn resolve_revspec<'repo>(
     repo: &'repo gix::Repository,
-    repo_path: &Path,
     revspec: &str,
 ) -> Result<ResolvedSpec<'repo>> {
-    let stdout = git_rev_parse_with("git", repo_path, revspec)?;
-    let parsed = parse_rev_parse_lines(&stdout)?;
-    match parsed.as_slice() {
-        [RevParseLine::Include(from)] => {
-            // Single rev: diff <rev>..HEAD, matching the prior CLI behavior.
-            let from = peel_oid_to_commit(repo, *from, revspec)?;
+    use gix::revision::plumbing::Spec;
+    let spec = repo
+        .rev_parse(revspec)
+        .map_err(|error| revspec_resolve_error(revspec, &error.to_string()))?
+        .detach();
+    match spec {
+        Spec::Include(from) => {
+            let from = peel_oid_to_commit(repo, from, revspec)?;
             let head_id = repo
                 .head_id()
                 .map_err(|e| LocError::GitError(format!("Failed to resolve HEAD: {}", e)))?
                 .detach();
-            let to = peel_oid_to_commit(repo, head_id, "HEAD")?;
             Ok(ResolvedSpec {
                 from,
-                to,
+                to: peel_oid_to_commit(repo, head_id, "HEAD")?,
                 from_label: revspec.to_string(),
                 to_label: "HEAD".to_string(),
             })
         }
-        [RevParseLine::Include(to), RevParseLine::Exclude(from)] => {
-            let from_commit = peel_oid_to_commit(repo, *from, revspec)?;
-            let to_commit = peel_oid_to_commit(repo, *to, revspec)?;
-            let (from_label, to_label) =
-                split_label(revspec, "..").unwrap_or_else(|| (short_hex(from), short_hex(to)));
+        Spec::Range { from, to } => {
+            let (from_label, to_label) = range_labels(revspec, "..");
             Ok(ResolvedSpec {
-                from: from_commit,
-                to: to_commit,
+                from: peel_oid_to_commit(repo, from, revspec)?,
+                to: peel_oid_to_commit(repo, to, revspec)?,
                 from_label,
                 to_label,
             })
         }
-        [RevParseLine::Include(to_oid), RevParseLine::Include(_from), RevParseLine::Exclude(mb)] => {
-            // git diff a...b: diff from merge-base(a, b) to b. Git already
-            // printed the merge-base as the excluded oid; do not recompute it.
-            let from = peel_oid_to_commit(repo, *mb, revspec)?;
-            let to = peel_oid_to_commit(repo, *to_oid, revspec)?;
-            let (from_label, to_label) = match split_label(revspec, "...") {
-                Some((a, b)) => (format!("merge-base({}, {})", a, b), b),
-                None => (short_hex(mb), short_hex(to_oid)),
-            };
+        Spec::Merge { theirs, ours } => {
+            let left = peel_oid_to_commit(repo, theirs, revspec)?;
+            let right = peel_oid_to_commit(repo, ours, revspec)?;
+            let base = repo
+                .merge_base(left.id().detach(), right.id().detach())
+                .map_err(|error| revspec_resolve_error(revspec, &error.to_string()))?
+                .detach();
+            let (left_label, right_label) = range_labels(revspec, "...");
             Ok(ResolvedSpec {
-                from,
-                to,
-                from_label,
-                to_label,
+                from: peel_oid_to_commit(repo, base, revspec)?,
+                to: right,
+                from_label: format!("merge-base({}, {})", left_label, right_label),
+                to_label: right_label,
             })
         }
         _ => Err(LocError::GitError(format!(
-            "Revspec '{}' resolves to an unsupported form for diff. \
-             Use `<rev>`, `<a>..<b>`, or `<a>...<b>`.",
+            "Revspec '{}' resolves to an unsupported form for diff. Use `<rev>`, `<a>..<b>`, or `<a>...<b>`.",
             revspec
         ))),
     }
 }
 
-/// Run `git -C <repo_path> rev-parse --end-of-options <spec>`.
-///
-/// A literal `--` after `--end-of-options` is *not* passed: git treats that
-/// `--` as the rev/pathspec separator, echoes the flags, and never resolves
-/// the spec. `--end-of-options` alone still stops option parsing so a
-/// dash-prefixed spec is not mistaken for a flag.
-///
-/// `--revs-only` is not used: a bad name can exit 0 with empty stdout (and
-/// empty stderr), which would drop Git's `fatal:` text. Empty stdout and
-/// non-zero exit are both resolution errors; a missing binary says so.
-fn git_rev_parse_with(git_program: &str, repo_path: &Path, spec: &str) -> Result<String> {
-    let output = match Command::new(git_program)
-        .arg("-C")
-        .arg(repo_path)
-        .arg("rev-parse")
-        .arg("--end-of-options")
-        .arg(spec)
-        .stdin(Stdio::null())
-        .output()
-    {
-        Ok(output) => output,
-        Err(err) if err.kind() == ErrorKind::NotFound => {
-            return Err(revspec_resolve_error(spec, "git is not on PATH"));
-        }
-        Err(err) => return Err(revspec_resolve_error(spec, &err.to_string())),
-    };
-
-    if !output.status.success() {
-        return Err(revspec_resolve_error(
-            spec,
-            &String::from_utf8_lossy(&output.stderr),
-        ));
-    }
-
-    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
-    if stdout.trim().is_empty() {
-        return Err(revspec_resolve_error(
-            spec,
-            &String::from_utf8_lossy(&output.stderr),
-        ));
-    }
-    Ok(stdout)
+fn range_labels(revspec: &str, separator: &str) -> (String, String) {
+    let (left, right) = revspec.split_once(separator).unwrap_or(("HEAD", "HEAD"));
+    (
+        if left.is_empty() { "HEAD" } else { left }.to_string(),
+        if right.is_empty() { "HEAD" } else { right }.to_string(),
+    )
 }
 
-/// One wrapper line, then Git's error text un-rephrased.
-///
-/// Trailing whitespace is stripped so the wrapper-plus-detail join does not
-/// leave a dangling blank line. This is join hygiene, not a byte-identical
-/// stderr dump: Git's wording is kept, the terminator is not.
 fn revspec_resolve_error(revspec: &str, detail: &str) -> LocError {
-    let detail = detail.trim_end();
-    let msg = if detail.is_empty() {
-        format!("Could not resolve revision '{revspec}'.")
-    } else {
-        format!("Could not resolve revision '{revspec}'.\n{detail}")
-    };
-    LocError::GitError(msg)
-}
-
-/// Parse `git rev-parse` stdout into include/exclude object ids.
-///
-/// Flag lines such as the echoed `--end-of-options` are skipped. Only 40- or
-/// 64-character hex object ids (optionally `^`-prefixed) count.
-fn parse_rev_parse_lines(stdout: &str) -> Result<Vec<RevParseLine>> {
-    let mut lines = Vec::new();
-    for raw in stdout.lines() {
-        let raw = raw.trim();
-        if raw.is_empty() {
-            continue;
-        }
-        let (exclude, hex) = match raw.strip_prefix('^') {
-            Some(rest) => (true, rest),
-            None => (false, raw),
-        };
-        if hex.len() != 40 && hex.len() != 64 {
-            continue;
-        }
-        if !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
-            continue;
-        }
-        let oid = gix::ObjectId::from_hex(hex.as_bytes()).map_err(|e| {
-            LocError::GitError(format!("Could not parse git rev-parse object id: {e}"))
-        })?;
-        lines.push(if exclude {
-            RevParseLine::Exclude(oid)
-        } else {
-            RevParseLine::Include(oid)
-        });
-    }
-    Ok(lines)
+    LocError::GitError(format!(
+        "Could not resolve revision '{}'.\n{}",
+        revspec,
+        detail.trim_end()
+    ))
 }
 
 /// Peel a resolved object id (which may point at a tag) down to a commit.
@@ -1585,23 +1664,9 @@ fn peel_oid_to_commit<'repo>(
     revspec: &str,
 ) -> Result<gix::Commit<'repo>> {
     repo.find_object(oid)
-        .map_err(|e| {
-            LocError::GitError(format!("Failed to find object for '{}': {}", revspec, e))
-        })?
+        .map_err(|e| LocError::GitError(format!("Failed to find object for '{}': {}", revspec, e)))?
         .peel_to_commit()
-        .map_err(|e| {
-            LocError::GitError(format!("'{}' does not point to a commit: {}", revspec, e))
-        })
-}
-
-/// Split a revspec on a separator for display only.
-/// Returns `None` if the separator is absent (label fallback uses hashes).
-fn split_label(revspec: &str, sep: &str) -> Option<(String, String)> {
-    let (a, b) = revspec.split_once(sep)?;
-    if a.is_empty() || b.is_empty() {
-        return None;
-    }
-    Some((a.to_string(), b.to_string()))
+        .map_err(|e| LocError::GitError(format!("'{}' does not point to a commit: {}", revspec, e)))
 }
 
 fn short_hex(oid: &gix::ObjectId) -> String {
@@ -1631,6 +1696,7 @@ fn compute_classified_tree_diff(
         {
             changes.push(FileChange {
                 path,
+                old_path: None,
                 change_type: FileChangeType::Modified,
                 old_oid: Some(old_oid),
                 new_oid: Some(old_oid),
@@ -1664,6 +1730,7 @@ fn compute_tree_diff(
                     if entry_mode.is_blob() {
                         Some(FileChange {
                             path: PathBuf::from(gix::path::from_bstr(location)),
+                            old_path: None,
                             change_type: FileChangeType::Added,
                             old_oid: None,
                             new_oid: Some(id.detach()),
@@ -1681,6 +1748,7 @@ fn compute_tree_diff(
                     if entry_mode.is_blob() {
                         Some(FileChange {
                             path: PathBuf::from(gix::path::from_bstr(location)),
+                            old_path: None,
                             change_type: FileChangeType::Deleted,
                             old_oid: Some(id.detach()),
                             new_oid: None,
@@ -1700,6 +1768,7 @@ fn compute_tree_diff(
                     if entry_mode.is_blob() && previous_entry_mode.is_blob() {
                         Some(FileChange {
                             path: PathBuf::from(gix::path::from_bstr(location)),
+                            old_path: None,
                             change_type: FileChangeType::Modified,
                             old_oid: Some(previous_id.detach()),
                             new_oid: Some(id.detach()),
@@ -1708,7 +1777,32 @@ fn compute_tree_diff(
                         None
                     }
                 }
-                Change::Rewrite { .. } => None,
+                Change::Rewrite {
+                    source_location,
+                    source_entry_mode,
+                    source_id,
+                    entry_mode,
+                    location,
+                    id,
+                    copy,
+                    ..
+                } => {
+                    if entry_mode.is_blob() && source_entry_mode.is_blob() {
+                        Some(FileChange {
+                            path: PathBuf::from(gix::path::from_bstr(location)),
+                            old_path: Some(PathBuf::from(gix::path::from_bstr(source_location))),
+                            change_type: if copy {
+                                FileChangeType::Added
+                            } else {
+                                FileChangeType::Modified
+                            },
+                            old_oid: if copy { None } else { Some(source_id.detach()) },
+                            new_oid: Some(id.detach()),
+                        })
+                    } else {
+                        None
+                    }
+                }
             };
 
             if let Some(fc) = file_change {
@@ -1732,6 +1826,7 @@ fn compute_file_diff(
     path: &Path,
     old_project: &ProjectClassification,
     new_project: &ProjectClassification,
+    filter: &FilterConfig,
 ) -> Result<FileDiffStats> {
     let diff = match change.change_type {
         FileChangeType::Added => {
@@ -1747,7 +1842,28 @@ fn compute_file_diff(
         FileChangeType::Modified => {
             let old_content = read_blob(repo, change.old_oid.unwrap())?;
             let new_content = read_blob(repo, change.new_oid.unwrap())?;
-            compute_modified_locs_diff(path, &old_content, &new_content, old_project, new_project)?
+            let old_path = change.old_path.as_deref().unwrap_or(path);
+            let old_selected = filter.supports(old_path);
+            let new_selected = filter.supports(path);
+            match (old_selected, new_selected) {
+                (true, true) => compute_modified_locs_diff_paths(
+                    old_path,
+                    path,
+                    &old_content,
+                    &new_content,
+                    old_project,
+                    new_project,
+                )?,
+                (true, false) => compute_locs_diff(
+                    &analyze_content_stats(old_path, &old_content, old_project)?,
+                    &Locs::new(),
+                ),
+                (false, true) => compute_locs_diff(
+                    &Locs::new(),
+                    &analyze_content_stats(path, &new_content, new_project)?,
+                ),
+                (false, false) => LocsDiff::new(),
+            }
         }
     };
 
@@ -1805,11 +1921,22 @@ fn compute_modified_locs_diff(
     old_project: &ProjectClassification,
     new_project: &ProjectClassification,
 ) -> Result<LocsDiff> {
-    let old_analysis = analyze_content(path, old, old_project)?;
-    let new_analysis = analyze_content(path, new, new_project)?;
-    let mut line_diff = LocsDiff::new();
+    compute_modified_locs_diff_paths(path, path, old, new, old_project, new_project)
+}
 
-    let reclassifies = old_project.role_reclassifies(new_project, path);
+fn compute_modified_locs_diff_paths(
+    old_path: &Path,
+    new_path: &Path,
+    old: &str,
+    new: &str,
+    old_project: &ProjectClassification,
+    new_project: &ProjectClassification,
+) -> Result<LocsDiff> {
+    let old_analysis = analyze_content(old_path, old, old_project)?;
+    let new_analysis = analyze_content(new_path, new, new_project)?;
+    let mut line_diff = LocsDiff::new();
+    // A move can change file-local test/example context as well as project roles.
+    let reclassifies = old_path != new_path || old_project.role_reclassifies(new_project, new_path);
     let mut old_end = 0;
     let mut new_end = 0;
     let input = InternedInput::new(old, new);
@@ -1972,20 +2099,24 @@ mod tests {
                 assert!(out.status.success(), "git {:?} failed", args);
             }
             std::fs::write(p.join("a.rs"), "fn a() {}\n").unwrap();
-            assert!(Command::new("git")
-                .args(["add", "a.rs"])
-                .current_dir(p)
-                .status()
-                .unwrap()
-                .success());
-            assert!(Command::new("git")
-                .args(["commit", "--quiet", "-m", "init"])
-                .env("GIT_AUTHOR_DATE", "2024-01-01T00:00:00Z")
-                .env("GIT_COMMITTER_DATE", "2024-01-01T00:00:00Z")
-                .current_dir(p)
-                .status()
-                .unwrap()
-                .success());
+            assert!(
+                Command::new("git")
+                    .args(["add", "a.rs"])
+                    .current_dir(p)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+            assert!(
+                Command::new("git")
+                    .args(["commit", "--quiet", "-m", "init"])
+                    .env("GIT_AUTHOR_DATE", "2024-01-01T00:00:00Z")
+                    .env("GIT_COMMITTER_DATE", "2024-01-01T00:00:00Z")
+                    .current_dir(p)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
             let hash = Command::new("git")
                 .args(["rev-parse", "HEAD"])
                 .current_dir(p)
@@ -2038,12 +2169,8 @@ mod tests {
     }
 
     #[test]
-    fn test_locs_diff_net_saturates_for_pathological_inputs() {
-        // Realistic LOC counts never hit i64::MAX, but predicate filtering
-        // and sorting consume `net_*` as i64, so a wrap-on-overflow would
-        // sign-flip the value silently. With saturating arithmetic an
-        // out-of-range `added` clamps to i64::MAX and `added > removed`
-        // still yields a positive result rather than a negative wrap.
+    fn test_locs_diff_net_preserves_complete_unsigned_range() {
+        // Signed report/query values must preserve every unsigned count.
         let diff = LocsDiff {
             added: Locs {
                 code: u64::MAX,
@@ -2056,8 +2183,8 @@ mod tests {
             },
             removed: Locs::new(),
         };
-        assert_eq!(diff.net_code(), i64::MAX);
-        assert_eq!(diff.net_total(), i64::MAX);
+        assert_eq!(diff.net_code(), i128::from(u64::MAX));
+        assert_eq!(diff.net_total(), i128::from(u64::MAX));
         assert!(diff.net_code() > 0, "must not sign-flip into negative");
     }
 
@@ -2285,20 +2412,24 @@ mod tests {
         }
 
         std::fs::write(p.join("README.md"), "one\ntwo\n").unwrap();
-        assert!(Command::new("git")
-            .args(["add", "README.md"])
-            .current_dir(p)
-            .status()
-            .unwrap()
-            .success());
-        assert!(Command::new("git")
-            .args(["commit", "--quiet", "-m", "init"])
-            .env("GIT_AUTHOR_DATE", "2024-01-01T00:00:00Z")
-            .env("GIT_COMMITTER_DATE", "2024-01-01T00:00:00Z")
-            .current_dir(p)
-            .status()
-            .unwrap()
-            .success());
+        assert!(
+            Command::new("git")
+                .args(["add", "README.md"])
+                .current_dir(p)
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(
+            Command::new("git")
+                .args(["commit", "--quiet", "-m", "init"])
+                .env("GIT_AUTHOR_DATE", "2024-01-01T00:00:00Z")
+                .env("GIT_COMMITTER_DATE", "2024-01-01T00:00:00Z")
+                .current_dir(p)
+                .status()
+                .unwrap()
+                .success()
+        );
 
         std::fs::write(p.join("README.md"), "one\ntwo\nthree\n").unwrap();
 
@@ -2335,8 +2466,8 @@ mod tests {
             "wrapper line missing: {err}"
         );
         assert!(
-            err.contains("fatal:"),
-            "Git's fatal: text must be included un-rephrased: {err}"
+            err.contains("definitely_not_a_real_ref_xyz"),
+            "resolution detail missing: {err}"
         );
     }
 
@@ -2525,22 +2656,6 @@ mod tests {
         assert!(
             err.to_lowercase().contains("repository"),
             "expected a not-a-repository error, got {err}"
-        );
-    }
-
-    #[test]
-    fn test_git_rev_parse_missing_binary() {
-        let dir = two_commit_repo();
-        let err = git_rev_parse_with("rustloc-no-such-git", dir.path(), "HEAD")
-            .unwrap_err()
-            .to_string();
-        assert!(
-            err.contains("Could not resolve revision 'HEAD'"),
-            "wrapper line missing: {err}"
-        );
-        assert!(
-            err.contains("PATH"),
-            "missing git must say it is not on PATH: {err}"
         );
     }
 
@@ -2827,6 +2942,7 @@ mod tests {
             non_rust_added: 7,
             non_rust_removed: 3,
             unmatched_globs: Vec::new(),
+            warnings: Vec::new(),
         };
         let filtered = result.filter(LineTypes::code_only());
         // Metadata preserved
@@ -3173,14 +3289,16 @@ mod tests {
     }
 
     #[test]
-    fn test_diff_workdir_crate_filter_no_match_drops_everything() {
+    fn test_diff_workdir_crate_filter_requires_resolvable_membership() {
         let dir = workdir_repo(&[("a.rs", "fn a() {}\n")]);
         std::fs::write(dir.path().join("a.rs"), "fn a() {}\nfn b() {}\n").unwrap();
-        // No Cargo workspace in this fixture, so `crate_for_path` always
-        // returns None; with a non-empty crate filter every file is dropped.
+        // An unresolved selector must not silently erase the result.
         let opts = DiffOptions::new().crates(vec!["does-not-exist".to_string()]);
-        let result = diff_workdir(dir.path(), WorkdirDiffMode::All, opts).unwrap();
-        assert_eq!(result.total.net_total(), 0);
+        let error = diff_workdir(dir.path(), WorkdirDiffMode::All, opts).unwrap_err();
+        assert!(
+            error.to_string().contains("cannot resolve crate selection"),
+            "{error}"
+        );
     }
 
     #[test]

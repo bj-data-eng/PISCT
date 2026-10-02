@@ -43,22 +43,30 @@
 //! over paths, and nothing else in pisct_loc links a file to its crate graph.
 //!
 //! Loading never executes build scripts or proc macros, and never fails a
-//! command. Module reachability and package roles load independently; a failed
-//! load leaves that source of classification empty. If both fail, callers keep
-//! their file-local results.
+//! command. Failed Cargo analysis leaves file-local classification available and
+//! reports an explicit warning; directories without a manifest need no warning.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use cargo_metadata::{MetadataCommand, Package};
+use cargo_metadata::Package;
 use ra_ap_hir::Crate;
 use ra_ap_ide_db::base_db::CrateOrigin;
-use ra_ap_load_cargo::{load_workspace, LoadCargoConfig, ProcMacroServerChoice};
+use ra_ap_load_cargo::{LoadCargoConfig, ProcMacroServerChoice, load_workspace};
 use ra_ap_paths::AbsPathBuf;
 use ra_ap_project_model::{
     CargoConfig, ProjectManifest, ProjectWorkspace, ProjectWorkspaceKind, TargetKind,
 };
 use ra_ap_vfs::{FileId, Vfs};
+
+/// A report remains usable, but some project-level analysis was unavailable.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct AnalysisWarning {
+    /// Stable machine-readable category.
+    pub code: String,
+    /// Human-readable context and the analysis limitation.
+    pub message: String,
+}
 
 /// Which files of one Cargo project belong to test builds only.
 ///
@@ -70,6 +78,7 @@ pub struct ProjectClassification {
     root: PathBuf,
     test_only: HashSet<PathBuf>,
     crate_roles: HashMap<PathBuf, bool>,
+    warnings: Vec<AnalysisWarning>,
 }
 
 impl ProjectClassification {
@@ -86,22 +95,41 @@ impl ProjectClassification {
     /// `root` must contain the `Cargo.toml` to load; no parent directory is
     /// searched. Two independent questions are asked of it: which files only
     /// the `cfg(test)` module graph reaches, and which member crates declare
-    /// `[package.metadata.rustloc] role = "tests"`. Every failure mode — a
-    /// missing manifest, no `cargo` or `rustc` on `PATH`, a manifest cargo
-    /// rejects — leaves the corresponding answer empty rather than returning
-    /// an error, so a command that worked before project classification
-    /// existed still works.
+    /// `[package.metadata.rustloc] role = "tests"`. Missing manifests mean
+    /// ordinary syntax-only analysis. Cargo/toolchain failures retain available
+    /// classification and appear in [`Self::warnings`].
     pub fn load(root: impl AsRef<Path>) -> Self {
         let Ok(root) = std::fs::canonicalize(root.as_ref()) else {
             return Self::empty();
         };
-        let crate_roles = crate_roles(&root);
-        let test_only = test_build_only_files(&root).unwrap_or_default();
+        if !root.join("Cargo.toml").is_file() {
+            return Self::empty();
+        }
+        let mut warnings = Vec::new();
+        let (crate_roles, test_only) = match crate_roles(&root) {
+            Ok(crate_roles) => match test_build_only_files(&root) {
+                Ok(test_only) => (crate_roles, test_only),
+                Err(error) => {
+                    warnings.push(classification_warning(&root, &error));
+                    (crate_roles, HashSet::new())
+                }
+            },
+            Err(error) => {
+                warnings.push(classification_warning(&root, &error));
+                (HashMap::new(), HashSet::new())
+            }
+        };
         Self {
             root,
             test_only,
             crate_roles,
+            warnings,
         }
+    }
+
+    /// Limitations encountered while loading project classification.
+    pub fn warnings(&self) -> &[AnalysisWarning] {
+        &self.warnings
     }
 
     /// Whether `path` belongs to a module only the test build can reach, or
@@ -164,21 +192,27 @@ impl ProjectClassification {
     }
 }
 
-/// Files the `cfg(test)` configuration of the project at `root` reaches and
-/// the production configuration does not.
-///
-/// `root` is already canonical. `None` means the project did not load at all.
-fn test_build_only_files(root: &Path) -> Option<HashSet<PathBuf>> {
+fn classification_warning(root: &Path, error: &str) -> AnalysisWarning {
+    AnalysisWarning {
+        code: "cargo_classification_unavailable".into(),
+        message: format!(
+            "Cargo classification unavailable for '{}'; using available manifest roles and syntax-based classification: {error}",
+            root.display()
+        ),
+    }
+}
+
+/// Files the test configuration reaches that production does not.
+/// `root` is canonical; an error means that graph analysis was unavailable.
+fn test_build_only_files(root: &Path) -> std::result::Result<HashSet<PathBuf>, String> {
     let normal = Reachability::load(root, false)?;
     let with_test_cfg = Reachability::load(root, true)?;
 
-    Some(
-        with_test_cfg
-            .reachable
-            .difference(&normal.production)
-            .cloned()
-            .collect(),
-    )
+    Ok(with_test_cfg
+        .reachable
+        .difference(&normal.production)
+        .cloned()
+        .collect())
 }
 
 /// Member package directories and whether each declares `role = "tests"`.
@@ -188,26 +222,20 @@ fn test_build_only_files(root: &Path) -> Option<HashSet<PathBuf>> {
 /// tree exported from a git object with no lock file and no network. A
 /// project that will not load this way declares no roles, which leaves every
 /// crate classified by its files alone.
-fn crate_roles(root: &Path) -> HashMap<PathBuf, bool> {
+fn crate_roles(root: &Path) -> std::result::Result<HashMap<PathBuf, bool>, String> {
     let manifest = root.join("Cargo.toml");
     if !manifest.is_file() {
-        return HashMap::new();
+        return Ok(HashMap::new());
     }
-    let Ok(metadata) = MetadataCommand::new()
-        .manifest_path(&manifest)
-        .no_deps()
-        .exec()
-    else {
-        return HashMap::new();
-    };
-    metadata
+    let metadata = super::workspace::metadata(&manifest).map_err(|error| error.to_string())?;
+    Ok(metadata
         .packages
         .iter()
         .filter_map(|package| {
             package_dir_relative_to(package, root)
                 .map(|directory| (directory, declares_test_role(package)))
         })
-        .collect()
+        .collect())
 }
 
 /// Whether `package`'s manifest declares the rustloc test role.
@@ -244,13 +272,19 @@ struct Reachability {
 impl Reachability {
     /// Load the project at `root` (already canonical) with `cfg(test)` set to
     /// `set_test`, and collect the source file of every reachable module.
-    fn load(root: &Path, set_test: bool) -> Option<Self> {
+    fn load(root: &Path, set_test: bool) -> std::result::Result<Self, String> {
         let manifest_file = root.join("Cargo.toml");
         if !manifest_file.is_file() {
-            return None;
+            return Err("Cargo.toml is unavailable".into());
         }
-        let manifest_path = AbsPathBuf::try_from(manifest_file.to_str()?).ok()?;
-        let manifest = ProjectManifest::from_manifest_file(manifest_path).ok()?;
+        let manifest_path = AbsPathBuf::try_from(
+            manifest_file
+                .to_str()
+                .ok_or_else(|| "manifest path is not UTF-8".to_owned())?,
+        )
+        .map_err(|error| format!("invalid manifest path: {error:?}"))?;
+        let manifest = ProjectManifest::from_manifest_file(manifest_path)
+            .map_err(|error| error.to_string())?;
 
         // `no_deps` keeps the load to workspace members, and no sysroot keeps
         // it off the standard library: module reachability needs neither, and
@@ -258,9 +292,14 @@ impl Reachability {
         let cargo_config = CargoConfig {
             no_deps: true,
             set_test,
+            metadata_extra_args: vec!["--offline".into(), "--locked".into()],
+            extra_env: [("RUSTUP_AUTO_INSTALL".into(), Some("0".into()))]
+                .into_iter()
+                .collect(),
             ..CargoConfig::default()
         };
-        let workspace = ProjectWorkspace::load(manifest, &cargo_config, &|_| ()).ok()?;
+        let workspace = ProjectWorkspace::load(manifest, &cargo_config, &|_| ())
+            .map_err(|error| error.to_string())?;
         let test_target_roots = test_target_roots(&workspace);
 
         // `load_out_dirs_from_check: false` skips `cargo check`, so build
@@ -274,7 +313,8 @@ impl Reachability {
             proc_macro_processes: 0,
         };
         let (db, vfs, _proc_macro_client) =
-            load_workspace(workspace, &cargo_config.extra_env, &load_config).ok()?;
+            load_workspace(workspace, &cargo_config.extra_env, &load_config)
+                .map_err(|error| error.to_string())?;
 
         let mut production = HashSet::new();
         let mut reachable = HashSet::new();
@@ -303,7 +343,7 @@ impl Reachability {
             }
         }
 
-        Some(Self {
+        Ok(Self {
             production,
             reachable,
         })
@@ -325,10 +365,10 @@ fn test_target_roots(workspace: &ProjectWorkspace) -> HashSet<PathBuf> {
             continue;
         }
         for &target in &cargo[package].targets {
-            if cargo[target].kind == TargetKind::Test {
-                if let Ok(path) = std::fs::canonicalize(cargo[target].root.as_ref() as &Path) {
-                    roots.insert(path);
-                }
+            if cargo[target].kind == TargetKind::Test
+                && let Ok(path) = std::fs::canonicalize(cargo[target].root.as_ref() as &Path)
+            {
+                roots.insert(path);
             }
         }
     }

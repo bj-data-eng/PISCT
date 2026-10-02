@@ -28,17 +28,18 @@ mod typescript;
 pub mod visitor;
 
 pub use backend::{
-    available_languages, default_languages, BackendRegistry, FileAnalysis, GenericBackend,
-    LanguageBackend, LanguageId, LanguageName, LanguageSelection, LineClass, LogicContext,
-    RustBackend,
+    BackendRegistry, FileAnalysis, GenericBackend, LanguageBackend, LanguageId, LanguageName,
+    LanguageSelection, LineClass, LogicContext, RustBackend, available_languages,
+    default_languages,
 };
 pub use counter::{
-    compute_module_name, count_directory, count_directory_with_options, count_file,
-    count_file_with_filter, count_workspace, CountOptions, CountResult,
+    CountOptions, CountResult, compute_module_name, count_directory, count_directory_with_options,
+    count_file, count_file_with_filter, count_workspace,
 };
 pub use diff::{
-    diff_by_commit, diff_revspec, diff_workdir, sat_sub_u64, CommitDiffStats, CrateDiffStats,
-    DiffOptions, DiffResult, FileChangeType, FileDiffStats, LocsDiff, WorkdirDiffMode,
+    CommitDiffStats, CrateDiffStats, DiffOptions, DiffResult, FileChangeType, FileDiffStats,
+    LocsDiff, WorkdirDiffMode, diff_by_commit, diff_commit, diff_revspec, diff_workdir,
+    sat_sub_u64,
 };
 pub use stats::{CrateStats, FileStats, Locs, ModuleStats};
-pub use visitor::{gather_stats, gather_stats_for_path, VisitorContext};
+pub use visitor::{VisitorContext, gather_stats, gather_stats_for_path};

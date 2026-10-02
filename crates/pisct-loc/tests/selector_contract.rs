@@ -12,11 +12,10 @@ fn unknown_crate_selector_is_rejected() {
     .unwrap();
     fs::create_dir(temp.path().join("src")).unwrap();
     fs::write(temp.path().join("src/lib.rs"), "pub fn production() {}\n").unwrap();
-    assert!(
+    assert!(matches!(
         count_workspace(
             temp.path(),
             CountOptions::new().crates(vec!["unknown".into()])
-        )
-        .is_err()
-    );
+        ), Err(pisct_loc::LocError::UnknownCrate(name)) if name == "unknown"
+    ));
 }

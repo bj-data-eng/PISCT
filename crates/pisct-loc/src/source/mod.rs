@@ -27,8 +27,8 @@ pub mod project;
 pub mod workspace;
 
 pub use filter::{
-    discover_candidates, discover_candidates_in_dirs, discover_files, discover_files_in_dirs,
-    FilterConfig,
+    FilterConfig, discover_candidates, discover_candidates_in_dirs, discover_files,
+    discover_files_in_dirs,
 };
-pub use project::ProjectClassification;
+pub use project::{AnalysisWarning, ProjectClassification};
 pub use workspace::{CrateInfo, WorkspaceInfo};

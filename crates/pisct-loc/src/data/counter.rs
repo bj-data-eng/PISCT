@@ -16,12 +16,12 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+use crate::Result;
 use crate::error::LocError;
 use crate::query::options::{Aggregation, LineTypes};
-use crate::source::filter::{discover_candidates, discover_candidates_in_dirs, FilterConfig};
-use crate::source::project::ProjectClassification;
+use crate::source::filter::{FilterConfig, discover_candidates, discover_candidates_in_dirs};
+use crate::source::project::{AnalysisWarning, ProjectClassification};
 use crate::source::workspace::{CrateInfo, WorkspaceInfo};
-use crate::Result;
 
 use super::backend::BackendRegistry;
 use super::stats::{CrateStats, FileStats, Locs, ModuleStats};
@@ -100,6 +100,9 @@ pub struct CountResult {
     /// count considered. Empty when every glob found something.
     #[serde(default)]
     pub unmatched_globs: Vec<String>,
+    /// Project-level analysis limitations; counts remain available.
+    #[serde(default)]
+    pub warnings: Vec<AnalysisWarning>,
 }
 
 impl CountResult {
@@ -118,6 +121,7 @@ impl CountResult {
             files: self.files.iter().map(|f| f.filter(types)).collect(),
             modules: self.modules.iter().map(|m| m.filter(types)).collect(),
             unmatched_globs: self.unmatched_globs.clone(),
+            warnings: self.warnings.clone(),
         }
     }
 }
@@ -160,9 +164,35 @@ impl CountResult {
 /// ```
 pub fn count_workspace(path: impl AsRef<Path>, options: CountOptions) -> Result<CountResult> {
     let path = path.as_ref();
-    let workspace = WorkspaceInfo::discover(path)?;
+    let workspace = match WorkspaceInfo::discover(path) {
+        Ok(workspace) => workspace,
+        Err(LocError::CargoMetadata(error)) if options.crate_filter.is_empty() => {
+            let directory = if path.is_file() {
+                path.parent().unwrap_or(path)
+            } else {
+                path
+            };
+            let mut result = count_directory_with_options(directory, options)?;
+            result.warnings.insert(0, AnalysisWarning {
+                code: "cargo_membership_unavailable".into(),
+                message: format!("Cargo workspace membership unavailable; fallback covers only requested directory '{}': {error}", directory.display()),
+            });
+            return Ok(result);
+        }
+        Err(LocError::CargoMetadata(error)) => {
+            return Err(LocError::CargoMetadata(format!(
+                "cannot resolve crate selection: {error}"
+            )));
+        }
+        Err(error) => return Err(error),
+    };
     let scope = report_scope(path, &workspace.root);
 
+    for name in &options.crate_filter {
+        if workspace.get_crate(name).is_none() {
+            return Err(LocError::UnknownCrate(name.clone()));
+        }
+    }
     // Globs are written against the workspace root — the same root the report
     // labels rows against — no matter which member the request selected or
     // which directory the caller ran from.
@@ -190,6 +220,7 @@ pub fn count_workspace(path: impl AsRef<Path>, options: CountOptions) -> Result<
     // module graph is the expensive part of the count, and the graph is a
     // property of the workspace, not of any one crate.
     let project = ProjectClassification::load(&workspace.root);
+    result.warnings.extend_from_slice(project.warnings());
 
     // Determine what to include based on aggregation level
     let include_files = matches!(options.aggregation, Aggregation::ByFile);
@@ -476,6 +507,12 @@ pub fn count_directory_with_options(
         return Err(LocError::PathNotFound(path.to_path_buf()));
     }
 
+    if !options.crate_filter.is_empty() {
+        return Err(LocError::CargoMetadata(
+            "cannot resolve crate selection without Cargo workspace membership".into(),
+        ));
+    }
+
     // A directory count labels its rows relative to the requested directory,
     // so that is the root its globs are written against.
     let options = CountOptions {
@@ -495,9 +532,10 @@ pub fn count_directory_with_options(
         Aggregation::ByFile | Aggregation::ByModule
     );
 
-    // Directory counting stays file-local by design: it never searches parent
-    // directories for a Cargo manifest, so it has no module graph to consult.
-    let project = ProjectClassification::empty();
+    // Inspect an explicitly present manifest, but never infer an enclosing
+    // workspace and accidentally expand this directory's requested scope.
+    let project = ProjectClassification::load(path);
+    result.warnings.extend_from_slice(project.warnings());
 
     for file_path in candidates
         .into_iter()

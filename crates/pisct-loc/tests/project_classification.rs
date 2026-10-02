@@ -19,8 +19,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use pisct_loc::{
-    count_directory, count_workspace, diff_by_commit, diff_revspec, diff_workdir, Aggregation,
-    CountOptions, CountResult, DiffOptions, FilterConfig, LineTypes, Locs, WorkdirDiffMode,
+    Aggregation, CountOptions, CountResult, DiffOptions, FilterConfig, LineTypes, Locs,
+    WorkdirDiffMode, count_directory, count_workspace, diff_by_commit, diff_revspec, diff_workdir,
 };
 use tempfile::TempDir;
 
@@ -841,7 +841,9 @@ fn a_per_commit_diff_reads_each_commits_own_role_declarations() {
     write(
         root,
         "crates/harness/src/lib.rs",
-        &format!("{HARNESS_LIB}\npub fn assert_empty(actual: &str) {{\n    assert!(actual.is_empty());\n}}\n"),
+        &format!(
+            "{HARNESS_LIB}\npub fn assert_empty(actual: &str) {{\n    assert!(actual.is_empty());\n}}\n"
+        ),
     );
     let third = commit(root, "add another assertion");
 

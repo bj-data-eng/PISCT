@@ -7,8 +7,8 @@
 use std::ops::Range;
 
 use ra_ap_syntax::{
-    ast::{self, HasAttrs},
     AstNode, AstToken, Edition, NodeOrToken, SourceFile, SyntaxKind, SyntaxNode, TextRange,
+    ast::{self, HasAttrs},
 };
 
 use super::backend::{FileAnalysis, LanguageId, LineClass, LogicContext};
@@ -131,14 +131,14 @@ impl RustLineClassifier<'_> {
                 continue;
             }
 
-            if let Some(item) = ast::AssocItem::cast(node) {
-                if attrs_mark_test(item.attrs()) {
-                    self.mark_range(
-                        item.syntax().text_range(),
-                        LineClass::Logic(LogicContext::Tests),
-                        false,
-                    );
-                }
+            if let Some(item) = ast::AssocItem::cast(node)
+                && attrs_mark_test(item.attrs())
+            {
+                self.mark_range(
+                    item.syntax().text_range(),
+                    LineClass::Logic(LogicContext::Tests),
+                    false,
+                );
             }
         }
     }

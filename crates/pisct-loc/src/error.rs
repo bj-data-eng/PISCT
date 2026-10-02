@@ -13,9 +13,17 @@ pub enum LocError {
         source: std::io::Error,
     },
 
+    /// A directory could not be traversed completely.
+    #[error("failed to traverse '{path}': {message}")]
+    Traversal { path: PathBuf, message: String },
+
     /// Failed to parse Cargo.toml or workspace metadata
     #[error("failed to parse cargo metadata: {0}")]
     CargoMetadata(String),
+
+    /// A requested crate name is not a discovered workspace member.
+    #[error("unknown workspace crate: {0}")]
+    UnknownCrate(String),
 
     /// Invalid glob pattern
     #[error("invalid glob pattern '{pattern}': {message}")]

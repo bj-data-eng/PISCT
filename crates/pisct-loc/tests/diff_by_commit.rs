@@ -1,7 +1,7 @@
 //! Behavior of `diff_by_commit` against real temporary Git repositories.
 //!
 //! These tests pin the Git semantics the Spec fixes: range membership for
-//! two-dot, three-dot, and single-revision forms; `git rev-list` traversal
+//! two-dot, three-dot, and single-revision forms; `git rev-list --date-order` traversal
 //! order as the default row order; first-parent comparison for merges; the
 //! empty tree for roots; a row for empty and fully-filtered commits; churn
 //! totals; distinct file counts; accumulated skipped changes; and a clear
@@ -14,7 +14,7 @@
 use std::path::Path;
 use std::process::Command;
 
-use pisct_loc::{diff_by_commit, DiffOptions, FilterConfig, LanguageSelection, LineTypes};
+use pisct_loc::{DiffOptions, FilterConfig, LanguageSelection, LineTypes, diff_by_commit};
 use tempfile::TempDir;
 
 /// Run git in `dir` with a pinned identity and timestamp so commit hashes
@@ -178,7 +178,7 @@ fn merge_commits_use_the_first_parent_and_totals_measure_churn() {
 
     // The merge is the newest commit, so traversal puts it first; the merged
     // branch's commit is also selected as its own row.
-    let by_subject: std::collections::HashMap<&str, i64> = result
+    let by_subject: std::collections::HashMap<&str, i128> = result
         .commits
         .iter()
         .map(|c| (c.subject.as_str(), c.diff.net_code()))
@@ -381,9 +381,10 @@ fn hashes_are_the_first_eight_lowercase_hex_characters() {
     let hash = &result.commits[0].hash;
     assert_eq!(hash.len(), 8);
     assert_eq!(*hash, short(&rev(p, "HEAD")));
-    assert!(hash
-        .chars()
-        .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
+    assert!(
+        hash.chars()
+            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+    );
 }
 
 #[test]
@@ -450,4 +451,37 @@ fn a_shallow_clones_missing_parent_is_an_error_not_a_dropped_row() {
         err.to_string().contains("shallow"),
         "the error should point at the shallow history: {err}"
     );
+}
+
+#[test]
+fn merged_history_matches_explicit_git_date_order() {
+    let dir = init_repo();
+    let p = dir.path();
+    std::fs::write(p.join("base.rs"), "fn base() {}\n").unwrap();
+    commit_all(p, "base");
+    git(p, &["checkout", "-qb", "feature"]);
+    std::fs::write(p.join("feature.rs"), "fn feature() {}\n").unwrap();
+    git(p, &["add", "-A"]);
+    git_at(p, "2024-01-04T00:00:00Z", &["commit", "-qm", "feature"]);
+    git(p, &["checkout", "-q", "main"]);
+    std::fs::write(p.join("main.rs"), "fn main_branch() {}\n").unwrap();
+    git(p, &["add", "-A"]);
+    git_at(p, "2024-01-03T00:00:00Z", &["commit", "-qm", "main"]);
+    // The merge's date is older than both children. Topology still puts it first.
+    git_at(
+        p,
+        "2024-01-02T00:00:00Z",
+        &["merge", "-q", "--no-ff", "-m", "merge", "feature"],
+    );
+    let expected = git_stdout(p, &["rev-list", "--date-order", "main~2..main"]);
+    let expected: Vec<String> = expected.lines().map(short).collect();
+    let result = diff_by_commit(p, "main~2..main", DiffOptions::new()).unwrap();
+    let observed: Vec<String> = result
+        .commits
+        .iter()
+        .map(|commit| commit.hash.clone())
+        .collect();
+    assert_eq!(observed, expected);
+    assert_eq!(result.commits[0].subject, "merge");
+    assert_eq!(result.total.added.code, 3);
 }

@@ -5,10 +5,23 @@
 
 use std::path::{Path, PathBuf};
 
-use cargo_metadata::{MetadataCommand, Package};
+use cargo_metadata::{Metadata, MetadataCommand, Package};
 
-use crate::error::LocError;
 use crate::Result;
+use crate::error::LocError;
+
+/// Inspect only the supplied project's manifests without acquiring dependencies
+/// or changing its lockfile. Child environment does not affect other analyses.
+pub(crate) fn metadata(manifest: &Path) -> Result<Metadata> {
+    MetadataCommand::new()
+        .manifest_path(manifest)
+        .current_dir(manifest.parent().unwrap_or(Path::new(".")))
+        .no_deps()
+        .other_options(vec!["--offline".into(), "--locked".into()])
+        .env("RUSTUP_AUTO_INSTALL", "0")
+        .exec()
+        .map_err(|error| LocError::CargoMetadata(error.to_string()))
+}
 
 /// Information about a crate in a workspace.
 #[derive(Debug, Clone)]
@@ -153,10 +166,8 @@ impl WorkspaceInfo {
             return Err(LocError::CargoTomlNotFound(path.to_path_buf()));
         };
 
-        let metadata = MetadataCommand::new()
-            .manifest_path(&manifest_path)
-            .exec()
-            .map_err(|e| LocError::CargoMetadata(e.to_string()))?;
+        let manifest_path = std::fs::canonicalize(manifest_path)?;
+        let metadata = metadata(&manifest_path)?;
 
         let root = metadata.workspace_root.into_std_path_buf();
 
