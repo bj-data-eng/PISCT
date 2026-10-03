@@ -192,6 +192,53 @@ fn renaming_between_languages_transfers_source_to_the_correct_tables() {
 }
 
 #[test]
+fn cross_language_member_moves_preserve_each_sides_owner_and_module() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    git(root, &["init", "--quiet"]);
+    write(
+        root,
+        "Cargo.toml",
+        "[workspace]\nmembers = [\"member\"]\nresolver = \"2\"\n",
+    );
+    write(
+        root,
+        "member/Cargo.toml",
+        "[package]\nname = \"member\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    );
+    write(root, "member/src/lib.rs", "pub fn library() {}\n");
+    write(root, "checks/lib/source.py", "value = 1\n");
+    fs::create_dir_all(root.join("member/tools")).unwrap();
+    git(root, &["add", "."]);
+    git(root, &["commit", "--quiet", "-m", "initial"]);
+    git(
+        root,
+        &["mv", "checks/lib/source.py", "member/tools/source.ts"],
+    );
+    for committed in [false, true] {
+        if committed {
+            git(root, &["commit", "--quiet", "-m", "move between languages"]);
+        }
+        for (group, old, new) in [
+            ("crate", "Unassigned", "member"),
+            ("module", "checks::lib", "member::tools"),
+            ("file", "checks/lib/source.py", "member/tools/source.ts"),
+        ] {
+            let args = if committed {
+                vec!["loc", "commit", "HEAD", "--group", group, "--json"]
+            } else {
+                vec!["loc", "diff", "--staged", "--group", group, "--json"]
+            };
+            let report = valid_json(&invoke(root, &args));
+            assert_eq!(table(&report, "python")["items"][0]["label"], old);
+            assert_eq!(table(&report, "typescript")["items"][0]["label"], new);
+            assert_eq!(table(&report, "python")["total"]["removed"]["code"], 1);
+            assert_eq!(table(&report, "typescript")["total"]["added"]["code"], 1);
+        }
+    }
+}
+
+#[test]
 fn filtered_history_top_preserves_commit_order_across_languages() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
