@@ -5060,7 +5060,7 @@ dependencies = [
 
 [[package]]
 name = "pisct-cli"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "clap",
  "flate2",
@@ -5139,7 +5139,7 @@ dependencies = [
 
 [[package]]
 name = "pisct-loc"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "cargo_metadata 0.18.1",
  "get-size2",
