@@ -235,7 +235,52 @@ fn cross_language_member_moves_preserve_each_sides_owner_and_module() {
             assert_eq!(table(&report, "python")["total"]["removed"]["code"], 1);
             assert_eq!(table(&report, "typescript")["total"]["added"]["code"], 1);
         }
+        let args = if committed {
+            vec!["loc", "commit", "HEAD", "--crate", "member", "--json"]
+        } else {
+            vec!["loc", "diff", "--staged", "--crate", "member", "--json"]
+        };
+        let selected = valid_json(&invoke(root, &args));
+        assert_eq!(selected["tables"].as_array().unwrap().len(), 1);
+        assert_eq!(selected["tables"][0]["language"], "typescript");
+        assert_eq!(selected["total"]["removed"]["code"], 0);
+        assert_eq!(selected["total"]["added"]["code"], 1);
+        assert_eq!(selected["file_count"], 1);
+        let base = if committed {
+            vec!["loc", "commit", "HEAD"]
+        } else {
+            vec!["loc", "diff", "--staged"]
+        };
+        let mut args = base.clone();
+        args.extend(["--lang", "python", "--group", "crate", "--json"]);
+        let python = valid_json(&invoke(root, &args));
+        assert_eq!(table(&python, "python")["items"][0]["label"], "Unassigned");
+        let mut args = base;
+        args.extend(["--lang", "python", "--crate", "member", "--json"]);
+        let python = valid_json(&invoke(root, &args));
+        assert!(python["tables"].as_array().unwrap().is_empty());
+        assert_eq!(python["total"]["removed"]["code"], 0);
+        assert_eq!(python["file_count"], 0);
     }
+    let history = valid_json(&invoke(
+        root,
+        &[
+            "loc", "diff", "HEAD~1", "--group", "commit", "--crate", "member", "--json",
+        ],
+    ));
+    assert_eq!(history["tables"].as_array().unwrap().len(), 1);
+    assert_eq!(history["tables"][0]["language"], "typescript");
+    assert_eq!(history["total"]["removed"]["code"], 0);
+    assert_eq!(history["total"]["added"]["code"], 1);
+    let history = valid_json(&invoke(
+        root,
+        &[
+            "loc", "diff", "HEAD~1", "--group", "commit", "--lang", "python", "--crate", "member",
+            "--json",
+        ],
+    ));
+    assert!(history["tables"].as_array().unwrap().is_empty());
+    assert_eq!(history["total"]["removed"]["code"], 0);
 }
 
 #[test]
