@@ -593,12 +593,21 @@ pub fn diff_workdir(
             continue;
         }
 
-        // Aggregate into total
-        total += file_diff
-            .iter()
-            .fold(LocsDiff::new(), |sum, file| sum + file.diff);
-        file_count += 1;
+        let split_languages = renames_between_backends(change.old_path.as_deref(), &path);
+        let mut counted = false;
         for file_diff in file_diff {
+            let crate_info = if split_languages {
+                filtered_workspace
+                    .as_ref()
+                    .and_then(|ws| ws.crate_for_path(&file_diff.path))
+            } else {
+                crate_info
+            };
+            if !options.crate_filter.is_empty() && crate_info.is_none() {
+                continue;
+            }
+            total += file_diff.diff;
+            counted = true;
             // Aggregate into crate stats if applicable
             if include_crates && let Some(crate_info) = crate_info {
                 let crate_stats_entry =
@@ -620,6 +629,7 @@ pub fn diff_workdir(
                 files.push(file_diff);
             }
         }
+        file_count += usize::from(counted);
     }
 
     // Convert crate stats map to vec
@@ -1537,11 +1547,21 @@ fn diff_trees(
             continue;
         }
 
-        total += file_diff
-            .iter()
-            .fold(LocsDiff::new(), |sum, file| sum + file.diff);
-        file_count += 1;
+        let split_languages = renames_between_backends(change.old_path.as_deref(), &path);
+        let mut counted = false;
         for file_diff in file_diff {
+            let crate_info = if split_languages {
+                filtered_workspace
+                    .as_ref()
+                    .and_then(|ws| ws.crate_for_path(&file_diff.path))
+            } else {
+                crate_info
+            };
+            if !options.crate_filter.is_empty() && crate_info.is_none() {
+                continue;
+            }
+            total += file_diff.diff;
+            counted = true;
             if include_crates && let Some(crate_info) = crate_info {
                 let crate_stats_entry =
                     crate_stats
@@ -1561,6 +1581,7 @@ fn diff_trees(
                 files.push(file_diff);
             }
         }
+        file_count += usize::from(counted);
     }
 
     let crates: Vec<CrateDiffStats> = crate_stats.into_values().collect();
@@ -1776,11 +1797,25 @@ pub fn diff_by_commit(
             {
                 continue;
             }
+            let split_languages = renames_between_backends(change.old_path.as_deref(), &path);
+            let mut counted = false;
             for file in file_diff {
+                if split_languages
+                    && !options.crate_filter.is_empty()
+                    && filtered_workspace
+                        .as_ref()
+                        .and_then(|ws| ws.crate_for_path(&file.path))
+                        .is_none()
+                {
+                    continue;
+                }
                 commit_diff += file.diff;
                 commit_files.push(file);
+                counted = true;
             }
-            touched.insert(path);
+            if counted {
+                touched.insert(path);
+            }
         }
 
         total += commit_diff;
@@ -2140,6 +2175,12 @@ fn compute_file_diff(
         new_content: change.new_oid.map(|oid| read_blob(repo, oid)).transpose()?,
     };
     compute_workdir_file_diff(&change, path, old_project, new_project, filter)
+}
+
+/// Detect backend transitions independently of the active language selection.
+fn renames_between_backends(old_path: Option<&Path>, path: &Path) -> bool {
+    let registry = BackendRegistry::new();
+    old_path.is_some_and(|old| registry.language_for_path(old) != registry.language_for_path(path))
 }
 
 /// Whether the command's language selection has a backend for this path.

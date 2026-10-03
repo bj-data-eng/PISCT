@@ -545,7 +545,11 @@ fn build_diff_items(
                 };
                 let label = if let Some(owner) = owners.get(&file.path) {
                     let src = owner.path.join("src");
-                    let root = if src.exists() { &src } else { &owner.path };
+                    let root = if path.starts_with(&src) {
+                        &src
+                    } else {
+                        &owner.path
+                    };
                     let local = compute_module_name(&path, root);
                     if local.is_empty() {
                         owner.name.clone()
