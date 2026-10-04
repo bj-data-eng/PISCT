@@ -41,11 +41,12 @@ not the caller's decision to adopt the plan.
   hidden work. Numeric or symbolic identifiers are stable addresses, not implicit
   dependency edges.
 - Dependencies reflect real ordering; independent work is not needlessly
-  serialized. Edges do not cross a supplied hierarchy boundary unless the
-  candidate explicitly models and justifies that relationship.
+  serialized. Edges identify required outcomes or inputs, with evidence for the
+  prerequisite; hierarchy alone neither establishes nor forbids an edge.
 - Each delivery unit has a cohesive outcome, required context, owning repository
-  scope, observable exit evidence, and handoff. A dependency on a larger unit
-  requires that unit's complete stated outcome, not an arbitrary internal step.
+  scope, observable exit evidence, and handoff. A dependency names the smallest
+  sufficient prerequisite; it does not require completion of an entire larger
+  unit unless that complete outcome is genuinely needed.
 - Sequence material explains dependency structure instead of duplicating
   implementation instructions.
 - Future detail is permitted when justified. Prefer enough near-term detail to
@@ -69,14 +70,15 @@ not the caller's decision to adopt the plan.
 
 ## Replacement Planning
 
-When the candidate replaces accepted or already-issued planning, inspect the
-exact base, changed selection, incident or defect references, and lineage.
-Preserve issued identity, immutable history, and unaffected work. Move or
-reallocate work only where the supplied model permits it. Review exact
-replacement and remediation targets and their lineage for blocking findings.
-Do not require later execution bindings or remediation completion before the
-replacement candidate itself can be judged. Advice is not implementation
-authority.
+When reviewing revised planning, compare affected requirements and work against
+the supplied base. Preserve product commitments, requirement coverage, meaningful
+references, unaffected work, and explicit human constraints. Combining, splitting,
+moving, or reordering agent-defined work is valid when justified by current
+evidence and within caller authority; prior issuance or acceptance does not make
+its structure permanent. Check for lost requirements, genuine prerequisite
+violations, and active ownership conflicts. Do not require later execution
+bindings or remediation completion before the candidate itself can be judged.
+Advice is not implementation authority.
 
 Concurrent drafting and review are valid when permitted by the caller. Identify
 concrete live-owner conflicts from the supplied evidence; do not demand a global

@@ -35,9 +35,13 @@ not routine implementation details. Do not create an unrequested planning store,
 mandatory hierarchy, or duplicate durable plan.
 
 Preserve product commitments, consequential decisions, and explicit human
-execution constraints. Agent-selected sequencing, delegation, command matrices,
-and review cadence remain revisable against current policy, risk, and evidence;
+execution constraints. Agent-selected issue decomposition, grouping, dependency
+order, sequencing, delegation, command matrices, and review cadence remain
+revisable against current policy, risk, and evidence;
 routine in-scope adjustments need no separate approval or planning-review cycle.
+Combine, split, or reorder work when a simpler route preserves requirement
+coverage, ownership, and genuine prerequisites. Reconcile affected active
+assignments and update existing tracking within the task's write authority.
 Acceptance, repetition, or a prior review does not by itself make those choices
 binding. An agent's claim that the user requires a procedure is not independent
 authorization; rely on the user's actual direction. Link general workflow to its

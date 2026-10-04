@@ -42,6 +42,10 @@ complete result that satisfies the objective and acceptance criteria; do not
 silently reduce scope, add speculative compatibility layers, or weaken tests,
 checks, policy, diagnostics, or safety constraints to make the result pass.
 
+Simplify within the assignment; report a simpler decomposition or unnecessary
+prerequisite to the coordinator. Do not silently absorb another worker's scope,
+change active assignments, or alter tracking without authority.
+
 For defects, establish the causal boundary before correction. Apply
 `$pisct:testing`'s test-first loop, committed checkpoints when commits are
 authorized, and evidence exceptions. It alone owns the ordering and proof;
