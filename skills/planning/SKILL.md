@@ -1,13 +1,13 @@
 ---
 name: planning
-description: Develop and revise a complete engineering plan through investigation and user clarification, then store it in a workspace Plans ledger. Use only when the user explicitly requests this skill.
+description: Develop and revise a complete engineering plan through investigation and user clarification. Save it in the task's authorized destination when requested. Use only when the user explicitly requests this skill.
 ---
 
 # Planning
 
-Use only at the user's direction. This skill supports planning and its storage;
-it does not start implementation. Limit writes to owned temporary drafting files
-and the selected workspace's Plans ledger. Preserve the user's existing commit,
+Use only at the user's direction. This skill supports planning; it does not start
+implementation. Limit writes to owned temporary drafting files and the task's
+authorized plan destination. Preserve the user's existing commit,
 publication, and other delivery authority when describing the planned work.
 
 ## Investigate The Current State
@@ -18,9 +18,9 @@ can establish from product preferences that require the user. Investigate the
 former directly; do not ask the user to locate facts available in the repository.
 Use non-mutating exploration to test feasibility without implementing the plan.
 
-When continuing an existing plan, read its exact revision and relevant current
-source. Preserve its identity and unaffected decisions, and identify the changes
-needed from new evidence or user direction.
+When continuing an existing plan, read its current document and relevant source;
+use an exact revision when the task depends on those bytes. Follow
+`$pisct:coordination` for preserving commitments and refining execution choices.
 
 ## Clarify Intent And Implementation
 
@@ -58,9 +58,12 @@ review acceptance does not replace the user's acceptance of a plan.
 ## Draft And Present The Plan
 
 Create a unique `/tmp/pisct-plan-*/plan.md` and use ordinary line-wise edits as
-the plan develops. For a revision, populate the file from the selected stored
-body first. Keep incomplete drafts in the temporary file; store complete
-candidates using [Plans ledger storage](references/plans-ledger.md).
+the plan develops. For a revision, populate the file from the existing plan first.
+Keep incomplete drafts in the temporary file. Present the proposal in the
+conversation unless saving is requested by the user or applicable repository
+guidance. Use one existing plan home; do not create a parallel record. Saving to
+an external system requires authority for that write. Only when a Plans ledger
+is selected, use [Plans ledger storage](references/plans-ledger.md).
 
 Write a clear title, brief summary, and a few focused sections, normally
 implementation changes, verification, and assumptions. Adapt headings to the
@@ -75,8 +78,10 @@ abandoned drafts, and progress logs out of it. State any remaining material
 question in the conversation and continue clarification before presenting a
 complete proposal. A follow-up change produces a complete replacement document.
 
-Present the complete proposal with its exact stored revision address. Record
-acceptance only from the user; implementation requires subsequent user direction.
-After successful storage and handoff, remove owned temporary files. If validation
-or storage fails, retain the unsaved draft and report its exact path and the
-limitation; do not claim it was stored.
+Present the complete proposal. When saving is requested, follow the destination's
+validation and write requirements, verify the saved content, and report its
+location. Record acceptance only from the user; implementation requires
+subsequent user direction. After successful presentation or verified saving and
+handoff, remove owned temporary files. If required validation or saving fails,
+retain the unsaved draft and report its exact path and the limitation; do not
+claim it was stored.

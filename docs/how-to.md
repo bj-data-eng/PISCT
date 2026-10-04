@@ -68,20 +68,23 @@ ledger guard. A stale registry guard requires a fresh list and reconsideration.
 For registering, relocating, or unregistering a workspace, use the respective
 `workspace` leaf help; unregistering preserves its database files.
 
-## Develop and store a plan
+## Develop a plan
 
-Explicitly invoke `$pisct:planning` with your intended task and workspace. The
+Explicitly invoke `$pisct:planning` with your intended task. The
 skill investigates the current evidence, asks material questions, and drafts a
-complete Markdown proposal in a unique `/tmp/pisct-plan-*/plan.md`. It validates
-the draft before storing it in an ordinary **Plans** ledger. Its required fields
-are `title`, `status`, and `body`; status choices are `proposed`, `accepted`,
-`completed`, and `withdrawn`.
+complete Markdown proposal in a unique `/tmp/pisct-plan-*/plan.md`. It presents the
+proposal in the conversation unless you or your repository guidance request
+saving it. Saving follows the authorized destination's requirements, with
+readback before claiming success. Acceptance comes from you, and implementation
+needs subsequent direction. Ordinary coordination does not invoke planning
+automatically.
 
-The skill inspects existing ledgers before creating one and asks you to resolve
-ambiguous or incompatible candidates. It presents the proposal and its exact
-revision address. Substantive edits revise the same row, preserving earlier
-versions. Acceptance comes from you, and implementation needs subsequent
-direction. Ordinary coordination does not invoke planning automatically.
+If you select an ordinary **Plans** ledger, specify the workspace. The skill
+validates the draft and inspects existing ledgers before creating one, asking
+you to resolve ambiguous or incompatible candidates. Required fields are `title`,
+`status`, and `body`; status choices are `proposed`, `accepted`, `completed`, and
+`withdrawn`. It verifies and presents the exact saved revision. Substantive edits
+revise the same row, preserving earlier versions.
 
 To check an independently authored document before storing it:
 

@@ -1,5 +1,8 @@
 # Plans Ledger Storage
 
+Load this reference only when the task selects a Plans ledger for plan storage.
+It does not require a ledger for other planning destinations.
+
 Use [ledger guidance](../../coordination/references/ledger.md) for CLI discovery,
 workspace selection, schemas, revision guards, and atomic writes. Inspect the
 selected executable's help before relying on a command. Run

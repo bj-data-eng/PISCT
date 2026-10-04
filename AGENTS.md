@@ -32,8 +32,8 @@ The CLI administers explicitly named workspaces and their ledgers. Its registry 
 
 Optional project membership groups registered workspaces without changing their
 names, addresses, databases, or workspace guards. Registry guards own membership
-updates. `$pisct:planning` is explicitly invoked; its Plans ledger uses ordinary
-typed rows and does not create an execution lifecycle.
+updates. `$pisct:planning` is explicitly invoked; optional Plans-ledger storage
+uses ordinary typed rows and does not create an execution lifecycle.
 
 The dashboard presents ledger data read-only. The host composes its retained owners and does not perform repository mutations, testing, publication, or hidden background work. The startup admission guard covers only Turso startup; preserve its stable lock file, nonblocking acquisition, and bounded asynchronous admission wait.
 

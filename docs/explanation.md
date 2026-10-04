@@ -28,10 +28,12 @@ rows to change together within one ledger.
 
 These records can hold findings, inventories, or plans. An explicitly invoked
 planning skill guides an external agent through investigation, clarification,
-and authoring, then stores a complete document in an ordinary Plans ledger.
-Plan statuses are informational, and revisions supply history without a special
-planning storage model. PISCT itself does not run agents, track an execution
-lifecycle, generate project artifacts, or coordinate delivery.
+and authoring. The proposal is presented in the conversation or saved in the
+task's authorized destination when requested. An ordinary Plans ledger is one
+optional destination: its statuses are informational, and revisions supply
+history without a special planning storage model. PISCT itself does not run
+agents, track an execution lifecycle, generate project artifacts, or coordinate
+delivery.
 
 ## Presentation preserves the original text
 

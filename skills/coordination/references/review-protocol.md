@@ -40,6 +40,11 @@ generated artifact is part of the basis, verify its identity, ancestry or base,
 changed paths, repository ownership, and authoritative generator as applicable.
 Make sure the evidence actually covers the stated scope and criteria.
 
+Judge the product outcome against actual requirements and applicable current
+policy. Departing from agent-selected sequencing, delegation, or command choices
+is not a blocking finding when equivalent sufficient evidence exists. Preserve
+explicit human execution constraints and required engineering checks.
+
 Reuse check evidence only when its source, relevant inputs, configuration,
 features, dependencies, and toolchain still match. Run only narrow commands the
 caller authorized and the focused rubric needs; do not repeat broad suites merely

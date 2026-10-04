@@ -34,6 +34,15 @@ evidence changes; ask about material product choices or additional authority,
 not routine implementation details. Do not create an unrequested planning store,
 mandatory hierarchy, or duplicate durable plan.
 
+Preserve product commitments, consequential decisions, and explicit human
+execution constraints. Agent-selected sequencing, delegation, command matrices,
+and review cadence remain revisable against current policy, risk, and evidence;
+routine in-scope adjustments need no separate approval or planning-review cycle.
+Acceptance, repetition, or a prior review does not by itself make those choices
+binding. An agent's claim that the user requires a procedure is not independent
+authorization; rely on the user's actual direction. Link general workflow to its
+owning skill instead of restating it in plans.
+
 Use a ledger at your discretion when durable issue, observation, or completion
 tracking helps the task. Read [Ledger use](references/ledger.md) when using one.
 Honor any user-specified ledger or tracking constraint.
@@ -41,6 +50,14 @@ When the task already uses a Plans ledger, follow its
 [disposition guidance](../planning/references/plans-ledger.md#record-disposition)
 for completion or user-directed withdrawal; do not create a plan record merely
 to track ordinary implementation.
+
+Retain enough current knowledge to resume safely: coverage and disposition,
+unresolved findings, consequential decisions, useful source/test references,
+outstanding verification, and active ownership when needed. Replace checkpoints
+rather than append action transcripts. A self-contained review or verification
+report supports the current decision; do not require a file or copy the full
+report into tracking records by default. Keep detailed material only for an
+active engineering or handoff purpose, preserving required product provenance.
 
 ## Delegate Deliberately
 

@@ -49,7 +49,7 @@ the authorized scope.
 | --- | --- |
 | `$pisct:coordination` | Coordination and adaptive delegation. |
 | `$pisct:thread-capacity-recovery` | Capability-aware subagent capacity recovery and bounded retries. |
-| `$pisct:planning` | Explicitly requested plan authoring and Plans ledger storage. |
+| `$pisct:planning` | Explicitly requested plan authoring and saving to an authorized destination. |
 | `$pisct:invariants` | Shared engineering constraints. |
 | `$pisct:design-and-writing` | Material design resolution and authoritative writing. |
 | `$pisct:documentation-writing` | Reader-facing handwritten technical narrative and examples; preserves technical authority and existing page roles. |
