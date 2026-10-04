@@ -1,6 +1,6 @@
 ---
 name: coordination
-description: Coordinate a repository outcome from user-approved planning through proportionate implementation, verification, and review, with adaptive subagent use.
+description: Coordinate an authorized repository outcome through planning, proportionate implementation, verification, and review, with adaptive subagent use.
 ---
 
 # Coordination
