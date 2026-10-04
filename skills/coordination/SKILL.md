@@ -167,6 +167,18 @@ Blocking findings prevent accepting the affected result. Advisory improvements
 grant no implementation authority. Correct in scope, recheck invalidated evidence,
 and obtain fresh independent judgment where the requested review requires it.
 
+Before closing work, assess each advisory and choose its disposition:
+
+1. **Apply now:** worthwhile, small, and within the current scope.
+2. **Defer:** worthwhile but separate work; preserve a concise actionable issue
+   in the existing backlog within tracking authority, or report the follow-up
+   when that authority is absent.
+3. **Dismiss:** speculative, low value, already covered, or not worth the cost.
+
+Acceptance does not require implementing advisories. For deferred work, retain
+the problem, benefit, and relevant source location rather than the review
+transcript; combine related suggestions when they share one actionable cause.
+
 Create authorized logical commits at coherent validated points, with proposed
 and actual-message validation under `$pisct:git-commits`. Standing authority
 includes amending unpublished commits. Do not batch unrelated
