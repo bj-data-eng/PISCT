@@ -43,9 +43,10 @@ Combine, split, or reorder work when a simpler route preserves requirement
 coverage, ownership, and genuine prerequisites. Reconcile affected active
 assignments and update existing tracking within the task's write authority.
 Acceptance, repetition, or a prior review does not by itself make those choices
-binding. An agent's claim that the user requires a procedure is not independent
-authorization; rely on the user's actual direction. Link general workflow to its
-owning skill instead of restating it in plans.
+binding. Honor the available user instructions and the caller's authorized brief.
+Handoffs should distinguish explicit constraints from agent-selected methods;
+workers need not reconstruct the original conversation. Link general workflow
+to its owning skill instead of restating it in plans.
 
 Use a ledger at your discretion when durable issue, observation, or completion
 tracking helps the task. Read [Ledger use](references/ledger.md) when using one.
