@@ -61,12 +61,22 @@ decomposition.
 
 Inspect functional duplication, multi-responsibility functions and modules,
 repeated policy interpretation, coherent shared test setup, ripple-edit coupling,
-and obsolete indirection. Each finding must include the shared protocol's evidence
-plus the maintenance consequence, proposed ownership boundary, behavior to
-preserve, and needed characterization evidence. Size, lint output, tiny
-repetition, style, hypothetical reuse, and unsupported performance claims alone
-do not justify a finding. Do not prescribe a broad rewrite or unresolved product
-choice as a mechanical refactor.
+and obsolete indirection. Look for unused configuration or extension points,
+single-caller layers, wrappers that only delegate, and functionality already
+provided by the standard library, platform, or an existing repository owner.
+These are candidates, not findings by themselves: inspect actual callers,
+including dynamic references, and the invariants, lifecycle, compatibility, and
+test seams a boundary protects. Verify semantic equivalence before recommending
+a replacement; name its concrete API or owner.
+
+Each finding must include the shared protocol's evidence plus the maintenance
+consequence, proposed ownership boundary, behavior to preserve, and needed
+characterization evidence. Within each severity, rank opportunities by expected
+maintenance benefit and correction cost. Size, lint output, tiny repetition,
+style, hypothetical reuse, and unsupported performance claims alone do not
+justify a finding; removed lines or dependencies are not the success criterion.
+Do not prescribe a broad rewrite or unresolved product choice as a mechanical
+refactor.
 
 Read relevant prior findings and resolutions at their exact identities when the
 caller supplies them. Preserve unresolved blocking evidence without inventing a

@@ -40,6 +40,15 @@ tests are green:
     when commits are in scope, represented by coherent commits.
 11. Focused and configured verification matches the task and is credible.
 
+Within the changed code and affected callers, look for newly introduced unused
+flexibility, delegating layers, duplicate helpers, and functionality already
+provided by the standard library, platform, or an existing repository owner.
+Check actual use and protected semantics before suggesting a concrete
+replacement; a single implementation or fewer lines does not establish an
+improvement. Simplification opportunities remain advisory unless evidence
+establishes a defect or violated requirement. Keep them within the supplied
+change boundary rather than initiating a repository-wide architectural audit.
+
 For instruction changes, also verify one owner per decision, discriminating
 triggers, direct routing only where a real condition exists, exact skill or role
 bindings when the system defines them, preserved authority and safety boundaries,
