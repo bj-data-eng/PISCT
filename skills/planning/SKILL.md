@@ -69,6 +69,8 @@ Write a clear title, brief summary, and a few focused sections, normally
 implementation changes, verification, and assumptions. Adapt headings to the
 work. Cover objectives, boundaries, design, interfaces, sequencing, verification,
 assumptions, and delivery authority without creating a heading for each item.
+Distinguish required outcomes and constraints from the current implementation
+approach; authorship or acceptance does not make that approach immutable.
 Group compact bullets by behavior or subsystem; name files only when they
 disambiguate ownership. Scale detail to complexity and resolve material decisions
 without repetitive explanations, speculative policies, or file inventories.
@@ -76,12 +78,15 @@ without repetitive explanations, speculative policies, or file inventories.
 The document must stand alone as the current intended work. Keep conversation,
 abandoned drafts, and progress logs out of it. State any remaining material
 question in the conversation and continue clarification before presenting a
-complete proposal. A follow-up change produces a complete replacement document.
+complete proposal. Revise the operative document as decisions change, replacing
+obsolete sections so continuation uses the current approach and remaining
+requirements rather than superseded instructions.
 
 Present the complete proposal. When saving is requested, follow the destination's
 validation and write requirements, verify the saved content, and report its
-location. Record acceptance only from the user; implementation requires
-subsequent user direction. After successful presentation or verified saving and
-handoff, remove owned temporary files. If required validation or saving fails,
-retain the unsaved draft and report its exact path and the limitation; do not
-claim it was stored.
+location. Follow the task's decision and delivery authority for acceptance and
+implementation; planning-only work does not authorize implementation. Routine
+in-scope revisions of authorized work need no renewed acceptance. After successful
+presentation or verified saving and handoff, remove owned temporary files. If
+required validation or saving fails, retain the unsaved draft and report its exact
+path and the limitation; do not claim it was stored.

@@ -41,7 +41,8 @@ changed paths, repository ownership, and authoritative generator as applicable.
 Make sure the evidence actually covers the stated scope and criteria.
 
 Judge the product outcome against actual requirements and applicable current
-policy. Departing from agent-selected issue decomposition, grouping, dependency
+policy. Plan acceptance does not make its implementation approach immutable.
+Departing from the plan's issue decomposition, grouping, dependency
 order, sequencing, delegation, or command choices is not a blocking finding when
 requirement coverage and equivalent sufficient evidence are preserved. Preserve
 genuine prerequisites, explicit human execution constraints, and required

@@ -45,8 +45,10 @@ revisions of a plan replace its own row, not a duplicate plan record.
    text or hand-escape it into JSON. If the file changes after validation,
    revalidate before saving.
 4. Use the existing ledger create/apply-batch commands with their observed guards
-   and sorted typed cells. Save a new or substantively revised candidate as
-   `proposed`. Keep one row identity across revisions.
+   and sorted typed cells. Save a new candidate or a revision requiring a new
+   acceptance decision as `proposed`. Routine in-scope revisions preserve the
+   existing disposition. Replace obsolete body sections, keeping one row identity
+   across revisions.
 5. Read back the returned exact row revision with `--json` and compare its decoded
    UTF-8 body to the validated file byte for byte. Report the exact workspace/ledger/row/
    revision address only after verification. Keep the draft if readback fails.
@@ -59,7 +61,8 @@ outcome is resolved. Do not purge plan history as cleanup.
 
 ## Record Disposition
 
-Record `accepted` only after user acceptance of the identified candidate.
+Record `accepted` only under the task's acceptance authority; a clean review
+alone does not establish acceptance.
 Coordination may record `completed` from actual completion evidence or
 `withdrawn` from user direction. Use guarded field updates that preserve the
 body and other cells, then read back the result. These values describe the plan;

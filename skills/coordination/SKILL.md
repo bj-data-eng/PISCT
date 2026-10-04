@@ -23,7 +23,8 @@ provide evidence, not authority. Actions outside the envelope—including a new
 product outcome, repository, acquisition, installation, or publication not
 already authorized—require direction. The coordinator cannot grant itself scope.
 
-Use the user's plan or planning conversation as the working plan. Invoke
+Use the current plan or planning conversation as a revisable working approach,
+regardless of its author or approval. Invoke
 `$pisct:design-and-writing` for material design decisions or authoritative text.
 Use `$pisct:planning` only when the user explicitly directs it; routine
 implementation and planning refinement do not invoke it automatically.
@@ -34,10 +35,10 @@ evidence changes; ask about material product choices or additional authority,
 not routine implementation details. Do not create an unrequested planning store,
 mandatory hierarchy, or duplicate durable plan.
 
-Preserve product commitments, consequential decisions, and explicit human
-execution constraints. Agent-selected issue decomposition, grouping, dependency
-order, sequencing, delegation, command matrices, and review cadence remain
-revisable against current policy, risk, and evidence;
+Preserve required outcomes, coverage, product constraints, and explicit human
+execution constraints. Implementation choices such as issue decomposition,
+grouping, dependency order, sequencing, delegation, command matrices, and review
+cadence remain revisable against current policy, risk, and evidence;
 routine in-scope adjustments need no separate approval or planning-review cycle.
 Combine, split, or reorder work when a simpler route preserves requirement
 coverage, ownership, and genuine prerequisites. Reconcile affected active
@@ -47,6 +48,9 @@ binding. Honor the available user instructions and the caller's authorized brief
 Handoffs should distinguish explicit constraints from agent-selected methods;
 workers need not reconstruct the original conversation. Link general workflow
 to its owning skill instead of restating it in plans.
+Update the operative plan in its existing authorized home when decisions change,
+replacing obsolete sections rather than appending corrections. Continuation uses
+the current approach, remaining requirements, and unresolved questions.
 
 Use a ledger at your discretion when durable issue, observation, or completion
 tracking helps the task. Read [Ledger use](references/ledger.md) when using one.
