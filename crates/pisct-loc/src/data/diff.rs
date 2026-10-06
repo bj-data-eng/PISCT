@@ -2623,6 +2623,95 @@ mod tests {
     }
 
     #[test]
+    fn test_modified_diff_preserves_categories_when_braces_match_across_test_contexts() {
+        let old = "fn production() {\n    work();\n}\n";
+        let new = "fn production() {\n    updated_work();\n}\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn added_test() {\n        check();\n    }\n}\n";
+        let delta = compute_modified_locs_diff(
+            Path::new("example.rs"),
+            old,
+            new,
+            &file_local(),
+            &file_local(),
+        )
+        .unwrap();
+
+        // The production function still has three lines. The appended test
+        // module has seven logic lines, regardless of which braces match.
+        assert_eq!(delta.net_code(), 0);
+        assert_eq!(delta.net_tests(), 7);
+        assert_eq!(delta.net_blanks(), 1);
+        assert_eq!(delta.net_total(), 8);
+    }
+
+    #[test]
+    fn test_modified_diff_transfers_unchanged_function_lines_into_tests() {
+        let delta = compute_modified_locs_diff(
+            Path::new("example.rs"),
+            "fn helper() {\n    work();\n}\n",
+            "#[cfg(test)]\nfn helper() {\n    work();\n}\n",
+            &file_local(),
+            &file_local(),
+        )
+        .unwrap();
+
+        assert_eq!(delta.removed.code, 3);
+        assert_eq!(delta.added.tests, 4);
+        assert_eq!(delta.net_code(), -3);
+        assert_eq!(delta.net_tests(), 4);
+        assert_eq!(delta.net_total(), 1);
+    }
+
+    #[test]
+    fn test_modified_diff_transfers_unchanged_function_lines_out_of_tests() {
+        let delta = compute_modified_locs_diff(
+            Path::new("example.rs"),
+            "#[cfg(test)]\nfn helper() {\n    work();\n}\n",
+            "fn helper() {\n    work();\n}\n",
+            &file_local(),
+            &file_local(),
+        )
+        .unwrap();
+
+        assert_eq!(delta.removed.tests, 4);
+        assert_eq!(delta.added.code, 3);
+        assert_eq!(delta.net_code(), 3);
+        assert_eq!(delta.net_tests(), -4);
+        assert_eq!(delta.net_total(), -1);
+    }
+
+    #[test]
+    fn test_modified_diff_transfers_unchanged_python_body_into_tests() {
+        let delta = compute_modified_locs_diff(
+            Path::new("example.py"),
+            "def helper():\n    value = 1\n    assert value == 1\n",
+            "def test_helper():\n    value = 1\n    assert value == 1\n",
+            &file_local(),
+            &file_local(),
+        )
+        .unwrap();
+
+        assert_eq!(delta.removed.code, 3);
+        assert_eq!(delta.added.tests, 3);
+        assert_eq!(delta.net_total(), 0);
+    }
+
+    #[test]
+    fn test_modified_diff_transfers_unchanged_comment_lines_into_docs() {
+        let delta = compute_modified_locs_diff(
+            Path::new("example.ts"),
+            "/*\n * details\n */\n",
+            "/**\n * details\n */\n",
+            &file_local(),
+            &file_local(),
+        )
+        .unwrap();
+
+        assert_eq!(delta.removed.comments, 3);
+        assert_eq!(delta.added.docs, 3);
+        assert_eq!(delta.net_total(), 0);
+    }
+
+    #[test]
     fn test_compute_modified_locs_diff_counts_replaced_lines() {
         let diff = compute_modified_locs_diff(
             Path::new("a.rs"),
