@@ -563,10 +563,13 @@ fn a_modified_file_is_classified_against_the_revision_each_side_belongs_to() {
         .find(|file| file.path.ends_with("util.rs"))
         .expect("util.rs should appear in the diff");
 
-    assert_eq!(modified.diff.removed.code, 1);
+    // All three lines move from production to tests, including the unchanged
+    // signature and closing brace.
+    assert_eq!(modified.diff.removed.code, 3);
     assert_eq!(modified.diff.removed.tests, 0);
-    assert_eq!(modified.diff.added.tests, 1);
+    assert_eq!(modified.diff.added.tests, 3);
     assert_eq!(modified.diff.added.code, 0);
+    assert_eq!(modified.diff.net_total(), 0);
 }
 
 #[test]
@@ -589,9 +592,10 @@ fn a_working_tree_diff_classifies_the_committed_and_working_sides_separately() {
         .find(|file| file.path.ends_with("util.rs"))
         .expect("util.rs should appear in the diff");
 
-    assert_eq!(modified.diff.removed.code, 1);
-    assert_eq!(modified.diff.added.tests, 1);
+    assert_eq!(modified.diff.removed.code, 3);
+    assert_eq!(modified.diff.added.tests, 3);
     assert_eq!(modified.diff.added.code, 0);
+    assert_eq!(modified.diff.net_total(), 0);
 }
 
 #[test]
@@ -620,9 +624,10 @@ fn a_staged_diff_classifies_the_new_side_against_the_index_not_the_working_tree(
         .find(|file| file.path.ends_with("util.rs"))
         .expect("util.rs should appear in the diff");
 
-    assert_eq!(modified.diff.removed.code, 1);
-    assert_eq!(modified.diff.added.tests, 1);
+    assert_eq!(modified.diff.removed.code, 3);
+    assert_eq!(modified.diff.added.tests, 3);
     assert_eq!(modified.diff.added.code, 0);
+    assert_eq!(modified.diff.net_total(), 0);
 }
 
 #[test]

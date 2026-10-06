@@ -13,9 +13,9 @@
 //! against the net change per row (added − removed).
 //!
 //! Added and deleted files count every classified source line. Modified files
-//! classify both versions of the file, but only record lines that the textual
-//! diff marks as changed. A package role change also records unchanged lines
-//! whose classification moves between code and tests.
+//! classify both versions and record textual changes plus matched lines whose
+//! categories differ. Equal text can belong to different syntax or project
+//! contexts; its old category is removed and its new category is added.
 //!
 //! ## Design Principle
 //!
@@ -2244,8 +2244,6 @@ fn compute_modified_locs_diff_paths(
     let old_analysis = analyze_content(old_path, old, old_project)?;
     let new_analysis = analyze_content(new_path, new, new_project)?;
     let mut line_diff = LocsDiff::new();
-    // A move can change file-local test/example context as well as project roles.
-    let reclassifies = old_path != new_path || old_project.role_reclassifies(new_project, new_path);
     let mut old_end = 0;
     let mut new_end = 0;
     let input = InternedInput::new(old, new);
@@ -2253,13 +2251,12 @@ fn compute_modified_locs_diff_paths(
         Algorithm::Histogram,
         &input,
         |old_range: Range<u32>, new_range: Range<u32>| {
-            if reclassifies {
-                record_reclassified_context(
-                    &old_analysis.line_classes[old_end..old_range.start as usize],
-                    &new_analysis.line_classes[new_end..new_range.start as usize],
-                    &mut line_diff,
-                );
-            }
+            // Equal text can match across different syntax or project contexts.
+            record_reclassified_context(
+                &old_analysis.line_classes[old_end..old_range.start as usize],
+                &new_analysis.line_classes[new_end..new_range.start as usize],
+                &mut line_diff,
+            );
             old_end = old_range.end as usize;
             new_end = new_range.end as usize;
             record_changed_classes(
@@ -2270,13 +2267,11 @@ fn compute_modified_locs_diff_paths(
             record_changed_classes(&new_analysis.line_classes, new_range, &mut line_diff.added);
         },
     );
-    if reclassifies {
-        record_reclassified_context(
-            &old_analysis.line_classes[old_end..],
-            &new_analysis.line_classes[new_end..],
-            &mut line_diff,
-        );
-    }
+    record_reclassified_context(
+        &old_analysis.line_classes[old_end..],
+        &new_analysis.line_classes[new_end..],
+        &mut line_diff,
+    );
 
     Ok(line_diff)
 }
