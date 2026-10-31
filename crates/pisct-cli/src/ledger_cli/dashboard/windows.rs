@@ -1,15 +1,16 @@
 //! Windows startup owns a detached child and a private acknowledgement file.
 //! The child has no terminal handles; the file is closed before publication.
 
-use super::{FRAME_LIMIT, READY_FRAME, terminate_before_ready};
+use super::{FRAME_LIMIT, READY_FRAME};
 use crate::ledger_cli::output::{Failure, Response, Result};
 use std::{
     ffi::OsString,
     io::{Read, Write},
     path::Path,
-    process::{ExitCode, Stdio},
+    process::ExitCode,
     time::Duration,
 };
+use win_custody::{Launch, Process, WaitOutcome};
 
 pub(super) fn private_child(arguments: Vec<OsString>) -> ExitCode {
     let [registry_flag, registry, ready_flag, ready] = arguments.as_slice() else {
@@ -77,7 +78,7 @@ fn cancellation() -> std::io::Result<impl std::future::Future<Output = std::io::
     })
 }
 
-async fn await_windows_ready(child: &mut tokio::process::Child, ready: &Path) -> Result<()> {
+async fn await_windows_ready(child: &Process, ready: &Path) -> Result<()> {
     let result = tokio::time::timeout(Duration::from_secs(3), async {
         loop {
             match std::fs::File::open(ready) {
@@ -89,7 +90,7 @@ async fn await_windows_ready(child: &mut tokio::process::Child, ready: &Path) ->
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
                 Err(error) => return Err(error),
             }
-            if child.try_wait()?.is_some() {
+            if child.exit_code()?.is_some() {
                 return Ok(false);
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
@@ -108,38 +109,63 @@ async fn launch_windows(
     command: &mut tokio::process::Command,
     ready: &Path,
     cancelled: impl std::future::Future<Output = std::io::Result<()>>,
-) -> Result<tokio::process::Child> {
+) -> Result<Process> {
     // DETACHED_PROCESS prevents inheriting or allocating a console. Combining
     // CREATE_NO_WINDOW would have no effect. Host job-object restrictions still
     // apply: this does not request permission to break away from a managed job.
     const DETACHED_PROCESS: u32 = 0x0000_0008;
-    let mut child = command
+    let null = win_custody::null_device().map_err(|error| {
+        Failure::operational(format!("cannot prepare detached dashboard stdio: {error}"))
+    })?;
+    let configured = command.as_std();
+    let mut launch = Launch::new(configured.get_program());
+    launch
+        .args(configured.get_args())
+        .create_no_window(false)
         .creation_flags(DETACHED_PROCESS)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|error| {
-            Failure::operational(format!(
-                "cannot launch dashboard before session readiness: {error}"
-            ))
-        })?;
+        .stdin(&null)
+        .stdout(&null)
+        .stderr(&null);
+    if let Some(directory) = configured.get_current_dir() {
+        launch.current_dir(directory);
+    }
+    for (name, value) in configured.get_envs() {
+        if let Some(value) = value {
+            launch.env(name, value);
+        } else {
+            launch.env_remove(name);
+        }
+    }
+    // Stable Rust's Command inherits every inheritable process handle. Launch
+    // passes an explicit handle list, so a captured caller receives EOF while
+    // the detached dashboard continues running with only NUL standard handles.
+    let child = launch.spawn().map_err(|error| {
+        Failure::operational(format!(
+            "cannot launch dashboard before session readiness: {error}"
+        ))
+    })?;
     let result = tokio::select! {
-        result = await_windows_ready(&mut child, ready) => result,
+        result = await_windows_ready(&child, ready) => result,
         signal = cancelled => Err(Failure::operational(match signal {
             Ok(()) => "dashboard launch interrupted before session readiness".to_owned(),
             Err(error) => format!("cannot monitor dashboard launch cancellation: {error}"),
         })),
     };
     if let Err(error) = result {
-        tokio::time::timeout(Duration::from_secs(3), terminate_before_ready(&mut child))
-            .await
-            .map_err(|_| {
-                Failure::operational("dashboard child cleanup timed out before session readiness")
-            })??;
+        terminate_before_ready(&child)?;
         return Err(error);
     }
     Ok(child)
+}
+
+fn terminate_before_ready(child: &Process) -> Result<()> {
+    let killed = child.terminate(1);
+    match child.wait(Some(Duration::from_secs(3))) {
+        Ok(WaitOutcome::Signaled) => Ok(()),
+        other => Err(Failure::operational(format!(
+            "dashboard child cleanup failed before session readiness: terminate: {killed:?}; wait: {other:?}"
+        ))),
+    }
 }
 
 pub(super) async fn execute(registry: Option<&Path>) -> Result<Response> {
@@ -169,7 +195,7 @@ pub(super) async fn execute(registry: Option<&Path>) -> Result<Response> {
             "cannot remove dashboard readiness directory: {error}"
         ))
     });
-    let mut child = match result {
+    let child = match result {
         Ok(child) => child,
         Err(error) => {
             cleanup?;
@@ -177,13 +203,7 @@ pub(super) async fn execute(registry: Option<&Path>) -> Result<Response> {
         }
     };
     if let Err(error) = cleanup {
-        tokio::time::timeout(Duration::from_secs(3), terminate_before_ready(&mut child))
-            .await
-            .map_err(|_| {
-                Failure::operational(
-                    "dashboard child cleanup timed out after readiness directory failure",
-                )
-            })??;
+        terminate_before_ready(&child)?;
         return Err(error);
     }
     // Successful session readiness transfers the process lifetime to its window.

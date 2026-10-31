@@ -104,7 +104,7 @@ fn write_ready(mut acknowledgement: impl Write) -> std::io::Result<()> {
     acknowledgement.flush()
 }
 
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(target_os = "macos")]
 async fn terminate_before_ready(child: &mut tokio::process::Child) -> Result<()> {
     match child.kill().await {
         Ok(()) => Ok(()),

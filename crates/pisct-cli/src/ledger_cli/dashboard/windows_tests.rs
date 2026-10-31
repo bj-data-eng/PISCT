@@ -26,6 +26,13 @@ while not pathlib.Path(release).exists() and time.monotonic() < deadline:
     time.sleep(0.01)
 "#;
 
+fn python_executable() -> PathBuf {
+    std::env::split_paths(&std::env::var_os("PATH").expect("Python fixture PATH"))
+        .map(|directory| directory.join("python.exe"))
+        .find(|candidate| candidate.is_file())
+        .expect("installed Python executable")
+}
+
 struct Fixture {
     _directory: tempfile::TempDir,
     script: PathBuf,
@@ -62,7 +69,7 @@ impl Fixture {
     }
 
     fn command(&self, mode: &str) -> tokio::process::Command {
-        let mut command = tokio::process::Command::new("python");
+        let mut command = tokio::process::Command::new(python_executable());
         command
             .arg(&self.script)
             .arg(mode)
@@ -107,7 +114,7 @@ impl Fixture {
 async fn ready_file_releases_the_launcher_and_keeps_the_direct_child_alive() {
     let fixture = Fixture::new();
     let mut command = fixture.command("valid");
-    let mut child = launch_windows(
+    let child = launch_windows(
         &mut command,
         &fixture.ready,
         std::future::pending::<io::Result<()>>(),
@@ -117,12 +124,12 @@ async fn ready_file_releases_the_launcher_and_keeps_the_direct_child_alive() {
     let arguments: Vec<String> =
         serde_json::from_slice(&fs::read(fixture.started.with_extension("args")).unwrap()).unwrap();
     assert_eq!(arguments, ["--registry", r"C:\registry with spaces 🦀.db"]);
-    assert!(child.try_wait().unwrap().is_none());
+    assert!(child.exit_code().unwrap().is_none());
     fs::write(&fixture.release, []).unwrap();
-    tokio::time::timeout(Duration::from_secs(5), child.wait())
-        .await
-        .unwrap()
-        .unwrap();
+    assert_eq!(
+        child.wait(Some(Duration::from_secs(5))).unwrap(),
+        WaitOutcome::Signaled
+    );
 }
 
 #[tokio::test]
@@ -171,7 +178,7 @@ async fn cancellation_and_monitor_failure_stop_the_started_child() {
 fn captured_parent_fixture() {
     let root = PathBuf::from(std::env::var_os("PISCT_DASHBOARD_TEST_ROOT").expect("fixture root"));
     let ready = root.join("ready");
-    let mut command = tokio::process::Command::new("python");
+    let mut command = tokio::process::Command::new(python_executable());
     command
         .arg(root.join("launch fixture 🦀.py"))
         .arg("valid")
@@ -212,12 +219,18 @@ async fn detached_child_does_not_hold_its_exited_launchers_capture_pipe_open() {
     let mut stdout = parent.stdout.take().unwrap();
     let mut captured = Vec::new();
     let exited = tokio::time::timeout(Duration::from_secs(5), parent.wait()).await;
+    let child = Process::open(
+        fixture.started().await,
+        win_custody::ProcessAccess::Synchronize,
+    )
+    .expect("exact finite child handle");
     let eof_before_child_exit =
         tokio::time::timeout(Duration::from_secs(1), stdout.read_to_end(&mut captured)).await;
     // Always release the known finite child before asserting either outcome.
     fs::write(&fixture.release, []).unwrap();
     let eof_after_release =
         tokio::time::timeout(Duration::from_secs(5), stdout.read_to_end(&mut captured)).await;
+    let stopped = child.wait(Some(Duration::from_secs(5)));
     assert!(
         exited.unwrap().unwrap().success(),
         "launcher fixture failed"
@@ -226,7 +239,11 @@ async fn detached_child_does_not_hold_its_exited_launchers_capture_pipe_open() {
         eof_after_release.is_ok(),
         "capture pipe did not close after fixture cleanup"
     );
-    fixture.assert_stopped().await;
+    assert_eq!(
+        stopped.unwrap(),
+        WaitOutcome::Signaled,
+        "finite child cleanup"
+    );
     assert!(
         eof_before_child_exit.is_ok(),
         "detached child inherited the exited launcher's stdout pipe"
