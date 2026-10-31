@@ -1,12 +1,7 @@
-name: Publish native release
+name: Release
 
 on:
   workflow_dispatch:
-    inputs:
-      version:
-        description: Exact version already committed in the plugin manifest
-        required: true
-        type: string
 
 permissions:
   contents: read
@@ -18,29 +13,91 @@ concurrency:
 jobs:
   preflight:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.source.outputs.version }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - name: Require main and the committed version
-        env:
-          REQUESTED_VERSION: ${{ inputs.version }}
+      - name: Require the dispatched main commit
         run: |
           test "$GITHUB_REF" = refs/heads/main
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Inspect current main and its committed release version
+        id: source
+        run: |
           python3 - <<'PY'
-          import json, os, re, sys
+          import os, sys
           from pathlib import Path
-          requested = os.environ['REQUESTED_VERSION']
-          assert re.fullmatch(r'(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)', requested)
-          assert json.loads(Path('.codex-plugin/plugin.json').read_text())['version'] == requested
+          sys.dont_write_bytecode = True
           sys.path.insert(0, 'checks')
           from release_lib.source import inspect
           from release_lib.publish import preflight
-          preflight(inspect(Path.cwd(), publish=True))
+          source = inspect(Path.cwd(), publish=True)
+          preflight(source)
+          with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as output:
+              output.write(f'version={source.version}\n')
           PY
-  check-and-build:
+  build:
     needs: preflight
-    uses: ./.github/workflows/native.yml
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2025
+            target: x86_64-pc-windows-msvc
+          - os: macos-15
+            target: aarch64-apple-darwin
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    env:
+      CARGO_BUILD_JOBS: 1
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_TERM_COLOR: always
+      PYTHONUTF8: 1
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Require the dispatched main commit
+        run: |
+          test "$GITHUB_REF" = refs/heads/main
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.13'
+      - name: Install the native release toolchain and skill validator
+        run: |
+          rustup toolchain install 1.99.1 --profile minimal
+          rustup default 1.99.1
+          rustc -vV | grep -F "host: ${{ matrix.target }}"
+          python -m pip install PyYAML==6.0.3
+          python - <<'PY'
+          import hashlib
+          from pathlib import Path
+          from urllib.request import urlopen
+          url = 'https://raw.githubusercontent.com/openai/skills/49f948faa9258a0c61caceaf225e179651397431/skills/.system/skill-creator/scripts/quick_validate.py'
+          data = urlopen(url, timeout=30).read()
+          assert hashlib.sha256(data).hexdigest() == '6cc9dc3199c935916cf6f73fcbbbb0e3bb1b58c8f5109fefa499978908164f51'
+          destination = Path.home() / '.codex/skills/.system/skill-creator/scripts/quick_validate.py'
+          destination.parent.mkdir(parents=True, exist_ok=True)
+          destination.write_bytes(data)
+          PY
+      - name: Fetch the locked native graph
+        run: cargo fetch --locked --target '${{ matrix.target }}'
+      - name: Build and validate the exact committed optimized package
+        timeout-minutes: 60
+        run: python checks/release
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: native-${{ matrix.target }}
+          path: |
+            release/*.tar.gz
+            release/*.tar.gz.sha256
+          if-no-files-found: error
+          retention-days: 1
   publish:
-    needs: check-and-build
+    needs: [preflight, build]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -49,15 +106,19 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
+      - name: Require the dispatched main commit
+        run: |
+          test "$GITHUB_REF" = refs/heads/main
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           pattern: native-*
           merge-multiple: true
           path: ${{ runner.temp }}/pisct-release
-      - name: Publish the verified pair from each native runner
+      - name: Publish both native packages from exact main
         env:
           GH_TOKEN: ${{ github.token }}
-          REQUESTED_VERSION: ${{ inputs.version }}
+          REQUESTED_VERSION: ${{ needs.preflight.outputs.version }}
         run: |
           git config user.name github-actions[bot]
           git config user.email 41898282+github-actions[bot]@users.noreply.github.com

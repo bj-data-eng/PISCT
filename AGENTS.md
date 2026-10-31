@@ -74,9 +74,13 @@ python3 -m unittest discover -s checks/tests
 
 Keep dependencies locked and offline. Run `pisct --help` and family help for current CLI syntax. `pisct run` supervises finite external commands and Cargo-backed LOC analysis (`pisct run --timeout-seconds 900 -- pisct loc ...`); help, version, workspace administration, ledger commands, Markdown validation, host status, dashboard launch, commit validation, and self-management run directly. `pisct dashboard` launches another instance of the same executable and returns after it establishes an independent session; successful launch does not prove that a window rendered. `pisct dashboard --foreground` runs directly and stays attached until the native application closes.
 
-Use `python checks/...` for Python entrypoints on Windows. Native compatibility
-CI checks Windows x64 and Apple Silicon macOS against the composed PR change.
-The separate manual release workflow builds both targets before publishing a
-shared tag and both archive/checksum pairs; changing a workflow does not itself
-authorize running publication. Preserve focused local regression checks and
-batch full CI checks across logical commits on a feature branch and PR.
+Use `python checks/...` for Python entrypoints on Windows. The three GitHub
+workflows are manual: Mac CI, Windows CI, and Release. Run them only on `main`
+after merging; pushes and PRs do not start CI. Preserve focused local regression
+checks before merging. Each CI workflow validates its native platform without
+building release packages or uploading artifacts. Release independently builds
+both optimized packages from current main and publishes their shared version
+tag and archive/checksum pairs. It derives the version from the committed plugin
+manifest. See
+[the release procedure](docs/how-to.md#validate-merged-changes-and-publish).
+Changing workflows does not itself authorize dispatch or publication.

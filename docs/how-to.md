@@ -59,7 +59,7 @@ pisct --workspace demo workspace show
 ```
 
 The write reports a new registry revision; show adds `[project: tools]`. The
-dashboard displays **tools → demo**. To remove membership, use `--clear` instead
+dashboard displays **tools Ã¢â€ â€™ demo**. To remove membership, use `--clear` instead
 of `--project tools`, with the latest registry guard.
 
 Project names are created by assigning membership and disappear when their last
@@ -146,6 +146,31 @@ Run ordinary PISCT commands directly. Neither dashboard form belongs inside a
 finite-command wrapper. LOC analysis belongs inside the wrapper because it can
 probe Cargo and Rust tooling. See [Process supervision](reference.md#process-supervision)
 for limits and cleanup boundaries.
+
+## Validate merged changes and publish
+
+Use this procedure when you are authorized to validate or release a merged
+change. GitHub does not start CI on pushes or pull requests. The three manual
+workflows accept only `main`; review and focused local checks precede the merge.
+The [native checks reference](reference.md#native-development-and-release-checks)
+defines the suites and package validation.
+
+1. Merge the change. To validate it remotely, open GitHub **Actions**, select
+   **Mac CI** or **Windows CI**, choose **Run workflow**, and select `main`.
+   Run whichever platform checks you need and inspect their results. Each
+   workflow validates only its named platform and produces no release archives.
+2. When separately authorized to publish, confirm that current `main` contains
+   the intended version in `.codex-plugin/plugin.json`. Select **Release**,
+   choose **Run workflow**, and select `main`. There are no version or validation
+   inputs: Release uses that commit's manifest and runs its own package checks.
+3. Inspect the release result. Both native package builds must succeed, including
+   their package and smoke checks, before publication creates the shared tag and
+   four release files. Temporary build artifacts expire after one day. If `main`
+   advances during the build, start a new release run for current main. Conflicting
+   tags or existing release bytes require reconciliation rather than replacement.
+
+To build an archive locally without publishing, use `python checks/release` from
+a clean committed checkout on either supported native platform.
 
 ## Count source and compare changes
 

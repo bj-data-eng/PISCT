@@ -132,7 +132,7 @@ silently repaired. Reparse points and hardlinked database/lock files are rejecte
 ## Project membership
 
 Each workspace registration may have one project name. Project names use the
-same constraints as workspace names: 1–64 ASCII lowercase letters, digits,
+same constraints as workspace names: 1Ã¢â‚¬â€œ64 ASCII lowercase letters, digits,
 hyphens, or underscores, beginning and ending with a letter or digit.
 Projects are derived groups, with no independent record
 or database. Workspace names remain globally unique within the registry.
@@ -278,7 +278,7 @@ invocation, and `1` operational/output failure.
 `pisct run --timeout-seconds N -- PROGRAM ARGS` runs a finite command on macOS,
 Linux, or Windows, inheriting the working directory, environment, stdout, and stderr. Stdin
 is closed and no shell is implicit. Timeout defaults to 900 seconds, with range
-1–86400; `--grace-seconds` defaults to 2, with range 0–30.
+1Ã¢â‚¬â€œ86400; `--grace-seconds` defaults to 2, with range 0Ã¢â‚¬â€œ30.
 
 Cleanup covers normal completion, timeout, INT/TERM/HUP, and caller disappearance.
 The wrapper retains its process group through TERM, grace, and KILL, reaps the
@@ -415,12 +415,20 @@ Run Python entrypoints explicitly on Windows: `python checks/plugin-validation`,
 requires the Codex skill-creator validator and PyYAML; the CI workflow installs
 an upstream revision with a pinned digest.
 
-The [native CI workflow](../.github/workflows/native.yml) checks Windows x64 and
-Apple Silicon macOS independently on each PR and on `main`. It checks formatting,
-all workspace targets, the unsafe-code/lint policy, plugin structure, Python
-fixtures, the minimum Rust version, and the exact committed native release.
-A Windows pass cannot establish macOS compatibility. Window rendering, clipboard,
-DPI, accessibility, and desktop-host shutdown need interactive platform testing
+There are exactly three manually dispatched workflows:
+[Mac CI](../.github/workflows/macos.yml),
+[Windows CI](../.github/workflows/windows.yml), and
+[Release](../.github/workflows/release.yml). They require `main` and verify that
+the checked-out commit equals the dispatch commit before acquiring tools or
+dependencies. Pushes and pull requests do not start workflows.
+
+Each CI workflow checks only its native platform: formatting, all workspace
+targets, the unsafe-code/lint policy, plugin structure, Python fixtures, and the
+minimum Rust version. It copies its checked CLI outside Cargo outputs before
+supervising later builds, which allows Windows to replace Cargo's executable.
+CI does not build optimized release packages or upload artifacts. A Windows pass
+cannot establish macOS compatibility. Window rendering, clipboard, DPI,
+accessibility, and desktop-host shutdown need interactive platform testing
 beyond these automated gates.
 
 `python checks/release` builds a local archive without publishing. Publication
@@ -431,11 +439,18 @@ and checksum, rejects unknown assets, and never replaces conflicting bytes.
 An already published version missing the current target pair remains immutable;
 use a new version or a separately authorized draft workflow.
 
-The [manual release workflow](../.github/workflows/release.yml) runs from `main`
-with an exact version already committed in `.codex-plugin/plugin.json`. It runs
-the native matrix, retains both archive/checksum pairs as workflow artifacts,
-checks each artifact's source commit and target, then creates the shared version
-tag and publishes all four files together. Publication requires exact remote
-`main` and refuses conflicting existing tags or bytes. Ordinary PR checks upload
-candidate artifacts but never create tags or releases. Packages remain developer
-builds; this workflow adds no signing or notarization.
+Release has no inputs. It uses current `main` and derives the version from
+`.codex-plugin/plugin.json` at the dispatched commit. Platform CI runs remain
+independent operator-controlled checks; publication depends on the release
+workflow's own package validation.
+
+Release builds both optimized native packages through `checks/release`, including
+the package smoke, plugin, tree, and archive checks, without repeating full CI
+or building a preliminary debug CLI. Only Release uploads temporary artifacts,
+retained for one day. After both native builds succeed, the publisher checks
+their source commit and targets, creates the shared version tag, and publishes
+all four files together. Only the publication job has repository write access.
+Publication requires exact remote `main` and refuses conflicting existing tags
+or bytes. Follow [the merged-change procedure](how-to.md#validate-merged-changes-and-publish)
+to dispatch validation or a release. Packages remain developer builds; this
+workflow adds no signing or notarization.

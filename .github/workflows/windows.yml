@@ -1,32 +1,18 @@
-name: Native compatibility
+name: Windows CI
 
 on:
-  push:
-    branches: [main]
-  pull_request:
   workflow_dispatch:
-  workflow_call:
 
 permissions:
   contents: read
 
 concurrency:
-  group: native-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: windows-ci-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
-  native:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: windows-2025
-            target: x86_64-pc-windows-msvc
-            executable: target/debug/pisct.exe
-          - os: macos-15
-            target: aarch64-apple-darwin
-            executable: target/debug/pisct
-    runs-on: ${{ matrix.os }}
+  validate:
+    runs-on: windows-2025
     timeout-minutes: 90
     defaults:
       run:
@@ -38,6 +24,10 @@ jobs:
       PYTHONUTF8: 1
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Require the dispatched main commit
+        run: |
+          test "$GITHUB_REF" = refs/heads/main
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: '3.13'
@@ -46,7 +36,7 @@ jobs:
           rustup toolchain install 1.99.1 --profile minimal --component clippy,rustfmt
           rustup default 1.99.1
           rustc -vV | tee "$RUNNER_TEMP/rust-version.txt"
-          rustc -vV | grep -F "host: ${{ matrix.target }}"
+          rustc -vV | grep -F "host: x86_64-pc-windows-msvc"
           python -m pip install PyYAML==6.0.3
           python - <<'PY'
           import hashlib
@@ -60,12 +50,12 @@ jobs:
           destination.write_bytes(data)
           PY
       - name: Fetch the locked graph
-        run: cargo fetch --locked --target '${{ matrix.target }}'
+        run: cargo fetch --locked --target 'x86_64-pc-windows-msvc'
       - name: Build the native command
         run: cargo build --offline --locked -p pisct-cli
       - name: Isolate the checked native command from Cargo outputs
         env:
-          PISCT_SOURCE_EXECUTABLE: ${{ matrix.executable }}
+          PISCT_SOURCE_EXECUTABLE: target/debug/pisct.exe
         run: |
           python - <<'PY'
           import os
@@ -80,27 +70,17 @@ jobs:
               executable.chmod(0o755)
           with open(os.environ['GITHUB_ENV'], 'a', encoding='utf-8', newline='\n') as environment:
               environment.write(f'PISCT_CHECKED_EXECUTABLE={executable.as_posix()}\n')
+              environment.write(f'PISCT_TEST_VALIDATOR={executable.as_posix()}\n')
           PY
       - name: Verify formatting, native behavior, and lint policy
         run: |
           "$PISCT_CHECKED_EXECUTABLE" run --timeout-seconds 120 -- cargo fmt --all --check
           "$PISCT_CHECKED_EXECUTABLE" run --timeout-seconds 1800 -- cargo test --offline --locked --workspace --all-targets
+          "$PISCT_CHECKED_EXECUTABLE" run --timeout-seconds 1800 -- cargo test --offline --locked --workspace --doc
           "$PISCT_CHECKED_EXECUTABLE" run --timeout-seconds 1800 -- cargo clippy --offline --locked --workspace --all-targets -- -F unsafe-code -D warnings
           "$PISCT_CHECKED_EXECUTABLE" run --timeout-seconds 120 -- python checks/plugin-validation
           "$PISCT_CHECKED_EXECUTABLE" run --timeout-seconds 1800 -- python -m unittest discover -s checks/tests
-      - name: Build and validate the exact committed native release
-        run: '"$PISCT_CHECKED_EXECUTABLE" run --timeout-seconds 3600 -- python checks/release'
-      - name: Exercise the extracted native release
-        run: '"$PISCT_CHECKED_EXECUTABLE" run --timeout-seconds 300 -- python checks/package-smoke --validator "$PISCT_CHECKED_EXECUTABLE"'
       - name: Check the declared minimum Rust version
         run: |
           rustup toolchain install 1.97.0 --profile minimal
           "$PISCT_CHECKED_EXECUTABLE" run --timeout-seconds 1800 -- cargo +1.97.0 check --offline --locked --workspace --all-targets
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: native-${{ matrix.target }}
-          path: |
-            release/*.tar.gz
-            release/*.tar.gz.sha256
-          if-no-files-found: error
-          retention-days: 14
