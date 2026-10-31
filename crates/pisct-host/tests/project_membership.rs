@@ -133,9 +133,11 @@ async fn registry_fixture(value: serde_json::Value) -> (tempfile::TempDir, Regis
 
 #[tokio::test]
 async fn legacy_registry_reads_without_rewriting_and_grouping_does_not_open_missing_database() {
+    let unused_storage = tempfile::tempdir().unwrap();
+    let missing = unused_storage.path().join("unavailable/state.db");
     let (_temporary, registry) = registry_fixture(json!({
         "revision": 1,
-        "workspaces": [{"name":"alpha", "database":"/unavailable-pisct-project-test/state.db"}]
+        "workspaces": [{"name":"alpha", "database":missing}]
     }))
     .await;
     let before = std::fs::read(registry.path()).unwrap();
@@ -164,13 +166,16 @@ async fn legacy_registry_reads_without_rewriting_and_grouping_does_not_open_miss
         .unwrap_err();
     assert_eq!(unknown.kind(), ErrorKind::Unavailable);
     assert_eq!(registry.list().await.unwrap(), changed);
+    assert!(!unused_storage.path().join("unavailable").exists());
 }
 
 #[tokio::test]
 async fn malformed_project_and_unknown_registry_fields_remain_rejected_without_modification() {
+    let unused_storage = tempfile::tempdir().unwrap();
+    let missing = unused_storage.path().join("unused/state.db");
     for entry in [
-        json!({"name":"alpha", "database":"/unused/state.db", "project":"invalid/name"}),
-        json!({"name":"alpha", "database":"/unused/state.db", "project":"group", "extra":true}),
+        json!({"name":"alpha", "database":missing, "project":"invalid/name"}),
+        json!({"name":"alpha", "database":missing, "project":"group", "extra":true}),
     ] {
         let (_temporary, registry) =
             registry_fixture(json!({"revision":1,"workspaces":[entry]})).await;
