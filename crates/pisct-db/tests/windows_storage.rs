@@ -30,6 +30,12 @@ impl Drop for Fixture {
 }
 
 #[tokio::test]
+async fn device_namespace_is_rejected_before_filesystem_access() {
+    let path = std::path::Path::new(r"\\?\GLOBALROOT\Device\Null\pisct.db");
+    assert_eq!(Database::open(path).await.unwrap_err().kind(), pisct_db::ErrorKind::InvalidPath);
+}
+
+#[tokio::test]
 async fn unicode_database_reopens_committed_entities() {
     let fixture = Fixture::new();
     let path = fixture.0.join("ledger.db");
