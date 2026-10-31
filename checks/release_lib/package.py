@@ -34,7 +34,9 @@ def _source_path(name: str) -> PurePosixPath:
         if (part in ("", ".", "..") or part.endswith((".", " "))
                 or any(ord(character) < 32 or character in '\\:<>"|?*' for character in part)
                 or stem in ("CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$")
-                or (stem[:3] in ("COM", "LPT") and stem[3:] in "123456789" and len(stem) == 4)):
+                or (stem[:3] in ("COM", "LPT")
+                    and stem[3:] in "123456789\u00b9\u00b2\u00b3"
+                    and len(stem) == 4)):
             raise ReleaseError(f"unsafe committed source path: {name}")
     return PurePosixPath(*parts)
 
