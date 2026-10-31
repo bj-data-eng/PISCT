@@ -25,13 +25,23 @@ impl Pool {
         self.0.limit
     }
     pub(super) fn reserve(&self, bytes: usize) -> Result<SourceLease, DashboardError> {
-        self.0
-            .used
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |used| {
-                used.checked_add(bytes)
-                    .filter(|value| *value <= self.0.limit)
-            })
-            .map_err(|_| exhausted())?;
+        // Preserve the workspace MSRV: fetch_update is deprecated on Rust 1.99,
+        // while its replacement requires a newer compiler than the MSRV.
+        let mut used = self.0.used.load(Ordering::Acquire);
+        loop {
+            let next = used
+                .checked_add(bytes)
+                .filter(|value| *value <= self.0.limit)
+                .ok_or_else(exhausted)?;
+            match self
+                .0
+                .used
+                .compare_exchange_weak(used, next, Ordering::AcqRel, Ordering::Acquire)
+            {
+                Ok(_) => break,
+                Err(current) => used = current,
+            }
+        }
         Ok(SourceLease(vec![Arc::new(Reservation {
             pool: Arc::clone(&self.0),
             bytes,
