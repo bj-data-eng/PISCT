@@ -108,8 +108,11 @@ def _copy_licenses(source: Path, destination: Path) -> None:
 
 def _snapshot(source: Source, work: Path) -> Path:
     archive_path = work / "source.tar"
+    # Git archive honors automatic host EOL settings. Ignore those settings so
+    # the snapshot preserves both LF and literal CRLF license blobs.
     command(
-        ["git", "archive", "--format=tar", "--output", archive_path, source.commit],
+        ["git", "-c", "core.autocrlf=false", "-c", "core.eol=lf",
+         "archive", "--format=tar", "--output", archive_path, source.commit],
         cwd=source.root,
         failure="cannot snapshot exact release commit",
     )
