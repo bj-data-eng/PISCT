@@ -171,6 +171,11 @@ fn base() -> Result<PathBuf> {
     for ancestor in base.ancestors() {
         directory(ancestor)?;
     }
+    #[cfg(windows)]
+    {
+        crate::install::verify_owned_directory(base.parent().ok_or("missing installer parent")?)?;
+        crate::install::verify_owned_directory(&base)?;
+    }
     ensure(
         read_json(&base.join("INSTALLER.json"))? == json!({"schemaVersion":2,"owner":OWNER}),
         "unrecognized installer ownership; use a managed PISCT installation",
@@ -183,8 +188,6 @@ fn base() -> Result<PathBuf> {
             "installer directory must be user-owned and not group/world writable",
         )?;
     }
-    #[cfg(windows)]
-    crate::install::verify_owned_directory(&base)?;
     let allowed = [
         "INSTALLER.json",
         "install.lock",
