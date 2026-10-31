@@ -63,19 +63,39 @@ jobs:
         run: cargo fetch --locked --target '${{ matrix.target }}'
       - name: Build the native command
         run: cargo build --offline --locked -p pisct-cli
+      - name: Isolate the checked native command from Cargo outputs
+        env:
+          PISCT_SOURCE_EXECUTABLE: ${{ matrix.executable }}
+        run: |
+          python - <<'PY'
+          import os
+          from pathlib import Path
+          import shutil
+          import tempfile
+          source = Path(os.environ['PISCT_SOURCE_EXECUTABLE']).resolve(strict=True)
+          directory = Path(tempfile.mkdtemp(prefix='pisct-checked-', dir=os.environ['RUNNER_TEMP']))
+          executable = directory / source.name
+          shutil.copyfile(source, executable)
+          if os.name != 'nt':
+              executable.chmod(0o755)
+          with open(os.environ['GITHUB_ENV'], 'a', encoding='utf-8', newline='\n') as environment:
+              environment.write(f'PISCT_CHECKED_EXECUTABLE={executable.as_posix()}\n')
+          PY
       - name: Verify formatting, native behavior, and lint policy
         run: |
-          '${{ matrix.executable }}' run --timeout-seconds 120 -- cargo fmt --all --check
-          '${{ matrix.executable }}' run --timeout-seconds 1800 -- cargo test --offline --locked --workspace --all-targets
-          '${{ matrix.executable }}' run --timeout-seconds 1800 -- cargo clippy --offline --locked --workspace --all-targets -- -F unsafe-code -D warnings
-          '${{ matrix.executable }}' run --timeout-seconds 120 -- python checks/plugin-validation
-          '${{ matrix.executable }}' run --timeout-seconds 1800 -- python -m unittest discover -s checks/tests
+          "$PISCT_CHECKED_EXECUTABLE" run --timeout-seconds 120 -- cargo fmt --all --check
+          "$PISCT_CHECKED_EXECUTABLE" run --timeout-seconds 1800 -- cargo test --offline --locked --workspace --all-targets
+          "$PISCT_CHECKED_EXECUTABLE" run --timeout-seconds 1800 -- cargo clippy --offline --locked --workspace --all-targets -- -F unsafe-code -D warnings
+          "$PISCT_CHECKED_EXECUTABLE" run --timeout-seconds 120 -- python checks/plugin-validation
+          "$PISCT_CHECKED_EXECUTABLE" run --timeout-seconds 1800 -- python -m unittest discover -s checks/tests
       - name: Build and validate the exact committed native release
-        run: "'${{ matrix.executable }}' run --timeout-seconds 3600 -- python checks/release"
+        run: '"$PISCT_CHECKED_EXECUTABLE" run --timeout-seconds 3600 -- python checks/release'
+      - name: Exercise the extracted native release
+        run: '"$PISCT_CHECKED_EXECUTABLE" run --timeout-seconds 300 -- python checks/package-smoke --validator "$PISCT_CHECKED_EXECUTABLE"'
       - name: Check the declared minimum Rust version
         run: |
           rustup toolchain install 1.97.0 --profile minimal
-          '${{ matrix.executable }}' run --timeout-seconds 1800 -- cargo +1.97.0 check --offline --locked --workspace --all-targets
+          "$PISCT_CHECKED_EXECUTABLE" run --timeout-seconds 1800 -- cargo +1.97.0 check --offline --locked --workspace --all-targets
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: native-${{ matrix.target }}

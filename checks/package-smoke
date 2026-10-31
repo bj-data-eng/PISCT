@@ -1,0 +1,70 @@
+#!/usr/bin/env python3
+"""Exercise the freshly built native release through its packaged executable."""
+import argparse
+import os
+from pathlib import Path
+import sys
+import tarfile
+import tempfile
+import unittest
+
+from lib.native_package import PackageValidator
+from release_lib.common import ReleaseError
+from release_lib.source import inspect
+
+
+def require_source(metadata, commit):
+    if metadata["sourceCommit"] != commit:
+        raise ReleaseError("native release does not match the checked-out source commit")
+
+
+def require_executed(result):
+    if result.testsRun == 0 or result.skipped or not result.wasSuccessful():
+        raise ReleaseError("packaged application tests must execute successfully without skips")
+
+
+def run(repository, executable):
+    source = inspect(repository, publish=False)
+    validator = PackageValidator(executable)
+    target = validator.contract()["target"]
+    stem = f"pisct-{source.version}-{target}"
+    archive = source.root / "release" / f"{stem}.tar.gz"
+    metadata = validator.validate_archive(archive, source.version)
+    require_source(metadata, source.commit)
+    with tempfile.TemporaryDirectory(prefix="pisct-packaged-application-") as temporary:
+        # The native owner checks every entry, digest, path, type, and mode first.
+        # Python's data filter supplies an additional extraction boundary.
+        with tarfile.open(archive, "r:gz") as bundle:
+            bundle.extractall(temporary, filter="data")
+        package = Path(temporary) / stem
+        if validator.validate_tree(package, source.version) != metadata:
+            raise ReleaseError("extracted native release differs from the validated archive")
+        previous = os.environ.get("PISCT_TEST_PACKAGE")
+        os.environ["PISCT_TEST_PACKAGE"] = str(package)
+        try:
+            tests = unittest.defaultTestLoader.discover(
+                str(source.root / "checks/tests"), pattern="test_packaged_application.py")
+            result = unittest.TextTestRunner(verbosity=2).run(tests)
+            require_executed(result)
+        finally:
+            if previous is None:
+                os.environ.pop("PISCT_TEST_PACKAGE", None)
+            else:
+                os.environ["PISCT_TEST_PACKAGE"] = previous
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("--validator", type=Path, required=True,
+                        help="trusted CLI built from this checkout")
+    options = parser.parse_args()
+    try:
+        run(Path(__file__).resolve().parents[1], options.validator)
+        return 0
+    except (ReleaseError, OSError, ValueError, tarfile.TarError) as error:
+        print(f"package-smoke: {error}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
