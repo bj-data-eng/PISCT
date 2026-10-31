@@ -59,7 +59,7 @@ pisct --workspace demo workspace show
 ```
 
 The write reports a new registry revision; show adds `[project: tools]`. The
-dashboard displays **tools Ã¢â€ â€™ demo**. To remove membership, use `--clear` instead
+dashboard displays **tools → demo**. To remove membership, use `--clear` instead
 of `--project tools`, with the latest registry guard.
 
 Project names are created by assigning membership and disappear when their last
@@ -155,10 +155,11 @@ workflows accept only `main`; review and focused local checks precede the merge.
 The [native checks reference](reference.md#native-development-and-release-checks)
 defines the suites and package validation.
 
-1. Merge the change. To validate it remotely, open GitHub **Actions**, select
+1. Merge the change and validate Windows and macOS locally on their native
+   machines. When remote validation is necessary, open GitHub **Actions**, select
    **Mac CI** or **Windows CI**, choose **Run workflow**, and select `main`.
-   Run whichever platform checks you need and inspect their results. Each
-   workflow validates only its named platform and produces no release archives.
+   Each workflow validates only its named platform and produces no release
+   archives. These remote checks are optional and independent of Release.
 2. When separately authorized to publish, confirm that current `main` contains
    the intended version in `.codex-plugin/plugin.json`. Select **Release**,
    choose **Run workflow**, and select `main`. There are no version or validation

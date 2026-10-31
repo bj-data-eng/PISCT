@@ -132,7 +132,7 @@ silently repaired. Reparse points and hardlinked database/lock files are rejecte
 ## Project membership
 
 Each workspace registration may have one project name. Project names use the
-same constraints as workspace names: 1Ã¢â‚¬â€œ64 ASCII lowercase letters, digits,
+same constraints as workspace names: 1–64 ASCII lowercase letters, digits,
 hyphens, or underscores, beginning and ending with a letter or digit.
 Projects are derived groups, with no independent record
 or database. Workspace names remain globally unique within the registry.
@@ -278,7 +278,7 @@ invocation, and `1` operational/output failure.
 `pisct run --timeout-seconds N -- PROGRAM ARGS` runs a finite command on macOS,
 Linux, or Windows, inheriting the working directory, environment, stdout, and stderr. Stdin
 is closed and no shell is implicit. Timeout defaults to 900 seconds, with range
-1Ã¢â‚¬â€œ86400; `--grace-seconds` defaults to 2, with range 0Ã¢â‚¬â€œ30.
+1–86400; `--grace-seconds` defaults to 2, with range 0–30.
 
 Cleanup covers normal completion, timeout, INT/TERM/HUP, and caller disappearance.
 The wrapper retains its process group through TERM, grace, and KILL, reaps the
@@ -422,8 +422,10 @@ There are exactly three manually dispatched workflows:
 the checked-out commit equals the dispatch commit before acquiring tools or
 dependencies. Pushes and pull requests do not start workflows.
 
-Each CI workflow checks only its native platform: formatting, all workspace
-targets, the unsafe-code/lint policy, plugin structure, Python fixtures, and the
+Routine validation runs locally on each native platform. The remote CI workflows
+are optional fallbacks when needed. Each checks only its named platform:
+formatting, all workspace targets and doc tests, the unsafe-code/lint policy,
+plugin structure, Python fixtures, and the
 minimum Rust version. It copies its checked CLI outside Cargo outputs before
 supervising later builds, which allows Windows to replace Cargo's executable.
 CI does not build optimized release packages or upload artifacts. A Windows pass
