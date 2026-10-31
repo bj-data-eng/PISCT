@@ -6,7 +6,7 @@
 //! reports wall-clock runtime and peak resident memory for each:
 //!
 //! - a **small fixture** built in a temporary directory: one package, four
-//!   files, one of them reachable only under `#[cfg(all(test, unix))]`;
+//!   files, one reachable only under `#[cfg(all(test, any(unix, windows)))]`;
 //! - a **representative workspace**: the directory given on the command line,
 //!   defaulting to the current one (run it from a checkout of rustloc).
 //!
@@ -69,7 +69,7 @@ fn write_small_fixture(root: &Path) {
         (
             "src/archive.rs",
             "pub fn archive() -> bool {\n    true\n}\n\n\
-             #[cfg(all(test, unix))]\n\
+             #[cfg(all(test, any(unix, windows)))]\n\
              #[path = \"archive_tests.rs\"]\n\
              mod tests;\n",
         ),

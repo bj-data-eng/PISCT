@@ -9,7 +9,7 @@
 //! Two project facts decide whether a Rust file is production code, and both
 //! are covered here. The first is the parent module declaration:
 //! `archive_tests.rs` is ordinary-looking Rust, and only `archive.rs`'s
-//! `#[cfg(all(test, unix))] #[path = "archive_tests.rs"] mod tests;` says it
+//! `#[cfg(all(test, any(unix, windows)))] #[path = "archive_tests.rs"] mod tests;` says it
 //! belongs to the test build. The second is the Cargo target a file is
 //! reached through: the root of a `[[test]]` target, and everything it
 //! declares, is test-only wherever the manifest points, with no `cfg(test)`
@@ -102,7 +102,7 @@ fn a_proiectio_shaped_path_module_counts_as_tests_while_its_parent_stays_product
          #[test]\n    \
          fn inline_case() {}\n\
          }\n\n\
-         #[cfg(all(test, unix))]\n\
+         #[cfg(all(test, any(unix, windows)))]\n\
          #[path = \"archive_tests.rs\"]\n\
          mod tests;\n",
     );
@@ -155,6 +155,34 @@ fn a_module_shared_with_production_stays_production() {
     assert_eq!(file_stats(&result, "src/shared.rs").tests, 0);
     assert_eq!(file_stats(&result, "src/only_tests.rs").tests, 4);
     assert_eq!(file_stats(&result, "src/only_tests.rs").code, 0);
+}
+
+#[test]
+fn a_platform_disabled_module_keeps_its_file_local_classification() {
+    let temp = TempDir::new().unwrap();
+    let root = temp.path();
+    let inactive_platform = if cfg!(windows) { "unix" } else { "windows" };
+    write(root, "Cargo.toml", &manifest("platform-disabled"));
+    write(
+        root,
+        "src/lib.rs",
+        &format!("#[cfg(all(test, {inactive_platform}))]\nmod helpers;\npub fn run() {{}}\n"),
+    );
+    write(
+        root,
+        "src/helpers.rs",
+        "pub fn helper() {}\n\n#[test]\nfn unit() {}\n",
+    );
+
+    let result = count_by_file(root);
+    let helpers = file_stats(&result, "src/helpers.rs");
+
+    // Neither host configuration reaches this module. Counting still discovers
+    // the file and preserves its own production/test distinction.
+    assert!(result.warnings.is_empty(), "{:?}", result.warnings);
+    assert_eq!(helpers.code, 1);
+    assert_eq!(helpers.tests, 2);
+    assert_eq!(helpers.blanks, 1);
 }
 
 #[test]
@@ -302,7 +330,7 @@ fn scoped_counts_preserve_classification_and_support_members_outside_the_root() 
     let external_path = &report
         .items
         .iter()
-        .find(|item| item.label.contains("outside/src/helpers.rs"))
+        .find(|item| Path::new(&item.label).ends_with("outside/src/helpers.rs"))
         .unwrap()
         .label;
     let selected = count_workspace(
@@ -473,7 +501,7 @@ fn an_added_test_only_file_adds_test_lines_not_code_lines() {
         root,
         "src/archive.rs",
         "pub fn archive() -> bool {\n    true\n}\n\n\
-         #[cfg(all(test, unix))]\n\
+         #[cfg(all(test, any(unix, windows)))]\n\
          #[path = \"archive_tests.rs\"]\n\
          mod tests;\n",
     );

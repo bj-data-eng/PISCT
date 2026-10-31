@@ -405,7 +405,7 @@ mod tests {
         write(
             root,
             "src/archive.rs",
-            "pub fn archive() {}\n\n#[cfg(all(test, unix))]\n#[path = \"archive_tests.rs\"]\nmod tests;\n",
+            "pub fn archive() {}\n\n#[cfg(all(test, any(unix, windows)))]\n#[path = \"archive_tests.rs\"]\nmod tests;\n",
         );
         write(
             root,
