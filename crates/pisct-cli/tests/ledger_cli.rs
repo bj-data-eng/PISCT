@@ -1,3 +1,6 @@
+#[path = "support/pagination.rs"]
+mod pagination;
+
 use serde_json::{Value, json};
 use std::{
     fs::{self, OpenOptions},
@@ -262,13 +265,7 @@ fn ledger_388_row_journey_preserves_all_types_revisions_and_paging() {
             break;
         }
         let command = next.as_str().expect("next command");
-        let output = std::process::Command::new("/bin/sh")
-            .arg("-c")
-            .arg(command.replacen("pisct ", "exec \"$1\" ", 1))
-            .arg("ledger-pagination-test")
-            .arg(env!("CARGO_BIN_EXE_pisct"))
-            .output()
-            .unwrap();
+        let output = pagination::command(command).output().unwrap();
         assert!(output.status.success(), "{output:?}");
         page = serde_json::from_slice(&output.stdout).unwrap();
     }
