@@ -1,0 +1,64 @@
+name: Publish native release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Exact version already committed in the plugin manifest
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-release
+  cancel-in-progress: false
+
+jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Require main and the committed version
+        env:
+          REQUESTED_VERSION: ${{ inputs.version }}
+        run: |
+          test "$GITHUB_REF" = refs/heads/main
+          python3 - <<'PY'
+          import json, os, re, sys
+          from pathlib import Path
+          requested = os.environ['REQUESTED_VERSION']
+          assert re.fullmatch(r'(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)', requested)
+          assert json.loads(Path('.codex-plugin/plugin.json').read_text())['version'] == requested
+          sys.path.insert(0, 'checks')
+          from release_lib.source import inspect
+          from release_lib.publish import preflight
+          preflight(inspect(Path.cwd(), publish=True))
+          PY
+  check-and-build:
+    needs: preflight
+    uses: ./.github/workflows/native.yml
+  publish:
+    needs: check-and-build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: native-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/pisct-release
+      - name: Publish the verified pair from each native runner
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REQUESTED_VERSION: ${{ inputs.version }}
+        run: |
+          git config user.name github-actions[bot]
+          git config user.email 41898282+github-actions[bot]@users.noreply.github.com
+          python3 checks/publish-release --artifacts "$RUNNER_TEMP/pisct-release" --version "$REQUESTED_VERSION"

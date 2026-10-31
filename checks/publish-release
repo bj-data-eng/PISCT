@@ -1,0 +1,32 @@
+#!/usr/bin/env python3
+"""Publish both validated native CI artifacts from exact remote main."""
+import argparse
+from pathlib import Path
+import sys
+import tarfile
+
+sys.dont_write_bytecode = True
+from release_lib.artifacts import validate
+from release_lib.common import ReleaseError
+from release_lib.publish import publish_assets
+from release_lib.source import inspect, plain_version
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("--artifacts", type=Path, required=True)
+    parser.add_argument("--version", type=plain_version, required=True)
+    options = parser.parse_args()
+    try:
+        source = inspect(Path(__file__).resolve().parents[1], publish=True)
+        if source.version != options.version:
+            raise ReleaseError("requested release version differs from committed source")
+        publish_assets(source, validate(options.artifacts, source))
+        return 0
+    except (ReleaseError, OSError, ValueError, tarfile.TarError) as error:
+        print(f"publish-release: {error}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
