@@ -275,6 +275,15 @@ mod tests {
     use serde_json::{Value, json};
     use std::io::ErrorKind;
 
+    #[cfg(windows)]
+    #[test]
+    fn missing_windows_disk_path_is_unavailable_with_not_found() {
+        let directory = tempfile::tempdir().unwrap();
+        let error = super::native::disk(&directory.path().join("absent"))
+            .expect_err("missing disk sample path must fail");
+        assert!(matches!(error.code, super::ErrorCode::NotFound), "{error:?}");
+    }
+
     fn assert_state(value: StateValue, state: &str, recommendation: &str, text: &str) {
         assert_eq!(value.to_string(), text);
         assert_eq!(

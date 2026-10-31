@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 
-#[cfg(target_os = "macos")]
-mod macos {
+#[cfg(any(target_os = "macos", windows))]
+mod supported {
     use std::{
         fs,
         process::{Command, ExitCode, Output},
@@ -119,12 +119,12 @@ mod macos {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 fn main() -> std::process::ExitCode {
-    macos::main()
+    supported::main()
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", windows)))]
 fn main() -> std::process::ExitCode {
     std::process::ExitCode::SUCCESS
 }
