@@ -32,7 +32,10 @@ impl Drop for Fixture {
 #[tokio::test]
 async fn device_namespace_is_rejected_before_filesystem_access() {
     let path = std::path::Path::new(r"\\?\GLOBALROOT\Device\Null\pisct.db");
-    assert_eq!(Database::open(path).await.unwrap_err().kind(), pisct_db::ErrorKind::InvalidPath);
+    assert_eq!(
+        Database::open(path).await.unwrap_err().kind(),
+        pisct_db::ErrorKind::InvalidPath
+    );
 }
 
 #[tokio::test]

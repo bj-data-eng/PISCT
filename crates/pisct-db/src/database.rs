@@ -36,6 +36,7 @@ impl Database {
     /// Opens or creates a file-backed PISCT database for one owner session.
     pub async fn open(path: impl AsRef<Path>) -> Result<Self> {
         let path = path.as_ref();
+        validate_native_path(path)?;
         let Some(path) = path.to_str() else {
             return Err(Error::InvalidPath(path.to_path_buf()));
         };
@@ -167,7 +168,11 @@ impl Database {
         };
         let builder = Builder::new_local(path);
         #[cfg(windows)]
-        let builder = builder.with_io(turso::IoBackend::IOCP);
+        let builder = if path == ":memory:" {
+            builder
+        } else {
+            builder.with_io(turso::IoBackend::IOCP)
+        };
         let backend = builder
             .experimental_multiprocess_wal(path != ":memory:")
             .build()
@@ -270,7 +275,22 @@ impl fmt::Debug for ReadDatabase {
     }
 }
 
+fn validate_native_path(path: &Path) -> Result<()> {
+    #[cfg(windows)]
+    if path.components().any(|part| {
+        matches!(part,
+        std::path::Component::Prefix(prefix) if !matches!(prefix.kind(),
+            std::path::Prefix::Disk(_) | std::path::Prefix::VerbatimDisk(_)))
+    }) {
+        return Err(Error::InvalidPath(path.to_path_buf()));
+    }
+    #[cfg(not(windows))]
+    let _ = path;
+    Ok(())
+}
+
 fn existing_path(path: &Path) -> Result<&str> {
+    validate_native_path(path)?;
     let metadata = std::fs::symlink_metadata(path).map_err(|source| Error::OpenFile {
         path: path.to_path_buf(),
         source,
