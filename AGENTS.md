@@ -28,6 +28,17 @@ Read current source when a fact matters. Report conflicts instead of guessing.
 
 ## Product boundary
 
+Retaining Apple Silicon macOS compatibility is mandatory for dependency upgrades
+and Windows support work. Preserve existing macOS command, storage, dashboard,
+installation, and update contracts. Windows support is additive and must not
+weaken the macOS acceptance criteria or change its backend selection implicitly.
+
+For the Windows port bootstrap, the user authorizes native bounded build, test,
+and verification commands without the unavailable PISCT wrapper/checker, and
+required software/dependency downloads. Apply the bundled skills otherwise;
+compose and inspect commit messages using `skills/git-commits/SKILL.md` until
+the checker is available. This exception does not permit owned executable unsafe.
+
 The CLI administers explicitly named workspaces and their ledgers. Its registry defaults to `<platform-data>/pisct/ledger/registry.db`; a workspace gets fresh storage through its declared administration command. Existing data from earlier product shapes is left untouched and rejected rather than migrated.
 
 Optional project membership groups registered workspaces without changing their
