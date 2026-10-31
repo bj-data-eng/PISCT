@@ -468,6 +468,11 @@ pub(crate) fn canonical_database(path: &Path) -> Result<PathBuf> {
 
 pub(crate) fn validate_absolute(path: &Path) -> Result<()> {
     use std::path::Component;
+    #[cfg(windows)]
+    if path.components().any(|part| matches!(part, Component::Prefix(prefix)
+        if !matches!(prefix.kind(), std::path::Prefix::Disk(_) | std::path::Prefix::VerbatimDisk(_)))) {
+        return Err(invalid("database path must name a local disk file, not a network or device namespace"));
+    }
     if !path.is_absolute()
         || path.file_name().is_none()
         || path
