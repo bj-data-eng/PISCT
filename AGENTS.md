@@ -56,7 +56,7 @@ storage and retains recovery state until plugin and executable readback succeeds
 
 ## Generated artifacts
 
-The native `bin/pisct` executable and `release/` archives are generated and Git-ignored. The dashboard remains a library linked into `pisct`; current packages contain only that executable and record all eight component versions as informational metadata. Build and package through the owning `checks/` scripts; never hand-edit generated package output. Installation validates the incoming package and copies it only after its manual-removal and collision checks pass.
+The native `bin/pisct` (`bin/pisct.exe` on Windows) executable and `release/` archives are generated and Git-ignored. The dashboard remains a library linked into `pisct`; current packages contain only that executable and record all eight component versions as informational metadata. Build and package through the owning `checks/` scripts; never hand-edit generated package output. Installation validates the incoming package and copies it only after its manual-removal and collision checks pass.
 
 ## Command inventory
 
@@ -73,3 +73,10 @@ python3 -m unittest discover -s checks/tests
 ```
 
 Keep dependencies locked and offline. Run `pisct --help` and family help for current CLI syntax. `pisct run` supervises finite external commands and Cargo-backed LOC analysis (`pisct run --timeout-seconds 900 -- pisct loc ...`); help, version, workspace administration, ledger commands, Markdown validation, host status, dashboard launch, commit validation, and self-management run directly. `pisct dashboard` launches another instance of the same executable and returns after it establishes an independent session; successful launch does not prove that a window rendered. `pisct dashboard --foreground` runs directly and stays attached until the native application closes.
+
+Use `python checks/...` for Python entrypoints on Windows. Native compatibility
+CI checks Windows x64 and Apple Silicon macOS against the composed PR change.
+The separate manual release workflow builds both targets before publishing a
+shared tag and both archive/checksum pairs; changing a workflow does not itself
+authorize running publication. Preserve focused local regression checks and
+batch full CI checks across logical commits on a feature branch and PR.

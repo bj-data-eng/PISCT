@@ -229,6 +229,17 @@ actual downloaded path:
 ./bin/pisct self install --archive /absolute/path/pisct-VERSION-aarch64-apple-darwin.tar.gz
 ```
 
+On x64 Windows, use its matching archive and PowerShell command:
+
+```powershell
+.\bin\pisct.exe self install --archive 'C:\Downloads\pisct-VERSION-x86_64-pc-windows-msvc.tar.gz'
+```
+
+The adjacent `.sha256` file is required on both platforms. On Windows the
+executable is installed at `$env:LOCALAPPDATA\pisct\bin\pisct.exe`; add that
+directory to PATH yourself, then open a new terminal. Installation reports PATH
+guidance and never edits your profile.
+
 Alternatively, `./bin/pisct self install --version VERSION` downloads an exact
 stable release through `gh`, which must have access to the release repository.
 Both forms install the complete plugin and executable. Add `--json` for structured
@@ -276,3 +287,9 @@ again. If a file conflict blocks progress, inspect the reported path and retaine
 recovery state; do not delete the journal to bypass ownership checks. See
 [Installation ownership and recovery](reference.md#installation-ownership-and-recovery)
 for compatibility and collision rules.
+
+On Windows, close open dashboards before updating. Windows may retain a running
+executable under a recorded retired filename. A later explicit install, update,
+or uninstall verifies and cleans up owned retired files; no background helper or
+startup hook runs. If a mapped file prevents marketplace cleanup, close that
+instance and retry the same update with its journal intact.
