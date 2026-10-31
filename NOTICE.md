@@ -147,7 +147,7 @@ This product depends on tokio 1.53.1 and tokio-util 0.7.18 by Tokio Contributors
 * License: [MIT](licenses/tokio/LICENSE)
 * Homepage: [Tokio](https://tokio.rs)
 
-This product depends on turso 0.8.0-pre.8 by the Turso authors:
+This product depends on turso 0.8.3 by the Turso authors:
 
 * License: [MIT](licenses/turso/LICENSE.md)
 * Homepage: [Turso](https://github.com/tursodatabase/turso)
