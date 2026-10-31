@@ -1,6 +1,7 @@
 """Native build and archive contracts that do not need an installed CLI."""
 
 import importlib
+import os
 from pathlib import Path
 import runpy
 import shutil
@@ -17,6 +18,32 @@ from release_lib import common, package, source
 
 
 class NativePortability(unittest.TestCase):
+    def test_cargo_hardlinked_output_becomes_a_single_link_payload(self):
+        with tempfile.TemporaryDirectory(prefix="pisct-cargo-links-") as temporary:
+            work = Path(temporary)
+            repository, target, staged = work / "source", work / "target", work / "staged"
+            (repository / "licenses/upstream").mkdir(parents=True)
+            (repository / "licenses/upstream/LICENSE").write_bytes(b"license")
+            (repository / "skills/example").mkdir(parents=True)
+            (repository / "skills/example/SKILL.md").write_bytes(b"# Example\n")
+            artifact = target / source.TARGET / "native-release" / source.BINARY
+            artifact.parent.mkdir(parents=True)
+            artifact.write_bytes(b"trusted Cargo executable bytes")
+            os.link(artifact, artifact.with_name("cargo-deps-copy"))
+            staged.mkdir()
+            # Only staging's copy boundary is under test. Contract discovery is
+            # supplied directly; final native acceptance has separate tests.
+            validator = types.SimpleNamespace(
+                contract=lambda: {"required_files": [], "binary_names": [source.BINARY], "metadata": "RELEASE-METADATA.json"},
+                validate_tree=lambda root, version: None,
+            )
+            package._stage(source.Source(repository, "a" * 40, 1234, "1.2.3", {}),
+                           repository, staged, target, validator)
+            output = staged / "bin" / source.BINARY
+            self.assertEqual(output.read_bytes(), artifact.read_bytes())
+            self.assertEqual(output.stat().st_nlink, 1)
+            self.assertEqual(artifact.stat().st_nlink, 2)
+
     def test_committed_snapshot_rejects_native_path_aliases(self):
         for name in ("a\\..\\escape", "a/file:stream", "a/CON.txt", "a/trailing."):
             with self.subTest(name=name), tempfile.TemporaryDirectory(prefix="pisct-source-alias-") as temporary:
