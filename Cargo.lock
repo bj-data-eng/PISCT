@@ -5112,6 +5112,7 @@ dependencies = [
  "tar",
  "tempfile",
  "tokio",
+ "win-custody",
  "winapi-util",
  "windows-permissions",
 ]

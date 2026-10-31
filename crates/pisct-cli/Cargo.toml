@@ -36,6 +36,7 @@ objc2-foundation = { version = "=0.3.2", default-features = false, features = ["
 sysctl = "=0.7.1"
 
 [target.'cfg(windows)'.dependencies]
+win-custody = "=0.1.1"
 pisct-dashboard = { path = "../pisct-dashboard" }
 sysinfo = { version = "=0.37.2", default-features = false, features = ["system"] }
 fs4 = { version = "=1.1.0", default-features = false }
