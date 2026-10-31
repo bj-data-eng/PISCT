@@ -35,12 +35,22 @@ pisct-dashboard = { path = "../pisct-dashboard" }
 objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std", "NSProcessInfo"] }
 sysctl = "=0.7.1"
 
+[target.'cfg(windows)'.dependencies]
+pisct-dashboard = { path = "../pisct-dashboard" }
+sysinfo = { version = "=0.37.2", default-features = false, features = ["system"] }
+fs4 = { version = "=1.1.0", default-features = false }
+winapi-util = "=0.1.11"
+windows-permissions = "=0.2.4"
+
 [dev-dependencies]
 tempfile = "3.20"
 tokio = { version = "1.48", features = ["macros", "rt", "signal", "time"] }
 
 [target.'cfg(any(target_os = "macos", target_os = "linux"))'.dev-dependencies]
 rustix = { version = "=1.1.4", default-features = false, features = ["std", "fs", "process", "stdio"] }
+
+[target.'cfg(windows)'.dev-dependencies]
+send_ctrlc = "=0.6.0"
 
 [[test]]
 name = "dashboard_launch"

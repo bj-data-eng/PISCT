@@ -11,7 +11,8 @@ Dependencies
 
 This inventory covers the immediate production dependencies of the PISCT CLI,
 host, dashboard, and their PISCT-owned library crates for the Apple Silicon macOS
-distribution, plus the adapted/vendored material identified below. It is not a
+distribution and Windows platform adapters, plus the adapted/vendored material
+identified below. It is not a
 complete inventory of transitive dependencies. Versions identify the selected
 packages; license links resolve to accompanying files and homepages lead upstream.
 
@@ -168,6 +169,46 @@ This product depends on walkdir 2.5.0 by Andrew Gallant:
 * License: [Unlicense](licenses/walkdir/UNLICENSE) OR [MIT](licenses/walkdir/LICENSE-MIT)
 * Attribution: [COPYING](licenses/walkdir/COPYING)
 * Homepage: [walkdir](https://github.com/BurntSushi/walkdir)
+
+Windows Platform Adapters
+=========================
+
+These production dependencies are selected only on Windows. Test-only helpers
+are outside this production inventory.
+
+This product depends on fs4 1.1.0, distributed by its contributors:
+
+* License: [MIT](licenses/fs4/LICENSE-MIT) OR [Apache-2.0](licenses/fs4/LICENSE-APACHE)
+* Homepage: [fs4](https://github.com/al8n/fs4)
+
+This product depends on sysinfo 0.37.2 by Guillaume Gomez:
+
+* License: [MIT](licenses/sysinfo/LICENSE)
+* Homepage: [sysinfo](https://github.com/GuillaumeGomez/sysinfo)
+
+This product depends on winapi-util 0.1.11 by Andrew Gallant:
+
+* License: [Unlicense](licenses/winapi-util/UNLICENSE) OR [MIT](licenses/winapi-util/LICENSE-MIT)
+* Homepage: [winapi-util](https://github.com/BurntSushi/winapi-util)
+
+This product depends on win-custody 0.1.1, distributed by its contributors:
+
+* License: [MIT](licenses/win-custody/LICENSE-MIT) OR [Apache-2.0](licenses/win-custody/LICENSE-APACHE)
+* Homepage: [Win-Custody.rs](https://github.com/115dkk/Win-Custody.rs)
+
+This product depends on win32job 2.0.3 by Ohad Ravid:
+
+* License: [MIT](licenses/win32job/LICENSE-MIT) OR [Apache-2.0](licenses/win32job/LICENSE-APACHE)
+* Homepage: [win32job-rs](https://github.com/ohadravid/win32job-rs)
+
+This product depends on windows-permissions 0.2.4 by Daniel Dulaney:
+
+* License: [Upstream MIT declaration](licenses/windows-permissions/Cargo.toml)
+* Homepage: [windows-permissions-rs](https://github.com/danieldulaney/windows-permissions-rs)
+
+The selected package and its source commit declare MIT licensing but supply no
+separate license text. The accompanying manifest preserves that declaration;
+this inventory does not claim the missing text has been supplied.
 
 Adapted And Vendored Material
 ============================
