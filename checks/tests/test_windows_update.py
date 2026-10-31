@@ -20,13 +20,16 @@ root = Path(os.environ['PISCT_JOURNEY'])
 state_path = root / 'codex.json'
 state = json.loads(state_path.read_text()) if state_path.exists() else {}
 args = sys.argv[1:]
+def reported_path(value):
+    # Native Codex presents ordinary drive paths after storing canonical input.
+    return value[4:] if value.startswith('\\\\?\\') else value
 if args[:3] == ['plugin', 'marketplace', 'list']:
-    print(json.dumps({'marketplaces': [{'name':'pisct','root':state['root']}] if 'root' in state else []}))
+    print(json.dumps({'marketplaces': [{'name':'pisct','root':reported_path(state['root'])}] if 'root' in state else []}))
 elif args[:2] == ['plugin', 'list']:
     installed = []
     if 'version' in state:
         installed = [{'pluginId':'pisct@pisct','name':'pisct','installed':True,'enabled':True,
-                      'version':state['version'],'source':{'source':'local','path':str(Path(state['root'])/'plugins/pisct')}}]
+                      'version':state['version'],'source':{'source':'local','path':reported_path(str(Path(state['root'])/'plugins/pisct'))}}]
     print(json.dumps({'installed':installed}))
 elif args[:3] == ['plugin', 'marketplace', 'add']:
     state['root'] = args[3]
@@ -150,6 +153,12 @@ class WindowsUpdate(unittest.TestCase):
         self.assertFalse((self.data / "pisct/.plugin-install/transaction.json").exists())
         self.assertEqual(self.call("uninstall").returncode, 0)
         self.assertEqual((self.root / "sentinel").read_text(), "unrelated")
+        self.assertFalse((self.root / "unopened").exists())
+
+    def test_fresh_registration_accepts_native_codex_path_readback(self):
+        self.fresh()
+        self.assertFalse((self.data / "pisct/.plugin-install/transaction.json").exists())
+        self.assertTrue((self.data / "pisct/bin/pisct.exe").is_file())
         self.assertFalse((self.root / "unopened").exists())
 
     def test_failed_registration_retains_exact_package_for_offline_retry(self):
