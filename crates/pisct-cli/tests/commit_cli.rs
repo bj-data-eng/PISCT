@@ -189,7 +189,11 @@ fn line_endings_are_validated_without_rewriting_input() {
 #[test]
 fn invalid_utf8_is_an_encoding_failure() {
     let fixture = Fixture::new();
-    let path = fixture.write("private\npath", [0xff, 0xfe]);
+    #[cfg(unix)]
+    let name = "private\npath";
+    #[cfg(windows)]
+    let name = "private資料path";
+    let path = fixture.write(name, [0xff, 0xfe]);
     let output = fixture.validate(&path);
     assert_eq!(output.status.code(), Some(2));
     assert!(output.stdout.is_empty());
