@@ -1,5 +1,6 @@
 use super::*;
 use std::{fs, io, path::PathBuf};
+use tokio::io::AsyncReadExt;
 
 // A finite direct child publishes a file acknowledgement, then waits for an
 // explicit release. It does not launch eframe or create grandchildren.
@@ -163,4 +164,71 @@ async fn cancellation_and_monitor_failure_stop_the_started_child() {
         );
         fixture.assert_stopped().await;
     }
+}
+
+#[test]
+#[ignore = "child-process fixture invoked only by the pipe-inheritance test"]
+fn captured_parent_fixture() {
+    let root = PathBuf::from(std::env::var_os("PISCT_DASHBOARD_TEST_ROOT").expect("fixture root"));
+    let ready = root.join("ready");
+    let mut command = tokio::process::Command::new("python");
+    command
+        .arg(root.join("launch fixture 🦀.py"))
+        .arg("valid")
+        .arg(&ready)
+        .arg(root.join("started"))
+        .arg(root.join("release"));
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let child = runtime
+        .block_on(launch_windows(
+            &mut command,
+            &ready,
+            std::future::pending::<io::Result<()>>(),
+        ))
+        .unwrap();
+    drop(child);
+}
+
+#[tokio::test]
+async fn detached_child_does_not_hold_its_exited_launchers_capture_pipe_open() {
+    let fixture = Fixture::new();
+    let mut parent = tokio::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--ignored",
+            "--exact",
+            "ledger_cli::dashboard::windows::tests::captured_parent_fixture",
+            "--nocapture",
+        ])
+        .env("PISCT_DASHBOARD_TEST_ROOT", fixture._directory.path())
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let mut stdout = parent.stdout.take().unwrap();
+    let mut captured = Vec::new();
+    let exited = tokio::time::timeout(Duration::from_secs(5), parent.wait()).await;
+    let eof_before_child_exit =
+        tokio::time::timeout(Duration::from_secs(1), stdout.read_to_end(&mut captured)).await;
+    // Always release the known finite child before asserting either outcome.
+    fs::write(&fixture.release, []).unwrap();
+    let eof_after_release =
+        tokio::time::timeout(Duration::from_secs(5), stdout.read_to_end(&mut captured)).await;
+    assert!(
+        exited.unwrap().unwrap().success(),
+        "launcher fixture failed"
+    );
+    assert!(
+        eof_after_release.is_ok(),
+        "capture pipe did not close after fixture cleanup"
+    );
+    fixture.assert_stopped().await;
+    assert!(
+        eof_before_child_exit.is_ok(),
+        "detached child inherited the exited launcher's stdout pipe"
+    );
 }
