@@ -62,6 +62,12 @@ class NativePortability(unittest.TestCase):
                     with self.assertRaisesRegex(common.ReleaseError, "unsafe committed source"):
                         package._snapshot(fixture, work)
 
+    def test_committed_source_rejects_superscript_device_names_before_extraction(self):
+        for name in ("COM\u00b9", "COM\u00b2.txt", "LPT\u00b3.log", "nested/CoM\u00b9"):
+            with self.subTest(name=name):
+                with self.assertRaisesRegex(common.ReleaseError, "unsafe committed source path"):
+                    package._source_path(name)
+
     def test_signal_handlers_accept_a_platform_without_sighup(self):
         observed = []
         signals = types.SimpleNamespace(SIGINT=signal.SIGINT, SIGTERM=signal.SIGTERM,
