@@ -538,8 +538,9 @@ class ReleaseTests(unittest.TestCase):
                     os.link(target, candidate)
                 else:
                     os.mkfifo(candidate)
-                with self.assertRaisesRegex(ReleaseError, "license.*(link|regular)"):
+                with self.assertRaisesRegex(ReleaseError, "redirected.*license|license.*(link|regular)"):
                     release_package._copy_licenses(root / "licenses", root / "staged/licenses")
+                self.assertFalse((root / "staged").exists())
 
     def test_future_bundle_and_independently_versioned_components_are_packaged_from_manifests(self) -> None:
         self.fixture.close()

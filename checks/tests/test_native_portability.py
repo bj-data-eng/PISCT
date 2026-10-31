@@ -113,7 +113,7 @@ class NativePortability(unittest.TestCase):
         build_script = Path(__file__).resolve().parents[1] / "build-cli"
         for failure in (False, True):
             with self.subTest(failure=failure), tempfile.TemporaryDirectory(prefix="pisct-native-script-") as temporary:
-                root = Path(temporary)
+                root = Path(temporary).resolve()
                 (root / "checks").mkdir()
                 script = root / "checks/build-cli"
                 shutil.copyfile(build_script, script)
