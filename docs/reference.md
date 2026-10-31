@@ -71,6 +71,10 @@ cover the whole ledger rather than the filtered subset.
 
 For paginated directory or table reads, text output prints a ready-to-run `Next:`
 command using `--after REVISION:POSITION`.
+Printed commands use POSIX shell quoting on macOS and PowerShell 7.3 or newer
+on Windows. Keep PowerShell's default `Windows` native argument passing or select
+`Standard`; either preserves quoted values for `pisct.exe`. Legacy argument
+passing and Windows PowerShell 5.1 cannot preserve every filter value.
 The token contains the workspace revision and last row number (or ledger number
 for a directory). It does not select historical data. Repeat the printed filters
 and columns unchanged; a changed workspace requires a fresh read. Commands retain
