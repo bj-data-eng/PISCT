@@ -162,11 +162,11 @@ class Fixture:
         artifact_dir.mkdir()
         common = r"""
             #!/usr/bin/env python3
-            import json, os, pathlib, sys
+            import json, os, pathlib, subprocess, sys
             name = pathlib.Path(sys.argv[0]).stem
             if sys.argv[1:3] == ["self", "package"]:
                 validator = os.environ["PISCT_TEST_VALIDATOR"]
-                os.execv(validator, [validator, *sys.argv[1:]])
+                raise SystemExit(subprocess.run([validator, *sys.argv[1:]]).returncode)
             if sys.argv[1:] in (["--version"], ["-V"]):
                 print(f"{name} __VERSION__")
                 raise SystemExit(0)

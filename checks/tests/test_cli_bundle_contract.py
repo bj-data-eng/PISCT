@@ -106,8 +106,8 @@ class CliBundleContract(unittest.TestCase):
             metadata = self.package(root, binary=script)
             shadow = base / "shadow"
             shadow.mkdir()
-            (shadow / "pisct").write_bytes(script)
-            (shadow / "pisct").chmod(0o755)
+            (shadow / BINARY).write_bytes(script)
+            (shadow / BINARY).chmod(0o755)
             with patch.dict(os.environ, {"PATH": str(shadow)}):
                 self.assertEqual(validate_tree(root, "0.11.0"), metadata)
             self.assertFalse(marker.exists())
