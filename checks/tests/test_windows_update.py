@@ -133,7 +133,7 @@ class WindowsUpdate(unittest.TestCase):
     def call(self, *arguments, installed=False):
         executable = self.data / "pisct/bin/pisct.exe" if installed else self.source
         return subprocess.run([executable,"self",*arguments], env=self.environment,
-                              stdin=subprocess.DEVNULL, capture_output=True, timeout=30)
+                              stdin=subprocess.DEVNULL, capture_output=True, timeout=180)
 
     def fresh(self):
         result = self.call("install", "--archive", self.old, "--json")

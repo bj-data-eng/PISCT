@@ -17,23 +17,24 @@ const SELF_HELP: &str = "Usage:
   pisct self package --help
   pisct self --help
 
-Install the bundled pisct at ~/.local/bin, or remove its managed installation.
+Install the bundled pisct into the platform user bin directory, or remove its managed installation.
 With --archive or --version, install the complete plugin and executable instead.
 An archive requires its adjacent .sha256 file; --version downloads through gh.
 Complete installation requires codex on PATH and no existing PISCT registration.
 Retry an interrupted install with the same source. --json reports its result.
 Update the complete installed plugin and executable with self update; use
 self update --help for release selection, prerequisites, and recovery guidance.
-The executable is atomically replaced. An exact owned legacy dashboard companion
+The executable is published under a recoverable ownership record. An exact owned legacy dashboard companion
 is retired after publication, with ownership retained for interruption recovery.
 No symlinks or version history. Unowned legacy companions are left untouched.
-Ownership metadata and a stable lock live under ${XDG_STATE_HOME:-~/.local/state}/pisct.
+Unix uses ~/.local/bin and ${XDG_STATE_HOME:-~/.local/state}/pisct.
+Windows uses %LOCALAPPDATA%\\pisct\\bin and %LOCALAPPDATA%\\pisct\\state.
 An unrelated or externally replaced executable is never adopted or overwritten.
 PATH configuration is reported, never edited. Legacy hook mode is quiet when
 healthy and unchanged. No startup hook is distributed.
 Exit: 0 success (PATH warnings may need action); 1 installation/removal failure;
-2 invalid invocation or help output failure. Executable installation: macOS/Linux.
-Complete release installation and updates: Apple Silicon macOS only.";
+2 invalid invocation or help output failure. Executable installation: macOS/Linux/Windows.
+Complete release installation and updates: Apple Silicon macOS and x64 Windows.";
 
 fn main() -> ExitCode {
     let arguments: Vec<_> = std::env::args_os().skip(1).collect();
@@ -74,9 +75,9 @@ fn self_command(mut args: impl Iterator<Item = std::ffi::OsString>) -> ExitCode 
                         })
                 })
             {
-                #[cfg(unix)]
+                #[cfg(any(unix, windows))]
                 return update::fresh::execute(args.into_iter());
-                #[cfg(not(unix))]
+                #[cfg(not(any(unix, windows)))]
                 return invalid_self();
             }
             let mut args = args.into_iter();
