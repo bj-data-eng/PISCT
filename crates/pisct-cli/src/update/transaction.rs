@@ -217,6 +217,57 @@ fn command_json(args: &[&OsStr]) -> Result<Value> {
     let output = super::command(OsStr::new("codex"), &args)?;
     serde_json::from_slice(&output.stdout).map_err(error)
 }
+fn registered_path_matches(reported: &Path, expected: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        reported == expected
+    }
+    #[cfg(windows)]
+    {
+        use std::path::{Component, Prefix};
+        // Registration is checked after promotion, when both directories must
+        // exist. Codex may remove Rust's verbatim prefix when reporting them.
+        // Reject network/device paths before any filesystem access, and reject
+        // redirection before canonicalization can erase its provenance.
+        let canonical = |path: &Path| {
+            if !path.is_absolute()
+                || !matches!(path.components().next(), Some(Component::Prefix(prefix))
+                    if matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)))
+                || path
+                    .components()
+                    .any(|part| matches!(part, Component::ParentDir | Component::CurDir))
+                || path
+                    .ancestors()
+                    .any(|ancestor| directory(ancestor).is_err())
+            {
+                return None;
+            }
+            path.canonicalize().ok()
+        };
+        canonical(reported)
+            .zip(canonical(expected))
+            .is_some_and(|(reported, expected)| reported == expected)
+    }
+}
+fn local_source_matches(source: &Value, root: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        source == &json!({"source":"local","path":root.join("plugins/pisct")})
+    }
+    #[cfg(windows)]
+    {
+        source.as_object().is_some_and(|source| {
+            source.len() == 2
+                && source.get("source").is_some_and(|kind| kind == "local")
+                && source
+                    .get("path")
+                    .and_then(Value::as_str)
+                    .is_some_and(|path| {
+                        registered_path_matches(Path::new(path), &root.join("plugins/pisct"))
+                    })
+        })
+    }
+}
 fn codex_state(root: &Path, require_enabled: bool) -> Result<String> {
     let markets = command_json(&[
         OsStr::new("plugin"),
@@ -237,7 +288,7 @@ fn codex_state(root: &Path, require_enabled: bool) -> Result<String> {
         ours.len() == 1
             && ours[0]["root"]
                 .as_str()
-                .is_some_and(|p| Path::new(p) == root),
+                .is_some_and(|p| registered_path_matches(Path::new(p), root)),
         "PISCT marketplace is not the managed local installation",
     )?;
     let plugins = plugins["installed"]
@@ -257,7 +308,7 @@ fn codex_state(root: &Path, require_enabled: bool) -> Result<String> {
     ensure(
         plugin["pluginId"] == "pisct@pisct"
             && plugin["installed"] == true
-            && plugin["source"] == json!({"source":"local","path":root.join("plugins/pisct")}),
+            && local_source_matches(&plugin["source"], root),
         "PISCT plugin has an unrecognized installation source",
     )?;
     ensure(
@@ -708,6 +759,80 @@ mod tests {
     use super::*;
     #[cfg(unix)]
     use std::os::unix::fs::symlink;
+
+    #[cfg(windows)]
+    #[test]
+    fn registered_directories_accept_native_and_verbatim_spellings_only_for_the_same_source() {
+        let temporary = private_temp();
+        let root = temporary.path().join("Managed source 資料");
+        let foreign = temporary.path().join("foreign");
+        fs::create_dir(&root).unwrap();
+        fs::create_dir(&foreign).unwrap();
+        let canonical = root.canonicalize().unwrap();
+        assert!(registered_path_matches(&root, &canonical));
+        assert!(registered_path_matches(&canonical, &root));
+        for rejected in [
+            foreign,
+            temporary.path().join("missing"),
+            root.join(".."),
+            PathBuf::from("relative"),
+            PathBuf::from(r"\\foreign-server\share\source"),
+            PathBuf::from(r"\\?\UNC\foreign-server\share\source"),
+            PathBuf::from(r"\\.\C:\source"),
+        ] {
+            assert!(!registered_path_matches(&rejected, &canonical));
+            assert!(!registered_path_matches(&canonical, &rejected));
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn registered_sources_reject_junction_aliases_before_canonicalizing() {
+        let temporary = private_temp();
+        let root = temporary.path().join("managed");
+        let junction = temporary.path().join("redirected");
+        fs::create_dir(&root).unwrap();
+        let output = std::process::Command::new("cmd.exe")
+            .args(["/d", "/c", "mklink", "/J"])
+            .arg(&junction)
+            .arg(&root)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let reported = junction.canonicalize().unwrap();
+        assert_eq!(reported, root.canonicalize().unwrap());
+        let accepted =
+            registered_path_matches(&junction, &root) || registered_path_matches(&root, &junction);
+        fs::remove_dir(&junction).unwrap();
+        assert!(
+            !accepted,
+            "a junction alias must not identify managed source"
+        );
+        assert!(root.is_dir(), "junction cleanup must preserve its target");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn local_source_identity_preserves_the_exact_two_key_contract() {
+        let temporary = private_temp();
+        let root = temporary.path().join("marketplace");
+        let payload = root.join("plugins/pisct");
+        fs::create_dir_all(&payload).unwrap();
+        let canonical = root.canonicalize().unwrap();
+        assert!(local_source_matches(
+            &json!({"source":"local","path":payload}),
+            &canonical
+        ));
+        for rejected in [
+            json!({"source":"remote","path":payload}),
+            json!({"source":"local","path":payload,"extra":true}),
+            json!({"source":"local"}),
+            json!({"source":"local","path":42}),
+            json!({"source":"local","path":root}),
+        ] {
+            assert!(!local_source_matches(&rejected, &canonical), "{rejected}");
+        }
+    }
 
     #[test]
     fn interrupted_initial_marker_write_recovers_under_the_stable_lock() {
@@ -1252,7 +1377,7 @@ fn fresh_codex_state(recovery_root: Option<&Path>) -> Result<bool> {
                 recovery_root.is_some_and(|root| {
                     market["root"]
                         .as_str()
-                        .is_some_and(|s| Path::new(s) == root)
+                        .is_some_and(|s| registered_path_matches(Path::new(s), root))
                 }),
                 "PISCT marketplace already exists; remove it explicitly before a fresh install",
             )?;
@@ -1277,8 +1402,7 @@ fn fresh_codex_state(recovery_root: Option<&Path>) -> Result<bool> {
             ensure(
                 recovery_root.is_some_and(|root| {
                     plugin["pluginId"] == "pisct@pisct"
-                        && plugin["source"]
-                            == json!({"source":"local","path":root.join("plugins/pisct")})
+                        && local_source_matches(&plugin["source"], root)
                 }),
                 "PISCT plugin already exists; uninstall it before a fresh install",
             )?;
