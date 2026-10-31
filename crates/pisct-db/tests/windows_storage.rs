@@ -119,3 +119,92 @@ async fn opening_lock_with_public_access_is_rejected_without_changing_it() {
     assert_eq!(std::fs::metadata(lock).unwrap().len(), 0);
     assert!(!database.exists());
 }
+
+#[test]
+fn committed_wal_survives_a_killed_writer_and_accepts_new_writes() {
+    use std::{
+        process::{Command, Stdio},
+        time::{Duration, Instant},
+    };
+    struct Writer(std::process::Child);
+    impl Drop for Writer {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let fixture = Fixture::new();
+    let path = fixture.0.join("crash.db");
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    drop(runtime.block_on(Database::open(&path)).unwrap());
+    let mut writer = Writer(
+        Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "crash_writer_fixture",
+                "--ignored",
+                "--nocapture",
+            ])
+            .env("PISCT_WINDOWS_CRASH_DIRECTORY", &fixture.0)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .unwrap(),
+    );
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while !fixture.0.join("committed").exists() {
+        assert!(
+            writer.0.try_wait().unwrap().is_none(),
+            "writer exited before its commit barrier"
+        );
+        assert!(
+            Instant::now() < deadline,
+            "writer did not reach its commit barrier"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    writer.0.kill().unwrap();
+    assert!(!writer.0.wait().unwrap().success());
+    runtime.block_on(async {
+        let database = Database::open_existing(&path).await.unwrap();
+        assert!(
+            database
+                .entity_by_address(&EntityAddress::new(b"before-kill".as_slice()))
+                .await
+                .unwrap()
+                .is_some()
+        );
+        let mut batch = database.prepare().await.unwrap().write_batch();
+        batch
+            .create_entity(EntityCreate::new(EntityAddress::new(
+                b"after-recovery".as_slice(),
+            )))
+            .unwrap();
+        database.apply(&batch).await.unwrap();
+    });
+}
+
+#[test]
+#[ignore = "invoked and terminated by the owning WAL recovery test"]
+fn crash_writer_fixture() {
+    let root = std::path::PathBuf::from(std::env::var_os("PISCT_WINDOWS_CRASH_DIRECTORY").unwrap());
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let _database = runtime.block_on(async {
+        let database = Database::open_existing(root.join("crash.db"))
+            .await
+            .unwrap();
+        let mut batch = database.prepare().await.unwrap().write_batch();
+        batch
+            .create_entity(EntityCreate::new(EntityAddress::new(
+                b"before-kill".as_slice(),
+            )))
+            .unwrap();
+        database.apply(&batch).await.unwrap();
+        database
+    });
+    std::fs::write(root.join("committed"), b"committed").unwrap();
+    loop {
+        std::thread::park();
+    }
+}
