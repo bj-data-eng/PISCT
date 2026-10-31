@@ -9,11 +9,13 @@ Usage:
 Timeout: 1..86400 seconds (default 900). TERM grace: 0..30 seconds (default 2).
 Inherits current directory, environment, stdout and stderr; stdin is closed.
 No implicit shell. Use an explicitly authorized shell for pipelines.
-Supported: macOS/Linux. Descendants must remain in the command's process group.
-Cleanup runs on normal exit, timeout, INT/TERM/HUP, or caller disappearance.
-Cannot contain deliberate session escapes or survive SIGKILL of this wrapper.
+Supported: macOS/Linux process groups and Windows nested Job Objects.
+Cleanup runs on normal exit, timeout, interruption, or caller disappearance.
+Unix descendants must retain group membership; SIGKILL bypasses Unix cleanup.
+Windows jobs stop immediately; TERM grace applies only on Unix. Windows console
+interruptions return 130. Windows wrapper death closes its lifetime job.
 Exit: child status; 124 timeout; 125 wrapper/cleanup failure; 2 invalid usage;
-      128+signal for interruption. Wrapper diagnostics go to stderr.";
+      Unix 128+signal for interruption. Wrapper diagnostics go to stderr.";
 
 #[derive(Debug)]
 pub(crate) enum Invocation {
@@ -29,7 +31,7 @@ pub(crate) struct Run {
 }
 
 impl Run {
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     pub(crate) fn into_parts(self) -> (Command, Duration, Duration) {
         (self.command, self.timeout, self.grace)
     }
@@ -211,6 +213,23 @@ mod tests {
     fn command_arguments_preserve_non_utf8_bytes() {
         use std::os::unix::ffi::OsStringExt;
         let arg = OsString::from_vec(vec![0x66, 0x80]);
+        let Invocation::Run(run) = parse([
+            OsString::from("run"),
+            OsString::from("--"),
+            OsString::from("tool"),
+            arg.clone(),
+        ])
+        .unwrap() else {
+            panic!("expected command");
+        };
+        assert_eq!(run.command.get_args().next(), Some(arg.as_os_str()));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn command_arguments_preserve_unpaired_windows_surrogates() {
+        use std::os::windows::ffi::OsStringExt;
+        let arg = OsString::from_wide(&[0x0066, 0xd800, 0x0020, 0x005c]);
         let Invocation::Run(run) = parse([
             OsString::from("run"),
             OsString::from("--"),
