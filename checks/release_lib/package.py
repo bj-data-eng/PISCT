@@ -47,6 +47,21 @@ def _copy(source: Path, destination: Path, mode: int) -> None:
     destination.chmod(mode)
 
 
+def _copy_build_artifact(source: Path, destination: Path) -> None:
+    # Cargo can expose the same trusted native build through two hardlinked
+    # output names on Windows. Materialize fresh payload bytes; package trees,
+    # documentation, skills, and licenses still require single-link sources.
+    if os.name != "nt":
+        _copy(source, destination, 0o755)
+        return
+    information = source.lstat()
+    if not stat.S_ISREG(information.st_mode) or redirected(source):
+        raise ReleaseError(f"native Cargo artifact must be an unredirected regular file: {source}")
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(source, destination)
+    destination.chmod(0o755)
+
+
 def _skills(source: Path, destination: Path) -> None:
     for path in sorted(source.rglob("*")):
         relative = path.relative_to(source)
@@ -150,7 +165,7 @@ def _stage(source: Source, repository: Path, root: Path, target_dir: Path, valid
     _copy_licenses(repository / "licenses", root / "licenses")
     _skills(repository / "skills", root / "skills")
     for name in contract["binary_names"]:
-        _copy(target_dir / TARGET / "native-release" / name, root / "bin" / name, 0o755)
+        _copy_build_artifact(target_dir / TARGET / "native-release" / name, root / "bin" / name)
     rows = []
     for path in sorted(root.rglob("*")):
         if path.is_dir():

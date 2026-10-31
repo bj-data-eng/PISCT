@@ -37,8 +37,12 @@ class NativePortability(unittest.TestCase):
                 contract=lambda: {"required_files": [], "binary_names": [source.BINARY], "metadata": "RELEASE-METADATA.json"},
                 validate_tree=lambda root, version: None,
             )
-            package._stage(source.Source(repository, "a" * 40, 1234, "1.2.3", {}),
-                           repository, staged, target, validator)
+            fixture = source.Source(repository, "a" * 40, 1234, "1.2.3", {})
+            if os.name != "nt":
+                with self.assertRaisesRegex(common.ReleaseError, "single-link"):
+                    package._stage(fixture, repository, staged, target, validator)
+                return
+            package._stage(fixture, repository, staged, target, validator)
             output = staged / "bin" / source.BINARY
             self.assertEqual(output.read_bytes(), artifact.read_bytes())
             self.assertEqual(output.stat().st_nlink, 1)
