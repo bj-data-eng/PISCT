@@ -21,6 +21,11 @@ mod supported {
                 "dashboard_rejects_relative_registry_before_opening_storage",
                 dashboard_rejects_relative_registry_before_opening_storage,
             ),
+            #[cfg(windows)]
+            (
+                "private_dashboard_rejects_relative_readiness_without_creating_files",
+                private_dashboard_rejects_relative_readiness_without_creating_files,
+            ),
         ];
         let mut failed = false;
         for (name, test) in tests {
@@ -100,6 +105,28 @@ mod supported {
             0,
             "invalid registry must not create storage"
         );
+    }
+
+    #[cfg(windows)]
+    fn private_dashboard_rejects_relative_readiness_without_creating_files() {
+        let directory = tempfile::tempdir().unwrap();
+        let registry = directory.path().join("registry.db");
+        let output = command(&[
+            "--private-dashboard",
+            "--registry",
+            registry.to_str().unwrap(),
+            "--ready-file",
+            "relative-ready",
+        ])
+        .current_dir(directory.path())
+        .output()
+        .unwrap();
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("readiness path must be absolute"),
+            "{output:?}"
+        );
+        assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 0);
     }
 
     fn command(arguments: &[&str]) -> Command {

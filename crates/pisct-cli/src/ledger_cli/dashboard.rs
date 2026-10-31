@@ -2,14 +2,17 @@ use super::output::{Failure, Result};
 use clap::Args;
 use std::path::Path;
 
+#[cfg(windows)]
+mod windows;
+
 #[cfg(target_os = "macos")]
 use std::{io::Write, process::Stdio, time::Duration};
 #[cfg(target_os = "macos")]
 use tokio::io::AsyncReadExt;
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 const READY_FRAME: &[u8] = b"PISCT-DASHBOARD-READY 1\n";
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 const FRAME_LIMIT: u64 = 64;
 
 #[derive(Debug, Args)]
@@ -23,32 +26,40 @@ pub(super) struct Command {
 }
 
 pub(super) fn foreground(registry: Option<&Path>) -> Result<()> {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     {
         let config = pisct_dashboard::DashboardConfig::from_environment(registry)
             .map_err(|error| Failure::input(error.to_string()))?;
         pisct_dashboard::run(config).map_err(|error| Failure::operational(error.to_string()))
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", windows)))]
     {
         let _ = registry;
         Err(Failure::operational(
-            "the native dashboard is supported only on macOS",
+            "the native dashboard is supported only on macOS and Windows",
         ))
     }
 }
 
 // This closed child entry is reached on the process main thread before any CLI runtime.
 pub(super) fn private_child(arguments: Vec<std::ffi::OsString>) -> std::process::ExitCode {
-    let [flag, registry] = arguments.as_slice() else {
-        return invalid_child();
-    };
-    if flag != "--registry" {
-        return invalid_child();
+    #[cfg(windows)]
+    {
+        windows::private_child(arguments)
     }
-    match independent_child(Path::new(registry)) {
-        Ok(()) => std::process::ExitCode::SUCCESS,
-        Err(error) => super::report(error, false),
+
+    #[cfg(not(windows))]
+    {
+        let [flag, registry] = arguments.as_slice() else {
+            return invalid_child();
+        };
+        if flag != "--registry" {
+            return invalid_child();
+        }
+        match independent_child(Path::new(registry)) {
+            Ok(()) => std::process::ExitCode::SUCCESS,
+            Err(error) => super::report(error, false),
+        }
     }
 }
 
@@ -80,10 +91,10 @@ fn independent_child(registry: &Path) -> Result<()> {
     pisct_dashboard::run(config).map_err(|error| Failure::operational(error.to_string()))
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", windows)))]
 fn independent_child(_: &Path) -> Result<()> {
     Err(Failure::operational(
-        "the native dashboard is supported only on macOS",
+        "the native dashboard is supported only on macOS and Windows",
     ))
 }
 
@@ -93,7 +104,7 @@ fn write_ready(mut acknowledgement: impl Write) -> std::io::Result<()> {
     acknowledgement.flush()
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 async fn terminate_before_ready(child: &mut tokio::process::Child) -> Result<()> {
     match child.kill().await {
         Ok(()) => Ok(()),
@@ -167,6 +178,11 @@ async fn launch(
 }
 
 pub(super) async fn execute(registry: Option<&Path>) -> Result<super::output::Response> {
+    #[cfg(windows)]
+    {
+        windows::execute(registry).await
+    }
+
     #[cfg(target_os = "macos")]
     {
         let application = pisct_host::Application::from_environment(registry)?;
@@ -189,11 +205,11 @@ pub(super) async fn execute(registry: Option<&Path>) -> Result<super::output::Re
             message: "Dashboard launched.".to_owned(),
         })
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", windows)))]
     {
         let _ = registry;
         Err(Failure::operational(
-            "the native dashboard is supported only on macOS",
+            "the native dashboard is supported only on macOS and Windows",
         ))
     }
 }
