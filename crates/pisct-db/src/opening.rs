@@ -8,6 +8,9 @@ use std::{
 
 use crate::{BackendError, Error, Result};
 
+#[cfg(windows)]
+mod windows;
+
 /// Explicitly unlock before closing: a concurrent spawn can retain a duplicate
 /// of the descriptor, delaying close-only release. Drop covers error/cancellation.
 /// The empty pathname stays in place: unlinking it could create two lock owners.
@@ -55,6 +58,12 @@ impl OpeningGuard {
         let mut name = name.to_os_string();
         name.push(".open.lock");
         let path = parent.join(name);
+        #[cfg(windows)]
+        if let Ok(metadata) = fs::symlink_metadata(&path) {
+            // Windows create_new reports AccessDenied for an existing directory.
+            // Classify known invalid lock targets before attempting creation.
+            validate_lock(&path, &metadata)?;
+        }
         let mut options = OpenOptions::new();
         options.read(true).write(true).create_new(true);
         #[cfg(unix)]
@@ -62,8 +71,20 @@ impl OpeningGuard {
             use std::os::unix::fs::OpenOptionsExt;
             options.mode(0o600);
         }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            // Generic read/write plus WRITE_DAC for the new private lock only.
+            options.access_mode(0xc004_0000).custom_flags(0x0020_0000);
+        }
         let file = match options.open(&path) {
-            Ok(file) => file,
+            Ok(file) => {
+                #[cfg(windows)]
+                let mut file = file;
+                #[cfg(windows)]
+                windows::protect_new(&mut file).map_err(|source| file_error(&path, source))?;
+                file
+            }
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
                 // Reject known redirection/nonregular targets before opening.
                 // These checks cover cooperating callers, not hostile same-user
@@ -135,6 +156,8 @@ fn validate_regular(path: &Path, metadata: &Metadata) -> Result<()> {
             return Err(Error::InvalidPath(path.to_owned()));
         }
     }
+    #[cfg(windows)]
+    windows::validate_regular(path, metadata).map_err(|source| windows_error(path, source))?;
     Ok(())
 }
 
@@ -165,6 +188,8 @@ fn validate_descriptor(path: &Path, file: &File) -> Result<()> {
             return Err(Error::InvalidPath(path.to_owned()));
         }
     }
+    #[cfg(windows)]
+    windows::validate_descriptor(path, file).map_err(|source| windows_error(path, source))?;
     Ok(())
 }
 
@@ -172,6 +197,15 @@ fn file_error(path: &Path, source: io::Error) -> Error {
     Error::OpenFile {
         path: PathBuf::from(path),
         source,
+    }
+}
+
+#[cfg(windows)]
+fn windows_error(path: &Path, source: io::Error) -> Error {
+    if source.kind() == io::ErrorKind::InvalidInput {
+        Error::InvalidPath(path.to_owned())
+    } else {
+        file_error(path, source)
     }
 }
 

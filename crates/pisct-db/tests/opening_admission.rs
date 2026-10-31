@@ -53,7 +53,38 @@ fn hold_new_lock(path: &Path) -> File {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.access_mode(0xc004_0000);
+    }
     let lock = options.open(path).unwrap();
+    #[cfg(windows)]
+    {
+        use windows_permissions::{
+            LocalBox, SecurityDescriptor,
+            constants::{SeObjectType, SecurityInformation},
+            utilities::current_process_sid,
+            wrappers,
+        };
+        let descriptor: LocalBox<SecurityDescriptor> = format!(
+            "D:P(A;;FA;;;{})(A;;FA;;;SY)(A;;FA;;;BA)",
+            current_process_sid().unwrap()
+        )
+        .parse()
+        .unwrap();
+        let mut handle = lock.try_clone().unwrap();
+        wrappers::SetSecurityInfo(
+            &mut handle,
+            SeObjectType::SE_FILE_OBJECT,
+            SecurityInformation::Dacl | SecurityInformation::ProtectedDacl,
+            None,
+            None,
+            descriptor.dacl(),
+            None,
+        )
+        .unwrap();
+    }
     lock.try_lock()
         .expect("the independent fixture owns admission");
     lock

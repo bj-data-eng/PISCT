@@ -155,8 +155,9 @@ impl Database {
     }
 
     async fn open_backend(path: &str, create: bool) -> Result<Self> {
-        // Turso pre.8 can publish its shared coordination mapping before its
-        // header is initialized. Serialize only startup, never owner work or
+        // Retain admission introduced for Turso pre.8's shared-mapping startup
+        // race. Dependency upgrades do not remove this contract. Serialize only
+        // startup, never owner work or
         // database transactions after this function returns. Bind before the
         // backend future so cancellation drops backend state before admission.
         let opening_guard = if path == ":memory:" {
@@ -164,7 +165,10 @@ impl Database {
         } else {
             Some(OpeningGuard::acquire_with_wait(Path::new(path)).await?)
         };
-        let backend = Builder::new_local(path)
+        let builder = Builder::new_local(path);
+        #[cfg(windows)]
+        let builder = builder.with_io(turso::IoBackend::IOCP);
+        let backend = builder
             .experimental_multiprocess_wal(path != ":memory:")
             .build()
             .await
