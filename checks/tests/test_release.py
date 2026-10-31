@@ -440,10 +440,10 @@ class ReleaseTests(unittest.TestCase):
         self.fixture.assert_owned_temporaries_cleaned()
 
     def test_native_builder_writes_only_the_cli_executable(self) -> None:
-        result = run(str(self.fixture.root / "checks/build-cli"), cwd=self.fixture.root,
+        result = run(sys.executable, str(self.fixture.root / "checks/build-cli"), cwd=self.fixture.root,
                      env=self.fixture.environment())
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(sorted(path.name for path in (self.fixture.root / "bin").iterdir()), ["pisct"])
+        self.assertEqual(sorted(path.name for path in (self.fixture.root / "bin").iterdir()), [BINARY])
         cargo = [json.loads(line) for line in (self.fixture.root / "cargo-log").read_text().splitlines()]
         self.assertEqual([args[0] for args in cargo], ["build", "clean"])
         build = cargo[0]

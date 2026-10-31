@@ -17,6 +17,20 @@ from release_lib import common, package, source
 
 
 class NativePortability(unittest.TestCase):
+    def test_committed_snapshot_rejects_native_path_aliases(self):
+        for name in ("a\\..\\escape", "a/file:stream", "a/CON.txt", "a/trailing."):
+            with self.subTest(name=name), tempfile.TemporaryDirectory(prefix="pisct-source-alias-") as temporary:
+                work = Path(temporary)
+                def snapshot(arguments, **kwargs):
+                    with tarfile.open(work / "source.tar", "w") as archive:
+                        header = tarfile.TarInfo(name)
+                        header.size = 0
+                        archive.addfile(header)
+                fixture = source.Source(work, "a" * 40, 1234, "1.2.3", {})
+                with mock.patch.object(package, "command", side_effect=snapshot):
+                    with self.assertRaisesRegex(common.ReleaseError, "unsafe committed source"):
+                        package._snapshot(fixture, work)
+
     def test_signal_handlers_accept_a_platform_without_sighup(self):
         observed = []
         signals = types.SimpleNamespace(SIGINT=signal.SIGINT, SIGTERM=signal.SIGTERM,
@@ -34,6 +48,18 @@ class NativePortability(unittest.TestCase):
                 result = types.SimpleNamespace(stdout="host: x86_64-pc-windows-msvc\n")
                 with mock.patch.object(source, "command", return_value=result):
                     source.require_target(Path.cwd())
+        finally:
+            importlib.reload(source)
+
+    def test_apple_silicon_keeps_its_original_target_and_binary(self):
+        try:
+            with mock.patch.object(sys, "platform", "darwin"):
+                importlib.reload(source)
+                self.assertEqual((source.TARGET, source.BINARY), ("aarch64-apple-darwin", "pisct"))
+                result = types.SimpleNamespace(stdout="host: x86_64-pc-windows-msvc\n")
+                with mock.patch.object(source, "command", return_value=result):
+                    with self.assertRaisesRegex(common.ReleaseError, "native host aarch64-apple-darwin"):
+                        source.require_target(Path.cwd())
         finally:
             importlib.reload(source)
 
