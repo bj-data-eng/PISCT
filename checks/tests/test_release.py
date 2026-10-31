@@ -22,7 +22,7 @@ SOURCE_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(SOURCE_ROOT / "checks"))
 from release_lib.common import ReleaseError
 from release_lib import smoke
-from release_lib.source import BINARY, TARGET
+from release_lib.source import BINARY, TARGET, Source
 COMPONENTS = {
     "pisct-cli": "crates/pisct-cli",
     "pisct-commit": "crates/pisct-commit",
@@ -144,7 +144,7 @@ class Fixture:
         for relative, contents in files.items():
             path = self.root / relative
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(contents)
+            path.write_text(contents, encoding="utf-8", newline="\n")
         members = "\n".join(f'    "{path}",' for path in COMPONENTS.values())
         (self.root / "Cargo.toml").write_text(
             f"[workspace]\nmembers = [\n{members}\n]\nresolver = \"3\"\n"
@@ -332,6 +332,8 @@ class Fixture:
     def _initialize_git(self) -> None:
         assert run("git", "init", "--bare", str(self.origin), cwd=self.base).returncode == 0
         assert run("git", "init", "-b", "main", cwd=self.root).returncode == 0
+        assert run("git", "config", "core.autocrlf", "false", cwd=self.root).returncode == 0
+        assert run("git", "config", "core.eol", "lf", cwd=self.root).returncode == 0
         assert run("git", "config", "user.name", "Release Test", cwd=self.root).returncode == 0
         assert run("git", "config", "user.email", "release@example.test", cwd=self.root).returncode == 0
         assert run("git", "add", ".", cwd=self.root).returncode == 0
@@ -386,6 +388,30 @@ class ReleaseTests(unittest.TestCase):
 
     def tearDown(self) -> None:
         self.fixture.close()
+
+    def test_snapshot_retains_committed_bytes_with_host_eol_conversion_enabled(self) -> None:
+        from release_lib.package import _snapshot
+
+        root = self.fixture.root
+        expected = {
+            "licenses/acme/LF": b"upstream license\nsecond line\n",
+            "licenses/acme/CRLF": b"upstream license\r\nsecond line\r\n",
+        }
+        for relative, content in expected.items():
+            (root / relative).write_bytes(content)
+        self.assertEqual(run("git", "add", *expected, cwd=root).returncode, 0)
+        self.assertEqual(run("git", "commit", "-m", "mixed line ending fixture", cwd=root).returncode, 0)
+        commit = run("git", "rev-parse", "HEAD", cwd=root).stdout.strip()
+        for relative, content in expected.items():
+            committed = subprocess.run([self.fixture.real_git, "show", f"{commit}:{relative}"],
+                                       cwd=root, capture_output=True, check=True).stdout
+            self.assertEqual(committed, content)
+        self.assertEqual(run("git", "config", "core.autocrlf", "true", cwd=root).returncode, 0)
+        self.assertEqual(run("git", "config", "core.eol", "crlf", cwd=root).returncode, 0)
+        with tempfile.TemporaryDirectory(prefix="pisct-snapshot-eol-") as temporary:
+            snapshot = _snapshot(Source(root, commit, 1234, "0.10.0", {}), Path(temporary))
+            for relative, content in expected.items():
+                self.assertEqual((snapshot / relative).read_bytes(), content)
 
     def test_clean_checkout_builds_one_executable_and_smokes_direct_cli(self) -> None:
         result = self.fixture.release()
