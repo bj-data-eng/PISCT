@@ -337,7 +337,7 @@ fn checksum_and_version_mismatches_are_rejected() {
             .contains("filename")
     );
     fs::write(
-        file.with_file_name(&format!("pisct-1.2.3-{TARGET}.tar.gz.sha256")),
+        file.with_file_name(format!("pisct-1.2.3-{TARGET}.tar.gz.sha256")),
         format!("{}  pisct-1.2.3-{TARGET}.tar.gz\n", "0".repeat(64)),
     )
     .unwrap();
@@ -444,7 +444,7 @@ fn archive_traversal_is_rejected_before_extraction() {
         builder.into_inner().unwrap().finish().unwrap();
         let hash = digest(File::open(&file).unwrap()).unwrap();
         fs::write(
-            file.with_file_name(&format!("pisct-1.2.3-{TARGET}.tar.gz.sha256")),
+            file.with_file_name(format!("pisct-1.2.3-{TARGET}.tar.gz.sha256")),
             format!("{hash}  pisct-1.2.3-{TARGET}.tar.gz\n"),
         )
         .unwrap();
