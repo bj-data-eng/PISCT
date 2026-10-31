@@ -11,6 +11,9 @@ mod theme;
 mod widgets;
 
 #[cfg(test)]
+#[path = "../tests/support/mutations.rs"]
+mod test_mutations;
+#[cfg(test)]
 #[path = "../tests/support/mod.rs"]
 mod test_support;
 
