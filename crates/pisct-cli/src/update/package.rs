@@ -4,10 +4,22 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::{Read, Write};
+#[cfg(unix)]
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::Path;
 
+#[cfg(not(windows))]
 pub(super) const TARGET: &str = "aarch64-apple-darwin";
+#[cfg(windows)]
+pub(super) const TARGET: &str = "x86_64-pc-windows-msvc";
+#[cfg(not(windows))]
+pub(super) const BINARY: &str = "pisct";
+#[cfg(windows)]
+pub(super) const BINARY: &str = "pisct.exe";
+#[cfg(not(windows))]
+const BINARY_PATH: &str = "bin/pisct";
+#[cfg(windows)]
+const BINARY_PATH: &str = "bin/pisct.exe";
 const METADATA: &str = "RELEASE-METADATA.json";
 const MAX_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_METADATA: u64 = 8 * 1024 * 1024;
@@ -17,7 +29,7 @@ const REQUIRED: &[&str] = &[
     "README.md",
     "LICENSE",
     "NOTICE.md",
-    "bin/pisct",
+    BINARY_PATH,
     "docs/getting-started.md",
     "docs/how-to.md",
     "docs/reference.md",
@@ -81,11 +93,84 @@ fn safe_path(name: &str) -> Result<(), String> {
                 !p.is_empty()
                     && p != "."
                     && p != ".."
+                    && !p.ends_with('.')
+                    && !windows_device(p)
                     && p.bytes()
                         .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
             }),
         format!("unsafe package path: {name}"),
     )
+}
+fn windows_device(component: &str) -> bool {
+    let stem = component
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .to_ascii_uppercase();
+    matches!(
+        stem.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+    ) || ["COM", "LPT"].iter().any(|prefix| {
+        stem.strip_prefix(prefix)
+            .is_some_and(|suffix| matches!(suffix.as_bytes(), [b'1'..=b'9']))
+    })
+}
+
+pub(super) fn redirected(info: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        info.file_attributes() & 0x400 != 0 // FILE_ATTRIBUTE_REPARSE_POINT
+    }
+    #[cfg(not(windows))]
+    {
+        info.is_symlink()
+    }
+}
+
+pub(super) fn regular_file(path: &Path, info: &fs::Metadata) -> Result<bool, String> {
+    if !info.is_file() || redirected(info) {
+        return Ok(false);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(0x0020_0000) // FILE_FLAG_OPEN_REPARSE_POINT
+            .open(path)
+            .map_err(|e| e.to_string())?;
+        let details = winapi_util::file::information(&file).map_err(|e| e.to_string())?;
+        Ok(details.number_of_links() == 1 && details.file_attributes() & 0x400 == 0)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        Ok(info.nlink() == 1)
+    }
+}
+
+fn mode_matches(info: &fs::Metadata, mode: u32) -> bool {
+    #[cfg(unix)]
+    {
+        info.mode() & 0o7777 == mode
+    }
+    #[cfg(windows)]
+    {
+        // Schema-one modes remain canonical archive metadata. Windows uses ACLs
+        // and executable suffixes; readonly/write bits cannot represent them.
+        let _ = (info, mode);
+        true
+    }
+}
+
+fn set_mode(file: &File, mode: u32) -> Result<(), String> {
+    #[cfg(unix)]
+    file.set_permissions(fs::Permissions::from_mode(mode))
+        .map_err(|e| e.to_string())?;
+    #[cfg(windows)]
+    let _ = (file, mode);
+    Ok(())
 }
 fn allowed_file(name: &str) -> bool {
     if safe_path(name).is_err() {
@@ -262,9 +347,9 @@ fn digest(mut stream: impl Read) -> Result<String, String> {
 fn directories(metadata: &Metadata) -> BTreeSet<String> {
     let mut result = BTreeSet::new();
     for row in &metadata.files {
-        let mut path = Path::new(&row.path);
-        while let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-            result.insert(parent.to_string_lossy().into_owned());
+        let mut path = row.path.as_str();
+        while let Some((parent, _)) = path.rsplit_once('/') {
+            result.insert(parent.to_owned());
             path = parent;
         }
     }
@@ -285,7 +370,7 @@ pub(super) fn finder_metadata(path: &Path) -> Result<bool, String> {
     }
     let info = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
     require(
-        info.is_file() && info.nlink() == 1,
+        regular_file(path, &info)?,
         format!(
             "Finder metadata must be a regular single-link file: {}",
             path.display()
@@ -297,13 +382,13 @@ pub(super) fn finder_metadata(path: &Path) -> Result<bool, String> {
 fn validate_tree_contents(root: &Path, installed: bool) -> Result<Metadata, String> {
     let info = fs::symlink_metadata(root).map_err(|e| e.to_string())?;
     require(
-        info.is_dir() && !info.is_symlink(),
+        info.is_dir() && !redirected(&info),
         "bundle root must be a regular directory",
     )?;
     let metadata_path = root.join(METADATA);
     let info = fs::symlink_metadata(&metadata_path).map_err(|e| e.to_string())?;
     require(
-        info.is_file() && info.nlink() == 1 && info.len() <= MAX_METADATA,
+        regular_file(&metadata_path, &info)? && info.len() <= MAX_METADATA,
         "missing or invalid metadata file",
     )?;
     let value = metadata(&fs::read(metadata_path).map_err(|e| e.to_string())?)?;
@@ -323,29 +408,29 @@ fn validate_tree_contents(root: &Path, installed: bool) -> Result<Metadata, Stri
                 .map_err(|e| e.to_string())?
                 .to_str()
                 .ok_or("non-UTF-8 package path")?
-                .to_owned();
+                .replace(std::path::MAIN_SEPARATOR, "/");
             let info = fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
             if info.is_dir() {
                 require(
-                    dirs.contains(&name),
+                    !redirected(&info) && dirs.contains(&name),
                     format!("unexpected package directory: {name}"),
                 )?;
                 pending.push(path);
                 continue;
             }
             require(
-                info.is_file() && info.nlink() == 1,
+                regular_file(&path, &info)?,
                 format!("special or linked package file is forbidden: {name}"),
             )?;
             if name == METADATA {
-                require(info.mode() & 0o7777 == 0o644, "invalid metadata mode")?;
+                require(mode_matches(&info, 0o644), "invalid metadata mode")?;
                 continue;
             }
             let row = expected
                 .get(name.as_str())
                 .ok_or_else(|| format!("unexpected payload file: {name}"))?;
             require(
-                info.len() == row.size && info.mode() & 0o7777 == row.mode,
+                info.len() == row.size && mode_matches(&info, row.mode),
                 format!("payload size/mode mismatch: {name}"),
             )?;
             require(
@@ -398,8 +483,8 @@ fn inspect_archive(
                 )?;
             }
         }
-        let raw_name = entry.path().map_err(|e| e.to_string())?;
-        let raw_name = raw_name.to_str().ok_or("non-UTF-8 archive path")?;
+        let raw_name = entry.path_bytes();
+        let raw_name = std::str::from_utf8(&raw_name).map_err(|_| "non-UTF-8 archive path")?;
         let name = if kind.is_dir() {
             raw_name.trim_end_matches('/')
         } else {
@@ -480,12 +565,8 @@ fn inspect_archive(
         if entry.header().entry_type().is_dir() {
             continue;
         }
-        let name = entry
-            .path()
-            .map_err(|e| e.to_string())?
-            .to_str()
-            .ok_or("non-UTF-8 archive path")?
-            .to_owned();
+        let name = String::from_utf8(entry.path_bytes().into_owned())
+            .map_err(|_| "non-UTF-8 archive path")?;
         let relative = name
             .strip_prefix(&format!("{stem}/"))
             .ok_or("archive root does not match release identity")?;
@@ -513,12 +594,8 @@ fn inspect_archive(
             if entry.header().entry_type().is_dir() {
                 continue;
             }
-            let name = entry
-                .path()
-                .map_err(|e| e.to_string())?
-                .to_str()
-                .ok_or("non-UTF-8 archive path")?
-                .to_owned();
+            let name = String::from_utf8(entry.path_bytes().into_owned())
+                .map_err(|_| "non-UTF-8 archive path")?;
             let relative = name
                 .strip_prefix(&format!("{stem}/"))
                 .ok_or("archive root does not match release identity")?;
@@ -529,10 +606,7 @@ fn inspect_archive(
             let mut file = File::create_new(&output).map_err(|e| e.to_string())?;
             std::io::copy(&mut entry, &mut file).map_err(|e| e.to_string())?;
             file.flush().map_err(|e| e.to_string())?;
-            file.set_permissions(fs::Permissions::from_mode(
-                entry.header().mode().map_err(|e| e.to_string())?,
-            ))
-            .map_err(|e| e.to_string())?;
+            set_mode(&file, entry.header().mode().map_err(|e| e.to_string())?)?;
         }
         validate_tree(destination)?;
     }
@@ -554,7 +628,7 @@ fn checked_archive(archive: &Path, expected_version: &str) -> Result<String, Str
     )?;
     let info = fs::symlink_metadata(archive).map_err(|e| e.to_string())?;
     require(
-        info.is_file() && info.nlink() == 1 && info.len() <= MAX_BYTES,
+        regular_file(archive, &info)? && info.len() <= MAX_BYTES,
         "archive must be a bounded regular file",
     )?;
     let filename = archive
@@ -568,7 +642,7 @@ fn checked_archive(archive: &Path, expected_version: &str) -> Result<String, Str
     let checksum_path = archive.with_file_name(format!("{filename}.sha256"));
     let info = fs::symlink_metadata(&checksum_path).map_err(|e| e.to_string())?;
     require(
-        info.is_file() && info.nlink() == 1 && info.len() < 4096,
+        regular_file(&checksum_path, &info)? && info.len() < 4096,
         "adjacent archive checksum is required",
     )?;
     let checksum = fs::read_to_string(checksum_path).map_err(|e| e.to_string())?;
@@ -615,7 +689,7 @@ pub(super) fn validate_archive(archive: &Path, expected: Option<&str>) -> Result
 }
 
 pub(super) fn contract() -> serde_json::Value {
-    serde_json::json!({"target":TARGET,"binary_names":["pisct"],"component_names":[],
+    serde_json::json!({"target":TARGET,"binary_names":[BINARY],"component_names":[],
         "metadata":METADATA,"required_files":REQUIRED,"max_bytes":MAX_BYTES,"max_files":MAX_FILES})
 }
 
@@ -628,6 +702,7 @@ pub(super) fn extract(
     let info = fs::symlink_metadata(destination).map_err(|e| e.to_string())?;
     require(
         info.is_dir()
+            && !redirected(&info)
             && fs::read_dir(destination)
                 .map_err(|e| e.to_string())?
                 .next()
