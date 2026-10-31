@@ -25,6 +25,20 @@ def _mode(relative: str) -> int:
     return 0o755 if relative.startswith("bin/") else 0o644
 
 
+def _source_path(name: str) -> PurePosixPath:
+    # Git snapshots are materialized with native paths. Reject spellings that
+    # become aliases, devices, or streams when those native paths are Windows.
+    parts = name.rstrip("/").split("/")
+    for part in parts:
+        stem = part.split(".")[0].upper()
+        if (part in ("", ".", "..") or part.endswith((".", " "))
+                or any(ord(character) < 32 or character in '\\:<>"|?*' for character in part)
+                or stem in ("CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$")
+                or (stem[:3] in ("COM", "LPT") and stem[3:] in "123456789" and len(stem) == 4)):
+            raise ReleaseError(f"unsafe committed source path: {name}")
+    return PurePosixPath(*parts)
+
+
 def _copy(source: Path, destination: Path, mode: int) -> None:
     if not regular_file(source):
         raise ReleaseError(f"release source must be a regular single-link file: {source}")
@@ -89,10 +103,7 @@ def _snapshot(source: Source, work: Path) -> Path:
     with tarfile.open(archive_path, "r:") as archive:
         seen = set()
         for member in archive:
-            relative = PurePosixPath(member.name.rstrip("/"))
-            if (relative.is_absolute() or not relative.parts or
-                    any(part in ("", ".", "..") for part in relative.parts)):
-                raise ReleaseError(f"unsafe committed source path: {member.name}")
+            relative = _source_path(member.name)
             folded = member.name.rstrip("/").casefold()
             if folded in seen:
                 raise ReleaseError(f"duplicate committed source path: {member.name}")
