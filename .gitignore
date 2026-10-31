@@ -1,5 +1,6 @@
 /target/
 /bin/pisct
+/bin/pisct.exe
 /bin/.pisct.*
 /bin/pisct-host
 /bin/pisct-dashboard

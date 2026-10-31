@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import hashlib
+import atexit
 import json
 import os
 from pathlib import Path
@@ -21,6 +22,7 @@ SOURCE_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(SOURCE_ROOT / "checks"))
 from release_lib.common import ReleaseError
 from release_lib import smoke
+from release_lib.source import BINARY, TARGET
 COMPONENTS = {
     "pisct-cli": "crates/pisct-cli",
     "pisct-commit": "crates/pisct-commit",
@@ -32,9 +34,25 @@ COMPONENTS = {
 }
 
 
+_LAUNCHER_DIRECTORY = None
+
+
 def executable(path: Path, source: str) -> None:
     path.write_text(textwrap.dedent(source).lstrip())
     path.chmod(0o755)
+    if os.name == "nt":
+        global _LAUNCHER_DIRECTORY
+        if _LAUNCHER_DIRECTORY is None:
+            _LAUNCHER_DIRECTORY = tempfile.TemporaryDirectory(prefix="pisct-fixture-launcher-")
+            atexit.register(_LAUNCHER_DIRECTORY.cleanup)
+            compiled = subprocess.run(["rustc", "--edition=2024", "--cap-lints=forbid",
+                str(Path(__file__).with_name("windows_launcher.rs")), "-o",
+                str(Path(_LAUNCHER_DIRECTORY.name) / "launcher.exe")],
+                capture_output=True, text=True, timeout=120, check=False)
+            if compiled.returncode:
+                raise RuntimeError(compiled.stderr)
+        path.with_suffix(".py").write_text(textwrap.dedent(source).lstrip(), encoding="utf-8", newline="\n")
+        shutil.copyfile(Path(_LAUNCHER_DIRECTORY.name) / "launcher.exe", path.with_suffix(".exe"))
 
 
 def run(*arguments: str, cwd: Path, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
@@ -89,14 +107,16 @@ class Fixture:
         executable(
             self.root / "checks/plugin-validation",
             r"""
-            #!/bin/sh
-            set -eu
-            [ "$#" -eq 2 ] && [ "$1" = --package ] && [ -d "$2" ]
-            if [ "${PISCT_TEST_PLUGIN_FAIL:-}" = yes ]; then exit 29; fi
-            test -f "$2/.codex-plugin/plugin.json"
-            test -x "$2/bin/pisct"
-            test ! -e "$2/.mcp.json"
-            printf '%s\n' "$2" >> "$PISCT_TEST_ROOT/plugin-log"
+            #!/usr/bin/env python3
+            import os, pathlib, sys
+            assert len(sys.argv) == 3 and sys.argv[1] == '--package'
+            root = pathlib.Path(sys.argv[2])
+            if os.environ.get('PISCT_TEST_PLUGIN_FAIL') == 'yes': sys.exit(29)
+            assert (root / '.codex-plugin/plugin.json').is_file()
+            assert (root / 'bin' / ('pisct.exe' if os.name == 'nt' else 'pisct')).is_file()
+            assert not (root / '.mcp.json').exists()
+            with (pathlib.Path(os.environ['PISCT_TEST_ROOT']) / 'plugin-log').open('a') as stream:
+                stream.write(str(root) + '\n')
             """,
         )
         files = {
@@ -143,7 +163,7 @@ class Fixture:
         common = r"""
             #!/usr/bin/env python3
             import json, os, pathlib, sys
-            name = pathlib.Path(sys.argv[0]).name
+            name = pathlib.Path(sys.argv[0]).stem
             if sys.argv[1:3] == ["self", "package"]:
                 validator = os.environ["PISCT_TEST_VALIDATOR"]
                 os.execv(validator, [validator, *sys.argv[1:]])
@@ -186,7 +206,7 @@ class Fixture:
             self.mock_bin / "git",
             r"""
             #!/usr/bin/env python3
-            import os, sys
+            import os, subprocess, sys
             arguments = sys.argv[1:]
             if arguments in (["remote", "get-url", "origin"],
                              ["remote", "get-url", "--push", "origin"]):
@@ -196,16 +216,16 @@ class Fixture:
                 raise SystemExit(0)
             arguments = [os.environ["PISCT_TEST_ORIGIN"] if value == "origin" else value
                          for value in arguments]
-            os.execv(os.environ["PISCT_TEST_REAL_GIT"], [os.environ["PISCT_TEST_REAL_GIT"], *arguments])
+            raise SystemExit(subprocess.run([os.environ["PISCT_TEST_REAL_GIT"], *arguments]).returncode)
             """,
         )
         executable(
             self.mock_bin / "rustc",
             r"""
-            #!/bin/sh
-            set -eu
-            [ "$#" -eq 1 ] && [ "$1" = -vV ]
-            printf 'rustc fixture\nhost: aarch64-apple-darwin\n'
+            #!/usr/bin/env python3
+            import os, sys
+            assert sys.argv[1:] == ['-vV']
+            print('rustc fixture\nhost: ' + os.environ['PISCT_TEST_TARGET'])
             """,
         )
         executable(
@@ -243,7 +263,7 @@ class Fixture:
                 output.mkdir(parents=True, exist_ok=True)
                 positions = [index for index, value in enumerate(args) if value == "--bin"]
                 for position in positions:
-                    name = args[position + 1]
+                    name = args[position + 1] + ('.exe' if os.name == 'nt' else '')
                     shutil.copy2(pathlib.Path(os.environ["PISCT_TEST_ARTIFACTS"]) / name, output / name)
                 raise SystemExit(0)
             if operation == "clean":
@@ -326,19 +346,24 @@ class Fixture:
         environment.update({
             "PATH": os.pathsep.join([str(self.mock_bin), environment["PATH"]]),
             "TMPDIR": str(self.tmp),
+            "TEMP": str(self.tmp),
+            "TMP": str(self.tmp),
+            "PISCT_TEST_PYTHON": sys.executable,
+            "PISCT_TEST_TARGET": TARGET,
             "PISCT_TEST_ROOT": str(self.root),
             "PISCT_TEST_ARTIFACTS": str(self.base / "artifacts"),
             "PISCT_TEST_GH_STATE": str(self.gh_state),
             "PISCT_TEST_ORIGIN": str(self.origin),
             "PISCT_TEST_REAL_GIT": self.real_git,
             "PYTHONDONTWRITEBYTECODE": "1",
-            "PISCT_TEST_VALIDATOR": os.environ.get("PISCT_TEST_VALIDATOR", str(SOURCE_ROOT / "target/debug/pisct")),
+            "PISCT_TEST_VALIDATOR": os.environ.get("PISCT_TEST_VALIDATOR", str(SOURCE_ROOT / "target/debug" / BINARY)),
         })
         environment.update(updates)
         return environment
 
     def release(self, *arguments: str, **environment: str) -> subprocess.CompletedProcess[str]:
         return run(
+            sys.executable,
             str(self.root / "checks/release"),
             *arguments,
             cwd=self.root,
@@ -365,7 +390,7 @@ class ReleaseTests(unittest.TestCase):
     def test_clean_checkout_builds_one_executable_and_smokes_direct_cli(self) -> None:
         result = self.fixture.release()
         self.assertEqual(result.returncode, 0, result.stderr)
-        archive = self.fixture.root / "release/pisct-0.10.0-aarch64-apple-darwin.tar.gz"
+        archive = self.fixture.root / f"release/pisct-0.10.0-{TARGET}.tar.gz"
         checksum = archive.with_suffix(archive.suffix + ".sha256")
         self.assertTrue(archive.is_file())
         digest, separator, filename = checksum.read_text().partition("  ")
@@ -374,7 +399,7 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(digest, hashlib.sha256(archive.read_bytes()).hexdigest())
         with tarfile.open(archive, "r:gz") as package:
             names = package.getnames()
-            root = "pisct-0.10.0-aarch64-apple-darwin"
+            root = f"pisct-0.10.0-{TARGET}"
             self.assertIn(f"{root}/RELEASE-METADATA.json", names)
             self.assertEqual(package.extractfile(f"{root}/NOTICE.md").read(), (
                 b"PISCT\n=====\n\nDependencies\n============\n\n"
@@ -392,11 +417,11 @@ class ReleaseTests(unittest.TestCase):
             self.assertFalse(any("target" in name or name.endswith(".db") for name in names))
             metadata = json.load(package.extractfile(f"{root}/RELEASE-METADATA.json"))
             self.assertEqual(metadata["schemaVersion"], 1)
-            self.assertEqual(metadata["target"], "aarch64-apple-darwin")
+            self.assertEqual(metadata["target"], f"{TARGET}")
             self.assertEqual(metadata["bundle"], {"name": "pisct", "version": "0.10.0"})
             self.assertEqual(metadata["components"], {name: "0.1.0" for name in COMPONENTS})
             paths = [entry["path"] for entry in metadata["files"]]
-            self.assertEqual([path for path in paths if path.startswith("bin/")], ["bin/pisct"])
+            self.assertEqual([path for path in paths if path.startswith("bin/")], [f"bin/{BINARY}"])
             self.assertEqual(paths, sorted(paths))
             self.assertNotIn("RELEASE-METADATA.json", paths)
             self.assertEqual(set(entry["mode"] for entry in metadata["files"]), {420, 493})
@@ -444,8 +469,8 @@ class ReleaseTests(unittest.TestCase):
 
         result = self.fixture.release()
         self.assertEqual(result.returncode, 0, result.stderr)
-        archive = self.fixture.root / "release/pisct-0.10.0-aarch64-apple-darwin.tar.gz"
-        root = "pisct-0.10.0-aarch64-apple-darwin"
+        archive = self.fixture.root / f"release/pisct-0.10.0-{TARGET}.tar.gz"
+        root = f"pisct-0.10.0-{TARGET}"
         with tarfile.open(archive, "r:gz") as package:
             metadata = json.load(package.extractfile(f"{root}/RELEASE-METADATA.json"))
             paths = [entry["path"] for entry in metadata["files"]]
@@ -471,7 +496,7 @@ class ReleaseTests(unittest.TestCase):
             (root / "licenses/upstream/LICENSE").write_bytes(b"")
             with self.assertRaisesRegex(ReleaseError, "nonempty bundled license material"):
                 release_package._copy_licenses(root / "licenses", root / "second/licenses")
-        for kind in ("symlink", "hardlink", "fifo"):
+        for kind in (("hardlink",) if os.name == "nt" else ("symlink", "hardlink", "fifo")):
             with self.subTest(kind=kind), tempfile.TemporaryDirectory() as temporary:
                 root = Path(temporary)
                 source = root / "licenses/upstream"
@@ -501,10 +526,10 @@ class ReleaseTests(unittest.TestCase):
         self.fixture = Fixture(bundle_version="0.11.0", component_versions=versions)
         result = self.fixture.release()
         self.assertEqual(result.returncode, 0, result.stderr)
-        archive = self.fixture.root / "release/pisct-0.11.0-aarch64-apple-darwin.tar.gz"
+        archive = self.fixture.root / f"release/pisct-0.11.0-{TARGET}.tar.gz"
         with tarfile.open(archive, "r:gz") as package:
             metadata = json.load(package.extractfile(
-                "pisct-0.11.0-aarch64-apple-darwin/RELEASE-METADATA.json"))
+                f"pisct-0.11.0-{TARGET}/RELEASE-METADATA.json"))
         expected = {name: versions.get(name, "0.1.0") for name in COMPONENTS}
         self.assertEqual(metadata["bundle"]["version"], "0.11.0")
         self.assertEqual(metadata["components"], expected)
@@ -524,7 +549,7 @@ class ReleaseTests(unittest.TestCase):
 
     def test_build_failure_and_termination_clean_only_invocation_owned_target(self) -> None:
         sentinel = self.tmp_sentinel()
-        for mode, expected in [("failure", 17), ("terminate", 143)]:
+        for mode, expected in ([("failure", 17)] if os.name == "nt" else [("failure", 17), ("terminate", 143)]):
             with self.subTest(mode=mode):
                 (self.fixture.root / "cargo-log").unlink(missing_ok=True)
                 result = self.fixture.release(PISCT_TEST_CARGO_MODE=mode)
@@ -546,12 +571,13 @@ class ReleaseTests(unittest.TestCase):
         self.assertFalse(Path(target[target.index("--target-dir") + 1]).exists())
         self.assertFalse((self.fixture.root / "release").exists())
 
+    @unittest.skipIf(os.name == "nt", "Windows reparse rejection is exercised by the native junction tests")
     def test_ignored_output_symlinks_are_preserved_and_never_followed(self) -> None:
         output = self.fixture.root / "release"
         output.mkdir()
         sentinel = self.fixture.base / "foreign-output"
         sentinel.write_text("preserve\n")
-        stem = "pisct-0.10.0-aarch64-apple-darwin.tar.gz"
+        stem = f"pisct-0.10.0-{TARGET}.tar.gz"
         (output / stem).symlink_to(sentinel)
         (output / f"{stem}.sha256").symlink_to(sentinel)
         result = self.fixture.release()
@@ -566,7 +592,7 @@ class ReleaseTests(unittest.TestCase):
     def test_archive_is_reproducible_for_the_same_commit(self) -> None:
         first = self.fixture.release()
         self.assertEqual(first.returncode, 0, first.stderr)
-        archive = self.fixture.root / "release/pisct-0.10.0-aarch64-apple-darwin.tar.gz"
+        archive = self.fixture.root / f"release/pisct-0.10.0-{TARGET}.tar.gz"
         initial = archive.read_bytes()
         second = self.fixture.release()
         self.assertEqual(second.returncode, 0, second.stderr)
@@ -609,8 +635,8 @@ class ReleaseTests(unittest.TestCase):
         release = json.loads((self.fixture.gh_state / "release.json").read_text())
         self.assertFalse(release["isDraft"])
         expected = {
-            "pisct-0.10.0-aarch64-apple-darwin.tar.gz",
-            "pisct-0.10.0-aarch64-apple-darwin.tar.gz.sha256",
+            f"pisct-0.10.0-{TARGET}.tar.gz",
+            f"pisct-0.10.0-{TARGET}.tar.gz.sha256",
         }
         self.assertEqual({path.name for path in (self.fixture.gh_state / "assets").iterdir()}, expected)
         local = self.fixture.root / "release"
@@ -661,10 +687,10 @@ class ReleaseTests(unittest.TestCase):
         self.assertNotEqual(run("git", "rev-parse", "HEAD", cwd=self.fixture.root).stdout.strip(), captured)
         self.assertNotIn("refs/tags/v0.10.0", run("git", "show-ref", "--tags", cwd=self.fixture.root).stdout)
         self.assertFalse((self.fixture.gh_state / "release.json").exists())
-        archive = self.fixture.root / "release/pisct-0.10.0-aarch64-apple-darwin.tar.gz"
+        archive = self.fixture.root / f"release/pisct-0.10.0-{TARGET}.tar.gz"
         with tarfile.open(archive, "r:gz") as package:
             metadata = json.load(package.extractfile(
-                "pisct-0.10.0-aarch64-apple-darwin/RELEASE-METADATA.json"))
+                f"pisct-0.10.0-{TARGET}/RELEASE-METADATA.json"))
         self.assertEqual(metadata["sourceCommit"], captured)
 
     def test_existing_conflicting_asset_is_never_clobbered(self) -> None:
@@ -674,7 +700,7 @@ class ReleaseTests(unittest.TestCase):
         value = json.loads(release.read_text())
         value["isDraft"] = True
         release.write_text(json.dumps(value))
-        archive = self.fixture.gh_state / "assets/pisct-0.10.0-aarch64-apple-darwin.tar.gz"
+        archive = self.fixture.gh_state / f"assets/pisct-0.10.0-{TARGET}.tar.gz"
         archive.write_bytes(b"foreign remote bytes")
         second = self.fixture.release("--publish")
         self.assertEqual(second.returncode, 1)
@@ -684,7 +710,7 @@ class ReleaseTests(unittest.TestCase):
     def test_published_release_with_missing_asset_is_rejected_without_upload(self) -> None:
         first = self.fixture.release("--publish")
         self.assertEqual(first.returncode, 0, first.stderr)
-        missing = self.fixture.gh_state / "assets/pisct-0.10.0-aarch64-apple-darwin.tar.gz.sha256"
+        missing = self.fixture.gh_state / f"assets/pisct-0.10.0-{TARGET}.tar.gz.sha256"
         missing.unlink()
         (self.fixture.gh_state / "log").write_text("")
         second = self.fixture.release("--publish")

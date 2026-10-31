@@ -8,20 +8,25 @@ import os
 from pathlib import Path
 import shutil
 import stat
+import sys
 import tarfile
 import tempfile
 from pathlib import PurePosixPath
 
 from lib.native_package import PackageValidator
 
-from .common import ReleaseError, command, sha256
+from .common import ReleaseError, command, redirected, regular_file, sha256
 from .smoke import run as smoke
-from .source import TARGET, Source, require_target
+from .source import BINARY, TARGET, Source, require_target
+
+
+def _mode(relative: str) -> int:
+    # Schema-one modes describe the portable archive, not host ACLs.
+    return 0o755 if relative.startswith("bin/") else 0o644
 
 
 def _copy(source: Path, destination: Path, mode: int) -> None:
-    information = source.lstat()
-    if not stat.S_ISREG(information.st_mode) or information.st_nlink != 1:
+    if not regular_file(source):
         raise ReleaseError(f"release source must be a regular single-link file: {source}")
     destination.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(source, destination)
@@ -33,7 +38,7 @@ def _skills(source: Path, destination: Path) -> None:
         relative = path.relative_to(source)
         if any(part.startswith(".") for part in relative.parts):
             continue
-        if path.is_symlink():
+        if redirected(path):
             raise ReleaseError(f"release skill link is forbidden: {relative}")
         if path.is_dir():
             continue
@@ -43,7 +48,7 @@ def _skills(source: Path, destination: Path) -> None:
 
 
 def _copy_licenses(source: Path, destination: Path) -> None:
-    if source.is_symlink() or not source.is_dir():
+    if redirected(source) or not source.is_dir():
         raise ReleaseError("release licenses source must be a regular directory")
     copied = 0
     copied_bytes = 0
@@ -58,9 +63,11 @@ def _copy_licenses(source: Path, destination: Path) -> None:
             raise ReleaseError(f"duplicate release license path including case: {relative}")
         seen.add(folded)
         information = path.lstat()
+        if redirected(path):
+            raise ReleaseError(f"redirected release license path is forbidden: {relative}")
         if stat.S_ISDIR(information.st_mode):
             continue
-        if not stat.S_ISREG(information.st_mode) or information.st_nlink != 1:
+        if not regular_file(path):
             raise ReleaseError(
                 f"release license source must be a regular single-link file: {relative}")
         _copy(path, destination / relative, 0o644)
@@ -137,10 +144,10 @@ def _stage(source: Source, repository: Path, root: Path, target_dir: Path, valid
     for path in sorted(root.rglob("*")):
         if path.is_dir():
             continue
-        if path.is_symlink() or not path.is_file():
+        if not regular_file(path):
             raise ReleaseError(f"staged special file is forbidden: {path}")
         relative = path.relative_to(root).as_posix()
-        mode = stat.S_IMODE(path.stat().st_mode)
+        mode = _mode(relative)
         rows.append({"path": relative, "size": path.stat().st_size, "sha256": sha256(path), "mode": mode})
     rows.sort(key=lambda row: row["path"])
     metadata = {
@@ -152,7 +159,7 @@ def _stage(source: Source, repository: Path, root: Path, target_dir: Path, valid
         "files": rows,
     }
     metadata_path = root / contract["metadata"]
-    metadata_path.write_text(json.dumps(metadata, indent=2, sort_keys=True) + "\n")
+    metadata_path.write_text(json.dumps(metadata, indent=2, sort_keys=True) + "\n", encoding="utf-8", newline="\n")
     metadata_path.chmod(0o644)
     validator.validate_tree(root, source.version)
 
@@ -189,7 +196,7 @@ def _archive(root: Path, output: Path, mtime: int) -> None:
                     archive.addfile(_tar_info(name, directory=True, size=0, mode=0o755, mtime=mtime))
                 else:
                     info = _tar_info(name, directory=False, size=path.stat().st_size,
-                                     mode=stat.S_IMODE(path.stat().st_mode), mtime=mtime)
+                                     mode=_mode(relative), mtime=mtime)
                     with path.open("rb") as stream:
                         archive.addfile(info, stream)
         with raw.open("rb") as source, compressed.open("wb") as destination:
@@ -215,12 +222,12 @@ def create(source: Source) -> tuple[Path, Path]:
     try:
         repository = _snapshot(source, work)
         build_cli(repository, target_dir, environment)
-        validator = PackageValidator(target_dir / TARGET / "native-release/pisct")
+        validator = PackageValidator(target_dir / TARGET / "native-release" / BINARY)
         stage.mkdir(mode=0o755)
         _stage(source, repository, stage, target_dir, validator)
         smoke(stage, source.components["pisct-cli"])
         command(
-            [repository / "checks/plugin-validation", "--package", stage],
+            [sys.executable, repository / "checks/plugin-validation", "--package", stage],
             cwd=repository,
             failure="structured plugin package validation failed",
         )
@@ -229,19 +236,19 @@ def create(source: Source) -> tuple[Path, Path]:
         candidate = candidate_dir / f"{stage.name}.tar.gz"
         _archive(stage, candidate, source.commit_time)
         candidate_checksum = candidate.with_name(candidate.name + ".sha256")
-        with candidate_checksum.open("x", encoding="ascii") as stream:
+        with candidate_checksum.open("x", encoding="ascii", newline="\n") as stream:
             stream.write(f"{sha256(candidate)}  {candidate.name}\n")
         candidate_checksum.chmod(0o644)
         validator.validate_archive(candidate, source.version)
 
         output_dir = source.root / "release"
-        if output_dir.is_symlink() or (output_dir.exists() and not output_dir.is_dir()):
+        if redirected(output_dir) or (output_dir.exists() and not output_dir.is_dir()):
             raise ReleaseError("release output directory must be a regular directory")
         output_dir.mkdir(mode=0o755, exist_ok=True)
         archive = output_dir / f"{stage.name}.tar.gz"
         checksum = archive.with_name(archive.name + ".sha256")
         for existing in (archive, checksum):
-            if existing.is_symlink() or (existing.exists() and not existing.is_file()):
+            if redirected(existing) or (existing.exists() and not regular_file(existing)):
                 raise ReleaseError(f"release output must be a regular file: {existing}")
         temporary_archive = None
         temporary_checksum = None

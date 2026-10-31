@@ -13,8 +13,9 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from lib.native_package import PackageValidator
 from release_lib.common import ReleaseError
+from release_lib.source import BINARY, TARGET
 
-VALIDATOR = Path(os.environ.get("PISCT_TEST_VALIDATOR", str(Path(__file__).resolve().parents[2] / "target/debug/pisct")))
+VALIDATOR = Path(os.environ.get("PISCT_TEST_VALIDATOR", str(Path(__file__).resolve().parents[2] / f"target/debug/{BINARY}")))
 
 def validate_tree(root, version):
     return PackageValidator(VALIDATOR).validate_tree(root, version)
@@ -42,7 +43,7 @@ class CliBundleContract(unittest.TestCase):
         }
         files = {
             ".codex-plugin/plugin.json": json.dumps(manifest).encode(),
-            "bin/pisct": binary,
+            f"bin/{BINARY}": binary,
             "skills/example/SKILL.md": b"---\nname: example\ndescription: Example\n---\n",
             "licenses/upstream/LICENSE": b"upstream fixture license",
             **{name: b"fixture documentation" for name in (
@@ -59,7 +60,7 @@ class CliBundleContract(unittest.TestCase):
         ]
         metadata = {
             "schemaVersion": 1, "sourceCommit": "a" * 40,
-            "target": "aarch64-apple-darwin",
+            "target": TARGET,
             "bundle": {"name": "pisct", "version": "0.11.0"},
             "components": dict.fromkeys(components, "0.2.0"), "files": rows,
         }
@@ -80,7 +81,7 @@ class CliBundleContract(unittest.TestCase):
             self.assertEqual(result["components"], metadata["components"])
             self.assertEqual(
                 sorted(row["path"] for row in result["files"] if row["path"].startswith("bin/")),
-                ["bin/pisct"],
+                [f"bin/{BINARY}"],
             )
 
     def test_component_metadata_is_optional_and_not_an_acceptance_criterion(self):

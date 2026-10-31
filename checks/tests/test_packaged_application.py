@@ -9,14 +9,15 @@ import unittest
 
 
 PACKAGE = os.environ.get("PISCT_TEST_PACKAGE")
+BINARY = "pisct.exe" if os.name == "nt" else "pisct"
 
 
 @unittest.skipUnless(PACKAGE, "set PISCT_TEST_PACKAGE to an extracted release")
 class PackagedApplication(unittest.TestCase):
     def setUp(self):
         self.package = Path(PACKAGE).resolve(strict=True)
-        self.cli = self.package / "bin/pisct"
-        self.assertEqual(sorted(path.name for path in (self.package / "bin").iterdir()), ["pisct"])
+        self.cli = self.package / "bin" / BINARY
+        self.assertEqual(sorted(path.name for path in (self.package / "bin").iterdir()), [BINARY])
         self.assertTrue(self.cli.is_file(), self.cli)
         self.assertTrue(os.access(self.cli, os.X_OK), self.cli)
 
