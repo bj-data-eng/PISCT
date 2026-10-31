@@ -230,8 +230,19 @@ fn cross_language_member_moves_preserve_each_sides_owner_and_module() {
                 vec!["loc", "diff", "--staged", "--group", group, "--json"]
             };
             let report = valid_json(&invoke(root, &args));
-            assert_eq!(table(&report, "python")["items"][0]["label"], old);
-            assert_eq!(table(&report, "typescript")["items"][0]["label"], new);
+            let old_label = table(&report, "python")["items"][0]["label"]
+                .as_str()
+                .unwrap();
+            let new_label = table(&report, "typescript")["items"][0]["label"]
+                .as_str()
+                .unwrap();
+            if group == "file" {
+                assert_eq!(Path::new(old_label), Path::new(old));
+                assert_eq!(Path::new(new_label), Path::new(new));
+            } else {
+                assert_eq!(old_label, old);
+                assert_eq!(new_label, new);
+            }
             assert_eq!(table(&report, "python")["total"]["removed"]["code"], 1);
             assert_eq!(table(&report, "typescript")["total"]["added"]["code"], 1);
         }
@@ -535,9 +546,15 @@ fn repository_sources_honor_git_ignores_and_report_read_failures() {
         .as_array()
         .unwrap()
         .iter()
-        .map(|i| i["label"].as_str().unwrap())
+        .map(|i| Path::new(i["label"].as_str().unwrap()))
         .collect();
-    assert_eq!(labels, ["checks/tracked.py", "checks/visible.py"]);
+    assert_eq!(
+        labels,
+        [
+            Path::new("checks/tracked.py"),
+            Path::new("checks/visible.py")
+        ]
+    );
     fs::write(root.join("checks/broken.py"), [0xff]).unwrap();
     let broken = invoke(root, &["loc", "--lang", "python"]);
     assert_eq!(broken.status.code(), Some(1));
@@ -848,7 +865,14 @@ fn cargo_membership_defaults_to_crates_and_member_requests_keep_workspace_root()
     assert_eq!(selected["file_count"], 1);
     let member = valid_json(&invoke(&root, &["loc", "a", "--group", "file", "--json"]));
     assert_eq!(member["root"], root.to_str().unwrap());
-    assert_eq!(table(&member, "rust")["items"][0]["label"], "a/src/lib.rs");
+    assert_eq!(
+        Path::new(
+            table(&member, "rust")["items"][0]["label"]
+                .as_str()
+                .unwrap()
+        ),
+        Path::new("a/src/lib.rs")
+    );
     assert_eq!(
         invoke(&root, &["loc", "--crate", "unknown"]).status.code(),
         Some(2)
