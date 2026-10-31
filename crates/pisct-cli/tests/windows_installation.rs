@@ -22,12 +22,20 @@ fn call(source: &Path, data: &Path, uninstall: bool) -> Output {
         .unwrap()
 }
 
+fn bundled_source(root: &Path) -> PathBuf {
+    // Cargo's Windows executable is hardlinked into its deps directory. Actual
+    // packaged artifacts are fresh single-link copies of that trusted output.
+    let source = root.join("bundled-pisct.exe");
+    fs::copy(executable(), &source).unwrap();
+    source
+}
+
 #[test]
 fn native_install_is_owned_repeatable_and_preserves_unrelated_data() {
     let temporary = tempfile::tempdir().unwrap();
     let data = temporary.path();
     fs::write(data.join("sentinel"), b"unrelated data").unwrap();
-    let source = executable();
+    let source = bundled_source(data);
     let output = call(&source, data, false);
     assert!(output.status.success(), "{output:?}");
     let destination = data.join("pisct/bin/pisct.exe");
@@ -45,10 +53,13 @@ fn native_install_is_owned_repeatable_and_preserves_unrelated_data() {
 #[test]
 fn native_install_never_adopts_a_foreign_destination() {
     let temporary = tempfile::tempdir().unwrap();
+    let source = bundled_source(temporary.path());
+    assert!(call(&source, temporary.path(), false).status.success());
+    assert!(call(&source, temporary.path(), true).status.success());
     let destination = temporary.path().join("pisct/bin/pisct.exe");
     fs::create_dir_all(destination.parent().unwrap()).unwrap();
     fs::write(&destination, b"foreign executable").unwrap();
-    let output = call(&executable(), temporary.path(), false);
+    let output = call(&source, temporary.path(), false);
     assert!(!output.status.success());
     assert_eq!(fs::read(destination).unwrap(), b"foreign executable");
     assert!(!temporary.path().join("pisct/state/ownership.json").exists());
@@ -58,7 +69,7 @@ fn native_install_never_adopts_a_foreign_destination() {
 fn running_installed_image_is_retired_until_an_explicit_retry_cleans_it() {
     let temporary = tempfile::tempdir().unwrap();
     let data = temporary.path();
-    let source = executable();
+    let source = bundled_source(data);
     let output = call(&source, data, false);
     assert!(output.status.success(), "{output:?}");
     let installed = data.join("pisct/bin/pisct.exe");
