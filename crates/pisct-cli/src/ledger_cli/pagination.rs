@@ -154,7 +154,8 @@ pub(super) fn next_command(cli: &Cli, response: &Response) -> io::Result<Option<
     Ok(Some(command))
 }
 
-// POSIX-shell quoting also works in zsh. Never interpolate filter values as code.
+// PowerShell 7.3+ on Windows; POSIX shells (including zsh) elsewhere.
+// Never interpolate filter values as code.
 fn quote(value: &str) -> String {
     if !value.is_empty()
         && value
@@ -163,6 +164,23 @@ fn quote(value: &str) -> String {
     {
         value.to_owned()
     } else {
-        format!("'{}'", value.replace('\'', "'\"'\"'"))
+        #[cfg(windows)]
+        {
+            let mut quoted = String::from("'");
+            for character in value.chars() {
+                quoted.push(character);
+                // PowerShell also recognizes these smart apostrophes as
+                // delimiters. Doubling retains the original character.
+                if matches!(character, '\'' | '‘' | '’' | '‚' | '‛') {
+                    quoted.push(character);
+                }
+            }
+            quoted.push('\'');
+            quoted
+        }
+        #[cfg(not(windows))]
+        {
+            format!("'{}'", value.replace('\'', "'\"'\"'"))
+        }
     }
 }
