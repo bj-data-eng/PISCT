@@ -127,15 +127,18 @@ fn finish_pending(config: &Config, bin: &Directory, stored: &mut Store) -> Resul
                 return Err("staged executable unexpectedly remains after publication".into());
             }
             destination(bin, Some(&stage.identity))?;
-            if let Some(previous) = previous {
-                if observe(&bin.path.join(&previous.name), true)?.is_some() {
-                    previous.require(bin)?;
-                    cleanup_retired(bin, stored)?;
-                    if stored.receipt.retired.len() >= 32 {
-                        return Err("too many mapped retired images; close running copies and retry cleanup".into());
-                    }
-                    stored.receipt.retired.push(previous);
+            if let Some(previous) = previous
+                && observe(&bin.path.join(&previous.name), true)?.is_some()
+            {
+                previous.require(bin)?;
+                cleanup_retired(bin, stored)?;
+                if stored.receipt.retired.len() >= 32 {
+                    return Err(
+                        "too many mapped retired images; close running copies and retry cleanup"
+                            .into(),
+                    );
                 }
+                stored.receipt.retired.push(previous);
             }
             stored.receipt.current = Some(stage.identity);
         }
