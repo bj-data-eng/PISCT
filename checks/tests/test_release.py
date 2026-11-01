@@ -46,6 +46,7 @@ def executable(path: Path, source: str) -> None:
             _LAUNCHER_DIRECTORY = tempfile.TemporaryDirectory(prefix="pisct-fixture-launcher-")
             atexit.register(_LAUNCHER_DIRECTORY.cleanup)
             compiled = subprocess.run(["rustc", "--edition=2024", "--cap-lints=forbid",
+                "-C", "target-feature=+crt-static",
                 str(Path(__file__).with_name("windows_launcher.rs")), "-o",
                 str(Path(_LAUNCHER_DIRECTORY.name) / "launcher.exe")],
                 capture_output=True, text=True, timeout=120, check=False)

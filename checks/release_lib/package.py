@@ -14,6 +14,7 @@ import tempfile
 from pathlib import PurePosixPath
 
 from lib.native_package import PackageValidator
+from lib.windows_image import WindowsImageError, require_standalone
 
 from .common import ReleaseError, command, redirected, regular_file, sha256
 from .smoke import run as smoke
@@ -159,6 +160,11 @@ def build_cli(repository: Path, target_dir: Path, environment: dict[str, str]) -
         environment=environment,
         failure="native CLI build failed",
     )
+    if TARGET == "x86_64-pc-windows-msvc":
+        try:
+            require_standalone(target_dir / TARGET / "native-release" / BINARY)
+        except (WindowsImageError, OSError) as error:
+            raise ReleaseError(f"Windows executable failed standalone import check: {error}") from error
 
 
 def _stage(source: Source, repository: Path, root: Path, target_dir: Path, validator: PackageValidator) -> None:
