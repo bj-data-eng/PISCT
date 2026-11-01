@@ -243,9 +243,9 @@ describes the accepted syntax.
 
 ## Install a package
 
-Windows builds use Microsoft's x64 Visual C++ v14 runtime (`VCRUNTIME140.dll`).
-Install the [current supported Redistributable](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist)
-if it is not already present before running `pisct.exe`.
+Windows builds statically link their C runtime. The single `pisct.exe` needs no
+additional DLL files or runtime installation. Package builds inspect normal and
+delay imports and reject dependencies outside Windows' system libraries.
 
 A fresh complete installation requires a trusted release archive with its
 adjacent `.sha256` file, `codex` on PATH, and manual removal of any existing PISCT

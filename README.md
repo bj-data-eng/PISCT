@@ -18,8 +18,8 @@ From an extracted release package, inspect the integrated command entry point:
 ```
 
 On Windows PowerShell, use `.\bin\pisct.exe --help`.
-Windows builds require the x64 Visual C++ v14 runtime; see the
-[installation prerequisites](docs/how-to.md#install-a-package).
+The Windows package contains one standalone `pisct.exe`; no extra DLLs or
+runtime installation are required.
 
 The command prints the workspace, ledger, dashboard, Markdown, host, LOC, run,
 commit, and self-management families without opening ledger storage. Follow
