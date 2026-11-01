@@ -34,7 +34,7 @@ def run(root: Path, version: str) -> None:
             raise ReleaseError(f"packaged {family} help omitted a retained operation")
     with tempfile.TemporaryDirectory(prefix="pisct-markdown-smoke-") as directory:
         source = Path(directory) / "plan.md"
-        source.write_text("# Plan\n\n- Read source.\n- Verify behavior.\n", encoding="utf-8")
+        source.write_text("# Plan\n\n- Read source.\n- Verify behavior.\n", encoding="utf-8", newline="\n")
         result = command(
             [root / "bin" / BINARY, "markdown", "validate", "--file", source, "--json"],
             cwd=root, timeout=30, failure="packaged Markdown validation failed",
