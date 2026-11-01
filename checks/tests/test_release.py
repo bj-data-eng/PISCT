@@ -764,7 +764,7 @@ class SmokeTests(unittest.TestCase):
                 output = "validate"
             elif tail[:3] == ["markdown", "validate", "--file"]:
                 source = Path(tail[3])
-                self.assertEqual(source.read_text(), "# Plan\n\n- Read source.\n- Verify behavior.\n")
+                self.assertEqual(source.read_bytes(), b"# Plan\n\n- Read source.\n- Verify behavior.\n")
                 self.assertEqual(tail[4:], ["--json"])
                 sources.append(source)
                 output = report
