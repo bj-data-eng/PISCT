@@ -5,9 +5,12 @@ import struct
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from lib.windows_image import WindowsImageError, imported_libraries, require_standalone
+from release_lib import package
+from release_lib.common import ReleaseError
 
 
 PE = 0x80
@@ -210,6 +213,41 @@ class WindowsImage(unittest.TestCase):
                 data = executable(delayed=["kernel32.dll"])
                 struct.pack_into("<I", data, DELAY, attributes)
                 self.reject(data)
+
+
+class NativeBuildImports(unittest.TestCase):
+    def build(self, image, target="x86_64-pc-windows-msvc"):
+        with tempfile.TemporaryDirectory(prefix="pisct-built-imports-") as temporary:
+            root = Path(temporary)
+            output = root / "cargo-target"
+            binary = "pisct.exe" if target == "x86_64-pc-windows-msvc" else "pisct"
+
+            def compile(arguments, **kwargs):
+                self.assertEqual(arguments[:2], ["cargo", "build"])
+                actual = output / target / "native-release" / binary
+                actual.parent.mkdir(parents=True)
+                actual.write_bytes(image)
+
+            with mock.patch.object(package, "TARGET", target), mock.patch.object(package, "BINARY", binary), \
+                    mock.patch.object(package, "command", side_effect=compile):
+                package.build_cli(root, output, {})
+
+    def test_successful_cargo_build_rejects_non_system_normal_and_delay_imports(self):
+        for image in (executable(normal=["VCRUNTIME140.dll"]),
+                      executable(delayed=["private.dll"])):
+            with self.subTest(delayed=b"private.dll" in image):
+                with self.assertRaisesRegex(ReleaseError, "non-system DLLs"):
+                    self.build(image)
+
+    def test_successful_cargo_build_rejects_non_pe_artifact(self):
+        with self.assertRaisesRegex(ReleaseError, "Windows executable"):
+            self.build(b"not a native executable")
+
+    def test_successful_standalone_windows_artifact_is_accepted(self):
+        self.build(executable(normal=["kernel32.dll"], delayed=["user32.dll"]))
+
+    def test_macos_build_keeps_its_existing_artifact_contract(self):
+        self.build(b"\xcf\xfa\xed\xfe Mach-O fixture", target="aarch64-apple-darwin")
 
 
 if __name__ == "__main__":
