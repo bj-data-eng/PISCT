@@ -7,6 +7,7 @@ import hashlib
 import os
 from pathlib import Path
 import signal
+import stat
 import subprocess
 from typing import NoReturn
 
@@ -22,13 +23,30 @@ class SignalExit(BaseException):
     number: int
 
 
+def redirected(path: Path) -> bool:
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return False
+    return stat.S_ISLNK(info.st_mode) or bool(
+        getattr(info, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0))
+
+
+def regular_file(path: Path) -> bool:
+    info = path.lstat()
+    return stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and not redirected(path)
+
+
 def install_signal_handlers() -> dict[int, object]:
     previous = {}
 
     def interrupted(number: int, _frame: object) -> NoReturn:
         raise SignalExit(number)
 
-    for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+    numbers = [signal.SIGINT, signal.SIGTERM]
+    if hasattr(signal, "SIGHUP"):
+        numbers.append(signal.SIGHUP)
+    for number in numbers:
         previous[number] = signal.signal(number, interrupted)
     return previous
 
@@ -56,6 +74,7 @@ def command(
             input=input_text,
             stdin=subprocess.DEVNULL if input_text is None else None,
             text=True,
+            encoding="utf-8",
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             timeout=timeout,

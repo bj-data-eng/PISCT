@@ -1,9 +1,11 @@
 //! Read-only native host signals and CLI presentation.
 use clap::Subcommand;
 use serde::Serialize;
-use std::{fmt, io::Write, path::Path};
+#[cfg(not(windows))]
+use std::path::Path;
+use std::{fmt, io::Write};
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", windows, test))]
 const DISK_CLEANUP_BYTES: u64 = 120 * 1024 * 1024 * 1024;
 const MANUAL_CHECK: &str = "check host status manually";
 
@@ -17,7 +19,7 @@ pub(super) enum Command {
 pub(super) struct Report {
     schema_version: u32,
     thermal: Reading<StateValue>,
-    memory_pressure: Reading<StateValue>,
+    memory_pressure: Reading<MemoryValue>,
     disk_pressure: Reading<DiskValue>,
 }
 
@@ -89,6 +91,91 @@ struct StateValue {
     recommendation: &'static str,
 }
 
+// Windows physical availability is a different measurement from the macOS
+// kernel pressure signal. Untagged serialization preserves macOS's exact value.
+#[derive(Serialize)]
+#[serde(untagged)]
+enum MemoryValue {
+    #[cfg(any(not(windows), test))]
+    Pressure(StateValue),
+    #[cfg(any(windows, test))]
+    Availability(PhysicalMemoryValue),
+}
+
+#[cfg(any(not(windows), test))]
+impl From<StateValue> for MemoryValue {
+    fn from(value: StateValue) -> Self {
+        Self::Pressure(value)
+    }
+}
+
+impl fmt::Display for MemoryValue {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            #[cfg(any(not(windows), test))]
+            Self::Pressure(value) => value.fmt(f),
+            #[cfg(any(windows, test))]
+            Self::Availability(value) => value.fmt(f),
+        }
+    }
+}
+
+#[cfg(any(windows, test))]
+#[derive(Debug, Serialize)]
+struct PhysicalMemoryValue {
+    measurement: &'static str,
+    state: &'static str,
+    available_bytes: u64,
+    total_bytes: u64,
+    recommendation: &'static str,
+}
+
+#[cfg(any(windows, test))]
+impl PhysicalMemoryValue {
+    fn from_bytes(available_bytes: u64, total_bytes: u64) -> Result<Self, ReadError> {
+        if total_bytes == 0 || available_bytes > total_bytes {
+            return Err(ReadError {
+                code: ErrorCode::InvalidData,
+                message: "physical memory counts are missing or inconsistent".into(),
+            });
+        }
+        let percent = u128::from(available_bytes) * 100;
+        let total = u128::from(total_bytes);
+        let (state, recommendation) = if percent <= total * 10 {
+            (
+                "very_low",
+                "pause tests; inspect memory-heavy processes and investigate unexpected repository-related growth",
+            )
+        } else if percent <= total * 20 {
+            (
+                "low",
+                "limit Cargo to one build job and one test thread; inspect processes for unexpected memory growth",
+            )
+        } else {
+            ("sufficient", "no change required")
+        };
+        Ok(Self {
+            measurement: "physical_memory_availability",
+            state,
+            available_bytes,
+            total_bytes,
+            recommendation,
+        })
+    }
+}
+
+#[cfg(any(windows, test))]
+impl fmt::Display for PhysicalMemoryValue {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let percent = self.available_bytes as f64 / self.total_bytes as f64 * 100.0;
+        write!(
+            f,
+            "{}: {percent:.1}% physical memory available ({})",
+            self.state, self.recommendation
+        )
+    }
+}
+
 #[cfg(any(target_os = "macos", test))]
 impl StateValue {
     fn thermal(raw: i64) -> Self {
@@ -137,8 +224,21 @@ struct DiskValue {
     recommendation: &'static str,
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", windows, test))]
 impl DiskValue {
+    fn from_bytes(available_bytes: u64) -> Self {
+        let recommendation = if available_bytes <= DISK_CLEANUP_BYTES {
+            "run cargo clean at the next opportunity, after Cargo jobs finish"
+        } else {
+            "no change required"
+        };
+        Self {
+            available_bytes,
+            recommendation,
+        }
+    }
+
+    #[cfg(any(target_os = "macos", test))]
     fn from_blocks(available: u64, fragment_size: u64) -> std::result::Result<Self, ReadError> {
         let available_bytes = available
             .checked_mul(fragment_size)
@@ -149,26 +249,28 @@ impl DiskValue {
                     "filesystem available-byte calculation overflowed or fragment size is zero"
                         .into(),
             })?;
-        let recommendation = if available_bytes <= DISK_CLEANUP_BYTES {
-            "run cargo clean at the next opportunity, after Cargo jobs finish"
-        } else {
-            "no change required"
-        };
-        Ok(Self {
-            available_bytes,
-            recommendation,
-        })
+        Ok(Self::from_bytes(available_bytes))
     }
 }
 
 pub(super) fn execute(command: &Command) -> Report {
     let Command::Status = command;
+    #[cfg(windows)]
+    let memory = native::memory().map(MemoryValue::Availability);
+    #[cfg(not(windows))]
+    let memory = native::memory().map(MemoryValue::from);
+    #[cfg(windows)]
+    let disk = std::env::current_dir()
+        .map_err(ReadError::from)
+        .and_then(|path| native::disk(&path));
+    #[cfg(not(windows))]
+    let disk = native::disk(Path::new("/"));
     // Independent samples, not an atomic snapshot of host health.
     Report {
         schema_version: 1,
         thermal: Reading::new(native::thermal()),
-        memory_pressure: Reading::new(native::memory()),
-        disk_pressure: Reading::new(native::disk(Path::new("/"))),
+        memory_pressure: Reading::new(memory),
+        disk_pressure: Reading::new(disk),
     }
 }
 
@@ -275,6 +377,60 @@ mod tests {
     use serde_json::{Value, json};
     use std::io::ErrorKind;
 
+    #[cfg(windows)]
+    #[test]
+    fn missing_windows_disk_path_is_unavailable_with_not_found() {
+        let directory = tempfile::tempdir().unwrap();
+        let error = super::native::disk(&directory.path().join("absent"))
+            .expect_err("missing disk sample path must fail");
+        assert!(
+            matches!(error.code, super::ErrorCode::NotFound),
+            "{error:?}"
+        );
+    }
+
+    #[test]
+    fn physical_memory_thresholds_use_available_fraction_and_preserve_exact_bytes() {
+        for (available, total, state) in [
+            (0, 100, "very_low"),
+            (10, 100, "very_low"),
+            (11, 100, "low"),
+            (20, 100, "low"),
+            (21, 100, "sufficient"),
+            (u64::MAX, u64::MAX, "sufficient"),
+            (u64::MAX / 10, u64::MAX, "very_low"),
+        ] {
+            let value = super::PhysicalMemoryValue::from_bytes(available, total).unwrap();
+            assert_eq!(value.state, state);
+            assert!(value.to_string().contains("physical memory available"));
+            let serialized = serde_json::to_value(super::MemoryValue::Availability(value)).unwrap();
+            assert_eq!(serialized["measurement"], "physical_memory_availability");
+            assert_eq!(serialized["available_bytes"].as_u64(), Some(available));
+            assert_eq!(serialized["total_bytes"].as_u64(), Some(total));
+            let expected_advice = match state {
+                "very_low" => {
+                    "pause tests; inspect memory-heavy processes and investigate unexpected repository-related growth"
+                }
+                "low" => {
+                    "limit Cargo to one build job and one test thread; inspect processes for unexpected memory growth"
+                }
+                _ => "no change required",
+            };
+            assert_eq!(serialized["recommendation"], expected_advice);
+        }
+    }
+
+    #[test]
+    fn missing_or_inconsistent_physical_memory_counts_are_unavailable() {
+        for (available, total) in [(0, 0), (1, 0), (101, 100), (u64::MAX, 1)] {
+            let result = super::PhysicalMemoryValue::from_bytes(available, total);
+            let serialized = serde_json::to_value(Reading::new(result)).unwrap();
+            assert_eq!(serialized["status"], "unavailable");
+            assert_eq!(serialized["error"]["code"], "invalid_data");
+            assert!(serialized.get("value").is_none());
+        }
+    }
+
     fn assert_state(value: StateValue, state: &str, recommendation: &str, text: &str) {
         assert_eq!(value.to_string(), text);
         assert_eq!(
@@ -370,7 +526,7 @@ mod tests {
             Report {
                 schema_version: 1,
                 thermal: Reading::new(Ok(StateValue::thermal(0))),
-                memory_pressure: Reading::new(Ok(StateValue::memory(1))),
+                memory_pressure: Reading::new(Ok(StateValue::memory(1).into())),
                 disk_pressure: Reading::new(DiskValue::from_blocks(58_720_256, 4096)),
             },
             concat!(
@@ -402,7 +558,7 @@ mod tests {
             Report {
                 schema_version: 1,
                 thermal: Reading::new(Ok(StateValue::thermal(-1))),
-                memory_pressure: Reading::new(Ok(StateValue::memory(3))),
+                memory_pressure: Reading::new(Ok(StateValue::memory(3).into())),
                 disk_pressure: Reading::new(DiskValue::from_blocks(31_457_280, 4096)),
             },
             concat!(
@@ -441,7 +597,7 @@ mod tests {
             Report {
                 schema_version: 1,
                 thermal: failure(ErrorKind::Unsupported, "fixture thermal unavailable"),
-                memory_pressure: Reading::new(Ok(StateValue::memory(2))),
+                memory_pressure: Reading::new(Ok(StateValue::memory(2).into())),
                 disk_pressure: failure(ErrorKind::PermissionDenied, "fixture disk denied"),
             },
             concat!(
@@ -625,7 +781,37 @@ mod tests {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(windows)]
+mod native {
+    use super::{DiskValue, ErrorCode, PhysicalMemoryValue, ReadError, StateValue};
+    use std::path::Path;
+
+    pub(super) fn thermal() -> Result<StateValue, ReadError> {
+        Err(ReadError {
+            code: ErrorCode::Unsupported,
+            message: "Windows has no supported system-wide thermal-pressure reading".into(),
+        })
+    }
+
+    pub(super) fn memory() -> Result<PhysicalMemoryValue, ReadError> {
+        let mut system = sysinfo::System::new();
+        system.refresh_memory_specifics(sysinfo::MemoryRefreshKind::nothing().with_ram());
+        // sysinfo reports zero counts if the native collection fails. Reject
+        // that sample rather than turning it into a healthy default.
+        PhysicalMemoryValue::from_bytes(system.available_memory(), system.total_memory())
+    }
+
+    pub(super) fn disk(path: &Path) -> Result<DiskValue, ReadError> {
+        // Windows volume lookup can succeed for a nonexistent path on an
+        // existing drive. Require the selected sample path to exist first.
+        std::fs::metadata(path).map_err(ReadError::from)?;
+        fs4::available_space(path)
+            .map(DiskValue::from_bytes)
+            .map_err(ReadError::from)
+    }
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
 mod native {
     use super::{DiskValue, ErrorCode, ReadError, StateValue};
     use std::path::Path;

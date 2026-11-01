@@ -32,10 +32,13 @@ pub(crate) fn execute(arguments: impl Iterator<Item = OsString>) -> ExitCode {
             };
         }
     };
-    let result = if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+    let result = if cfg!(any(
+        all(target_os = "macos", target_arch = "aarch64"),
+        all(windows, target_arch = "x86_64")
+    )) {
         run(options)
     } else {
-        Err("fresh release installation supports Apple Silicon macOS only".into())
+        Err("fresh release installation supports Apple Silicon macOS and x64 Windows".into())
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,

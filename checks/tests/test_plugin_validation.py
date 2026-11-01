@@ -4,10 +4,12 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
+BINARY = "pisct.exe" if os.name == "nt" else "pisct"
 
 
 class PluginValidation(unittest.TestCase):
@@ -19,7 +21,7 @@ class PluginValidation(unittest.TestCase):
         for name in (".codex-plugin", "skills"):
             shutil.copytree(ROOT / name, self.package / name)
         (self.package / "bin").mkdir()
-        path = self.package / "bin/pisct"
+        path = self.package / "bin" / BINARY
         path.write_text("#!/bin/sh\nexit 0\n")
         path.chmod(0o755)
         system = Path(os.environ.get("CODEX_HOME", str(Path.home() / ".codex"))) / "skills/.system"
@@ -29,7 +31,7 @@ class PluginValidation(unittest.TestCase):
         shutil.copyfile(system / "skill-creator/scripts/quick_validate.py", validator)
 
     def validate(self):
-        return subprocess.run([str(ROOT / "checks/plugin-validation"), "--package",
+        return subprocess.run([sys.executable, str(ROOT / "checks/plugin-validation"), "--package",
                                str(self.package)], capture_output=True, text=True,
                               timeout=60, env={**os.environ, "CODEX_HOME": str(self.codex_home)})
 
@@ -60,7 +62,10 @@ class PluginValidation(unittest.TestCase):
         self.assertNotEqual(self.validate().returncode, 0)
 
     def test_packaged_cli_must_exist_and_be_executable(self):
-        (self.package / "bin/pisct").chmod(0o644)
+        if os.name == "nt":
+            (self.package / "bin" / BINARY).unlink()
+        else:
+            (self.package / "bin" / BINARY).chmod(0o644)
         self.assertNotEqual(self.validate().returncode, 0)
 
     def test_packaged_dashboard_executable_is_rejected(self):

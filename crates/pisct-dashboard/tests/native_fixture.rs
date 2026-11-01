@@ -1,5 +1,8 @@
 //! Isolated native smoke data uses only registry and ledger operations.
+#[path = "support/mutations.rs"]
+mod mutations;
 mod support;
+use support as test_support;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn smoke_seed_reopens_as_a_query_only_ledger_workspace() {

@@ -4,10 +4,10 @@ This guide creates a workspace named `demo`, defines a **Notes** ledger with
 title and state fields, and stores one row. By the end, you can read the row from
 the CLI and find it in the dashboard.
 
-You need the Apple Silicon macOS distribution with `pisct` on PATH. If it is not
+You need the Apple Silicon macOS or x64 Windows distribution with `pisct` on PATH. If it is not
 installed, follow [Install a package](how-to.md#install-a-package) first. From an
 extracted release, you can instead use `./bin/pisct` wherever this guide says
-`pisct`. The same executable provides both the CLI and the dashboard.
+`pisct`; on Windows PowerShell use `.\bin\pisct.exe`. The same executable provides both the CLI and the dashboard.
 
 Choose an unused workspace name. The examples assume `demo` does not exist and
 that no one else changes its ledger while you follow the guide. Workspace names

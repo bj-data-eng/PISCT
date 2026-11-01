@@ -1,0 +1,86 @@
+name: Mac CI
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-ci-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    runs-on: macos-15
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    env:
+      CARGO_BUILD_JOBS: 1
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_TERM_COLOR: always
+      PYTHONUTF8: 1
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Require the dispatched main commit
+        run: |
+          test "$GITHUB_REF" = refs/heads/main
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.13'
+      - name: Install the selected toolchain and skill validator
+        run: |
+          rustup toolchain install 1.99.1 --profile minimal --component clippy,rustfmt
+          rustup default 1.99.1
+          rustc -vV | tee "$RUNNER_TEMP/rust-version.txt"
+          rustc -vV | grep -F "host: aarch64-apple-darwin"
+          python -m pip install PyYAML==6.0.3
+          python - <<'PY'
+          import hashlib
+          from pathlib import Path
+          from urllib.request import urlopen
+          url = 'https://raw.githubusercontent.com/openai/skills/49f948faa9258a0c61caceaf225e179651397431/skills/.system/skill-creator/scripts/quick_validate.py'
+          data = urlopen(url, timeout=30).read()
+          assert hashlib.sha256(data).hexdigest() == '6cc9dc3199c935916cf6f73fcbbbb0e3bb1b58c8f5109fefa499978908164f51'
+          destination = Path.home() / '.codex/skills/.system/skill-creator/scripts/quick_validate.py'
+          destination.parent.mkdir(parents=True, exist_ok=True)
+          destination.write_bytes(data)
+          PY
+      - name: Fetch the locked graph
+        run: cargo fetch --locked --target 'aarch64-apple-darwin'
+      - name: Build the native command
+        run: cargo build --offline --locked -p pisct-cli
+      - name: Isolate the checked native command from Cargo outputs
+        env:
+          PISCT_SOURCE_EXECUTABLE: target/debug/pisct
+        run: |
+          python - <<'PY'
+          import os
+          from pathlib import Path
+          import shutil
+          import tempfile
+          source = Path(os.environ['PISCT_SOURCE_EXECUTABLE']).resolve(strict=True)
+          directory = Path(tempfile.mkdtemp(prefix='pisct-checked-', dir=os.environ['RUNNER_TEMP']))
+          executable = directory / source.name
+          shutil.copyfile(source, executable)
+          if os.name != 'nt':
+              executable.chmod(0o755)
+          with open(os.environ['GITHUB_ENV'], 'a', encoding='utf-8', newline='\n') as environment:
+              environment.write(f'PISCT_CHECKED_EXECUTABLE={executable.as_posix()}\n')
+              environment.write(f'PISCT_TEST_VALIDATOR={executable.as_posix()}\n')
+          PY
+      - name: Verify formatting, native behavior, and lint policy
+        run: |
+          "$PISCT_CHECKED_EXECUTABLE" run --timeout-seconds 120 -- cargo fmt --all --check
+          "$PISCT_CHECKED_EXECUTABLE" run --timeout-seconds 1800 -- cargo test --offline --locked --workspace --all-targets
+          "$PISCT_CHECKED_EXECUTABLE" run --timeout-seconds 1800 -- cargo test --offline --locked --workspace --doc
+          "$PISCT_CHECKED_EXECUTABLE" run --timeout-seconds 1800 -- cargo clippy --offline --locked --workspace --all-targets -- -F unsafe-code -D warnings
+          "$PISCT_CHECKED_EXECUTABLE" run --timeout-seconds 120 -- python checks/plugin-validation
+          "$PISCT_CHECKED_EXECUTABLE" run --timeout-seconds 1800 -- python -m unittest discover -s checks/tests
+      - name: Check the declared minimum Rust version
+        run: |
+          rustup toolchain install 1.97.0 --profile minimal
+          "$PISCT_CHECKED_EXECUTABLE" run --timeout-seconds 1800 -- cargo +1.97.0 check --offline --locked --workspace --all-targets

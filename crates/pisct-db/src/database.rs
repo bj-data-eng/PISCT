@@ -36,6 +36,7 @@ impl Database {
     /// Opens or creates a file-backed PISCT database for one owner session.
     pub async fn open(path: impl AsRef<Path>) -> Result<Self> {
         let path = path.as_ref();
+        validate_native_path(path)?;
         let Some(path) = path.to_str() else {
             return Err(Error::InvalidPath(path.to_path_buf()));
         };
@@ -155,8 +156,9 @@ impl Database {
     }
 
     async fn open_backend(path: &str, create: bool) -> Result<Self> {
-        // Turso pre.8 can publish its shared coordination mapping before its
-        // header is initialized. Serialize only startup, never owner work or
+        // Retain admission introduced for Turso pre.8's shared-mapping startup
+        // race. Dependency upgrades do not remove this contract. Serialize only
+        // startup, never owner work or
         // database transactions after this function returns. Bind before the
         // backend future so cancellation drops backend state before admission.
         let opening_guard = if path == ":memory:" {
@@ -164,7 +166,14 @@ impl Database {
         } else {
             Some(OpeningGuard::acquire_with_wait(Path::new(path)).await?)
         };
-        let backend = Builder::new_local(path)
+        let builder = Builder::new_local(path);
+        #[cfg(windows)]
+        let builder = if path == ":memory:" {
+            builder
+        } else {
+            builder.with_io(turso::IoBackend::IOCP)
+        };
+        let backend = builder
             .experimental_multiprocess_wal(path != ":memory:")
             .build()
             .await
@@ -266,7 +275,22 @@ impl fmt::Debug for ReadDatabase {
     }
 }
 
+fn validate_native_path(path: &Path) -> Result<()> {
+    #[cfg(windows)]
+    if path.components().any(|part| {
+        matches!(part,
+        std::path::Component::Prefix(prefix) if !matches!(prefix.kind(),
+            std::path::Prefix::Disk(_) | std::path::Prefix::VerbatimDisk(_)))
+    }) {
+        return Err(Error::InvalidPath(path.to_path_buf()));
+    }
+    #[cfg(not(windows))]
+    let _ = path;
+    Ok(())
+}
+
 fn existing_path(path: &Path) -> Result<&str> {
+    validate_native_path(path)?;
     let metadata = std::fs::symlink_metadata(path).map_err(|source| Error::OpenFile {
         path: path.to_path_buf(),
         source,

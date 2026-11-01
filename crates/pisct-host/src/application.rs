@@ -29,6 +29,7 @@ impl Application {
     }
 
     /// `--registry`, absolute `PISCT_REGISTRY`, then XDG/platform data root.
+    /// Windows uses `LOCALAPPDATA` after `XDG_DATA_HOME`, without requiring HOME.
     /// This selection never creates directories or databases.
     pub fn from_environment(explicit: Option<&Path>) -> Result<Self> {
         let path = if let Some(path) = explicit {
@@ -39,16 +40,30 @@ impl Application {
             let base = if let Some(path) = env::var_os("XDG_DATA_HOME") {
                 PathBuf::from(path)
             } else {
-                let home = env::var_os("HOME").map(PathBuf::from).ok_or_else(|| {
-                    invalid("HOME or XDG_DATA_HOME is required for the default registry")
-                })?;
-                if !home.is_absolute() {
-                    return Err(invalid("HOME must be absolute"));
-                }
-                #[cfg(target_os = "macos")]
-                let base = home.join("Library/Application Support");
-                #[cfg(not(target_os = "macos"))]
-                let base = home.join(".local/share");
+                #[cfg(windows)]
+                let base = {
+                    let base = env::var_os("LOCALAPPDATA").map(PathBuf::from).ok_or_else(|| {
+                        invalid("LOCALAPPDATA or XDG_DATA_HOME is required for the default registry")
+                    })?;
+                    if !base.is_absolute() {
+                        return Err(invalid("LOCALAPPDATA must be absolute"));
+                    }
+                    base
+                };
+                #[cfg(not(windows))]
+                let base = {
+                    let home = env::var_os("HOME").map(PathBuf::from).ok_or_else(|| {
+                        invalid("HOME or XDG_DATA_HOME is required for the default registry")
+                    })?;
+                    if !home.is_absolute() {
+                        return Err(invalid("HOME must be absolute"));
+                    }
+                    #[cfg(target_os = "macos")]
+                    let base = home.join("Library/Application Support");
+                    #[cfg(not(target_os = "macos"))]
+                    let base = home.join(".local/share");
+                    base
+                };
                 base
             };
             if !base.is_absolute() {

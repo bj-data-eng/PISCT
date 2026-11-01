@@ -1,3 +1,6 @@
+#[path = "support/pagination.rs"]
+mod pagination;
+
 use serde_json::{Value, json};
 use std::process::Command;
 
@@ -912,13 +915,7 @@ fn text_pagination_prints_an_executable_compact_continuation() {
         .lines()
         .find_map(|line| line.strip_prefix("Next: "))
         .unwrap();
-    let resumed = Command::new("/bin/sh")
-        .arg("-c")
-        .arg(command.replacen("pisct ", "exec \"$1\" ", 1))
-        .arg("pagination-test")
-        .arg(env!("CARGO_BIN_EXE_pisct"))
-        .output()
-        .unwrap();
+    let resumed = pagination::command(command).output().unwrap();
     assert!(resumed.status.success(), "{resumed:?}");
     let text = String::from_utf8(resumed.stdout).unwrap();
     assert!(text.contains("Row L01/R02/V01"), "{text}");
@@ -927,8 +924,43 @@ fn text_pagination_prints_an_executable_compact_continuation() {
 }
 
 #[test]
+fn json_continuation_preserves_literal_filter_values() {
+    let title = "O'Brien $(touch should-not-exist) `$HOME \"quoted\"\nsecond line ‘smart’ ‚quotes‛";
+    let expected = row(title, "open", 2, false, "ref", None);
+    let fixture = Fixture::seeded(&[
+        row(title, "open", 1, false, "ref", None),
+        row("Skipped", "verified", 3, false, "ref", None),
+        expected.clone(),
+    ]);
+    let filter = format!("title={title}");
+    let first = fixture.success(&[
+        "ledger", "table", "L01", "--limit", "1", "--filter", &filter,
+    ]);
+    let command = first["value"]["next_command"].as_str().unwrap();
+    let preferences: &[&str] = if cfg!(windows) {
+        &["Standard", "Windows"]
+    } else {
+        &["Standard"]
+    };
+    for preference in preferences {
+        let output = pagination::command(command)
+            .env("PISCT_PAGINATION_ARGUMENT_PASSING", preference)
+            .current_dir(fixture.directory.path())
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{preference}: {output:?}");
+        let second: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(second["value"]["rows"][0]["row"], expected);
+        assert_eq!(second["value"]["rows"][0]["revision"], revision(3, 1));
+        assert_eq!(second["value"]["filters"], first["value"]["filters"]);
+        assert_eq!(second["value"]["next_command"], Value::Null);
+        assert!(!fixture.directory.path().join("should-not-exist").exists());
+    }
+}
+
+#[test]
 fn compact_continuations_preserve_selection_and_reject_invalid_or_stale_guards() {
-    let title = "O'Brien $(touch should-not-exist)\nsecond line";
+    let title = "O'Brien $(touch should-not-exist) `$HOME \"quoted\"\nsecond line ‘smart’ ‚quotes‛";
     let fixture = Fixture::seeded(&[
         row(title, "open", 1, false, "ref", None),
         row("Skipped", "verified", 2, false, "ref", None),
@@ -962,11 +994,7 @@ fn compact_continuations_preserve_selection_and_reject_invalid_or_stale_guards()
     let text = String::from_utf8(output.stdout).unwrap();
     // A quoted multiline argument remains complete in the printed shell command.
     let command = text.split_once("Next: ").unwrap().1.trim_end_matches('\n');
-    let resumed = Command::new("/bin/sh")
-        .arg("-c")
-        .arg(command.replacen("pisct ", "exec \"$1\" ", 1))
-        .arg("pagination-test")
-        .arg(env!("CARGO_BIN_EXE_pisct"))
+    let resumed = pagination::command(command)
         .current_dir(fixture.directory.path())
         .output()
         .unwrap();
@@ -1063,13 +1091,7 @@ fn directory_next_command_keeps_registry_and_schema_changes_invalidate_table_aft
         command.contains("ledger status --limit 1 --after '2:1'"),
         "{command}"
     );
-    let resumed = Command::new("/bin/sh")
-        .arg("-c")
-        .arg(command.replacen("pisct ", "exec \"$1\" ", 1))
-        .arg("pagination-test")
-        .arg(env!("CARGO_BIN_EXE_pisct"))
-        .output()
-        .unwrap();
+    let resumed = pagination::command(command).output().unwrap();
     assert!(resumed.status.success(), "{resumed:?}");
     let text = String::from_utf8(resumed.stdout).unwrap();
     assert!(text.contains("L02/V01  Two"), "{text}");
@@ -1148,13 +1170,7 @@ fn json_next_command_repeats_output_mode_and_selection_without_cursor_metadata()
             .expect("next command");
         assert!(command.contains(" --json "), "{command}");
         assert!(command.contains(" --limit 1 --after '2:1'"), "{command}");
-        let output = Command::new("/bin/sh")
-            .arg("-c")
-            .arg(command.replacen("pisct ", "exec \"$1\" ", 1))
-            .arg("json-pagination-test")
-            .arg(env!("CARGO_BIN_EXE_pisct"))
-            .output()
-            .unwrap();
+        let output = pagination::command(command).output().unwrap();
         assert!(output.status.success(), "{output:?}");
         let second: Value = serde_json::from_slice(&output.stdout).unwrap();
         assert!(second["value"].get("next").is_none());
@@ -1200,13 +1216,7 @@ fn json_directory_command_continues_in_json_and_ends_with_explicit_null() {
         command.contains("ledger status --limit 1 --after '3:1'"),
         "{command}"
     );
-    let output = Command::new("/bin/sh")
-        .arg("-c")
-        .arg(command.replacen("pisct ", "exec \"$1\" ", 1))
-        .arg("json-directory-test")
-        .arg(env!("CARGO_BIN_EXE_pisct"))
-        .output()
-        .unwrap();
+    let output = pagination::command(command).output().unwrap();
     assert!(output.status.success(), "{output:?}");
     let second: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert!(second["value"].get("next").is_none());

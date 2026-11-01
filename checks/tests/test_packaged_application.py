@@ -9,14 +9,15 @@ import unittest
 
 
 PACKAGE = os.environ.get("PISCT_TEST_PACKAGE")
+BINARY = "pisct.exe" if os.name == "nt" else "pisct"
 
 
 @unittest.skipUnless(PACKAGE, "set PISCT_TEST_PACKAGE to an extracted release")
 class PackagedApplication(unittest.TestCase):
     def setUp(self):
         self.package = Path(PACKAGE).resolve(strict=True)
-        self.cli = self.package / "bin/pisct"
-        self.assertEqual(sorted(path.name for path in (self.package / "bin").iterdir()), ["pisct"])
+        self.cli = self.package / "bin" / BINARY
+        self.assertEqual(sorted(path.name for path in (self.package / "bin").iterdir()), [BINARY])
         self.assertTrue(self.cli.is_file(), self.cli)
         self.assertTrue(os.access(self.cli, os.X_OK), self.cli)
 
@@ -64,7 +65,7 @@ class PackagedApplication(unittest.TestCase):
             root = Path(directory)
             source = root / "plan.md"
             registry = root / "unused" / "registry.db"
-            source.write_text("# Plan\n\nRead and verify.\n", encoding="utf-8")
+            source.write_text("# Plan\n\nRead and verify.\n", encoding="utf-8", newline="\n")
             result = self.call("--registry", str(registry), "markdown", "validate",
                                "--file", str(source), "--json")
             self.assertEqual(result.returncode, 0, result.stderr)
@@ -72,7 +73,7 @@ class PackagedApplication(unittest.TestCase):
             self.assertFalse(result.stderr)
             self.assertFalse(registry.parent.exists())
 
-            source.write_text("```rust\nunfinished\n", encoding="utf-8")
+            source.write_text("```rust\nunfinished\n", encoding="utf-8", newline="\n")
             result = self.call("markdown", "validate", "--file", str(source), "--json")
             self.assertEqual(result.returncode, 3, result.stderr)
             report = json.loads(result.stdout)

@@ -3,14 +3,19 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 import tempfile
 
-from .common import ReleaseError, command, sha256
+from .common import ReleaseError, command, regular_file, sha256
 from .source import Source, recheck_publication
 
 
 REPOSITORY = "bj-data-eng/PISCT"
+SUPPORTED_TARGETS = ("aarch64-apple-darwin", "x86_64-pc-windows-msvc")
+# Bounds for transport reconciliation, independent of package acceptance (which
+# remains owned by the trusted native validator during package creation).
+MAX_ASSET = 512 * 1024 * 1024
 
 
 def _run(arguments: list[str], root: Path):
@@ -21,6 +26,7 @@ def _run(arguments: list[str], root: Path):
             cwd=root,
             stdin=subprocess.DEVNULL,
             text=True,
+            encoding="utf-8",
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             timeout=120,
@@ -127,12 +133,38 @@ def _require_assets(
     allow_upload: bool,
 ) -> None:
     expected = {path.name: path for path in assets}
-    remote_names = {asset.get("name") for asset in release.get("assets", [])}
-    unknown = remote_names - set(expected)
+    advertised = {asset["name"]: asset for asset in release.get("assets", [])}
+    remote_names = set(advertised)
+    pairs = {target: (f"pisct-{source.version}-{target}.tar.gz", f"pisct-{source.version}-{target}.tar.gz.sha256")
+             for target in SUPPORTED_TARGETS}
+    allowed = {name for pair in pairs.values() for name in pair}
+    unknown = remote_names - allowed
     if unknown:
         raise ReleaseError(f"release contains unexpected existing assets: {sorted(unknown)}")
+    for name, asset in advertised.items():
+        size = asset.get("size")
+        limit = 4095 if name.endswith(".sha256") else MAX_ASSET
+        if type(size) is not int or size <= 0 or size > limit:
+            raise ReleaseError(f"remote asset has invalid bounded size: {name}")
     with tempfile.TemporaryDirectory(prefix="pisct-release-assets-") as temporary:
         directory = Path(temporary)
+        for target, pair in pairs.items():
+            if set(pair).issubset(expected):
+                continue
+            present = remote_names.intersection(pair)
+            if present and present != set(pair):
+                raise ReleaseError(f"incomplete existing target asset pair: {target}")
+            if present:
+                archive = _download(source.root, tag, pair[0], directory)
+                checksum = _download(source.root, tag, pair[1], directory)
+                if archive is None or checksum is None:
+                    raise ReleaseError(f"cannot verify existing remote target assets: {target}")
+                if any(path.stat().st_size != advertised[path.name]["size"] for path in (archive, checksum)):
+                    raise ReleaseError(f"remote target asset size mismatch: {target}")
+                record = checksum.read_bytes()
+                match = re.fullmatch(rb"([0-9a-f]{64})  " + re.escape(pair[0].encode("ascii")) + rb"\n", record)
+                if match is None or sha256(archive) != match.group(1).decode("ascii"):
+                    raise ReleaseError(f"remote target archive checksum mismatch: {target}")
         missing = []
         for name, local in expected.items():
             if name not in remote_names:
@@ -143,7 +175,7 @@ def _require_assets(
             remote = _download(source.root, tag, name, directory)
             if remote is None:
                 raise ReleaseError(f"cannot verify existing remote asset: {name}")
-            if sha256(remote) != sha256(local):
+            if remote.stat().st_size != advertised[name]["size"] or sha256(remote) != sha256(local):
                 raise ReleaseError(f"conflicting remote asset: {name}")
         if missing:
             result = _run(
@@ -161,6 +193,30 @@ def _require_assets(
 
 
 def publish(source: Source, archive: Path, checksum: Path) -> None:
+    publish_assets(source, [archive, checksum])
+
+
+def publish_assets(source: Source, assets: list[Path]) -> None:
+    """Reconcile complete supported native pairs in one release transaction."""
+    expected = {path.name: path for path in assets}
+    allowed = {f"pisct-{source.version}-{target}.tar.gz{suffix}"
+               for target in SUPPORTED_TARGETS for suffix in ("", ".sha256")}
+    if len(expected) != len(assets) or not expected or set(expected) - allowed:
+        raise ReleaseError("publication requires unique supported native asset pairs")
+    for target in SUPPORTED_TARGETS:
+        archive_name = f"pisct-{source.version}-{target}.tar.gz"
+        pair = {archive_name, archive_name + ".sha256"}
+        if pair.intersection(expected) and not pair.issubset(expected):
+            raise ReleaseError(f"incomplete local target asset pair: {target}")
+        if pair.issubset(expected):
+            archive, checksum = expected[archive_name], expected[archive_name + ".sha256"]
+            if (not regular_file(archive) or not 0 < archive.stat().st_size <= MAX_ASSET
+                    or not regular_file(checksum) or not 0 < checksum.stat().st_size < 4096):
+                raise ReleaseError(f"invalid bounded local target assets: {target}")
+            record = checksum.read_bytes()
+            match = re.fullmatch(rb"([0-9a-f]{64})  " + re.escape(archive_name.encode("ascii")) + rb"\n", record)
+            if match is None or sha256(archive) != match.group(1).decode("ascii"):
+                raise ReleaseError(f"local target archive checksum mismatch: {target}")
     recheck_publication(source)
     tag = _ensure_tag(source)
     recheck_publication(source)
@@ -171,7 +227,7 @@ def publish(source: Source, archive: Path, checksum: Path) -> None:
                 "gh", "release", "create", tag, "--draft", "--verify-tag",
                 "--repo", REPOSITORY,
                 "--title", f"PISCT {source.version}",
-                "--notes", f"Apple Silicon macOS developer release for source {source.commit}.",
+                "--notes", f"Native PISCT developer release for source {source.commit}; assets identify their supported operating system and architecture.",
             ],
             source.root,
         )
@@ -180,9 +236,9 @@ def publish(source: Source, archive: Path, checksum: Path) -> None:
             detail = result.stderr.strip() or "draft was not created"
             raise ReleaseError(f"GitHub draft release creation failed: {detail}")
     if not release.get("isDraft"):
-        _require_assets(source, tag, release, [archive, checksum], allow_upload=False)
+        _require_assets(source, tag, release, assets, allow_upload=False)
         return
-    _require_assets(source, tag, release, [archive, checksum], allow_upload=True)
+    _require_assets(source, tag, release, assets, allow_upload=True)
     recheck_publication(source)
     result = _run(
         ["gh", "release", "edit", tag, "--repo", REPOSITORY, "--draft=false"],
@@ -192,4 +248,4 @@ def publish(source: Source, archive: Path, checksum: Path) -> None:
     if observed is None or observed.get("isDraft"):
         detail = result.stderr.strip() or "release remains a draft"
         raise ReleaseError(f"GitHub release publication failed: {detail}")
-    _require_assets(source, tag, observed, [archive, checksum], allow_upload=False)
+    _require_assets(source, tag, observed, assets, allow_upload=False)

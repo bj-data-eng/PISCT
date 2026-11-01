@@ -448,6 +448,20 @@ pub enum WorkdirDiffMode {
     Staged,
 }
 
+fn repository_root(repo: &gix::Repository) -> Result<PathBuf> {
+    let root = repo
+        .workdir()
+        .ok_or_else(|| LocError::GitError("Repository has no work directory".to_string()))?;
+    // Cargo metadata uses canonical verbatim paths on Windows. Keep the Git
+    // root in the same namespace so joining even deleted file paths remains
+    // comparable with crate roots when deriving module labels.
+    #[cfg(windows)]
+    let root = root.canonicalize()?;
+    #[cfg(not(windows))]
+    let root = root.to_path_buf();
+    Ok(root)
+}
+
 /// Compute LOC diff for working directory changes.
 ///
 /// The old side is read from HEAD and the new side from the snapshot `mode`
@@ -465,10 +479,7 @@ pub fn diff_workdir(
     let repo = gix::discover(repo_path)
         .map_err(|e| LocError::GitError(format!("Failed to discover git repository: {}", e)))?;
 
-    let repo_root = repo
-        .workdir()
-        .ok_or_else(|| LocError::GitError("Repository has no work directory".to_string()))?
-        .to_path_buf();
+    let repo_root = repository_root(&repo)?;
 
     // Get HEAD commit and its tree
     let head_commit = repo
@@ -1355,10 +1366,7 @@ pub fn diff_revspec(
     let repo = gix::discover(repo_path)
         .map_err(|e| LocError::GitError(format!("Failed to discover git repository: {}", e)))?;
 
-    let repo_root = repo
-        .workdir()
-        .ok_or_else(|| LocError::GitError("Repository has no work directory".to_string()))?
-        .to_path_buf();
+    let repo_root = repository_root(&repo)?;
 
     // Resolve the revspec into two commit endpoints + display labels
     let resolved = resolve_revspec(&repo, revspec)?;
@@ -1397,9 +1405,7 @@ pub fn diff_commit(
     let repo = gix::discover(repo_path.as_ref()).map_err(|error| {
         LocError::GitError(format!("Failed to discover git repository: {error}"))
     })?;
-    let root = repo
-        .workdir()
-        .ok_or_else(|| LocError::GitError("Repository has no work directory".to_string()))?;
+    let root = repository_root(&repo)?;
     let id = repo
         .rev_parse_single(revision)
         .map_err(|error| revspec_resolve_error(revision, &error.to_string()))?
@@ -1417,7 +1423,7 @@ pub fn diff_commit(
     };
     diff_trees(
         &repo,
-        root,
+        &root,
         &from_tree,
         &to_tree,
         from_label,
@@ -1651,10 +1657,7 @@ pub fn diff_by_commit(
     let repo = gix::discover(repo_path)
         .map_err(|e| LocError::GitError(format!("Failed to discover git repository: {}", e)))?;
 
-    let repo_root = repo
-        .workdir()
-        .ok_or_else(|| LocError::GitError("Repository has no work directory".to_string()))?
-        .to_path_buf();
+    let repo_root = repository_root(&repo)?;
 
     // The same endpoint resolution as diff_revspec, so `a...b` excludes the
     // merge base gix computed and a single rev is measured to HEAD.

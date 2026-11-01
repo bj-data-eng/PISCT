@@ -5,14 +5,13 @@ import argparse
 import os
 from pathlib import Path
 import shutil
-import stat
 import tempfile
 import tomllib
 
-from release_lib.common import ReleaseError, command, install_signal_handlers, restore_signal_handlers, SignalExit
+from release_lib.common import ReleaseError, command, install_signal_handlers, redirected, regular_file, restore_signal_handlers, SignalExit
 from release_lib.package import build_cli
 from release_lib.smoke import _probe
-from release_lib.source import TARGET, require_target
+from release_lib.source import BINARY, TARGET, require_target
 
 
 def main():
@@ -20,7 +19,7 @@ def main():
     repository = Path(__file__).resolve().parents[1]
     destination = repository / "bin"
     require_target(repository)
-    if destination.is_symlink() or (destination.exists() and not destination.is_dir()):
+    if redirected(destination) or (destination.exists() and not destination.is_dir()):
         raise ReleaseError("bin must be a real directory")
     work = Path(tempfile.mkdtemp(prefix="pisct-native-build-"))
     target = work / "target"
@@ -33,25 +32,29 @@ def main():
     try:
         build_cli(repository, target, environment)
         (staged / "bin").mkdir(parents=True)
-        version = tomllib.loads((repository / "crates/pisct-cli/Cargo.toml").read_text())["package"]["version"]
-        artifact = staged / "bin/pisct"
-        shutil.copyfile(target / TARGET / "native-release/pisct", artifact)
+        version = tomllib.loads((repository / "crates/pisct-cli/Cargo.toml").read_text(encoding="utf-8"))["package"]["version"]
+        artifact = staged / "bin" / BINARY
+        shutil.copyfile(target / TARGET / "native-release" / BINARY, artifact)
         artifact.chmod(0o755)
-        _probe(staged, "pisct", version)
+        _probe(staged, BINARY, version)
         destination.mkdir(exist_ok=True)
-        path = destination / "pisct"
-        if path.is_symlink() or (path.exists() and (not path.is_file() or path.stat().st_nlink != 1)):
+        path = destination / BINARY
+        if redirected(path) or (path.exists() and not regular_file(path)):
             raise ReleaseError(f"refusing redirected or nonregular artifact: {path}")
-        with tempfile.NamedTemporaryFile(prefix=".pisct.", dir=destination, delete=False) as output:
-            temporary = Path(output.name)
-            try:
+        temporary = None
+        try:
+            with tempfile.NamedTemporaryFile(prefix=".pisct.", dir=destination, delete=False) as output:
+                temporary = Path(output.name)
                 with artifact.open("rb") as source:
                     shutil.copyfileobj(source, output)
-                os.fchmod(output.fileno(), stat.S_IRUSR | stat.S_IWUSR | stat.S_IXUSR | stat.S_IRGRP | stat.S_IXGRP | stat.S_IROTH | stat.S_IXOTH)
+                if os.name != "nt":
+                    os.fchmod(output.fileno(), 0o755)
                 output.flush()
                 os.fsync(output.fileno())
-                os.replace(temporary, path)
-            finally:
+            # Windows forbids replacing an open NamedTemporaryFile.
+            os.replace(temporary, path)
+        finally:
+            if temporary is not None:
                 temporary.unlink(missing_ok=True)
         print(f"Packaged native executable: {path}")
     except SignalExit as error:

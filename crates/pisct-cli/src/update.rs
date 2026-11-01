@@ -1,20 +1,20 @@
 //! Explicit release updates. The plugin and executable share one validated package.
 use std::{ffi::OsString, process::ExitCode};
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 mod commands;
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub(crate) mod fresh;
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 mod package;
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 mod package_cli;
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 mod transaction;
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 use commands::command;
 
-const HELP: &str = "Update the complete PISCT plugin and executable from a published release.\nRequires gh (with GitHub access) and codex on PATH; no Python is used.\nOnly the recognized local PISCT installation is updated; a disabled plugin is\nre-enabled. Ledger databases are never opened or changed. No startup update checks\nor automatic downgrades. An interrupted update retains its exact release for retry\nwith the same command, without downloading again when the staged package is complete.\nRestart Codex after updating to load the new skills.\nExit: 0 success, 1 update/output failure, 2 invalid invocation.\nCurrently supports Apple Silicon macOS releases.";
+const HELP: &str = "Update the complete PISCT plugin and executable from a published release.\nRequires gh (with GitHub access) and codex on PATH; no Python is used.\nOnly the recognized local PISCT installation is updated; a disabled plugin is\nre-enabled. Ledger databases are never opened or changed. No startup update checks\nor automatic downgrades. An interrupted update retains its exact release for retry\nwith the same command, without downloading again when the staged package is complete.\nRestart Codex after updating to load the new skills.\nExit: 0 success, 1 update/output failure, 2 invalid invocation.\nSupports Apple Silicon macOS and x64 Windows releases.";
 
 #[derive(clap::Parser)]
 #[command(name = "pisct self update", version = None, after_help = HELP)]
@@ -46,7 +46,7 @@ fn version(value: &str) -> Result<String, String> {
     }
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn compare_versions(left: &str, right: &str) -> std::cmp::Ordering {
     left.split('.')
         .zip(right.split('.'))
@@ -70,13 +70,16 @@ pub(crate) fn execute(arguments: impl Iterator<Item = OsString>) -> ExitCode {
             };
         }
     };
-    #[cfg(unix)]
-    let result = if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+    #[cfg(any(unix, windows))]
+    let result = if cfg!(any(
+        all(target_os = "macos", target_arch = "aarch64"),
+        all(windows, target_arch = "x86_64")
+    )) {
         run(options)
     } else {
-        Err("self update currently supports Apple Silicon macOS releases only".into())
+        Err("self update supports Apple Silicon macOS and x64 Windows releases".into())
     };
-    #[cfg(not(unix))]
+    #[cfg(not(any(unix, windows)))]
     let result: Result<(), String> = {
         let _ = options;
         Err("self update currently supports Apple Silicon macOS releases only".into())
@@ -90,7 +93,7 @@ pub(crate) fn execute(arguments: impl Iterator<Item = OsString>) -> ExitCode {
     }
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn run(options: Options) -> Result<(), String> {
     use std::io::Write;
     let installed = transaction::installed()?;
@@ -163,7 +166,7 @@ fn run(options: Options) -> Result<(), String> {
     output.flush().map_err(|e| e.to_string())
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn download(
     release: &Release,
 ) -> Result<(tempfile::TempDir, std::path::PathBuf, package::Metadata), String> {
@@ -171,7 +174,7 @@ fn download(
         .prefix("pisct-update-")
         .tempdir()
         .map_err(|e| e.to_string())?;
-    let archive_name = format!("pisct-{}-aarch64-apple-darwin.tar.gz", release.version);
+    let archive_name = format!("pisct-{}-{}.tar.gz", release.version, package::TARGET);
     let arguments: Vec<OsString> = [
         "release",
         "download",
@@ -199,13 +202,13 @@ fn download(
     Ok((directory, staged, metadata))
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 struct Release {
     version: String,
     tag: String,
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn release(requested: Option<&str>) -> Result<Release, String> {
     let mut arguments: Vec<OsString> = ["release", "view"].map(OsString::from).into();
     if let Some(version) = requested {
@@ -224,7 +227,7 @@ fn release(requested: Option<&str>) -> Result<Release, String> {
     parse_release(&output.stdout, requested)
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn parse_release(bytes: &[u8], requested: Option<&str>) -> Result<Release, String> {
     let value: serde_json::Value =
         serde_json::from_slice(bytes).map_err(|e| format!("invalid release response: {e}"))?;
@@ -239,9 +242,22 @@ fn parse_release(bytes: &[u8], requested: Option<&str>) -> Result<Release, Strin
     {
         return Err("release must be published, stable, and match the requested version".into());
     }
-    let name = format!("pisct-{selected}-aarch64-apple-darwin.tar.gz");
+    let name = format!("pisct-{selected}-{}.tar.gz", package::TARGET);
     let assets = value["assets"].as_array().ok_or("release has no assets")?;
-    if assets.len() != 2
+    let known = ["aarch64-apple-darwin", "x86_64-pc-windows-msvc"]
+        .into_iter()
+        .flat_map(|target| {
+            let archive = format!("pisct-{selected}-{target}.tar.gz");
+            [archive.clone(), format!("{archive}.sha256")]
+        })
+        .collect::<std::collections::BTreeSet<_>>();
+    let names = assets
+        .iter()
+        .filter_map(|asset| asset["name"].as_str())
+        .collect::<std::collections::BTreeSet<_>>();
+    if !matches!(assets.len(), 2 | 4)
+        || names.len() != assets.len()
+        || names.iter().any(|name| !known.contains(*name))
         || [name.clone(), format!("{name}.sha256")]
             .iter()
             .any(|expected| {
@@ -258,7 +274,7 @@ fn parse_release(bytes: &[u8], requested: Option<&str>) -> Result<Release, Strin
         })
     {
         return Err(
-            "release must contain exactly its matching bounded archive and checksum".into(),
+            "release must contain its matching bounded archive/checksum pair and only complete supported target pairs".into(),
         );
     }
     Ok(Release {
@@ -267,7 +283,7 @@ fn parse_release(bytes: &[u8], requested: Option<&str>) -> Result<Release, Strin
     })
 }
 
-#[cfg(all(test, unix))]
+#[cfg(all(test, any(unix, windows)))]
 mod tests {
     use super::*;
     #[test]
@@ -281,9 +297,10 @@ mod tests {
     }
     #[test]
     fn release_selection_rejects_unpublished_mismatched_and_extra_assets() {
+        let archive = format!("pisct-0.14.2-{}.tar.gz", package::TARGET);
         let mut value = serde_json::json!({"tagName":"v0.14.2","isDraft":false,"isPrerelease":false,
-            "assets":[{"name":"pisct-0.14.2-aarch64-apple-darwin.tar.gz","size":42},
-                      {"name":"pisct-0.14.2-aarch64-apple-darwin.tar.gz.sha256","size":100}]});
+            "assets":[{"name":archive,"size":42},
+                      {"name":format!("{archive}.sha256"),"size":100}]});
         let parse = |v: &serde_json::Value, requested| {
             parse_release(&serde_json::to_vec(v).unwrap(), requested)
         };
@@ -301,11 +318,34 @@ mod tests {
             .push(serde_json::json!({"name":"other","size":1}));
         assert!(parse(&value, None).is_err());
     }
+    #[test]
+    fn release_selection_accepts_both_native_pairs_and_rejects_aliases() {
+        let assets = ["aarch64-apple-darwin", "x86_64-pc-windows-msvc"]
+            .into_iter()
+            .flat_map(|target| {
+                let name = format!("pisct-0.14.2-{target}.tar.gz");
+                [
+                    serde_json::json!({"name":name,"size":42}),
+                    serde_json::json!({"name":format!("{name}.sha256"),"size":100}),
+                ]
+            })
+            .collect::<Vec<_>>();
+        let mut release = serde_json::json!({"tagName":"v0.14.2","isDraft":false,"isPrerelease":false,"assets":assets});
+        let parse =
+            |value: &serde_json::Value| parse_release(&serde_json::to_vec(value).unwrap(), None);
+        assert!(parse(&release).is_ok());
+        release["assets"][0]["name"] = release["assets"][1]["name"].clone();
+        assert!(parse(&release).is_err());
+        release["assets"] = serde_json::json!([
+            {"name":"pisct-0.14.2-unsupported.tar.gz","size":1},
+            {"name":"pisct-0.14.2-unsupported.tar.gz.sha256","size":1}]);
+        assert!(parse(&release).is_err());
+    }
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub(crate) use package_cli::execute as package_command;
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 pub(crate) fn package_command(_arguments: impl Iterator<Item = OsString>) -> ExitCode {
     eprintln!("package validation requires Unix");
     ExitCode::FAILURE

@@ -10,25 +10,34 @@ import sys
 
 
 def require_directory(path, optional=False):
-    if path.is_symlink() or (path.exists() and not path.is_dir()):
+    if redirected(path) or (path.exists() and not path.is_dir()):
         raise ValueError(f"distribution directory must be a real directory: {path}")
     if not optional and not path.is_dir():
         raise ValueError(f"missing distribution directory: {path}")
 
 
 def require_file(path, optional=False, executable=False):
-    if path.is_symlink() or (path.exists() and not path.is_file()):
+    if redirected(path) or (path.exists() and (not path.is_file() or path.stat().st_nlink != 1)):
         raise ValueError(f"distribution file must be regular: {path}")
     if not path.exists():
         if optional:
             return
         raise ValueError(f"missing distribution file: {path}")
-    if executable and not path.stat().st_mode & stat.S_IXUSR:
+    if executable and os.name != "nt" and not path.stat().st_mode & stat.S_IXUSR:
         raise ValueError(f"distribution file must be executable: {path}")
 
 
+def redirected(path):
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return False
+    return stat.S_ISLNK(info.st_mode) or bool(
+        getattr(info, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0))
+
+
 def structured(root, packaged):
-    manifest = json.loads((root / ".codex-plugin/plugin.json").read_text())
+    manifest = json.loads((root / ".codex-plugin/plugin.json").read_text(encoding="utf-8"))
     if manifest.get("name") != "pisct":
         raise ValueError("unexpected plugin identity")
     if manifest.get("skills") != "./skills/" or "mcpServers" in manifest:
@@ -45,10 +54,11 @@ def structured(root, packaged):
     if (root / ".mcp.json").exists() or (root / ".mcp.json").is_symlink():
         raise ValueError("CLI-only distribution must not register an MCP server")
     require_directory(root / "bin", optional=not packaged)
-    require_file(root / "bin/pisct", optional=not packaged, executable=True)
+    binary = "pisct.exe" if os.name == "nt" else "pisct"
+    require_file(root / "bin" / binary, optional=not packaged, executable=True)
     if packaged:
         for path in (root / "bin").iterdir():
-            if path.name != "pisct":
+            if path.name != binary:
                 raise ValueError(f"single-executable distribution contains an unexpected artifact: {path}")
     if not packaged:
         require_file(root / "checks/build-cli", executable=True)
@@ -64,7 +74,7 @@ def main():
         system = Path(os.environ.get("CODEX_HOME", str(Path.home() / ".codex"))) / "skills/.system"
         for skill in sorted((root / "skills").iterdir()):
             if (skill / "SKILL.md").is_file():
-                subprocess.run([sys.executable, str(system / "skill-creator/scripts/quick_validate.py"),
+                subprocess.run([sys.executable, "-X", "utf8", str(system / "skill-creator/scripts/quick_validate.py"),
                                 str(skill)], check=True)
         print("PASS plugin configuration; executable behavior requires separate smoke evidence")
         return 0

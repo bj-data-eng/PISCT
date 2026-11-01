@@ -1,7 +1,26 @@
-#![cfg(unix)]
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
+#[cfg(windows)]
+const TARGET: &str = "x86_64-pc-windows-msvc";
+#[cfg(not(windows))]
+const TARGET: &str = "aarch64-apple-darwin";
+const BINARY: &str = if cfg!(windows) { "pisct.exe" } else { "pisct" };
+const BINARY_PATH: &str = if cfg!(windows) {
+    "bin/pisct.exe"
+} else {
+    "bin/pisct"
+};
+
+fn mode(path: &Path, value: u32) {
+    #[cfg(unix)]
+    fs::set_permissions(path, fs::Permissions::from_mode(value)).unwrap();
+    #[cfg(windows)]
+    let _ = (path, value);
+}
+
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::{collections::BTreeMap, fs, os::unix::fs::PermissionsExt, path::Path, process::Command};
+use std::{collections::BTreeMap, fs, path::Path, process::Command};
 
 fn call(home: &Path, args: &[&str]) -> std::process::Output {
     Command::new(env!("CARGO_BIN_EXE_pisct"))
@@ -24,7 +43,7 @@ fn fixture(root: &Path) -> Value {
         "docs/explanation.md",
         "skills/example/SKILL.md",
         "licenses/example/LICENSE",
-        "bin/pisct",
+        BINARY_PATH,
     ] {
         files.insert(name, b"not executable code\n".to_vec());
     }
@@ -37,9 +56,9 @@ fn fixture(root: &Path) -> Value {
         let path = root.join(name);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(&path, &bytes).unwrap();
-        let mode = if name == "bin/pisct" { 0o755 } else { 0o644 };
-        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
-        rows.push(json!({"path":name,"size":bytes.len(),"mode":mode,"sha256":Sha256::digest(&bytes).iter().map(|byte| format!("{byte:02x}")).collect::<String>()}));
+        let payload_mode = if name == BINARY_PATH { 0o755 } else { 0o644 };
+        mode(&path, payload_mode);
+        rows.push(json!({"path":name,"size":bytes.len(),"mode":payload_mode,"sha256":Sha256::digest(&bytes).iter().map(|byte| format!("{byte:02x}")).collect::<String>()}));
     }
     let components = [
         "pisct-cli",
@@ -53,10 +72,10 @@ fn fixture(root: &Path) -> Value {
     .into_iter()
     .map(|name| (name, "1.0.0"))
     .collect::<BTreeMap<_, _>>();
-    let metadata = json!({"schemaVersion":1,"sourceCommit":"a".repeat(40),"target":"aarch64-apple-darwin","bundle":{"name":"pisct","version":"1.2.3"},"components":components,"files":rows});
+    let metadata = json!({"schemaVersion":1,"sourceCommit":"a".repeat(40),"target":TARGET,"bundle":{"name":"pisct","version":"1.2.3"},"components":components,"files":rows});
     let path = root.join("RELEASE-METADATA.json");
     fs::write(&path, serde_json::to_vec(&metadata).unwrap()).unwrap();
-    fs::set_permissions(path, fs::Permissions::from_mode(0o644)).unwrap();
+    mode(&path, 0o644);
     metadata
 }
 #[test]
@@ -95,9 +114,9 @@ fn contract_and_invocation_are_available_without_storage() {
     let output = call(temp.path(), &["self", "package", "contract", "--json"]);
     assert!(output.status.success(), "{output:?}");
     let contract: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(contract["binary_names"], json!(["pisct"]));
+    assert_eq!(contract["binary_names"], json!([BINARY]));
     assert_eq!(contract["component_names"], json!([]));
-    assert_eq!(contract["target"], "aarch64-apple-darwin");
+    assert_eq!(contract["target"], TARGET);
     assert_eq!(contract["max_bytes"], 512 * 1024 * 1024);
     for args in [
         vec!["self", "package", "validate"],

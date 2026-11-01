@@ -33,9 +33,11 @@ println!("Code: {}, Tests: {}, Docs: {}", result.total.code, result.total.tests,
 Counting a workspace also reads its Cargo module graph, because a Rust file's
 own contents do not say whether it is production code. When `archive.rs`
 declares `#[cfg(all(test, unix))] #[path = "archive_tests.rs"] mod tests;`,
-every line of `archive_tests.rs` belongs to the test build, and pisct_loc
-counts them as tests. Cargo test targets and the modules only they reach are
-test code for the same reason.
+every line of `archive_tests.rs` belongs to the test build on Unix, and pisct_loc
+counts them as tests there. Project reachability uses the current host's platform
+configuration: on Windows this Unix-only declaration is inactive, so a source file
+that neither configuration reaches keeps its file-local classification. Cargo
+test targets and the modules only they reach are test code for the same reason.
 
 Discovery scans eligible source throughout the requested directory, including
 tooling outside conventional Cargo target directories. Cargo membership supplies

@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 
-#[cfg(target_os = "macos")]
-mod macos {
+#[cfg(any(target_os = "macos", windows))]
+mod supported {
     use std::{
         fs,
         process::{Command, ExitCode, Output},
@@ -20,6 +20,11 @@ mod macos {
             (
                 "dashboard_rejects_relative_registry_before_opening_storage",
                 dashboard_rejects_relative_registry_before_opening_storage,
+            ),
+            #[cfg(windows)]
+            (
+                "private_dashboard_rejects_relative_readiness_without_creating_files",
+                private_dashboard_rejects_relative_readiness_without_creating_files,
             ),
         ];
         let mut failed = false;
@@ -102,6 +107,28 @@ mod macos {
         );
     }
 
+    #[cfg(windows)]
+    fn private_dashboard_rejects_relative_readiness_without_creating_files() {
+        let directory = tempfile::tempdir().unwrap();
+        let registry = directory.path().join("registry.db");
+        let output = command(&[
+            "--private-dashboard",
+            "--registry",
+            registry.to_str().unwrap(),
+            "--ready-file",
+            "relative-ready",
+        ])
+        .current_dir(directory.path())
+        .output()
+        .unwrap();
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("readiness path must be absolute"),
+            "{output:?}"
+        );
+        assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 0);
+    }
+
     fn command(arguments: &[&str]) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_pisct"));
         command.args(arguments);
@@ -119,12 +146,12 @@ mod macos {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 fn main() -> std::process::ExitCode {
-    macos::main()
+    supported::main()
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", windows)))]
 fn main() -> std::process::ExitCode {
     std::process::ExitCode::SUCCESS
 }

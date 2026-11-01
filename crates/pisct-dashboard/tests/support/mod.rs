@@ -80,26 +80,6 @@ impl Fixture {
         };
         LedgerSeed { ledger, guard }
     }
-
-    #[cfg(test)]
-    pub async fn append_row(&self, seed: LedgerSeed, index: usize) -> LedgerSeed {
-        let batch = ledger::ApplyLedgerBatch::new(
-            seed.guard,
-            seed.ledger,
-            None,
-            vec![ledger::DefectMutation::Create { row: row(index) }],
-        )
-        .unwrap();
-        let ledger::CommandResult::BatchApplied { ledger, guard, .. } = self
-            .application
-            .command_ledger(&self.workspace, ledger::Command::ApplyLedgerBatch(batch))
-            .await
-            .unwrap()
-        else {
-            panic!("appended ledger row")
-        };
-        LedgerSeed { ledger, guard }
-    }
 }
 
 fn definition() -> ledger::LedgerDefinition {
@@ -111,7 +91,7 @@ fn definition() -> ledger::LedgerDefinition {
     .unwrap()
 }
 
-fn row(index: usize) -> ledger::DefectRow {
+pub(super) fn row(index: usize) -> ledger::DefectRow {
     serde_json::from_value(json!([
         {"key":"detail","value":{"kind":"text","value":format!("first line {index}\nsecond line {index}")}},
         {"key":"state","value":{"kind":"choice","value":if index.is_multiple_of(2) { "open" } else { "closed" }}},

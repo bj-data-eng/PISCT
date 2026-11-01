@@ -6,6 +6,7 @@ from dataclasses import dataclass
 import json
 from pathlib import Path
 import re
+import sys
 import tomllib
 
 from .common import ReleaseError, command
@@ -13,7 +14,8 @@ from .common import ReleaseError, command
 
 # Build configuration, not a second package validator. Final package acceptance
 # and inventories come from the freshly built Rust executable.
-TARGET = "aarch64-apple-darwin"
+TARGET = "x86_64-pc-windows-msvc" if sys.platform == "win32" else "aarch64-apple-darwin"
+BINARY = "pisct.exe" if TARGET == "x86_64-pc-windows-msvc" else "pisct"
 
 
 def plain_version(value):
@@ -129,4 +131,4 @@ def require_target(root: Path) -> None:
     output = command(["rustc", "-vV"], cwd=root, failure="cannot inspect Rust host").stdout
     hosts = [line.removeprefix("host: ") for line in output.splitlines() if line.startswith("host: ")]
     if hosts != [TARGET]:
-        raise ReleaseError(f"release requires Apple Silicon Darwin host {TARGET}")
+        raise ReleaseError(f"release requires native host {TARGET}")

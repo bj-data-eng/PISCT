@@ -28,6 +28,17 @@ Read current source when a fact matters. Report conflicts instead of guessing.
 
 ## Product boundary
 
+Retaining Apple Silicon macOS compatibility is mandatory for dependency upgrades
+and Windows support work. Preserve existing macOS command, storage, dashboard,
+installation, and update contracts. Windows support is additive and must not
+weaken the macOS acceptance criteria or change its backend selection implicitly.
+
+For the Windows port bootstrap, the user authorizes native bounded build, test,
+and verification commands without the unavailable PISCT wrapper/checker, and
+required software/dependency downloads. Apply the bundled skills otherwise;
+compose and inspect commit messages using `skills/git-commits/SKILL.md` until
+the checker is available. This exception does not permit owned executable unsafe.
+
 The CLI administers explicitly named workspaces and their ledgers. Its registry defaults to `<platform-data>/pisct/ledger/registry.db`; a workspace gets fresh storage through its declared administration command. Existing data from earlier product shapes is left untouched and rejected rather than migrated.
 
 Optional project membership groups registered workspaces without changing their
@@ -45,7 +56,7 @@ storage and retains recovery state until plugin and executable readback succeeds
 
 ## Generated artifacts
 
-The native `bin/pisct` executable and `release/` archives are generated and Git-ignored. The dashboard remains a library linked into `pisct`; current packages contain only that executable and record all eight component versions as informational metadata. Build and package through the owning `checks/` scripts; never hand-edit generated package output. Installation validates the incoming package and copies it only after its manual-removal and collision checks pass.
+The native `bin/pisct` (`bin/pisct.exe` on Windows) executable and `release/` archives are generated and Git-ignored. The dashboard remains a library linked into `pisct`; current packages contain only that executable and record all eight component versions as informational metadata. Build and package through the owning `checks/` scripts; never hand-edit generated package output. Installation validates the incoming package and copies it only after its manual-removal and collision checks pass.
 
 ## Command inventory
 
@@ -62,3 +73,14 @@ python3 -m unittest discover -s checks/tests
 ```
 
 Keep dependencies locked and offline. Run `pisct --help` and family help for current CLI syntax. `pisct run` supervises finite external commands and Cargo-backed LOC analysis (`pisct run --timeout-seconds 900 -- pisct loc ...`); help, version, workspace administration, ledger commands, Markdown validation, host status, dashboard launch, commit validation, and self-management run directly. `pisct dashboard` launches another instance of the same executable and returns after it establishes an independent session; successful launch does not prove that a window rendered. `pisct dashboard --foreground` runs directly and stays attached until the native application closes.
+
+Use `python checks/...` for Python entrypoints on Windows. The three GitHub
+workflows are manual: Mac CI, Windows CI, and Release. Run them only on `main`
+after merging; pushes and PRs do not start CI. Preserve focused local regression
+checks before merging. Each CI workflow validates its native platform without
+building release packages or uploading artifacts. Release independently builds
+both optimized packages from current main and publishes their shared version
+tag and archive/checksum pairs. It derives the version from the committed plugin
+manifest. See
+[the release procedure](docs/how-to.md#validate-merged-changes-and-publish).
+Changing workflows does not itself authorize dispatch or publication.

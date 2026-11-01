@@ -22,8 +22,9 @@ Independent processes open the same file with Turso's multiprocess WAL enabled.
 initializes it. `ReadDatabase::open` opens existing regular files only and offers
 only immutable snapshot capture. It does not expose allocation or mutation.
 Every file-backed open, including query-only opens, briefly acquires the OS lock
-on an empty `<database>.open.lock` sidecar. This works around Turso pre.8's shared
-WAL bootstrap race. Acquisition remains nonblocking; a contended opener waits
+on an empty `<database>.open.lock` sidecar. Admission was introduced for Turso
+pre.8's shared WAL bootstrap race and remains part of the opening contract with
+Turso 0.8.3. Acquisition remains nonblocking; a contended opener waits
 asynchronously between attempts, at 20 ms intervals for up to one second.
 Waiting requires a Tokio runtime with time enabled. If admission stays occupied,
 the open returns `ErrorKind::Contention`; the caller may retry the original
@@ -43,8 +44,14 @@ owner-only lock permissions, and matching descriptor/path identity. Canonical
 parent paths share one opening gate. Locking is advisory: all PISCT opening
 paths participate, but an external Turso user may not. The engine may maintain
 WAL sidecars too; query-only access does not promise an unchanged filesystem or
-hostile same-user path-race isolation. Native behavior is validated on macOS;
-these checks do not claim platform-independent hostile-path containment.
+hostile same-user path-race isolation. Windows selects Turso's IOCP backend;
+macOS retains its existing backend. Windows rejects hard-linked database and
+lock files, reparse points, and changed volume/file identities. New Windows
+locks receive a protected DACL for the current user, SYSTEM, and administrators;
+existing locks granting other identities access are rejected rather than repaired.
+The native Windows persistence, multiprocess, snapshot, and admission tests cover
+these cooperating-process contracts. These checks do not claim hostile-path
+containment against another process with the same user credentials.
 
 `Database::prepare` captures facts, every immutable document revision, current
 pointers, entities, and the database commit revision in one read transaction.

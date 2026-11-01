@@ -147,6 +147,32 @@ finite-command wrapper. LOC analysis belongs inside the wrapper because it can
 probe Cargo and Rust tooling. See [Process supervision](reference.md#process-supervision)
 for limits and cleanup boundaries.
 
+## Validate merged changes and publish
+
+Use this procedure when you are authorized to validate or release a merged
+change. GitHub does not start CI on pushes or pull requests. The three manual
+workflows accept only `main`; review and focused local checks precede the merge.
+The [native checks reference](reference.md#native-development-and-release-checks)
+defines the suites and package validation.
+
+1. Merge the change and validate Windows and macOS locally on their native
+   machines. When remote validation is necessary, open GitHub **Actions**, select
+   **Mac CI** or **Windows CI**, choose **Run workflow**, and select `main`.
+   Each workflow validates only its named platform and produces no release
+   archives. These remote checks are optional and independent of Release.
+2. When separately authorized to publish, confirm that current `main` contains
+   the intended version in `.codex-plugin/plugin.json`. Select **Release**,
+   choose **Run workflow**, and select `main`. There are no version or validation
+   inputs: Release uses that commit's manifest and runs its own package checks.
+3. Inspect the release result. Both native package builds must succeed, including
+   their package and smoke checks, before publication creates the shared tag and
+   four release files. Temporary build artifacts expire after one day. If `main`
+   advances during the build, start a new release run for current main. Conflicting
+   tags or existing release bytes require reconciliation rather than replacement.
+
+To build an archive locally without publishing, use `python checks/release` from
+a clean committed checkout on either supported native platform.
+
 ## Count source and compare changes
 
 From a Cargo workspace, count source by member crate in separate language tables:
@@ -217,6 +243,10 @@ describes the accepted syntax.
 
 ## Install a package
 
+Windows builds statically link their C runtime. The single `pisct.exe` needs no
+additional DLL files or runtime installation. Package builds inspect normal and
+delay imports and reject dependencies outside Windows' system libraries.
+
 A fresh complete installation requires a trusted release archive with its
 adjacent `.sha256` file, `codex` on PATH, and manual removal of any existing PISCT
 plugin and marketplace registrations. Use [Update an installed package](#update-an-installed-package)
@@ -228,6 +258,17 @@ actual downloaded path:
 ```sh
 ./bin/pisct self install --archive /absolute/path/pisct-VERSION-aarch64-apple-darwin.tar.gz
 ```
+
+On x64 Windows, use its matching archive and PowerShell command:
+
+```powershell
+.\bin\pisct.exe self install --archive 'C:\Downloads\pisct-VERSION-x86_64-pc-windows-msvc.tar.gz'
+```
+
+The adjacent `.sha256` file is required on both platforms. On Windows the
+executable is installed at `$env:LOCALAPPDATA\pisct\bin\pisct.exe`; add that
+directory to PATH yourself, then open a new terminal. Installation reports PATH
+guidance and never edits your profile.
 
 Alternatively, `./bin/pisct self install --version VERSION` downloads an exact
 stable release through `gh`, which must have access to the release repository.
@@ -276,3 +317,9 @@ again. If a file conflict blocks progress, inspect the reported path and retaine
 recovery state; do not delete the journal to bypass ownership checks. See
 [Installation ownership and recovery](reference.md#installation-ownership-and-recovery)
 for compatibility and collision rules.
+
+On Windows, close open dashboards before updating. Windows may retain a running
+executable under a recorded retired filename. A later explicit install, update,
+or uninstall verifies and cleans up owned retired files; no background helper or
+startup hook runs. If a mapped file prevents marketplace cleanup, close that
+instance and retry the same update with its journal intact.

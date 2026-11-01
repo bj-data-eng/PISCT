@@ -172,14 +172,20 @@ impl Preparation {
 
     /// Allocates an initial document identity within this shared preparation.
     pub fn prepare_document(&self, body: DocumentBody) -> Result<DocumentCreate> {
-        let id = self
-            .binding
-            .0
-            .next_document_id
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
-                (current > 0).then(|| current.checked_add(1).unwrap_or(0))
-            })
-            .map_err(|_| Error::document_identity_exhausted())?;
+        // Keep the allocator compatible with the workspace MSRV. fetch_update
+        // is deprecated by Rust 1.99, while its replacement needs newer Rust.
+        let counter = &self.binding.0.next_document_id;
+        let mut id = counter.load(Ordering::Relaxed);
+        loop {
+            if id <= 0 {
+                return Err(Error::document_identity_exhausted());
+            }
+            let next = id.checked_add(1).unwrap_or(0);
+            match counter.compare_exchange_weak(id, next, Ordering::Relaxed, Ordering::Relaxed) {
+                Ok(_) => break,
+                Err(current) => id = current,
+            }
+        }
         let id = DocumentId::new(id).expect("allocator returns only positive identities");
         Ok(DocumentCreate::new(id, body, self.binding.clone()))
     }

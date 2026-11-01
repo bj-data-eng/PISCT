@@ -2,7 +2,10 @@
 use super::package::{self, Metadata};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+#[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
+#[cfg(windows)]
+use std::os::windows::fs::OpenOptionsExt;
 use std::{
     ffi::{OsStr, OsString},
     fs::{self, File, OpenOptions},
@@ -21,6 +24,67 @@ pub(super) struct Installed {
 fn error(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
+// Inventories use slash-separated package paths on every native platform.
+fn portable_path(path: &Path) -> Result<String> {
+    path.components()
+        .map(|part| match part {
+            std::path::Component::Normal(name) => name
+                .to_str()
+                .map(str::to_owned)
+                .ok_or_else(|| "non-UTF8 managed path".to_owned()),
+            _ => Err("managed inventory path must be relative and normalized".into()),
+        })
+        .collect::<Result<Vec<_>>>()
+        .map(|parts| parts.join("/"))
+}
+#[cfg(test)]
+fn private_temp() -> tempfile::TempDir {
+    let temp = tempfile::tempdir().unwrap();
+    #[cfg(windows)]
+    {
+        use windows_permissions::{
+            LocalBox, SecurityDescriptor,
+            constants::{SeObjectType, SecurityInformation},
+            utilities::current_process_sid,
+            wrappers,
+        };
+        let sid = current_process_sid().unwrap();
+        let descriptor: LocalBox<SecurityDescriptor> =
+            format!("D:P(A;OICI;FA;;;{sid})(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)")
+                .parse()
+                .unwrap();
+        let mut file = OpenOptions::new()
+            .access_mode(0x8004_0000)
+            .custom_flags(0x0200_0000)
+            .open(temp.path())
+            .unwrap();
+        wrappers::SetSecurityInfo(
+            &mut file,
+            SeObjectType::SE_FILE_OBJECT,
+            SecurityInformation::Dacl | SecurityInformation::ProtectedDacl,
+            None,
+            None,
+            descriptor.dacl(),
+            None,
+        )
+        .unwrap();
+    }
+    temp
+}
+#[cfg(test)]
+fn file_identity(path: &Path) -> (u64, u64) {
+    #[cfg(unix)]
+    {
+        let metadata = fs::metadata(path).unwrap();
+        (metadata.dev(), metadata.ino())
+    }
+    #[cfg(windows)]
+    {
+        let file = File::open(path).unwrap();
+        let info = winapi_util::file::information(&file).unwrap();
+        (info.volume_serial_number(), info.file_index())
+    }
+}
 fn ensure(condition: bool, message: &str) -> Result<()> {
     if condition {
         Ok(())
@@ -31,13 +95,14 @@ fn ensure(condition: bool, message: &str) -> Result<()> {
 fn regular(path: &Path) -> Result<()> {
     let m = fs::symlink_metadata(path).map_err(error)?;
     ensure(
-        m.is_file() && m.nlink() == 1,
+        package::regular_file(path, &m)?,
         &format!("expected an unlinked regular file: {}", path.display()),
     )
 }
 fn directory(path: &Path) -> Result<()> {
+    let metadata = fs::symlink_metadata(path).map_err(error)?;
     ensure(
-        fs::symlink_metadata(path).map_err(error)?.is_dir(),
+        metadata.is_dir() && !package::redirected(&metadata),
         &format!("expected a regular directory: {}", path.display()),
     )
 }
@@ -50,7 +115,14 @@ fn read_json(path: &Path) -> Result<Value> {
     serde_json::from_slice(&fs::read(path).map_err(error)?).map_err(error)
 }
 fn sync(path: &Path) -> Result<()> {
-    File::open(path).and_then(|f| f.sync_all()).map_err(error)
+    #[cfg(unix)]
+    {
+        File::open(path).and_then(|f| f.sync_all()).map_err(error)
+    }
+    #[cfg(windows)]
+    {
+        crate::install::sync_directory(path)
+    }
 }
 fn write_json(path: &Path, value: &impl Serialize) -> Result<()> {
     let parent = path.parent().ok_or("missing journal parent")?;
@@ -72,30 +144,50 @@ fn write_json(path: &Path, value: &impl Serialize) -> Result<()> {
     sync(parent)
 }
 fn base_path() -> Result<PathBuf> {
-    let home = std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .ok_or("HOME is missing")?;
-    let data = std::env::var_os("XDG_DATA_HOME")
-        .filter(|s| !s.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or(home.join(".local/share"));
-    ensure(data.is_absolute(), "application data path must be absolute")?;
-    Ok(data.join("pisct/.plugin-install"))
+    #[cfg(unix)]
+    {
+        let home = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .ok_or("HOME is missing")?;
+        let data = std::env::var_os("XDG_DATA_HOME")
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or(home.join(".local/share"));
+        ensure(data.is_absolute(), "application data path must be absolute")?;
+        Ok(data.join("pisct/.plugin-install"))
+    }
+    #[cfg(windows)]
+    {
+        let data = std::env::var_os("LOCALAPPDATA")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .ok_or("LOCALAPPDATA is missing")?;
+        ensure(data.is_absolute(), "LOCALAPPDATA must be absolute")?;
+        Ok(data.join("pisct/.plugin-install"))
+    }
 }
 fn base() -> Result<PathBuf> {
     let base = base_path()?;
     for ancestor in base.ancestors() {
         directory(ancestor)?;
     }
+    #[cfg(windows)]
+    {
+        crate::install::verify_owned_directory(base.parent().ok_or("missing installer parent")?)?;
+        crate::install::verify_owned_directory(&base)?;
+    }
     ensure(
         read_json(&base.join("INSTALLER.json"))? == json!({"schemaVersion":2,"owner":OWNER}),
         "unrecognized installer ownership; use a managed PISCT installation",
     )?;
-    let m = fs::metadata(&base).map_err(error)?;
-    ensure(
-        m.uid() == rustix::process::getuid().as_raw() && m.mode() & 0o022 == 0,
-        "installer directory must be user-owned and not group/world writable",
-    )?;
+    #[cfg(unix)]
+    {
+        let m = fs::metadata(&base).map_err(error)?;
+        ensure(
+            m.uid() == rustix::process::getuid().as_raw() && m.mode() & 0o022 == 0,
+            "installer directory must be user-owned and not group/world writable",
+        )?;
+    }
     let allowed = [
         "INSTALLER.json",
         "install.lock",
@@ -125,6 +217,57 @@ fn command_json(args: &[&OsStr]) -> Result<Value> {
     let output = super::command(OsStr::new("codex"), &args)?;
     serde_json::from_slice(&output.stdout).map_err(error)
 }
+fn registered_path_matches(reported: &Path, expected: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        reported == expected
+    }
+    #[cfg(windows)]
+    {
+        use std::path::{Component, Prefix};
+        // Registration is checked after promotion, when both directories must
+        // exist. Codex may remove Rust's verbatim prefix when reporting them.
+        // Reject network/device paths before any filesystem access, and reject
+        // redirection before canonicalization can erase its provenance.
+        let canonical = |path: &Path| {
+            if !path.is_absolute()
+                || !matches!(path.components().next(), Some(Component::Prefix(prefix))
+                    if matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)))
+                || path
+                    .components()
+                    .any(|part| matches!(part, Component::ParentDir | Component::CurDir))
+                || path
+                    .ancestors()
+                    .any(|ancestor| directory(ancestor).is_err())
+            {
+                return None;
+            }
+            path.canonicalize().ok()
+        };
+        canonical(reported)
+            .zip(canonical(expected))
+            .is_some_and(|(reported, expected)| reported == expected)
+    }
+}
+fn local_source_matches(source: &Value, root: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        source == &json!({"source":"local","path":root.join("plugins/pisct")})
+    }
+    #[cfg(windows)]
+    {
+        source.as_object().is_some_and(|source| {
+            source.len() == 2
+                && source.get("source").is_some_and(|kind| kind == "local")
+                && source
+                    .get("path")
+                    .and_then(Value::as_str)
+                    .is_some_and(|path| {
+                        registered_path_matches(Path::new(path), &root.join("plugins/pisct"))
+                    })
+        })
+    }
+}
 fn codex_state(root: &Path, require_enabled: bool) -> Result<String> {
     let markets = command_json(&[
         OsStr::new("plugin"),
@@ -145,7 +288,7 @@ fn codex_state(root: &Path, require_enabled: bool) -> Result<String> {
         ours.len() == 1
             && ours[0]["root"]
                 .as_str()
-                .is_some_and(|p| Path::new(p) == root),
+                .is_some_and(|p| registered_path_matches(Path::new(p), root)),
         "PISCT marketplace is not the managed local installation",
     )?;
     let plugins = plugins["installed"]
@@ -165,7 +308,7 @@ fn codex_state(root: &Path, require_enabled: bool) -> Result<String> {
     ensure(
         plugin["pluginId"] == "pisct@pisct"
             && plugin["installed"] == true
-            && plugin["source"] == json!({"source":"local","path":root.join("plugins/pisct")}),
+            && local_source_matches(&plugin["source"], root),
         "PISCT plugin has an unrecognized installation source",
     )?;
     ensure(
@@ -299,12 +442,13 @@ impl Drop for Lock {
 fn lock(base: &Path) -> Result<Lock> {
     let path = base.join("install.lock");
     regular(&path)?;
-    let file = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
-        .open(&path)
-        .map_err(error)?;
+    let mut options = OpenOptions::new();
+    options.read(true).write(true);
+    #[cfg(unix)]
+    options.custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32);
+    #[cfg(windows)]
+    options.custom_flags(0x0020_0000);
+    let file = options.open(&path).map_err(error)?;
     file.try_lock()
         .map_err(|e| format!("another installer holds the update lock: {e}"))?;
     let temporary = base.join("transaction.json.tmp");
@@ -336,9 +480,11 @@ fn copy_tree(from: &Path, to: &Path) -> Result<()> {
                     .to_string_lossy()
             ));
             fs::copy(&source, &copying).map_err(error)?;
-            File::open(&copying)
-                .and_then(|f| f.sync_all())
-                .map_err(error)?;
+            #[cfg(unix)]
+            let durable_copy = File::open(&copying);
+            #[cfg(windows)]
+            let durable_copy = OpenOptions::new().write(true).open(&copying);
+            durable_copy.and_then(|f| f.sync_all()).map_err(error)?;
             fs::rename(copying, target).map_err(error)?;
         }
     }
@@ -500,7 +646,7 @@ fn finish_registration(base: &Path, current: &Path, journal: &mut Journal) -> Re
         codex_state(current, true)? == expected,
         "Codex did not confirm target plugin version; retry exact release",
     )?;
-    let executable = current.join("plugins/pisct/bin/pisct");
+    let executable = current.join("plugins/pisct/bin").join(package::BINARY);
     super::command(
         executable.as_os_str(),
         &[OsString::from("self"), OsString::from("install")],
@@ -536,10 +682,7 @@ fn clean_remaining(
     directory(path)?;
     let relative = path.strip_prefix(root).map_err(error)?;
     if !relative.as_os_str().is_empty() {
-        let prefix = format!(
-            "{}/",
-            relative.to_str().ok_or("non-UTF8 managed directory")?
-        );
+        let prefix = format!("{}/", portable_path(relative)?);
         let known = [".agents/", ".agents/plugins/", "plugins/", "plugins/pisct/"]
             .contains(&prefix.as_str())
             || metadata["files"].as_array().is_some_and(|files| {
@@ -563,7 +706,7 @@ fn clean_remaining(
         } else {
             regular(&file)?;
             let relative = file.strip_prefix(root).map_err(error)?;
-            let spelling = relative.to_str().ok_or("non-UTF8 managed path")?;
+            let spelling = portable_path(relative)?;
             if spelling == ".agents/plugins/marketplace.json.tmp"
                 || spelling.strip_suffix(".copying").is_some_and(|original| {
                     original == "plugins/pisct/RELEASE-METADATA.json"
@@ -585,11 +728,8 @@ fn clean_remaining(
             } else if relative == Path::new("plugins/pisct/RELEASE-METADATA.json") {
                 ensure(read_json(&file)? == *metadata, "modified rollback metadata")?;
             } else {
-                let payload = relative
-                    .strip_prefix("plugins/pisct")
-                    .map_err(error)?
-                    .to_str()
-                    .ok_or("non-UTF8 backup filename")?;
+                let payload =
+                    portable_path(relative.strip_prefix("plugins/pisct").map_err(error)?)?;
                 let record = metadata["files"]
                     .as_array()
                     .ok_or("missing backup inventory")?
@@ -617,15 +757,90 @@ fn clean_remaining(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::os::unix::fs::symlink;
+
+    #[cfg(windows)]
+    #[test]
+    fn registered_directories_accept_native_and_verbatim_spellings_only_for_the_same_source() {
+        let temporary = private_temp();
+        let root = temporary.path().join("Managed source 資料");
+        let foreign = temporary.path().join("foreign");
+        fs::create_dir(&root).unwrap();
+        fs::create_dir(&foreign).unwrap();
+        let canonical = root.canonicalize().unwrap();
+        assert!(registered_path_matches(&root, &canonical));
+        assert!(registered_path_matches(&canonical, &root));
+        for rejected in [
+            foreign,
+            temporary.path().join("missing"),
+            root.join(".."),
+            PathBuf::from("relative"),
+            PathBuf::from(r"\\foreign-server\share\source"),
+            PathBuf::from(r"\\?\UNC\foreign-server\share\source"),
+            PathBuf::from(r"\\.\C:\source"),
+        ] {
+            assert!(!registered_path_matches(&rejected, &canonical));
+            assert!(!registered_path_matches(&canonical, &rejected));
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn registered_sources_reject_junction_aliases_before_canonicalizing() {
+        let temporary = private_temp();
+        let root = temporary.path().join("managed");
+        let junction = temporary.path().join("redirected");
+        fs::create_dir(&root).unwrap();
+        let output = std::process::Command::new("cmd.exe")
+            .args(["/d", "/c", "mklink", "/J"])
+            .arg(&junction)
+            .arg(&root)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let reported = junction.canonicalize().unwrap();
+        assert_eq!(reported, root.canonicalize().unwrap());
+        let accepted =
+            registered_path_matches(&junction, &root) || registered_path_matches(&root, &junction);
+        fs::remove_dir(&junction).unwrap();
+        assert!(
+            !accepted,
+            "a junction alias must not identify managed source"
+        );
+        assert!(root.is_dir(), "junction cleanup must preserve its target");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn local_source_identity_preserves_the_exact_two_key_contract() {
+        let temporary = private_temp();
+        let root = temporary.path().join("marketplace");
+        let payload = root.join("plugins/pisct");
+        fs::create_dir_all(&payload).unwrap();
+        let canonical = root.canonicalize().unwrap();
+        assert!(local_source_matches(
+            &json!({"source":"local","path":payload}),
+            &canonical
+        ));
+        for rejected in [
+            json!({"source":"remote","path":payload}),
+            json!({"source":"local","path":payload,"extra":true}),
+            json!({"source":"local"}),
+            json!({"source":"local","path":42}),
+            json!({"source":"local","path":root}),
+        ] {
+            assert!(!local_source_matches(&rejected, &canonical), "{rejected}");
+        }
+    }
 
     #[test]
     fn interrupted_initial_marker_write_recovers_under_the_stable_lock() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = private_temp();
         let path = temp.path().join("installer");
         fs::create_dir(&path).unwrap();
         File::create(path.join("install.lock")).unwrap();
-        let inode = fs::metadata(path.join("install.lock")).unwrap().ino();
+        let inode = file_identity(&path.join("install.lock"));
         fs::write(path.join("INSTALLER.json.tmp"), b"{partial").unwrap();
         let guard = lock(&path).unwrap();
         assert!(initialize_base(&path).is_err());
@@ -636,15 +851,13 @@ mod tests {
             read_json(&path.join("INSTALLER.json")).unwrap(),
             json!({"schemaVersion":2,"owner":OWNER})
         );
-        assert_eq!(
-            fs::metadata(path.join("install.lock")).unwrap().ino(),
-            inode
-        );
+        assert_eq!(file_identity(&path.join("install.lock")), inode);
         assert!(!path.join("INSTALLER.json.tmp").exists());
     }
+    #[cfg(unix)]
     #[test]
     fn copying_rejects_symlinks_instead_of_following_external_content() {
-        let temporary = tempfile::tempdir().unwrap();
+        let temporary = private_temp();
         let source = temporary.path().join("source");
         fs::create_dir(&source).unwrap();
         fs::write(temporary.path().join("external"), b"unchanged").unwrap();
@@ -657,7 +870,7 @@ mod tests {
     }
     #[test]
     fn stable_lock_is_nonblocking_and_explicitly_released_with_duplicate_descriptor() {
-        let temporary = tempfile::tempdir().unwrap();
+        let temporary = private_temp();
         File::create(temporary.path().join("install.lock")).unwrap();
         let guard = lock(temporary.path()).unwrap();
         let duplicate = guard.0.try_clone().unwrap();
@@ -670,7 +883,7 @@ mod tests {
     }
     #[test]
     fn cleanup_restarts_after_prior_payload_files_were_removed() {
-        let temporary = tempfile::tempdir().unwrap();
+        let temporary = private_temp();
         let root = temporary.path().join("rollback");
         fs::create_dir_all(root.join("plugins/pisct")).unwrap();
         fs::write(root.join("plugins/pisct/README.md"), b"old").unwrap();
@@ -688,7 +901,7 @@ mod tests {
     }
     #[test]
     fn modified_remaining_backup_file_is_preserved_as_conflict() {
-        let temporary = tempfile::tempdir().unwrap();
+        let temporary = private_temp();
         let root = temporary.path().join("rollback");
         fs::create_dir_all(root.join("plugins/pisct")).unwrap();
         fs::write(root.join("plugins/pisct/README.md"), b"user edit").unwrap();
@@ -725,16 +938,21 @@ fn verify_completion(current: &Path, target: &Value) -> Result<()> {
         codex_state(current, true)? == version,
         "Codex version changed during update",
     )?;
-    let home = std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .ok_or("HOME missing")?;
-    let executable = home.join(".local/bin/pisct");
+    #[cfg(unix)]
+    let executable = {
+        let home = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .ok_or("HOME missing")?;
+        home.join(".local/bin/pisct")
+    };
+    #[cfg(windows)]
+    let executable = crate::install::target_path()?;
     regular(&executable)?;
     let record = target["files"]
         .as_array()
         .ok_or("missing package files")?
         .iter()
-        .find(|r| r["path"] == "bin/pisct")
+        .find(|r| r["path"] == format!("bin/{}", package::BINARY))
         .ok_or("missing executable inventory")?;
     ensure(
         record["sha256"].as_str() == Some(digest(&fs::read(&executable).map_err(error)?).as_str()),
@@ -758,17 +976,20 @@ fn version_key(value: &str) -> Result<Vec<(usize, String)>> {
 #[cfg(test)]
 mod recovery_tests {
     use super::*;
-    use std::{collections::BTreeMap, os::unix::fs::PermissionsExt};
+    use std::collections::BTreeMap;
+    #[cfg(unix)]
+    use std::os::unix::fs::PermissionsExt;
     fn fixture(market: &Path, version: &str) -> Value {
         let root = market.join("plugins/pisct");
         fs::create_dir_all(&root).unwrap();
         let mut files = BTreeMap::new();
+        let binary = format!("bin/{}", package::BINARY);
         for name in [
             "README.md",
             "LICENSE",
             "NOTICE.md",
             "hooks/hooks.json",
-            "bin/pisct",
+            binary.as_str(),
             "docs/getting-started.md",
             "docs/how-to.md",
             "docs/reference.md",
@@ -788,7 +1009,8 @@ mod recovery_tests {
             let file = root.join(path);
             fs::create_dir_all(file.parent().unwrap()).unwrap();
             fs::write(&file, &bytes).unwrap();
-            let mode = if path == "bin/pisct" { 0o755 } else { 0o644 };
+            let mode = if path == binary { 0o755 } else { 0o644 };
+            #[cfg(unix)]
             fs::set_permissions(file, fs::Permissions::from_mode(mode)).unwrap();
             inventory
                 .push(json!({"path":path,"size":bytes.len(),"sha256":digest(&bytes),"mode":mode}));
@@ -805,7 +1027,7 @@ mod recovery_tests {
         .into_iter()
         .map(|s| (s, "1.0.0"))
         .collect();
-        let metadata = json!({"schemaVersion":1,"sourceCommit":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","target":"aarch64-apple-darwin","bundle":{"name":"pisct","version":version},"components":components,"files":inventory});
+        let metadata = json!({"schemaVersion":1,"sourceCommit":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","target":package::TARGET,"bundle":{"name":"pisct","version":version},"components":components,"files":inventory});
         fs::write(
             root.join("RELEASE-METADATA.json"),
             serde_json::to_vec(&metadata).unwrap(),
@@ -822,7 +1044,7 @@ mod recovery_tests {
     }
     #[test]
     fn finder_metadata_does_not_block_managed_update_and_cleanup() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = private_temp();
         let base = temp.path().join("installer");
         fs::create_dir(&base).unwrap();
         let current = temp.path().join("marketplace");
@@ -872,13 +1094,18 @@ mod recovery_tests {
     fn finder_exception_rejects_links_directories_and_other_unknown_files() {
         for location in [".DS_Store", "plugins/pisct/.DS_Store"] {
             for kind in ["symlink", "hardlink", "directory", "foreign"] {
-                let temp = tempfile::tempdir().unwrap();
+                #[cfg(windows)]
+                if kind == "symlink" {
+                    continue;
+                }
+                let temp = private_temp();
                 let market = temp.path().join("marketplace");
                 fixture(&market, "1.0.0");
                 let path = market.join(location);
                 let external = temp.path().join("external");
                 fs::write(&external, b"preserve").unwrap();
                 match kind {
+                    #[cfg(unix)]
                     "symlink" => std::os::unix::fs::symlink(&external, &path).unwrap(),
                     "hardlink" => fs::hard_link(&external, &path).unwrap(),
                     "directory" => fs::create_dir(&path).unwrap(),
@@ -892,7 +1119,7 @@ mod recovery_tests {
 
     #[test]
     fn fresh_promotion_is_restartable_without_a_rollback_package() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = private_temp();
         let base = temp.path().join("installer");
         fs::create_dir(&base).unwrap();
         let target = fixture(&base.join("stage"), "1.0.0");
@@ -909,7 +1136,7 @@ mod recovery_tests {
     }
     #[test]
     fn legacy_pending_journal_is_rejected_without_rewriting_it() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = private_temp();
         let bytes = br#"{"schemaVersion":2,"phase":"prepared"}"#;
         fs::write(temp.path().join("transaction.json"), bytes).unwrap();
         assert!(journal(temp.path()).is_err());
@@ -920,7 +1147,7 @@ mod recovery_tests {
     }
     #[test]
     fn promotion_resumes_after_old_directory_was_moved() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = private_temp();
         let base = temp.path().join("installer");
         fs::create_dir(&base).unwrap();
         let current = temp.path().join("marketplace");
@@ -942,7 +1169,7 @@ mod recovery_tests {
     }
     #[test]
     fn changed_staged_file_blocks_promotion_and_preserves_current() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = private_temp();
         let base = temp.path().join("installer");
         fs::create_dir(&base).unwrap();
         let current = temp.path().join("marketplace");
@@ -961,22 +1188,22 @@ mod recovery_tests {
     }
     #[test]
     fn retained_payload_completes_missing_envelope_without_deleting_its_own_input() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = private_temp();
         let market = temp.path().join("stage");
         let target = fixture(&market, "1.1.0");
         fs::remove_dir_all(market.join(".agents")).unwrap();
         let payload = market.join("plugins/pisct");
-        let inode = fs::metadata(payload.join("bin/pisct")).unwrap().ino();
+        let inode = file_identity(&payload.join("bin").join(package::BINARY));
         prepare_stage(&market, &payload, &target).unwrap();
         matches(&market, &target).unwrap();
         assert_eq!(
-            fs::metadata(payload.join("bin/pisct")).unwrap().ino(),
+            file_identity(&payload.join("bin").join(package::BINARY)),
             inode
         );
     }
     #[test]
     fn retained_payload_completes_interrupted_manifest_write() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = private_temp();
         let market = temp.path().join("stage");
         let target = fixture(&market, "1.1.0");
         fs::remove_file(market.join(".agents/plugins/marketplace.json")).unwrap();
@@ -991,7 +1218,7 @@ mod recovery_tests {
     }
     #[test]
     fn interrupted_payload_copy_is_discarded_only_for_inventory_owned_path() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = private_temp();
         let market = temp.path().join("stage");
         let metadata = fixture(&market, "1.0.0");
         fs::remove_file(market.join("plugins/pisct/README.md")).unwrap();
@@ -1150,7 +1377,7 @@ fn fresh_codex_state(recovery_root: Option<&Path>) -> Result<bool> {
                 recovery_root.is_some_and(|root| {
                     market["root"]
                         .as_str()
-                        .is_some_and(|s| Path::new(s) == root)
+                        .is_some_and(|s| registered_path_matches(Path::new(s), root))
                 }),
                 "PISCT marketplace already exists; remove it explicitly before a fresh install",
             )?;
@@ -1175,8 +1402,7 @@ fn fresh_codex_state(recovery_root: Option<&Path>) -> Result<bool> {
             ensure(
                 recovery_root.is_some_and(|root| {
                     plugin["pluginId"] == "pisct@pisct"
-                        && plugin["source"]
-                            == json!({"source":"local","path":root.join("plugins/pisct")})
+                        && local_source_matches(&plugin["source"], root)
                 }),
                 "PISCT plugin already exists; uninstall it before a fresh install",
             )?;
@@ -1192,27 +1418,35 @@ fn create_base() -> Result<PathBuf> {
         }
     }
     let parent = path.parent().ok_or("missing installer parent")?;
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(parent)
-        .map_err(error)?;
-    let m = fs::metadata(parent).map_err(error)?;
-    ensure(
-        m.uid() == rustix::process::getuid().as_raw() && m.mode() & 0o022 == 0,
-        "application directory must be user-owned and not group/world writable",
-    )?;
-    if !path.exists() {
+    #[cfg(unix)]
+    {
         fs::DirBuilder::new()
+            .recursive(true)
             .mode(0o700)
-            .create(&path)
+            .create(parent)
             .map_err(error)?;
+        let m = fs::metadata(parent).map_err(error)?;
+        ensure(
+            m.uid() == rustix::process::getuid().as_raw() && m.mode() & 0o022 == 0,
+            "application directory must be user-owned and not group/world writable",
+        )?;
+        if !path.exists() {
+            fs::DirBuilder::new()
+                .mode(0o700)
+                .create(&path)
+                .map_err(error)?;
+        }
+        let info = fs::metadata(&path).map_err(error)?;
+        ensure(
+            info.uid() == rustix::process::getuid().as_raw() && info.mode() & 0o022 == 0,
+            "installer directory must be user-owned and not group/world writable",
+        )?;
     }
-    let info = fs::metadata(&path).map_err(error)?;
-    ensure(
-        info.uid() == rustix::process::getuid().as_raw() && info.mode() & 0o022 == 0,
-        "installer directory must be user-owned and not group/world writable",
-    )?;
+    #[cfg(windows)]
+    {
+        crate::install::create_private_directory(parent)?;
+        crate::install::create_private_directory(&path)?;
+    }
     if path.join("INSTALLER.json").try_exists().map_err(error)? {
         base()?;
     }
@@ -1239,15 +1473,15 @@ fn initialize_base(path: &Path) -> Result<()> {
     if !marker.try_exists().map_err(error)? {
         initialization_entries(path)?;
     }
-    let file = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
+    let mut options = OpenOptions::new();
+    options.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    options
         .mode(0o600)
-        .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
-        .open(path.join("install.lock"))
-        .map_err(error)?;
+        .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32);
+    #[cfg(windows)]
+    options.custom_flags(0x0020_0000);
+    let file = options.open(path.join("install.lock")).map_err(error)?;
     regular(&path.join("install.lock"))?;
     file.try_lock()
         .map_err(|e| format!("another installer holds the installation lock: {e}"))?;

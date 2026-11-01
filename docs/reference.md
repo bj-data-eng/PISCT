@@ -71,6 +71,10 @@ cover the whole ledger rather than the filtered subset.
 
 For paginated directory or table reads, text output prints a ready-to-run `Next:`
 command using `--after REVISION:POSITION`.
+Printed commands use POSIX shell quoting on macOS and PowerShell 7.3 or newer
+on Windows. Keep PowerShell's default `Windows` native argument passing or select
+`Standard`; either preserves quoted values for `pisct.exe`. Legacy argument
+passing and Windows PowerShell 5.1 cannot preserve every filter value.
 The token contains the workspace revision and last row number (or ledger number
 for a directory). It does not select historical data. Repeat the printed filters
 and columns unchanged; a changed workspace requires a fresh read. Commands retain
@@ -94,6 +98,11 @@ arguments; the [ledger crate](../crates/pisct-ledger/src/lib.rs) owns typed reco
 Registry selection uses absolute `--registry PATH`, then absolute
 `PISCT_REGISTRY`, then the XDG-first/platform data directory at
 `pisct/ledger/registry.db`. The registry maps names to workspace databases.
+After `XDG_DATA_HOME`, Windows uses `LOCALAPPDATA` without requiring `HOME`;
+macOS retains its existing platform fallback. Windows registry and database paths
+must use local disks, including verbatim disk paths; UNC and device namespaces
+are rejected before creating directories. Mapped network drives and filesystem
+types beyond the tested local filesystem are not validated support targets.
 Workspace selection requires `--workspace NAME`, never the current directory.
 Default workspace paths are `workspaces/<name>/state.db` beside the registry.
 
@@ -113,6 +122,12 @@ Turso startup only. Acquisition is nonblocking, with asynchronous retries every
 20 ms for up to one second on contention. Exhaustion reports the contention
 error; other errors return immediately. It does not retry commands or serialize
 normal ledger activity.
+
+Turso is pinned to `0.8.3`. Windows selects IOCP explicitly so the shared WAL
+supports independent processes; macOS retains its default backend. Windows
+admission locks require a current-user owner and a private DACL, permitting
+SYSTEM and administrators. Existing permissive locks are rejected rather than
+silently repaired. Reparse points and hardlinked database/lock files are rejected.
 
 ## Project membership
 
@@ -163,6 +178,10 @@ The dashboard is read-only. Its normal command self-launches an independent
 session; `--foreground` stays attached and rejects `--json`. Session readiness
 does not establish that the window rendered. Refresh and polling reconcile
 project membership and ledger navigation while retaining the selected view.
+
+Windows detaches the child with null terminal handles and a bounded private
+readiness-file exchange. macOS retains its pipe and independent-session launch.
+Foreground mode creates the native window on the main thread on both platforms.
 
 Only immutable Text cells on exact row-revision pages are rendered as Markdown;
 typed identity comes from the historical record. Each field offers Rendered,
@@ -256,8 +275,8 @@ invocation, and `1` operational/output failure.
 
 ## Process supervision
 
-`pisct run --timeout-seconds N -- PROGRAM ARGS` runs a finite command on macOS or
-Linux, inheriting the working directory, environment, stdout, and stderr. Stdin
+`pisct run --timeout-seconds N -- PROGRAM ARGS` runs a finite command on macOS,
+Linux, or Windows, inheriting the working directory, environment, stdout, and stderr. Stdin
 is closed and no shell is implicit. Timeout defaults to 900 seconds, with range
 1–86400; `--grace-seconds` defaults to 2, with range 0–30.
 
@@ -266,10 +285,30 @@ The wrapper retains its process group through TERM, grace, and KILL, reaps the
 direct child, and checks group disappearance. It cannot contain descendants
 that deliberately escape the group, SIGKILL of the wrapper, or kernel-stuck work.
 
+Windows uses nested Job Objects and suspended child admission. Closing the
+wrapper also closes its lifetime job, including descendants. Timeout, caller
+loss, and Ctrl+C/Ctrl+Break terminate the owned command job immediately;
+`--grace-seconds` does not imply Unix signal handling on Windows. Interruption
+returns `130`; normal Windows child exit codes retain all 32 bits, including
+`259`. Batch files need an explicit interpreter, for example
+`pisct run -- cmd.exe /d /c script.cmd`. These controls manage lifetime and do
+not provide a security sandbox.
+
 Exits preserve the child status except for timeout `124`, wrapper or cleanup
 failure `125`, invalid invocation `2`, or interruption `128 + signal`. A child
 may itself return those numbers; stderr diagnostics distinguish wrapper failures.
 The [process crate](../crates/pisct-process/README.md) owns the detailed contract.
+
+## Native host readings
+
+`pisct host status` is read-only and does not open ledger storage. macOS retains
+its kernel memory-pressure and thermal readings. Windows reports physical
+memory availability with `measurement: physical_memory_availability` and
+available/total bytes; its thresholds are `very_low` at 10% or less, `low` at
+20% or less, and `sufficient` above 20%. This differs from macOS kernel pressure.
+Windows disk availability measures the volume containing the current directory.
+Unavailable readings include a typed error and manual-check recommendation;
+thermal pressure is explicitly unsupported on Windows.
 
 ## Components
 
@@ -288,8 +327,8 @@ packages for upgrades.
 [The Rust package validator](../crates/pisct-cli/src/update/package.rs) owns the
 contract shared by fresh installation, updates, and release tooling. Release
 scripts invoke the validator in the executable built from the exact release
-source. Incoming packages require the exact PISCT identity, version, Apple
-Silicon target, checksums, safe regular archive members,
+source. Incoming packages require the exact PISCT identity, version, native
+target, checksums, safe regular archive members,
 and required documentation and license files. Fresh installation requires manual
 removal of existing PISCT identities. `pisct self update` replaces a recognized
 managed installation and rejects ambiguous or modified state.
@@ -298,7 +337,13 @@ installation directories and may be discarded during replacement or cleanup.
 Release archives and package validation still reject these extra files; links,
 unexpected directories, other untracked files, and modified payloads remain conflicts.
 
-The executable inventory is exactly `bin/pisct`. Historical two-executable
+The executable inventory is exactly `bin/pisct` for `aarch64-apple-darwin`, or
+`bin/pisct.exe` for `x86_64-pc-windows-msvc`. Archive names are
+`pisct-VERSION-TARGET.tar.gz`, with an adjacent `.sha256` file. Schema-one modes
+remain canonical `0644`/`0755` archive metadata; Windows ownership uses ACLs
+rather than emulating Unix permissions. Windows archive aliases, device names,
+alternate streams, reparse points, hardlinks, and case collisions are rejected.
+Historical two-executable
 archives are rejected by the current validator and require their corresponding
 historical installer.
 
@@ -319,6 +364,17 @@ managed executables and ownership metadata, preserving databases and the stable
 lock. Existing executable-only and historical paired ownership records remain
 recognizable; an owned companion is retired only when its exact identity matches.
 
+On Windows, the executable lives at `%LOCALAPPDATA%\pisct\bin\pisct.exe` and
+its ownership receipt and stable lock at `%LOCALAPPDATA%\pisct\state`.
+The receipt records volume/file identity, size, and SHA-256, plus pending and
+retired files. A mapped executable is renamed aside before publication and kept
+under exact ownership until a later explicit invocation can remove it. Files
+replaced externally, hardlinks, reparse points, and directories writable by
+untrusted principals are conflicts. The installer never edits PATH or starts a
+cleanup service. Windows file/journal data is flushed before rename and directory
+identity/ACLs are rechecked; sudden power-loss directory durability is not
+promised. The existing Unix directory-fsync behavior remains unchanged.
+
 `pisct self update [--version VERSION] [--check] [--json]` dispatches before ledger
 storage resolution. It uses GitHub releases through `gh` and plugin registration
 through `codex`, with bounded subprocess lifetimes. Exit codes are 0 for success,
@@ -328,7 +384,9 @@ through `codex`, with bounded subprocess lifetimes. Exit codes are 0 for success
 state. Successful updates verify the enabled plugin and installed executable.
 
 Update state shares the stable installer lock under
-`${XDG_DATA_HOME:-~/.local/share}/pisct/.plugin-install`. The updater retains the
+`${XDG_DATA_HOME:-~/.local/share}/pisct/.plugin-install`.
+On Windows the corresponding directory is `%LOCALAPPDATA%\pisct\.plugin-install`.
+The updater retains the
 previous package until verification and supports retrying interrupted preparation,
 promotion, Codex registration, executable installation, and cleanup. An update
 journal is not supported by historical Python installers. Finish native
@@ -345,3 +403,56 @@ bytes; restored or copied installations may therefore require manual recovery.
 These checks prevent accidental replacement and redirection, not interference
 by a hostile process running as the same user. Incoming packages retain strict
 inventory and checksum validation.
+
+## Native development and release checks
+
+Use Rust `1.99.1`, Python `3.13`, Git, and the native platform build tools. On
+Windows, install Visual Studio C++ Build Tools with the MSVC x64 toolchain and a
+Windows SDK. The workspace declares Rust `1.97` as its minimum. Dependencies are
+fetched with `cargo fetch --locked`, then builds and tests use `--offline --locked`.
+Run Python entrypoints explicitly on Windows: `python checks/plugin-validation`,
+`python checks/build-cli`, and `python checks/release`. Skill validation also
+requires the Codex skill-creator validator and PyYAML; the CI workflow installs
+an upstream revision with a pinned digest.
+
+There are exactly three manually dispatched workflows:
+[Mac CI](../.github/workflows/macos.yml),
+[Windows CI](../.github/workflows/windows.yml), and
+[Release](../.github/workflows/release.yml). They require `main` and verify that
+the checked-out commit equals the dispatch commit before acquiring tools or
+dependencies. Pushes and pull requests do not start workflows.
+
+Routine validation runs locally on each native platform. The remote CI workflows
+are optional fallbacks when needed. Each checks only its named platform:
+formatting, all workspace targets and doc tests, the unsafe-code/lint policy,
+plugin structure, Python fixtures, and the
+minimum Rust version. It copies its checked CLI outside Cargo outputs before
+supervising later builds, which allows Windows to replace Cargo's executable.
+CI does not build optimized release packages or upload artifacts. A Windows pass
+cannot establish macOS compatibility. Window rendering, clipboard, DPI,
+accessibility, and desktop-host shutdown need interactive platform testing
+beyond these automated gates.
+
+`python checks/release` builds a local archive without publishing. Publication
+with `--publish` is a separate explicit action. A shared version can contain
+both supported target pairs; stage both pairs in one draft before publishing
+when distributing both platforms. Publication verifies the other pair's bounds
+and checksum, rejects unknown assets, and never replaces conflicting bytes.
+An already published version missing the current target pair remains immutable;
+use a new version or a separately authorized draft workflow.
+
+Release has no inputs. It uses current `main` and derives the version from
+`.codex-plugin/plugin.json` at the dispatched commit. Platform CI runs remain
+independent operator-controlled checks; publication depends on the release
+workflow's own package validation.
+
+Release builds both optimized native packages through `checks/release`, including
+the package smoke, plugin, tree, and archive checks, without repeating full CI
+or building a preliminary debug CLI. Only Release uploads temporary artifacts,
+retained for one day. After both native builds succeed, the publisher checks
+their source commit and targets, creates the shared version tag, and publishes
+all four files together. Only the publication job has repository write access.
+Publication requires exact remote `main` and refuses conflicting existing tags
+or bytes. Follow [the merged-change procedure](how-to.md#validate-merged-changes-and-publish)
+to dispatch validation or a release. Packages remain developer builds; this
+workflow adds no signing or notarization.

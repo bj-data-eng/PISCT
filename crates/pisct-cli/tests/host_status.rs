@@ -173,6 +173,27 @@ fn live_json_has_the_complete_schema_and_types_without_fixed_measurements() {
         ),
     ] {
         if let Some(value) = available_value(&report[field]) {
+            #[cfg(windows)]
+            if field == "memory_pressure" {
+                assert_fields(
+                    value,
+                    &[
+                        "measurement",
+                        "state",
+                        "available_bytes",
+                        "total_bytes",
+                        "recommendation",
+                    ],
+                );
+                assert_eq!(value["measurement"], "physical_memory_availability");
+                assert!(
+                    ["sufficient", "low", "very_low"].contains(&value["state"].as_str().unwrap())
+                );
+                assert!(value["available_bytes"].as_u64().is_some());
+                assert!(value["total_bytes"].as_u64().is_some());
+                assert!(!value["recommendation"].as_str().unwrap().is_empty());
+                continue;
+            }
             assert_fields(value, &["state", "recommendation"]);
             let state = value["state"].as_str().unwrap();
             assert!(states.contains(&state), "unexpected {field} state: {state}");
@@ -184,7 +205,7 @@ fn live_json_has_the_complete_schema_and_types_without_fixed_measurements() {
         assert!(disk["available_bytes"].as_u64().is_some());
         assert!(!disk["recommendation"].as_str().unwrap().is_empty());
     }
-    if !cfg!(target_os = "macos") {
+    if !cfg!(any(target_os = "macos", windows)) {
         for field in ["thermal", "memory_pressure", "disk_pressure"] {
             assert_eq!(report[field]["status"], "unavailable");
             assert_eq!(report[field]["error"]["code"], "unsupported");
@@ -194,6 +215,22 @@ fn live_json_has_the_complete_schema_and_types_without_fixed_measurements() {
         std::fs::read_dir(fixture.directory.path()).unwrap().count(),
         0
     );
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_reports_physical_memory_and_current_volume_but_no_thermal_signal() {
+    let fixture = Fixture::new();
+    let report = fixture.report(&["host", "status", "--json"]);
+    assert_eq!(report["thermal"]["status"], "unavailable");
+    assert_eq!(report["thermal"]["error"]["code"], "unsupported");
+    let memory = available_value(&report["memory_pressure"]).expect("physical memory reading");
+    assert_eq!(memory["measurement"], "physical_memory_availability");
+    let total = memory["total_bytes"].as_u64().unwrap();
+    let available = memory["available_bytes"].as_u64().unwrap();
+    assert!(total > 0 && available <= total);
+    let disk = available_value(&report["disk_pressure"]).expect("current-volume reading");
+    assert!(disk["available_bytes"].as_u64().unwrap() > 0);
 }
 
 #[test]

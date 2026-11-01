@@ -1,4 +1,4 @@
 interface:
   display_name: "PISCT Process"
-  short_description: "Run commands with owned process-group cleanup"
-  default_prompt: "Use $pisct:process to run the authorized command with a bounded lifetime and owned process-group cleanup."
+  short_description: "Run commands with owned subprocess cleanup"
+  default_prompt: "Use $pisct:process to run the authorized command with a bounded lifetime and owned subprocess cleanup."
