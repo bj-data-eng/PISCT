@@ -243,6 +243,10 @@ describes the accepted syntax.
 
 ## Install a package
 
+Windows builds use Microsoft's x64 Visual C++ v14 runtime (`VCRUNTIME140.dll`).
+Install the [current supported Redistributable](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist)
+if it is not already present before running `pisct.exe`.
+
 A fresh complete installation requires a trusted release archive with its
 adjacent `.sha256` file, `codex` on PATH, and manual removal of any existing PISCT
 plugin and marketplace registrations. Use [Update an installed package](#update-an-installed-package)
