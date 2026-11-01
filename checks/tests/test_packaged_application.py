@@ -65,7 +65,7 @@ class PackagedApplication(unittest.TestCase):
             root = Path(directory)
             source = root / "plan.md"
             registry = root / "unused" / "registry.db"
-            source.write_text("# Plan\n\nRead and verify.\n", encoding="utf-8")
+            source.write_text("# Plan\n\nRead and verify.\n", encoding="utf-8", newline="\n")
             result = self.call("--registry", str(registry), "markdown", "validate",
                                "--file", str(source), "--json")
             self.assertEqual(result.returncode, 0, result.stderr)
@@ -73,7 +73,7 @@ class PackagedApplication(unittest.TestCase):
             self.assertFalse(result.stderr)
             self.assertFalse(registry.parent.exists())
 
-            source.write_text("```rust\nunfinished\n", encoding="utf-8")
+            source.write_text("```rust\nunfinished\n", encoding="utf-8", newline="\n")
             result = self.call("markdown", "validate", "--file", str(source), "--json")
             self.assertEqual(result.returncode, 3, result.stderr)
             report = json.loads(result.stdout)
