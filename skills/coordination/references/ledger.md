@@ -7,7 +7,7 @@ evidence and disposition; they do not authorize work or establish review accepta
 
 ## Select And Read
 
-Use `$pisct:process` for CLI preflight and direct-versus-supervised invocation.
+Use `pisct:process` for CLI preflight and direct-versus-supervised invocation.
 Use family and leaf help for the selected executable's exact input formats.
 
 Select the workspace by name. Inspect `pisct workspace list` and

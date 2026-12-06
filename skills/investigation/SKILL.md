@@ -27,13 +27,13 @@ cross-repository integration.
    commands, and full SHAs where applicable.
 
 For a failure, intermittent test, or unexpected result, load
-`$pisct:debugging` and complete only its read-only root-cause
+`pisct:debugging` and complete only its read-only root-cause
 gate. If a probe requires mutation, return the exact proposed
 mutation as a scope-authority blocker for the caller.
-Run authorized subprocess-producing probes through `$pisct:process`; close
+Run authorized subprocess-producing probes through `pisct:process`; close
 every owned process before returning. For Rust type, state,
 conversion, ownership, or error-model analysis, load
-`$pisct:rust-modeling` directly; the investigation remains read-only.
+`pisct:rust-modeling` directly; the investigation remains read-only.
 
 ## Return
 

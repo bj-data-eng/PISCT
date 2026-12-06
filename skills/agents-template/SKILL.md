@@ -16,8 +16,8 @@ workspace topology, or integration model.
 - Do not edit source, manifests, planning, generated artifacts, plugin policy,
   or another repository unless separately authorized.
 - Preserve user instructions and repository policy. Route delivery coordination
-  to `$pisct:coordination` and focused work to the relevant skill.
-- When the caller authorizes a commit, use `$pisct:git-commits` and follow its
+  to `pisct:coordination` and focused work to the relevant skill.
+- When the caller authorizes a commit, use `pisct:git-commits` and follow its
   complete proposal and readback gate.
   This skill does not itself grant commit authority.
 

@@ -10,7 +10,7 @@ retains authority over mutations, command scope, reviews, commits, and publicati
 
 Tests assert product contracts, never plan, task, review, or publication state.
 Their results may support delivery decisions; test code does not encode completion.
-For a defect, use `$pisct:debugging` when the cause, owning boundary, violated
+For a defect, use `pisct:debugging` when the cause, owning boundary, violated
 invariant, or required regression behavior still needs confirmation. Once that
 evidence exists, continue here without reloading unchanged guidance or repeating
 diagnosis merely to cross a skill boundary.
@@ -64,7 +64,7 @@ production behavior:
    rather than setup, timing noise, or a different failure.
 3. In an authorized commit-based workflow, atomically commit the applicable
    tests and necessary fixtures or test-only support before changing production
-   behavior. Use `$pisct:git-commits` for validation. Inspect the staged diff:
+   behavior. Use `pisct:git-commits` for validation. Inspect the staged diff:
    the RED checkpoint must compile, execute the intended failing test, and contain
    no production correction or unrelated changes. A planned commit or uncommitted
    test is not this checkpoint; wait for its confirmed creation before code work.
@@ -76,7 +76,7 @@ production behavior:
    rewrite existing history to manufacture test-first evidence. Refactor while
    the focused behavior remains green.
 6. If a defect's original symptom or focused RED persists, follow the
-   failed-correction procedure in `$pisct:debugging` with the new evidence.
+   failed-correction procedure in `pisct:debugging` with the new evidence.
    Do not widen the correction by guessing.
 
 The caller retains commit authority. If the delivery requires a RED checkpoint
@@ -154,7 +154,7 @@ interval, tolerance, and reason.
 
 ## Execute Authorized Commands
 
-Use `$pisct:process` for test, build, and other noninteractive local commands;
+Use `pisct:process` for test, build, and other noninteractive local commands;
 it owns the wrapper, session, and bounded cleanup procedure. Missing or incompatible
 wrapper tooling blocks execution; never bypass it. Use already-present tooling
 offline. Missing software grants no acquisition authority; an approved plan or

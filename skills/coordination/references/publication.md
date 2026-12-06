@@ -10,9 +10,9 @@ Recheck every invalidated contract after source or conflict-resolution changes.
 
 Resolve the authority branch and remote from current repository policy. Reconcile
 without dropping, squashing, reordering, or rewriting reviewed work. Use explicit
-authorized Git commands through `$pisct:process`; preserve hooks, signing,
+authorized Git commands through `pisct:process`; preserve hooks, signing,
 unrelated work, and published history. Validate each authored logical commit's
-proposal and exact Git readback through `$pisct:git-commits`.
+proposal and exact Git readback through `pisct:git-commits`.
 
 Push without rewriting remote history. Read the configured remote back and prove
 the exact candidate is published and fetchable; a local object or successful

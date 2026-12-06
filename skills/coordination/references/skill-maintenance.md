@@ -47,20 +47,20 @@ the authorized scope.
 
 | Owner | Responsibility |
 | --- | --- |
-| `$pisct:coordination` | Coordination and adaptive delegation. |
-| `$pisct:thread-capacity-recovery` | Capability-aware subagent capacity recovery and bounded retries. |
-| `$pisct:planning` | Explicitly requested plan authoring and saving to an authorized destination. |
-| `$pisct:invariants` | Shared engineering constraints. |
-| `$pisct:design-and-writing` | Material design resolution and authoritative writing. |
-| `$pisct:documentation-writing` | Reader-facing handwritten technical narrative and examples; preserves technical authority and existing page roles. |
+| `pisct:coordination` | Coordination and adaptive delegation. |
+| `pisct:thread-capacity-recovery` | Capability-aware subagent capacity recovery and bounded retries. |
+| `pisct:planning` | Explicitly requested plan authoring and saving to an authorized destination. |
+| `pisct:invariants` | Shared engineering constraints. |
+| `pisct:design-and-writing` | Material design resolution and authoritative writing. |
+| `pisct:documentation-writing` | Reader-facing handwritten technical narrative and examples; preserves technical authority and existing page roles. |
 | Focused worker/reviewer skills | Execution discipline and review rubrics. |
 | `review-protocol.md` | Shared independent review evidence, findings, and neutral conclusions. |
-| `$pisct:rust-modeling`, `$pisct:testing`, `$pisct:debugging` | Self-contained technical discipline; callers retain execution authority. |
-| `$pisct:process` | Sole direct-versus-supervised invocation policy and bounded subprocess cleanup. |
-| `$pisct:git-commits` | Commit syntax, semantic message checks, and validation workflow. |
-| `$pisct:versioning`, `$pisct:clippy` | Version and lint-policy discipline; caller selects timing and report destination. |
-| `$pisct:agents-template`, `$pisct:readme-template` | Repository authority discovery versus human adoption/documentation navigation. |
-| `$pisct:attribution` | Source-backed NOTICE.md and licenses/ material within the caller's inventory and acquisition scope. |
+| `pisct:rust-modeling`, `pisct:testing`, `pisct:debugging` | Self-contained technical discipline; callers retain execution authority. |
+| `pisct:process` | Sole direct-versus-supervised invocation policy and bounded subprocess cleanup. |
+| `pisct:git-commits` | Commit syntax, semantic message checks, and validation workflow. |
+| `pisct:versioning`, `pisct:clippy` | Version and lint-policy discipline; caller selects timing and report destination. |
+| `pisct:agents-template`, `pisct:readme-template` | Repository authority discovery versus human adoption/documentation navigation. |
+| `pisct:attribution` | Source-backed NOTICE.md and licenses/ material within the caller's inventory and acquisition scope. |
 
 The table identifies ownership, not a preload list. Load only the owner being
 changed and its affected consumers. Shared resources are loaded directly without
@@ -94,7 +94,7 @@ Test selected CLI routes against isolated registries and workspaces or explicit
 fixtures, not live user data. Validate against current command behavior. Missing
 required validation tools remain reported limitations, not installation authority.
 
-Run authorized commands through `$pisct:process`; close owned sessions. Use
-`$pisct:git-commits` for proposed/readback validation of authorized logical
+Run authorized commands through `pisct:process`; close owned sessions. Use
+`pisct:git-commits` for proposed/readback validation of authorized logical
 commits. Report changed owners, structural outcomes, independent behaviors,
 measurements, preserved decisions, and unresolved limitations separately.

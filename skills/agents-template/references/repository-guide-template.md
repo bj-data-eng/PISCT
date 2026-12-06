@@ -14,8 +14,8 @@ repository guide contains none of them.
 | `[[repository-name]]` | Exact repository or package name from current Git and manifest evidence. |
 | `[[domain-summary]]` | Concrete implementation and public-contract ownership proven by README and source. |
 | `[[boundary-exclusions]]` | Nearest responsibilities owned by callers, hosts, services, or separately scoped repositories. |
-| `[[compatibility-policy]]` | Project decision established under `$pisct:invariants`, Dependencies And Compatibility; supported contracts and versions, or explicitly none. |
-| `[[subagent-model-policy]]` | Project decision established under `$pisct:coordination`, Delegate Deliberately; selected model or assignment-specific selection rules and allowed alternatives. |
+| `[[compatibility-policy]]` | Project decision established under `pisct:invariants`, Dependencies And Compatibility; supported contracts and versions, or explicitly none. |
+| `[[subagent-model-policy]]` | Project decision established under `pisct:coordination`, Delegate Deliberately; selected model or assignment-specific selection rules and allowed alternatives. |
 | `[[fact-rows]]` | Current authoritative source paths for identity, entry points, dependencies, checks, and generated artifacts when present. |
 | `[[command-lines]]` | Commands supported by manifests or tracked task, check, or CI configuration. |
 | `[[command-notes]]` | Optional constraints required to interpret commands safely; remove when absent. |
@@ -30,8 +30,8 @@ An unknown compatibility or subagent model decision is unresolved, not inapplica
 ````markdown
 # [[repository-name]] Repository Guide
 
-Use `$pisct:coordination` for delivery coordination and the smallest focused
-`$pisct:<skill>` for focused work. Follow user instructions and repository policy.
+Use `pisct:coordination` for delivery coordination and the smallest focused
+`pisct:<skill>` for focused work. Follow user instructions and repository policy.
 This guide supplies current repository facts; it does not grant mutation,
 installation, commit, publication, or cross-repository authority.
 
@@ -118,12 +118,12 @@ applicable command inventory are established from current source.
   ownership boundary; do not copy its mutable inventory.
 - Preserve stricter local rules and configured checks without paraphrasing them
   into a competing workflow.
-- Route delivery coordination to `$pisct:coordination`; preserve repository
+- Route delivery coordination to `pisct:coordination`; preserve repository
   requirements without inventing delivery machinery.
 - Keep commands copyable and exact. Explain platform or feature constraints next
   to the command that requires them.
 - Optional source-backed long-running commands must document start, stop, and
   audit commands together. Omit the section when any member is not established.
-- For authorized noninteractive checks, use `$pisct:process`; it owns its command
+- For authorized noninteractive checks, use `pisct:process`; it owns its command
   group only. Never invent a supervisor or sweep unknown processes. Record a
   missing service shutdown procedure as a blocker rather than guessing one.
