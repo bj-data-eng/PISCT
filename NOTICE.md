@@ -222,6 +222,24 @@ preserving the language counting and classification pipeline and library tests:
 * Homepage: [rustloc](https://github.com/arthur-debert/rustloc)
 * Source: [selected commit](https://github.com/arthur-debert/rustloc/tree/f3e87fe8ffd1a24882d6d9d6817f60b7b91b554c)
 
+The pisct:pragmatic-rust skill adapts the Pragmatic Rust Guidelines,
+copyright (c) Microsoft Corporation. PISCT splits the guidelines into section
+files and adds a rule index and usage notes; the upstream revision the text was
+taken from is not recorded:
+
+* License: [MIT](licenses/rust-guidelines/LICENSE.md)
+* Homepage: [Pragmatic Rust Guidelines](https://github.com/microsoft/rust-guidelines)
+
+The pisct:pragmatic-typescript skill adapts Google's TypeScript Style Guide from
+`google/styleguide` commit `d5c987a7133aab84efc0f374de9015a2b48bf9fd`. PISCT
+rewrites and reorganizes the rules under its own rule IDs, removes
+Google-internal rules, and marks its adapted rules and local additions where
+they appear:
+
+* License: [Creative Commons Attribution 3.0 Unported](licenses/google-styleguide/LICENSE)
+* Homepage: [TypeScript Style Guide](https://google.github.io/styleguide/tsguide.html)
+* Source: [selected commit](https://github.com/google/styleguide/tree/d5c987a7133aab84efc0f374de9015a2b48bf9fd)
+
 
 The dashboard embeds the unmodified InterVariable font from Inter 4.1,
 copyright (c) 2016 The Inter Project Authors:

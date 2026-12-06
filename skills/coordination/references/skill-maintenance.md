@@ -61,6 +61,7 @@ the authorized scope.
 | `pisct:versioning`, `pisct:clippy` | Version and lint-policy discipline; caller selects timing and report destination. |
 | `pisct:agents-template`, `pisct:readme-template` | Repository authority discovery versus human adoption/documentation navigation. |
 | `pisct:attribution` | Source-backed NOTICE.md and licenses/ material within the caller's inventory and acquisition scope. |
+| `pisct:pragmatic-rust`, `pisct:pragmatic-typescript` | Adapted language guideline indexes cited by rule ID; repository policy takes precedence. |
 
 The table identifies ownership, not a preload list. Load only the owner being
 changed and its affected consumers. Shared resources are loaded directly without
