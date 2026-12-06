@@ -163,7 +163,7 @@ change; establish valid construction, error/capability behavior, enum/trait and
 serialization evolution, supported features, and updates to owned docs/artifacts.
 Configured API or semver checks remain part of the caller's applicable evidence.
 
-For authorized tests of changed behavior, use `$pisct:testing` directly for
+For authorized tests of changed behavior, use `pisct:testing` directly for
 RED-GREEN-REFACTOR and execution discipline. Select focused normal, edge, invalid,
 and failure evidence for the model: construction boundaries, units/numerics,
 allowed and rejected transitions, replay and cancellation,

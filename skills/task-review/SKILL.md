@@ -8,7 +8,7 @@ description: Independently review one bounded implementation result and its comp
 Load [the neutral review protocol](../coordination/references/review-protocol.md)
 directly. Review the complete caller-supplied implementation basis and resulting
 source against the objective, acceptance criteria, repository policy, and
-affected contracts. Use `$pisct:testing` when behavior or test evidence is in
+affected contracts. Use `pisct:testing` when behavior or test evidence is in
 scope, then apply this rubric.
 
 Return `accepted` only when every applicable item has sufficient evidence and no
@@ -18,7 +18,7 @@ tests are green:
 1. Every acceptance criterion is implemented without placeholder or silent scope
    reduction.
 2. Resulting behavior handles relevant normal, edge, invalid, and failure paths.
-3. Behavior work satisfies `$pisct:testing`'s focused evidence and applicable
+3. Behavior work satisfies `pisct:testing`'s focused evidence and applicable
    committed-checkpoint evidence review, including its conditional replay criteria.
    Tests assert outcomes through a real front door, introduce no production
    surface solely for testing, and characterization covers affected

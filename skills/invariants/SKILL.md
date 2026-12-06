@@ -34,7 +34,7 @@ all product quality.
 
 ## Models And Public APIs
 
-For Rust model or API work, use `$pisct:rust-modeling`. That technical discipline
+For Rust model or API work, use `pisct:rust-modeling`. That technical discipline
 does not expand the caller's authority or require Rust in other targets.
 
 Make ownership, phases, invariants, transitions, errors, and capabilities
@@ -97,7 +97,7 @@ migration machinery only for the recorded obligations.
 
 ## Tests And Generated Artifacts
 
-Use `$pisct:testing` whenever behavior or tests change. It owns independent
+Use `pisct:testing` whenever behavior or tests change. It owns independent
 oracles, focused RED/GREEN evidence, faithful doubles, and deterministic waits;
 the caller still owns mutation and command scope. The owning repository tests
 its behavior. A separate integration repository tests composition only when
@@ -123,7 +123,7 @@ current source establishes that topology.
   exception and blocks completion.
 - For Rust governed by adopted Clippy policy, Required warning-denied checks
   must pass and applicable Advisory diagnostics and review markers must be
-  inspected. Use `$pisct:clippy` for configuration precedence, probes,
+  inspected. Use `pisct:clippy` for configuration precedence, probes,
   classification, and markers. Never alter policy, suppress output broadly, or
   use a candidate configuration to clear an implementation or review gate.
 
@@ -166,7 +166,7 @@ or request permission naming the software, source, constraint when known, scope,
 and need. Without permission, return a missing-tooling blocker.
 
 Execute authorized noninteractive tests, builds, and subprocess-producing probes
-through `$pisct:process`. Repository policy still owns commands and long-running
+through `pisct:process`. Repository policy still owns commands and long-running
 service shutdown. Close exact owned sessions; unknown ownership is a blocker,
 never a kill target. Cleanup failure is distinct from correctness failure.
 

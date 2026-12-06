@@ -10,7 +10,7 @@ cadence, commits, and publication. Resolve design decisions and write guidance
 within that scope.
 
 For reader-facing explanations and task guides, use
-`$pisct:documentation-writing` for narrative and examples while retaining this
+`pisct:documentation-writing` for narrative and examples while retaining this
 skill's authority and evidence requirements.
 
 ## Resolve Material Decisions

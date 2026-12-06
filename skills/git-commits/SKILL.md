@@ -136,7 +136,7 @@ state, or Git attribution. Do not invent identities or attestations.
 Preflight `pisct` through PATH, rejecting alias/function shadowing or an earlier
 unrelated executable. Check `pisct --version` once; supported output is
 `pisct 0.2.x`, `pisct 0.3.x`, `pisct 0.4.x`, `pisct 0.5.x`, `pisct 0.6.x`, or `pisct 0.7.x`,
-where `x` is a nonnegative patch number. Reuse `$pisct:process`'s
+where `x` is a nonnegative patch number. Reuse `pisct:process`'s
 discovery/version evidence while PATH and shell
 resolution remain unchanged;
 otherwise repeat preflight. Use the checked command by name. A missing, non-executable,
@@ -146,7 +146,7 @@ replacement merely to unblock a commit. Explicitly pre-approved CLI setup needs
 no renewed approval; complete it separately, then repeat discovery and validation.
 
 Before creation, write the exact full proposal to an invocation-owned temporary
-message file. Following `$pisct:process`'s direct-command policy, invoke the
+message file. Following `pisct:process`'s direct-command policy, invoke the
 validator directly and correct every error:
 
 ```text

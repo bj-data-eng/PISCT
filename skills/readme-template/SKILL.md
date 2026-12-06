@@ -9,7 +9,7 @@ Create a concise human entry point backed by current repository evidence. The
 root README owns adoption and documentation navigation; `AGENTS.md` separately
 owns agent discovery, authority mapping, and command inventory.
 
-Use `$pisct:documentation-writing` for the reader-facing explanations and examples
+Use `pisct:documentation-writing` for the reader-facing explanations and examples
 within the portal's pages; this skill retains ownership of their roles and scope.
 
 ## Choose The Mode

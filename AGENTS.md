@@ -1,11 +1,11 @@
 # PISCT Repository Guide
 
-Use the smallest focused `$pisct:<skill>` for an authorized task. `$pisct:coordination` supports standalone delivery when a task needs broader coordination. This guide maps repository facts and does not grant mutation, installation, commits, publication, or cross-repository authority.
+Use the smallest focused `pisct:<skill>` for an authorized task. `pisct:coordination` supports standalone delivery when a task needs broader coordination. This guide maps repository facts and does not grant mutation, installation, commits, publication, or cross-repository authority.
 
 ## Ownership and discovery
 
 Use GPT-6.1 Sol for every subagent, with no automatic alternatives. Choose each
-assignment's reasoning effort under `$pisct:coordination`.
+assignment's reasoning effort under `pisct:coordination`.
 
 PISCT is a Rust workspace for named local ledgers, a native read-only dashboard, source counting and Git comparisons, process supervision, commit-message validation, and reusable engineering skills.
 
@@ -43,7 +43,7 @@ The CLI administers explicitly named workspaces and their ledgers. Its registry 
 
 Optional project membership groups registered workspaces without changing their
 names, addresses, databases, or workspace guards. Registry guards own membership
-updates. `$pisct:planning` is explicitly invoked; optional Plans-ledger storage
+updates. `pisct:planning` is explicitly invoked; optional Plans-ledger storage
 uses ordinary typed rows and does not create an execution lifecycle.
 
 The dashboard presents ledger data read-only. The host composes its retained owners and does not perform repository mutations, testing, publication, or hidden background work. The startup admission guard covers only Turso startup; preserve its stable lock file, nonblocking acquisition, and bounded asynchronous admission wait.
@@ -60,7 +60,7 @@ The native `bin/pisct` (`bin/pisct.exe` on Windows) executable and `release/` ar
 
 ## Command inventory
 
-Choose verification that fits the authorized scope. Use `$pisct:process` for noninteractive tests, builds, and subprocess-producing commands.
+Choose verification that fits the authorized scope. Use `pisct:process` for noninteractive tests, builds, and subprocess-producing commands.
 
 ```sh
 cargo fmt --all --check

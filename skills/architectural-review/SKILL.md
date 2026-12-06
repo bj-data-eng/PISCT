@@ -32,7 +32,7 @@ produce `clean`. Close helper-owned processes before returning.
 
 Reuse current broad-gate evidence when it matches the reviewed basis. Inspect
 required and adopted advisory diagnostics and review markers. Run necessary
-additional checks only at their narrow owning boundary through `$pisct:process`;
+additional checks only at their narrow owning boundary through `pisct:process`;
 do not automatically repeat the complete gate. Required lint violations, unsafe,
 and real correctness or safety defects cannot become harmless advice. Lint policy
 remains with its owner; a candidate configuration or broad suppression cannot

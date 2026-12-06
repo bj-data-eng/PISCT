@@ -20,7 +20,7 @@ Use non-mutating exploration to test feasibility without implementing the plan.
 
 When continuing an existing plan, read its current document and relevant source;
 use an exact revision when the task depends on those bytes. Follow
-`$pisct:coordination` for preserving commitments and refining execution choices.
+`pisct:coordination` for preserving commitments and refining execution choices.
 
 ## Clarify Intent And Implementation
 
@@ -51,8 +51,8 @@ absent answer as acceptance of a material product choice.
 
 Resolve the design, interfaces, data flow, sequencing, compatibility, failure
 behavior, and verification needed for another engineer to implement the outcome.
-Use `$pisct:design-and-writing` for material design decisions. Use an independent
-`$pisct:planning-review` when the task's risk or required review warrants it;
+Use `pisct:design-and-writing` for material design decisions. Use an independent
+`pisct:planning-review` when the task's risk or required review warrants it;
 review acceptance does not replace the user's acceptance of a plan.
 
 ## Draft And Present The Plan

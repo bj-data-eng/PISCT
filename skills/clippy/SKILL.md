@@ -26,7 +26,7 @@ the procedure matching the authorized scope:
   always blocks and cannot be reviewed, disabled, or migrated.
 - Use installed tools offline and locked. Never run `cargo clippy --fix` or
   acquire a toolchain, component, dependency, or parser without exact permission.
-- Run authorized commands through `$pisct:process`; prove owned cleanup before
+- Run authorized commands through `pisct:process`; prove owned cleanup before
   returning.
 - Read-only evaluation changes no tracked source, manifest, configuration,
   toolchain, generated artifact, or policy. Only the reference's disposable

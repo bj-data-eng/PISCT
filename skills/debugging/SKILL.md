@@ -20,7 +20,7 @@ Distinguish a request to diagnose from a request to fix before choosing probes:
 - An authorized fix may permit narrow, reversible local instrumentation within
   its existing mutation scope. Keep diagnostic changes distinguishable from the
   correction and remove their residue before handoff.
-- Use `$pisct:process` for already-authorized commands that reproduce, probe, or
+- Use `pisct:process` for already-authorized commands that reproduce, probe, or
   check behavior; it owns wrapper, session, and cleanup procedure. A missing or
   incompatible wrapper blocks execution. Report cleanup failure separately from
   command or test failure; unfinished cleanup blocks handoff.
@@ -72,7 +72,7 @@ not resolution, and a plausible explanation does not justify a speculative fix.
 
 ## Correct And Reassess
 
-For an authorized correction or its regression evidence, use `$pisct:testing`
+For an authorized correction or its regression evidence, use `pisct:testing`
 after confirming the cause, owner, violated invariant, and required regression
 behavior. Diagnosis alone does not invoke an implementation or test-writing loop.
 
@@ -97,7 +97,7 @@ Report the reproduction and intermittent run sequence when applicable, confirmed
 cause and owner or unresolved evidence gap, hypothesis and probe results, violated
 invariant, required regression behavior, correction-attempt count, and whether
 temporary instrumentation and owned processes were cleaned up. Corrective work
-also reports the evidence required by `$pisct:testing`.
+also reports the evidence required by `pisct:testing`.
 
 Distinguish diagnosis from a verified correction. “Could not reproduce” and “seems
 fixed” are not proof of resolution.

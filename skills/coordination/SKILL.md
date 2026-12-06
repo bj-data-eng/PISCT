@@ -13,7 +13,7 @@ applicable repository policy.
 Resolve the objective, owning repositories, permitted mutations, deliverables,
 non-goals, verification, commit and publication authority, and stop condition
 from the request and current repository evidence. Read applicable AGENTS.md and
-source authorities; preserve unrelated work. Use `$pisct:invariants` for engineering work.
+source authorities; preserve unrelated work. Use `pisct:invariants` for engineering work.
 An investigation or diagnosis request is not permission to implement.
 
 State this user-derived delivery envelope once and keep it current. Necessary
@@ -25,8 +25,8 @@ already authorized—require direction. The coordinator cannot grant itself scop
 
 Use the current plan or planning conversation as a revisable working approach,
 regardless of its author or approval. Invoke
-`$pisct:design-and-writing` for material design decisions or authoritative text.
-Use `$pisct:planning` only when the user explicitly directs it; routine
+`pisct:design-and-writing` for material design decisions or authoritative text.
+Use `pisct:planning` only when the user explicitly directs it; routine
 implementation and planning refinement do not invoke it automatically.
 Keep tasks independently implementable and reviewable; group coupled changes
 into cohesive outcomes. Scope follows invariants, dependencies, ownership, and
@@ -119,24 +119,24 @@ After dispatch, perform independent work or use available event waits. Exchange
 factual updates and process results promptly; do not poll unchanged state or
 abandon owned work. A returned finding may require planning refinement, not an
 automatic scope expansion or another implementation pass.
-For an agent thread-capacity failure, use `$pisct:thread-capacity-recovery`.
+For an agent thread-capacity failure, use `pisct:thread-capacity-recovery`.
 
 ## Route The Actual Discipline
 
 | Work | Direct skill |
 | --- | --- |
-| Read-only repository question | `$pisct:investigation` |
-| Diagnosis or failed correction | `$pisct:debugging` |
-| Scoped implementation | `$pisct:worker` |
-| Test design and regression evidence | `$pisct:testing` |
-| Rust model/API | `$pisct:rust-modeling` |
-| Planning, bounded change, composed result | `$pisct:planning-review`, `$pisct:task-review`, `$pisct:holistic-review`, respectively |
-| Consolidation/decomposition or a disputed finding | `$pisct:architectural-review` or `$pisct:adjudication` |
-| Version work or lint policy | `$pisct:versioning` or `$pisct:clippy` |
-| Repository guide or root README portal | `$pisct:agents-template` or `$pisct:readme-template` |
-| Human-readable technical documentation | `$pisct:documentation-writing` |
-| Dependency attribution and accompanying licenses | `$pisct:attribution` |
-| Authorized command execution or commit creation | `$pisct:process` or `$pisct:git-commits` |
+| Read-only repository question | `pisct:investigation` |
+| Diagnosis or failed correction | `pisct:debugging` |
+| Scoped implementation | `pisct:worker` |
+| Test design and regression evidence | `pisct:testing` |
+| Rust model/API | `pisct:rust-modeling` |
+| Planning, bounded change, composed result | `pisct:planning-review`, `pisct:task-review`, `pisct:holistic-review`, respectively |
+| Consolidation/decomposition or a disputed finding | `pisct:architectural-review` or `pisct:adjudication` |
+| Version work or lint policy | `pisct:versioning` or `pisct:clippy` |
+| Repository guide or root README portal | `pisct:agents-template` or `pisct:readme-template` |
+| Human-readable technical documentation | `pisct:documentation-writing` |
+| Dependency attribution and accompanying licenses | `pisct:attribution` |
+| Authorized command execution or commit creation | `pisct:process` or `pisct:git-commits` |
 
 Load only the discipline being performed; a coordinator need not preload a
 child's rubric. The same agent may invoke a focused skill directly. For skill
@@ -149,7 +149,7 @@ transfer read `references/handoff-contracts.md`; for authorized publication read
 
 Select checks and independent reviews from the requested outcome, risk, changed
 contracts, and repository policy. Do not mandate a review for every edit or an
-entire lifecycle for a small task. Use `$pisct:testing` for behavioral evidence,
+entire lifecycle for a small task. Use `pisct:testing` for behavioral evidence,
 its applicable exceptions, Git checkpoints, and target/feature coverage. Include
 appropriate affected regressions/composition checks and broader gates at their
 actual owning boundary.
@@ -180,7 +180,7 @@ the problem, benefit, and relevant source location rather than the review
 transcript; combine related suggestions when they share one actionable cause.
 
 Create authorized logical commits at coherent validated points, with proposed
-and actual-message validation under `$pisct:git-commits`. Standing authority
+and actual-message validation under `pisct:git-commits`. Standing authority
 includes amending unpublished commits. Do not batch unrelated
 changes into one commit or infer publication authority. Close every owned process
 and account for delegated cleanup before handoff. Retain reusable Cargo build

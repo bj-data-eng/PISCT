@@ -9,7 +9,7 @@ Load [the neutral review protocol](../coordination/references/review-protocol.md
 directly. Review the caller-selected complete boundary—such as a release,
 milestone, cycle, initiative, project, or another composed result—against its
 supplied objective, planning or design contract, source basis, and acceptance
-evidence. Use `$pisct:testing` when behavior or test evidence is in scope.
+evidence. Use `pisct:testing` when behavior or test evidence is in scope.
 
 The reviewer must be independent from implementation and from every contributing
 focused review or adjudication included in the boundary. Prior findings and

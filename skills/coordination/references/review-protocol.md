@@ -20,7 +20,7 @@ against source, planning, Git state, and external systems: do not implement,
 edit, stage, commit, publish, allocate follow-up work, or change the reviewed
 artifact. Running an already-authorized noninteractive verification command is
 permitted when it does not mutate reviewed source or external state.
-For test-evidence review, `$pisct:testing` owns reproducible Git checkpoints and
+For test-evidence review, `pisct:testing` owns reproducible Git checkpoints and
 the isolated-checkout exception; neither a read-only brief nor that exception
 authorizes changing the active checkout or Git history.
 
@@ -51,7 +51,7 @@ engineering checks.
 Reuse check evidence only when its source, relevant inputs, configuration,
 features, dependencies, and toolchain still match. Run only narrow commands the
 caller authorized and the focused rubric needs; do not repeat broad suites merely
-because they exist. Use `$pisct:process` for noninteractive commands and report
+because they exist. Use `pisct:process` for noninteractive commands and report
 the command outcome separately from cleanup. Review authority alone does not
 authorize software acquisition. Honor explicit setup permission, including an
 approved plan, without asking again; setup must preserve the frozen review basis

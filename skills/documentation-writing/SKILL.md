@@ -20,10 +20,10 @@ before explaining behavior. Distinguish shipped implementation from intended
 design, and state uncertainty rather than filling evidence gaps with plausible
 claims.
 
-Use `$pisct:design-and-writing` when the task requires resolving material design
+Use `pisct:design-and-writing` when the task requires resolving material design
 or policy decisions or establishing authoritative requirements. It owns technical
 authority and evidence; this skill owns reader-facing explanation. Use
-`$pisct:readme-template` when the request concerns a root README portal and its
+`pisct:readme-template` when the request concerns a root README portal and its
 page roles. Preserve those roles without imposing a new pack or layout on an
 ordinary documentation edit. Neither companion needs loading for every prose
 revision.

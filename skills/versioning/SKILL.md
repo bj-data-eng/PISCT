@@ -64,7 +64,7 @@ merely to have a commit.
    lockfile entries, and coupled metadata required by the discovered version and
    installation-identity contract. Reject source, dependency requirement, CI,
    tag, changelog, release-note, registry, or unrelated manifest changes.
-3. Run authorized commands through `$pisct:process` with already-present tooling
+3. Run authorized commands through `pisct:process` with already-present tooling
    in offline, locked, frozen, or no-fetch mode. Perform the applicable
    metadata, version, lockfile, manifest, and Git checks. Verify each intended
    package and coupled artifact. A missing required tool is a blocker, not
@@ -75,7 +75,7 @@ merely to have a commit.
    assessment. A version-only change does not automatically require repeating an
    unrelated full repository gate.
 5. When the caller explicitly authorizes the version commit, use
-   `$pisct:git-commits` and its local helper to validate the message before
+   `pisct:git-commits` and its local helper to validate the message before
    creation and after reading the actual Git object. Use the applicable convention
    for a logical version commit, ordinarily
    `build(release): set version <next-version>`. Close all owned processes before
