@@ -1,0 +1,4 @@
+interface:
+  display_name: "Pragmatic TypeScript"
+  short_description: "Apply the Pragmatic TypeScript Guidelines by rule ID"
+  default_prompt: "Use $pisct:pragmatic-typescript to check this TypeScript change against the Pragmatic TypeScript Guidelines."

@@ -1,0 +1,4 @@
+interface:
+  display_name: "Pragmatic Rust"
+  short_description: "Apply the Pragmatic Rust Guidelines by rule ID"
+  default_prompt: "Use $pisct:pragmatic-rust to check this Rust change against the Pragmatic Rust Guidelines."
