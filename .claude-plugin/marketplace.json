@@ -1,0 +1,15 @@
+{
+  "name": "pisct",
+  "description": "The PISCT engineering skills, installed from this repository.",
+  "owner": {
+    "name": "bj-data-eng",
+    "url": "https://github.com/bj-data-eng"
+  },
+  "plugins": [
+    {
+      "name": "pisct",
+      "source": "./",
+      "description": "Reusable engineering skills: coordination, implementation, testing, review, commits and command hygiene."
+    }
+  ]
+}

@@ -1,0 +1,18 @@
+{
+  "name": "pisct",
+  "version": "0.17.5",
+  "description": "Reusable engineering skills: coordination, implementation, testing, review, commits and command hygiene.",
+  "author": {
+    "name": "bj-data-eng",
+    "url": "https://github.com/bj-data-eng"
+  },
+  "homepage": "https://github.com/bj-data-eng/pisct",
+  "repository": "https://github.com/bj-data-eng/pisct",
+  "keywords": [
+    "pisct",
+    "workflow",
+    "rust",
+    "code-review"
+  ],
+  "skills": "./skills/"
+}
