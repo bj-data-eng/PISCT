@@ -29,4 +29,5 @@ fresh review after correction.
 
 Return the decision alongside the shared protocol's objective and complete scope,
 source basis, evidence inspected, limitations, command outcomes when any, and
-cleanup status. Report no new review findings outside the disputed finding.
+cleanup status, with the protocol's list of what was set aside. Report no new
+review findings outside the disputed finding.
