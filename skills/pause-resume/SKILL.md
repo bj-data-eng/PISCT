@@ -19,7 +19,7 @@ continue: the relevant issue, the blocker or next action, outstanding checks,
 consequential decisions, active ownership, and needed working material. Move a
 completed narrative into clearly historical material only while a concrete
 consumer needs it; otherwise retire it within cleanup authority. Preserve
-unfinished edits and inputs. Administration does not authorize stashing,
+unfinished edits and inputs. A pause does not authorize stashing,
 discarding, or resuming code.
 
 On authorized resume, inspect Git, the owning issue and its relevant
