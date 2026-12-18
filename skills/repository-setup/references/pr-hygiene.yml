@@ -1,0 +1,224 @@
+name: PR hygiene
+
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  title:
+    name: Title is a valid merge subject
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check the title as the merge-commit subject it becomes
+        env:
+          TITLE: ${{ github.event.pull_request.title }}
+          NUMBER: ${{ github.event.pull_request.number }}
+          BODY: ${{ github.event.pull_request.body }}
+        run: |
+          set -euo pipefail
+          subject="$TITLE (#$NUMBER)"
+          types='feat|fix|refactor|perf|test|docs|build|ci|chore|revert'
+          status=0
+          if ! printf '%s\n' "$TITLE" | grep -qE "^($types)\([a-z0-9]+(-[a-z0-9]+)*\)!?: [a-z]"; then
+            echo "::error title=Title grammar::Use type(scope): summary, with one lowercase type, one kebab-case scope and a lowercase summary."
+            status=1
+          fi
+          case "$TITLE" in
+            *.) echo "::error title=Title ending::Drop the trailing period."; status=1 ;;
+          esac
+          if [ "${#subject}" -gt 72 ]; then
+            echo "::error title=Title length::\"$subject\" is ${#subject} characters; the merge subject allows 72."
+            status=1
+          fi
+
+          # The body becomes the merge commit's body, so it carries the
+          # trailers a breaking change or a revert requires.
+          body=${BODY//$'\r'/}
+          breaking=$(printf '%s\n' "$body" | grep -cE '^BREAKING-CHANGE: [^[:space:]]' || true)
+          reverts=$(printf '%s\n' "$body" | grep -cE '^Reverts: ([0-9a-f]{40}|[0-9a-f]{64})$' || true)
+          any_reverts=$(printf '%s\n' "$body" | grep -cE '^Reverts:' || true)
+          prose=$(printf '%s\n' "$body" | grep -cvE '^[A-Za-z0-9_-]+: |^[[:space:]]*$' || true)
+          case "$TITLE" in
+            *\)!:*)
+              if [ "$breaking" -ne 1 ]; then
+                echo "::error title=Breaking change::A title with ! needs exactly one 'BREAKING-CHANGE: <explanation>' line in the body."
+                status=1
+              fi
+              ;;
+            *)
+              if [ "$breaking" -ne 0 ]; then
+                echo "::error title=Breaking change::A BREAKING-CHANGE line needs ! in the title."
+                status=1
+              fi
+              ;;
+          esac
+          case "$TITLE" in
+            revert\(*)
+              if [ "$reverts" -ne 1 ] || [ "$any_reverts" -ne 1 ]; then
+                echo "::error title=Revert::A revert title needs exactly one 'Reverts: <full commit SHA>' line in the body."
+                status=1
+              fi
+              if [ "$prose" -eq 0 ]; then
+                echo "::error title=Revert::A revert needs a body explaining why."
+                status=1
+              fi
+              ;;
+            *)
+              if [ "$any_reverts" -ne 0 ]; then
+                echo "::error title=Revert::A Reverts line belongs only to a revert title."
+                status=1
+              fi
+              ;;
+          esac
+          exit "$status"
+
+  closing-keywords:
+    name: One closing keyword per issue
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Reject keyword lists and summarize closed issues
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          NUMBER: ${{ github.event.pull_request.number }}
+          EXPECTED_COMMITS: ${{ github.event.pull_request.commits }}
+        run: |
+          set -euo pipefail
+          body=$(gh api "repos/$REPO/pulls/$NUMBER" --jq '.body // ""')
+          messages=$(gh api --paginate "repos/$REPO/pulls/$NUMBER/commits" --jq '.[].commit.message')
+          fetched=$(gh api --paginate "repos/$REPO/pulls/$NUMBER/commits" --jq '.[].sha' | wc -l | tr -d ' ')
+          if [ "$fetched" -lt "$EXPECTED_COMMITS" ]; then
+            echo "::warning title=Commits not checked::Only $fetched of $EXPECTED_COMMITS commits could be read; the rest were not checked for closing keywords."
+          fi
+
+          # Fenced blocks and code spans are examples, not keywords.
+          text=$(printf '%s\n%s\n' "$body" "$messages" \
+            | awk '/^[[:space:]]*(```|~~~)/ { fenced = !fenced; next } !fenced' \
+            | sed 's/`[^`]*`//g')
+
+          keyword='(^|[^[:alnum:]_])(close[sd]?|fix(e[sd])?|resolve[sd]?)'
+          issue='([[:alnum:]_.-]+/[[:alnum:]_.-]+)?#[0-9]+'
+          separator='[[:space:]]*(,|;|/|&|and|or)?[[:space:]]*(and[[:space:]]+)?'
+          list="$keyword:?[[:space:]]+$issue$separator$issue"
+          if lists=$(printf '%s\n' "$text" | grep -ainE "$list"); then
+            while IFS= read -r line; do
+              line=${line#*:}
+              line=${line//'%'/%25}
+              line=${line//$'\r'/}
+              echo "::error title=Closing keyword list::$line -- GitHub links only the first issue of a list; give each issue its own line."
+            done <<< "$lists"
+            exit 1
+          fi
+
+          single="$keyword:?[[:space:]]+$issue"
+          {
+            echo "### Issues this pull request closes"
+            echo
+            echo "Merging closes these issues."
+            echo
+            printf '%s\n' "$text" | grep -aioE "$single" | grep -aoE "$issue" | sort -u | sed 's/^/- /' || echo "- none"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  banned-text:
+    name: No banned text in the pull request, commits, paths or files
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check out the pull request head
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Reject the repository's banned patterns
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          NUMBER: ${{ github.event.pull_request.number }}
+          EXPECTED_COMMITS: ${{ github.event.pull_request.commits }}
+        run: |
+          set -euo pipefail
+          # .github/hygiene/banned holds one extended regular expression per line,
+          # matched case-insensitively; .github/hygiene/exempt holds one glob per
+          # line for paths whose names and contents are not checked. Blank lines
+          # and lines starting with # are ignored. The hygiene folder is exempt.
+          lines() { [ -f "$1" ] && grep -vE '^[[:space:]]*(#|$)' "$1" || true; }
+          pattern=$(lines .github/hygiene/banned | paste -sd '|' -)
+          if [ -z "$pattern" ]; then
+            echo "No banned patterns are configured."
+            exit 0
+          fi
+          status=0
+          grep -E -e "$pattern" </dev/null >/dev/null 2>&1 || status=$?
+          if [ "$status" -gt 1 ]; then
+            echo "::error title=Invalid banned pattern::.github/hygiene/banned does not form a valid extended regular expression."
+            exit 1
+          fi
+          specs=(. ':(exclude).github/hygiene')
+          while IFS= read -r glob; do
+            specs+=(":(exclude,glob)$glob")
+          done < <(lines .github/hygiene/exempt)
+
+          found=0
+          report() {
+            local text=${2//'%'/%25}
+            text=${text//$'\r'/}
+            echo "::error title=$1::$text"
+            found=1
+          }
+
+          pr_text=$(gh api "repos/$REPO/pulls/$NUMBER" --jq '.title + "\n" + (.body // "")')
+          while IFS= read -r line; do
+            report "Banned text in the pull request" "$line"
+          done < <(printf '%s\n' "$pr_text" | grep -aiE -e "$pattern" || true)
+
+          fetched=$(gh api --paginate "repos/$REPO/pulls/$NUMBER/commits" --jq '.[].sha' | wc -l | tr -d ' ')
+          if [ "$fetched" -lt "$EXPECTED_COMMITS" ]; then
+            echo "::warning title=Commits not checked::Only $fetched of $EXPECTED_COMMITS commits could be read; the rest were not checked."
+          fi
+          messages=$(gh api --paginate "repos/$REPO/pulls/$NUMBER/commits" \
+            --jq '.[] | .sha[0:9] as $sha | .commit.message | split("\n")[] | $sha + ": " + .')
+          while IFS= read -r line; do
+            report "Banned text in a commit message" "$line"
+          done < <(printf '%s\n' "$messages" | grep -aiE -e "$pattern" || true)
+
+          while IFS= read -r path; do
+            report "Banned text in a path" "$path"
+          done < <(git ls-files -- "${specs[@]}" | grep -aiE -e "$pattern" || true)
+
+          while IFS= read -r match; do
+            file=${match%%:*}
+            rest=${match#*:}
+            number=${rest%%:*}
+            echo "::error file=$file,line=$number,title=Banned text in a file::${rest#*:}"
+            found=1
+          done < <(git grep -I -n -i -E -e "$pattern" -- "${specs[@]}" || true)
+
+          if [ "$found" -ne 0 ]; then
+            exit 1
+          fi
+          echo "No banned text found."
+
+  branch-name:
+    name: Branch follows branch/<topic>
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Warn when the head branch is not branch/<topic>
+        env:
+          HEAD_REF: ${{ github.head_ref }}
+        run: |
+          case "$HEAD_REF" in
+            branch/?*)
+              echo "$HEAD_REF follows branch/<topic>."
+              ;;
+            *)
+              echo "::warning title=Branch name::$HEAD_REF does not follow branch/<topic>. That is fine only when the assignment named the branch."
+              ;;
+          esac
