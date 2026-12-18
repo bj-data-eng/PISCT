@@ -51,13 +51,14 @@ text, and the branch name; [the check requirements](references/checks.md) state
 exactly what each job accepts and rejects. Use them to explain a failure or to
 check a title and body before opening a pull request.
 
-Banned text is the repository's own choice. Put one case-insensitive extended
-regular expression per line in `.github/hygiene/banned`, and one glob per line
-in `.github/hygiene/exempt` for paths whose names and contents are not checked,
-as git pathspec globs from the repository root (use `**/` to match at any
-depth); write a pattern so the file does not match itself, for example `[w]ord`.
-With no patterns the job passes. Ask the user for the list; never copy another
-repository's.
+Banned text is the user's choice. Ask, presenting [the suggested
+list](references/checks.md#suggested-banned-text) as the starting point, and
+write only the patterns and exemptions the user accepts. Put one
+case-insensitive extended regular expression per line in
+`.github/hygiene/banned`, and one glob per line in `.github/hygiene/exempt` for
+paths whose names and contents are not checked, as git pathspec globs from the
+repository root (use `**/` to match at any depth); write a pattern so the file
+does not match itself, for example `[w]ord`. With no patterns the job passes.
 
 Land the workflow through a pull request before the ruleset requires its checks.
 Nothing is required of that first pull request yet, so GitHub may refuse
@@ -88,21 +89,10 @@ change, this skill's own guide update among them, goes through a pull request.
 
 ## Labels
 
-Create these baseline tracker labels when they are missing, for review
-acceptance, scope exclusion, and scheduling priority, unless the guide or the
-user sets other names; leave existing labels unchanged:
-
-| Label | Colour | Description |
-| --- | --- | --- |
-| `review-clean` | `0e8a16` | Required review accepted for the issue's scope. |
-| `not-planned` | `cfd3d7` | Considered explicitly and excluded from the supported product scope. |
-| `P0` | `b60205` | Scheduling priority P0 (highest). |
-| `P1` | `d93f0b` | Scheduling priority P1. |
-| `P2` | `fbca04` | Scheduling priority P2. |
-| `P3` | `c5def5` | Scheduling priority P3 (lowest). |
-
-Ownership and component labels depend on the repository's structure; create them
-only from the user's direction or the guide.
+Labels are the user's choice. Ask, presenting
+[the suggested labels](references/labels.md) as a starting list, and create only
+the ones the user accepts that are missing. Leave existing labels unchanged.
+Record the accepted label dimensions in the guide.
 
 ## Security And Actions
 
