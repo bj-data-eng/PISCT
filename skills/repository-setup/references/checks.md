@@ -57,6 +57,42 @@ Paths matching a glob in `.github/hygiene/exempt` (git pathspec globs from the
 repository root, one per line) are skipped in the path and file checks, and so
 is `.github/hygiene/` itself. A failed read from GitHub fails the job.
 
+## Suggested Banned Text
+
+This is the list the convention's repositories use; offer it as the starting
+point. The first two patterns name development tools, so text, commits, and
+files say what changed rather than which tool helped; the rest are words kept
+out of the project's prose and identifiers. Drop a pattern the repository must
+contain, such as a tool name in a repository that integrates with that tool.
+
+`.github/hygiene/banned`:
+
+```text
+# Development tool names
+[c]odex
+[c]laude
+# Words kept out of prose and identifiers
+[h]onest
+[n]obody
+[g]enuine
+```
+
+`.github/hygiene/exempt`:
+
+```text
+**/README
+**/README.*
+references/**
+.claude/skills/**
+.gitignore
+```
+
+README files may name the tools, retained specification captures under
+`references/` keep their original wording, a local tool folder's committed skill
+links keep their paths, and `.gitignore` may name the local tool folder it
+ignores. Each exemption skips every pattern, in both the path and the content
+checks. Remove an exemption the repository does not need.
+
 ## Branch follows branch/\<topic\>
 
 The job passes on every branch. It warns when the head branch does not start
