@@ -319,8 +319,11 @@ linked into the sole executable. Packages also contain plugin metadata, skills,
 documentation, the project license, NOTICE, and third-party license material.
 Release metadata records component versions as optional build information;
 installation and updates do not use them as acceptance criteria. Current
-distributions contain no startup hooks; validation still recognizes a hook file in historical
-packages for upgrades.
+release packages contain no hooks; the package contract still recognizes a hook file in
+historical packages for upgrades. The repository's `hooks/hooks.json` is read by Claude
+Code, which installs the plugin from the repository: after a compaction or a clear, in a
+repository whose guide routes work to pisct skills, it reminds the agent to reload
+`pisct:coordination` and the guide. It runs no executable.
 
 ## Package contract
 
