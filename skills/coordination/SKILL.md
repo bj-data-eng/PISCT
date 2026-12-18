@@ -123,6 +123,7 @@ For an agent thread-capacity failure, use `pisct:thread-capacity-recovery`.
 | Repository guide or root README portal | `pisct:agents-template` or `pisct:readme-template` |
 | Issues, labels, closure, or the record of accepted review | `pisct:tracking` |
 | Branch, pull request, landing, or readback | `pisct:pull-requests` |
+| GitHub repository settings, rulesets, checks, or labels | `pisct:repository-setup` |
 | Pausing or resuming work | `pisct:pause-resume` |
 | Human-readable technical documentation | `pisct:documentation-writing` |
 | Dependency attribution and accompanying licenses | `pisct:attribution` |

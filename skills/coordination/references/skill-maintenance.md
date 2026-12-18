@@ -62,6 +62,7 @@ the authorized scope.
 | `pisct:agents-template`, `pisct:readme-template` | Repository authority discovery versus human adoption/documentation navigation. |
 | `pisct:tracking` | Issue tracker, label, closure, and review-record discipline; the target repository's guide owns its tracker and label dimensions. |
 | `pisct:pull-requests` | The branch, readiness, landing, readback, and recovery convention for pull requests, including the unlanded-branch exception to history rewriting; a repository's guide records only what differs. |
+| `pisct:repository-setup` | GitHub settings, the default-branch ruleset, the hygiene workflow, and tracker labels that the pull-request and tracking conventions assume. |
 | `pisct:pause-resume` | Local pause handoffs and reconciliation on resume. |
 | `working-material.md` | Scratch, captured output, build-cache retention, and cleanup, shared by coordination, pull requests, and pause/resume. |
 | `pisct:attribution` | Source-backed NOTICE.md and licenses/ material within the caller's inventory and acquisition scope. |

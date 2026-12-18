@@ -1,0 +1,4 @@
+interface:
+  display_name: "Repository Setup"
+  short_description: "Set up or audit a GitHub repository for PISCT"
+  default_prompt: "Use $pisct:repository-setup to audit this repository against the PISCT delivery convention."
