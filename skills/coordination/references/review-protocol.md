@@ -28,7 +28,8 @@ Inspect the complete supplied scope first, then affected direct callers,
 providers, public surfaces, and owned generated sources needed to decide its
 criteria. Broaden only from a concrete requirement or ownership boundary.
 Unrelated pre-existing defects do not expand a bounded review; report an
-owning-boundary observation only when it materially affects the reviewed result.
+owning-boundary observation as a finding only when it materially affects the
+reviewed result, and otherwise list it as set aside.
 Do not invent another review level or require a cadence the caller did not choose.
 
 ## Verify Sources And Evidence
@@ -117,8 +118,12 @@ severity, evidence, limitations, command outcomes, or cleanup status.
 Return a self-contained report containing the review objective and complete
 scope, source or revision basis, result, findings ordered by severity, evidence
 inspected, commands and outcomes, limitations or residual risk, and cleanup
-status. Stop when every applicable criterion has sufficient evidence; another
-pass needs new evidence, a changed scope, or an unresolved finding.
+status. List each behavior or defect you noticed and set aside as outside the
+supplied scope or criteria, one line each with the reason, so the caller decides
+it; an empty list means you set nothing aside. A set-aside line is not a finding
+and does not expand the review. Stop when every applicable criterion has
+sufficient evidence; another pass needs new evidence, a changed scope, or an
+unresolved finding.
 
 ## Cleanup
 
