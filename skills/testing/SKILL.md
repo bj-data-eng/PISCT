@@ -50,11 +50,12 @@ evidence never substitutes for required behavioral evidence.
 
 ## Test-First Implementation Loop
 
-For a wholly new API with no existing callable boundary that can express its
-required behavior, implement the API in functional form alongside tests derived
-from independent requirements. Do not manufacture RED with stubs, compilation
-failures, or unrelated failing tests. Disclose the absence of executable
-preimplementation RED; these tests establish behavior, not a prior regression.
+For a new API, or a new part of an existing one, with no existing callable
+boundary that can express its required behavior, implement it in functional form
+alongside tests derived from independent requirements. Do not manufacture RED
+with stubs, compilation failures, or unrelated failing tests. Disclose the
+absence of executable preimplementation RED; these tests establish behavior, not
+a prior regression.
 
 Otherwise, within the caller's authorized implementation scope, before changing
 production behavior:
@@ -173,11 +174,12 @@ not an automatic repository-wide suite. A behavior-preserving
 rename, reformat, or internal reorganization must not invalidate the test unless
 that structure is the declared contract.
 
-If the intended test did not execute or RED cannot be demonstrated, do not report
-regression evidence. Classify the supported result as verified new API behavior
-without preimplementation RED, characterization for observed existing behavior,
-structural-contract for a declared artifact check, or unsupported when the
-intended test did not run or the evidence does not establish the claim.
+If the intended test did not execute or RED cannot be demonstrated, do not
+report regression evidence. Classify the supported result as verified new API
+behavior, including a new part of an existing API, without preimplementation
+RED, characterization for observed existing behavior, structural-contract for a
+declared artifact check, or unsupported when the intended test did not run or
+the evidence does not establish the claim.
 
 Report the claim and authority, focused RED and GREEN commands and outcomes,
 their exact commits when applicable, affected command matrix, any exact-artifact
