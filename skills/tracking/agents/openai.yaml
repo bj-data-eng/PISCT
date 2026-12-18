@@ -1,0 +1,4 @@
+interface:
+  display_name: "Tracking"
+  short_description: "Keep issues, labels and review records current"
+  default_prompt: "Use $pisct:tracking to update the current issue and its labels within the authorized scope."

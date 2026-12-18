@@ -15,7 +15,7 @@ repository guide contains none of them.
 | `[[domain-summary]]` | Concrete implementation and public-contract ownership proven by README and source. |
 | `[[boundary-exclusions]]` | Nearest responsibilities owned by callers, hosts, services, or separately scoped repositories. |
 | `[[compatibility-policy]]` | Project decision established under `pisct:invariants`, Dependencies And Compatibility; supported contracts and versions, or explicitly none. |
-| `[[administration-conventions]]` | Optional conventions `pisct:administration` reads: the tracker and its label dimensions, required checks, scratch location, and any branch, merge, or landing convention that differs from that skill's; omit the section when none is established. |
+| `[[administration-conventions]]` | Optional conventions that `pisct:tracking`, `pisct:pull-requests`, and `pisct:pause-resume` read: the tracker and its label dimensions, required checks, scratch location, and any branch, merge, or landing convention that differs from `pisct:pull-requests`; omit the section when none is established. |
 | `[[fact-rows]]` | Current authoritative source paths for identity, entry points, dependencies, checks, and generated artifacts when present. |
 | `[[command-lines]]` | Commands supported by manifests or tracked task, check, or CI configuration. |
 | `[[command-notes]]` | Optional constraints required to interpret commands safely; remove when absent. |

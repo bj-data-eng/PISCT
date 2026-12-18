@@ -14,7 +14,8 @@ authorized Git commands through `pisct:process`; preserve hooks, signing,
 unrelated work, and published history. Validate each authored logical commit's
 proposal and exact Git readback through `pisct:git-commits`.
 
-Push without rewriting remote history. Read the configured remote back and prove
+Push without rewriting remote history; `pisct:pull-requests` owns the one
+exception, for a branch that has not landed. Read the configured remote back and prove
 the exact candidate is published and fetchable; a local object or successful
 push exit alone is insufficient. Retain the candidate, target, command outcomes,
 resulting local state, remote observation, and remaining blockers.

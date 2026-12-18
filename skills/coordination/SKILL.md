@@ -126,7 +126,9 @@ For an agent thread-capacity failure, use `pisct:thread-capacity-recovery`.
 | Consolidation/decomposition or a disputed finding | `pisct:architectural-review` or `pisct:adjudication` |
 | Version work or lint policy | `pisct:versioning` or `pisct:clippy` |
 | Repository guide or root README portal | `pisct:agents-template` or `pisct:readme-template` |
-| Issue tracker, labels, pull requests, working material, or pause/resume handoff | `pisct:administration` |
+| Issues, labels, closure, or the record of accepted review | `pisct:tracking` |
+| Branch, pull request, landing, or readback | `pisct:pull-requests` |
+| Pausing or resuming work | `pisct:pause-resume` |
 | Human-readable technical documentation | `pisct:documentation-writing` |
 | Dependency attribution and accompanying licenses | `pisct:attribution` |
 | Authorized command execution or commit creation | `pisct:process` or `pisct:git-commits` |
@@ -176,11 +178,9 @@ Create authorized logical commits at coherent validated points, with proposed
 and actual-message validation under `pisct:git-commits`. Standing authority
 includes amending unpublished commits. Do not batch unrelated
 changes into one commit or infer publication authority. Close every owned process
-and account for delegated cleanup before handoff. Retain reusable Cargo build
-artifacts across completed tasks. Run `cargo clean` when explicitly requested,
-when disk-pressure advice calls for cleanup, or when needed to resolve an
-evidenced artifact problem. Coordinate cleanup with active workers and preserve
-artifacts needed by outstanding verification or packaging.
+and account for delegated cleanup before handoff. Follow
+[working material and caches](references/working-material.md) for scratch
+files, build caches, and cleanup.
 
 Return the outcome, exact artifacts/commits, observed verification and review
 results, preserved unrelated work, cleanup state, and any remaining blocker or

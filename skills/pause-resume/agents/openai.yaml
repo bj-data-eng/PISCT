@@ -1,0 +1,4 @@
+interface:
+  display_name: "Pause And Resume"
+  short_description: "Hand work off and pick it back up"
+  default_prompt: "Use $pisct:pause-resume to pause this work so it can be continued later."

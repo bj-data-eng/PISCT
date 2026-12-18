@@ -59,7 +59,10 @@ the authorized scope.
 | `pisct:git-commits` | Commit syntax, semantic message checks, and validation workflow. |
 | `pisct:versioning`, `pisct:clippy` | Version and lint-policy discipline; caller selects timing and report destination. |
 | `pisct:agents-template`, `pisct:readme-template` | Repository authority discovery versus human adoption/documentation navigation. |
-| `pisct:administration` | Issue tracker, label, working-material, and pause/resume discipline, and the default branch, landing, and readback convention for pull requests; the target repository's guide owns its tracker, labels, checks, and any differing convention. |
+| `pisct:tracking` | Issue tracker, label, closure, and review-record discipline; the target repository's guide owns its tracker and label dimensions. |
+| `pisct:pull-requests` | The branch, readiness, landing, readback, and recovery convention for pull requests, including the unlanded-branch exception to history rewriting; a repository's guide records only what differs. |
+| `pisct:pause-resume` | Local pause handoffs and reconciliation on resume. |
+| `working-material.md` | Scratch, captured output, build-cache retention, and cleanup, shared by coordination, pull requests, and pause/resume. |
 | `pisct:attribution` | Source-backed NOTICE.md and licenses/ material within the caller's inventory and acquisition scope. |
 | `pisct:pragmatic-rust`, `pisct:pragmatic-typescript` | Adapted language guideline indexes cited by rule ID; repository policy takes precedence. |
 
