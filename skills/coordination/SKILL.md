@@ -45,9 +45,7 @@ coverage, ownership, and genuine prerequisites. Reconcile affected active
 assignments and update existing tracking within the task's write authority.
 Acceptance, repetition, or a prior review does not by itself make those choices
 binding. Honor the available user instructions and the caller's authorized brief.
-Handoffs should distinguish explicit constraints from agent-selected methods;
-workers need not reconstruct the original conversation. Link general workflow
-to its owning skill instead of restating it in plans.
+Link general workflow to its owning skill instead of restating it in plans.
 Update the operative plan in its existing authorized home when decisions change,
 replacing obsolete sections rather than appending corrections. Continuation uses
 the current approach, remaining requirements, and unresolved questions.
@@ -92,20 +90,16 @@ remain required at every effort level where applicable.
 
 - Inherit context when important scattered decisions are costly to reconstruct.
 - Use a clean context for self-contained work, noisy histories, or independent
-  judgment. Supply a sufficient neutral brief; an empty context is not evidence.
+  judgment. Supply its brief under `pisct:worker-brief`; an empty context is not
+  evidence.
 - Reuse an agent for coherent follow-up when its knowledge remains current.
   Reuse retains its biases and prior authorship; it cannot become a fresh reviewer
   merely by receiving a new instruction.
 - Independent reviews require a fresh reviewer uninvolved in the reviewed work.
-  Give requirements, exact artifacts/range, evidence, and the matching rubric;
-  do not supply a persuasive implementation conclusion as the expected verdict.
 
-A brief establishes scope, ownership, acceptance, available evidence,
-prohibited changes, commit authority,
-and expected result; do not repeat history already supplied and still relevant.
-Tell implementation agents they share the workspace and must preserve others'
-edits. Context isolation is not filesystem isolation: coordinate disjoint writes
-or use authorized worktrees, and give reviewers a stable target.
+Write every brief, and every new assignment to a running agent, with
+`pisct:worker-brief`. Context isolation is not filesystem isolation: coordinate
+disjoint writes or use authorized worktrees, and give reviewers a stable target.
 
 After dispatch, perform independent work or use available event waits. Exchange
 factual updates and process results promptly; do not poll unchanged state or
@@ -117,6 +111,7 @@ For an agent thread-capacity failure, use `pisct:thread-capacity-recovery`.
 
 | Work | Direct skill |
 | --- | --- |
+| Brief for a subagent or another session | `pisct:worker-brief` |
 | Read-only repository question | `pisct:investigation` |
 | Diagnosis or failed correction | `pisct:debugging` |
 | Scoped implementation | `pisct:worker` |
@@ -134,11 +129,12 @@ For an agent thread-capacity failure, use `pisct:thread-capacity-recovery`.
 | Authorized command execution or commit creation | `pisct:process` or `pisct:git-commits` |
 
 Load only the discipline being performed; a coordinator need not preload a
-child's rubric. The same agent may invoke a focused skill directly. For skill
+child's rubric beyond what `pisct:worker-brief` reads before a brief. The same agent may invoke a focused skill directly. For skill
 changes read `references/skill-maintenance.md`; for an established integration
 repository read `references/integration.md`; for a durable cross-repository
 transfer read `references/handoff-contracts.md`; for authorized publication read
-`references/publication.md`. Reuse unchanged instructions still in context.
+`references/publication.md`. Reuse unchanged instructions still in context,
+except for the fresh read `pisct:worker-brief` requires before each brief.
 
 ## Verify And Complete
 
