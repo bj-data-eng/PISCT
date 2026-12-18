@@ -15,7 +15,7 @@ repository guide contains none of them.
 | `[[domain-summary]]` | Concrete implementation and public-contract ownership proven by README and source. |
 | `[[boundary-exclusions]]` | Nearest responsibilities owned by callers, hosts, services, or separately scoped repositories. |
 | `[[compatibility-policy]]` | Project decision established under `pisct:invariants`, Dependencies And Compatibility; supported contracts and versions, or explicitly none. |
-| `[[subagent-model-policy]]` | Project decision established under `pisct:coordination`, Delegate Deliberately; selected model or assignment-specific selection rules and allowed alternatives. |
+| `[[administration-conventions]]` | Optional conventions that `pisct:tracking`, `pisct:pull-requests`, and `pisct:pause-resume` read: the tracker and its label dimensions, required checks, scratch location, and any branch, merge, or landing convention that differs from `pisct:pull-requests`; omit the section when none is established. |
 | `[[fact-rows]]` | Current authoritative source paths for identity, entry points, dependencies, checks, and generated artifacts when present. |
 | `[[command-lines]]` | Commands supported by manifests or tracked task, check, or CI configuration. |
 | `[[command-notes]]` | Optional constraints required to interpret commands safely; remove when absent. |
@@ -23,7 +23,7 @@ repository guide contains none of them.
 
 Adjust grammar around a resolved field rather than preserving awkward template
 syntax. Omit an inapplicable field. Report a source conflict instead of guessing.
-An unknown compatibility or subagent model decision is unresolved, not inapplicable.
+An unknown compatibility decision is unresolved, not inapplicable.
 
 ## Repository Layout
 
@@ -74,9 +74,12 @@ grants write authority there.
 
 [[compatibility-policy]]
 
-## Subagent Models
+## Administration
 
-[[subagent-model-policy]]
+[[administration-conventions]]
+
+Include this section only when current repository evidence or the user
+establishes the conventions. Record what the repository has adopted.
 
 ## Generated Artifacts
 

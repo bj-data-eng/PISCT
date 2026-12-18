@@ -185,7 +185,8 @@ only with explicit amend authority and no dependent concurrent work. Do not amen
 a commit already used as a review, integration, publication, or dependent-work
 basis without explicit authority covering those consequences; otherwise create
 a corrective commit or return the conflict. Never rewrite or force-push published
-history. Temporary autosquash subjects must not survive into reviewed or published
+history; `pisct:pull-requests` owns the one exception, for a branch that has not
+landed. Temporary autosquash subjects must not survive into reviewed or published
 candidates.
 
 For message-only work, return the proposed subject, body requirement, trailers,

@@ -1,0 +1,4 @@
+interface:
+  display_name: "Pull Requests"
+  short_description: "Open, update and land pull requests"
+  default_prompt: "Use $pisct:pull-requests to open the pull request for this branch and see it land."
