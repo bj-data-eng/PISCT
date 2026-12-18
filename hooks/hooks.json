@@ -1,0 +1,17 @@
+{
+  "description": "After a compaction or a clear, remind the agent to reload pisct:coordination and the repository guide. Context only; it runs no executable.",
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "compact|clear",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "echo 'If this repository guide routes work to pisct skills: the conversation context was just compacted or cleared, and only fragments of skill and guide text remain. Before any other step, including answering or resuming work, load the pisct:coordination skill and read the repository guide (AGENTS.md) in full. Before each kind of work, load the focused skill that coordination routes it to, and use pisct:worker-brief before writing any brief. Do not work from memory of a skill or the guide.'",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}
