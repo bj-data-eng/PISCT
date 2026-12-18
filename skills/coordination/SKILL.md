@@ -71,21 +71,13 @@ active engineering or handoff purpose, preserving required product provenance.
 ## Delegate Deliberately
 
 Do useful bounded work locally and delegate independent work when it improves
-time or quality. Before first delegation, establish the project's subagent model
-policy from existing user direction or resolve it with the user, then record it
-in `AGENTS.md`: the selected model or assignment-specific selection rules and any
-allowed alternatives. Reuse an existing recorded decision; revisit only when
-requirements or model availability change. A required unavailable model is a
-blocker, not permission for silent substitution. In read-only work, report a
-missing decision to the caller instead of editing policy.
-Use actual available launch capabilities; no custom profile installation is
-required or authorized by this skill.
+time or quality. Use actual available launch capabilities; no custom profile
+installation is required or authorized by this skill.
 
-Select reasoning effort for each assignment from its reasoning demands, not its
-role alone. Explicitly set the selected model and `reasoning_effort` on every
-subagent launch. Choose a context mode that permits those overrides and supply
-the necessary context. Use these starting points, then reassess when conflicting
-requirements, unexpected complexity, or verification findings warrant more effort:
+Where a launch lets you choose reasoning effort, select it for each assignment
+from its reasoning demands, not its role alone. Use these starting points, then
+reassess when conflicting requirements, unexpected complexity, or verification
+findings warrant more effort:
 
 | Effort | Typical assignment |
 | --- | --- |
@@ -94,7 +86,7 @@ requirements, unexpected complexity, or verification findings warrant more effor
 | `high` | Ambiguous requirements, complex correctness reasoning, cross-component tradeoffs, and final integration review |
 | `xhigh` | Especially difficult architectural decisions or unusually complex composed behavior |
 
-Use levels supported by the selected model. Do not assign blanket effort levels
+Use levels the launch supports. Do not assign blanket effort levels
 by role. Clear scope, source evidence, acceptance criteria, and independent review
 remain required at every effort level where applicable.
 
