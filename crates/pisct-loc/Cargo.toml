@@ -13,7 +13,7 @@ walkdir = "2.5"
 cargo_metadata = "0.18"
 thiserror = "1.0"
 serde = { version = "1.0", features = ["derive"] }
-gix = { version = "=0.80.0", default-features = false, features = ["basic", "blob-diff", "excludes", "revparse-regex"] }
+gix = { version = "=0.83.0", default-features = false, features = ["basic", "blob-diff", "excludes", "revparse-regex", "sha1"] }
 imara-diff = "0.1.8"
 ra_ap_syntax = "=0.0.349"
 tempfile = "3.10"

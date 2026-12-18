@@ -54,7 +54,7 @@ This product depends on get-size2 0.10.1 by Denis Kerp and Nicolas:
 The selected package supplies MIT license text; its manifest also declares
 Apache-2.0 as an alternative, without accompanying Apache license material.
 
-This product depends on gix 0.80.0 by Sebastian Thiel:
+This product depends on gix 0.83.0 by Sebastian Thiel:
 
 * License: [MIT](licenses/gitoxide/LICENSE-MIT) OR [Apache-2.0](licenses/gitoxide/LICENSE-APACHE)
 * Homepage: [gitoxide](https://github.com/GitoxideLabs/gitoxide)

@@ -749,6 +749,7 @@ impl gix::objs::Find for PendingObjects<'_> {
             buffer.extend_from_slice(bytes);
             Ok(Some(gix::objs::Data {
                 kind: gix::objs::Kind::Blob,
+                hash_kind: self.repo.object_hash(),
                 data: buffer,
             }))
         } else {
