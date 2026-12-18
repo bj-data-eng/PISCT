@@ -14,7 +14,8 @@ branch and target covers pushing the branch, creating the pull request, and
 enabling auto-merge. Follow
 [authorized landing and publication](../coordination/references/publication.md)
 for candidate verification and readback; `pisct:testing` and `pisct:git-commits`
-own the commits inside it. A repository's guide may record a different branch
+own the commits inside it. Pull requests leave PISCT's commit, publication, and
+review requirements unchanged. A repository's guide may record a different branch
 pattern, merge method, or required checks; otherwise use the convention below.
 
 Unless the assignment names a branch, branch from current `origin/main` as

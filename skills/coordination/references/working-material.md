@@ -27,7 +27,8 @@ workers and preserve artifacts needed by outstanding verification or packaging.
 After publication or a settled operation, retire consumed owned scratch inputs,
 duplicate source copies, and intermediate captures within cleanup authority.
 Before relying on Git recovery, establish the source commit or blob and account
-for local differences. Keep final scoped review evidence needed for later
+for local differences. A historical preservation hash records a checkpoint; it
+does not make every guarded file a permanent retention requirement. Keep final scoped review evidence needed for later
 composition, unresolved findings, and unfinished drafts.
 
 When reorganizing retained evidence, preserve immutable bytes and verify moved or
