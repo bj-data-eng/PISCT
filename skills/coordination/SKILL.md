@@ -126,6 +126,7 @@ For an agent thread-capacity failure, use `pisct:thread-capacity-recovery`.
 | Consolidation/decomposition or a disputed finding | `pisct:architectural-review` or `pisct:adjudication` |
 | Version work or lint policy | `pisct:versioning` or `pisct:clippy` |
 | Repository guide or root README portal | `pisct:agents-template` or `pisct:readme-template` |
+| Issue tracker, labels, pull requests, working material, or pause/resume handoff | `pisct:administration` |
 | Human-readable technical documentation | `pisct:documentation-writing` |
 | Dependency attribution and accompanying licenses | `pisct:attribution` |
 | Authorized command execution or commit creation | `pisct:process` or `pisct:git-commits` |

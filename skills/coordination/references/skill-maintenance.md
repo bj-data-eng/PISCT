@@ -60,6 +60,7 @@ the authorized scope.
 | `pisct:git-commits` | Commit syntax, semantic message checks, and validation workflow. |
 | `pisct:versioning`, `pisct:clippy` | Version and lint-policy discipline; caller selects timing and report destination. |
 | `pisct:agents-template`, `pisct:readme-template` | Repository authority discovery versus human adoption/documentation navigation. |
+| `pisct:administration` | Issue tracker, label, pull-request, working-material, and pause/resume discipline; the target repository's guide owns its conventions. |
 | `pisct:attribution` | Source-backed NOTICE.md and licenses/ material within the caller's inventory and acquisition scope. |
 | `pisct:pragmatic-rust`, `pisct:pragmatic-typescript` | Adapted language guideline indexes cited by rule ID; repository policy takes precedence. |
 

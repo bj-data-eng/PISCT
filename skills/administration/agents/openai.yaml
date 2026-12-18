@@ -1,0 +1,4 @@
+interface:
+  display_name: "Repository Administration"
+  short_description: "Administer issues, labels, pull requests and handoffs"
+  default_prompt: "Use $pisct:administration to administer the current issue, its labels and its pull request within the authorized scope."
