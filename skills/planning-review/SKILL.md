@@ -46,7 +46,7 @@ not the caller's decision to adopt the plan.
 - Each delivery unit has a cohesive outcome, required context, owning repository
   scope, observable exit evidence, and handoff. A dependency names the smallest
   sufficient prerequisite; it does not require completion of an entire larger
-  unit unless that complete outcome is genuinely needed.
+  unit unless that complete outcome is needed.
 - Sequence material explains dependency structure instead of duplicating
   implementation instructions.
 - Future detail is permitted when justified. Prefer enough near-term detail to
@@ -65,7 +65,7 @@ not the caller's decision to adopt the plan.
   and cadence in the candidate.
 - Source scopes name repositories explicitly and respect ownership, API, feature,
   toolchain, artifact, integration, and safety boundaries.
-- Publication, process cleanup, and genuine blockers are observable; prose
+- Publication, process cleanup, and blockers are observable; prose
   progress does not substitute for the candidate's declared completion evidence.
 
 ## Replacement Planning
@@ -75,7 +75,7 @@ the supplied base. Preserve product commitments, requirement coverage, meaningfu
 references, unaffected work, and explicit human constraints. Combining, splitting,
 moving, or reordering agent-defined work is valid when justified by current
 evidence and within caller authority; prior issuance or acceptance does not make
-its structure permanent. Check for lost requirements, genuine prerequisite
+its structure permanent. Check for lost requirements, prerequisite
 violations, and active ownership conflicts. Do not require later execution
 bindings or remediation completion before the candidate itself can be judged.
 Advice is not implementation authority.

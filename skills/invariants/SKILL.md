@@ -44,7 +44,7 @@ semantics aligned. Prefer semantic types and errors; use traits, enums, typestat
 and newtypes only when their constraints justify them.
 
 Name APIs for their semantic roles. Do not use version or temporal qualifiers
-solely to distinguish successive designs; retain them for genuine domain,
+solely to distinguish successive designs; retain them for domain,
 protocol, format, lifecycle, or required external-contract distinctions.
 
 Expose intentional public front doors and keep internals private. Classify a

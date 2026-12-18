@@ -50,7 +50,7 @@
 //! convention); `.top(N).filter(...)` filters within an already-truncated
 //! slice. `total` and `total_items` always describe the underlying data
 //! set, not the post-filter/post-top slice — that lets the footer render
-//! "top X of Y" honestly.
+//! "top X of Y".
 //!
 //! ## The response also carries what the request failed to do
 //!
@@ -242,7 +242,7 @@ impl ReportQuerySet<Locs, CountReportMetadata> {
     ///
     /// `total_items` is intentionally NOT updated — it tracks the row count
     /// before any *user-driven* truncation (`top` and `filter`), so the
-    /// footer can render "top X of Y" honestly even when the visible slice
+    /// footer can render "top X of Y" even when the visible slice
     /// is filtered down. The full data set is still summarized in `total`.
     #[must_use]
     pub fn filter(self, preds: &[Predicate]) -> Self {
@@ -975,7 +975,7 @@ mod tests {
     #[test]
     fn test_filter_preserves_total_and_total_items() {
         // total_items should still reflect the pre-filter row count, so the
-        // table footer can render "top X of Y" honestly.
+        // table footer can render "top X of Y".
         let result = sample_count_result_three_crates();
         let qs = CountQuerySet::from_result(
             &result,

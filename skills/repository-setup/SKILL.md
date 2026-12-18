@@ -83,9 +83,9 @@ gh api -X POST repos/OWNER/REPO/rulesets --input RULESET_FILE
 
 Update an existing ruleset for the default branch with `PUT` on its id instead
 of adding a second one. When the guide requires reviews or further checks, add
-them to this ruleset. With no bypass actors, nobody can push to the default
-branch directly once the ruleset is active, administrators included: every later
-change, this skill's own guide update among them, goes through a pull request.
+them to this ruleset. With no bypass actors, the active ruleset rejects direct
+pushes to the default branch, administrators included: every later change, this
+skill's own guide update among them, goes through a pull request.
 
 ## Labels
 

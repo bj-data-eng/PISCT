@@ -16,7 +16,7 @@ Rules in this section:
 As a general rule, making APIs easier to use for humans also makes them easier to use by AI.
 If you follow the guidelines in this book, you should be in good shape.
 
-Rust's strong type system is a boon for agents, as their lack of genuine understanding can often be
+Rust's strong type system is a boon for agents, as their lack of understanding can often be
 counterbalanced by comprehensive compiler checks, which Rust provides in abundance.
 
 With that said, there are a few guidelines which are particularly important to help make AI coding in Rust more effective:

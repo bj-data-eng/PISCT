@@ -46,7 +46,7 @@ policy. Plan acceptance does not make its implementation approach immutable.
 Departing from the plan's issue decomposition, grouping, dependency
 order, sequencing, delegation, or command choices is not a blocking finding when
 requirement coverage and equivalent sufficient evidence are preserved. Preserve
-genuine prerequisites, explicit human execution constraints, and required
+prerequisites, explicit human execution constraints, and required
 engineering checks.
 
 Reuse check evidence only when its source, relevant inputs, configuration,
