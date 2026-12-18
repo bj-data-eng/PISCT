@@ -51,6 +51,34 @@ Explicit `pisct self update` updates a recognized managed installation from a
 validated release using Rust, `gh`, and Codex's plugin CLI. It preserves ledger
 storage and retains recovery state until plugin and executable readback succeeds.
 
+## Administration
+
+`pisct:tracking`, `pisct:pull-requests`, and `pisct:pause-resume` read these
+conventions; `pisct:repository-setup` sets up the labels, checks, and ruleset.
+
+The tracker is GitHub issues in `bj-data-eng/PISCT`.
+
+| Dimension | Labels and assignment |
+| --- | --- |
+| Review | `review-clean` records accepted required review for the issue's scope. |
+| Scope | `not-planned` marks work considered and excluded from the product. |
+| Priority | At most one of `P0`, `P1`, `P2`, `P3`, highest to lowest; leave it unset when unknown. |
+| Kind | `requirement` and `source question`, alongside GitHub's default labels. |
+| Ownership | One of `crate-owned`, `cross-crate`, or `root-owned` once the owner is known. |
+| Components | One label per crate (`pisct-cli`, `pisct-commit`, `pisct-dashboard`, `pisct-db`, `pisct-host`, `pisct-ledger`, `pisct-loc`, `pisct-process`) and `skills` for the skill bundle. Tag every component with work in scope. |
+
+Pull requests land by the `pisct:pull-requests` convention without differences.
+The "default branch" ruleset requires the four checks of
+[PR hygiene](.github/workflows/pr-hygiene.yml): "Title is a valid merge
+subject", "One closing keyword per issue", "No banned text in the pull request,
+commits, paths or files", and "Branch follows branch/<topic>".
+[`.github/hygiene/banned`](.github/hygiene/banned) lists three words; the
+development tool names are not banned, since this repository integrates with
+those tools.
+
+Keep owned drafts, captured output, and handoffs in the ignored `tmp/` folder at
+the repository root, one subdirectory per topic or issue.
+
 ## Generated artifacts
 
 The native `bin/pisct` (`bin/pisct.exe` on Windows) executable and `release/` archives are generated and Git-ignored. The dashboard remains a library linked into `pisct`; current packages contain only that executable and record all eight component versions as informational metadata. Build and package through the owning `checks/` scripts; never hand-edit generated package output. Installation validates the incoming package and copies it only after its manual-removal and collision checks pass.
