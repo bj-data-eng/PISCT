@@ -150,7 +150,8 @@ for limits and cleanup boundaries.
 ## Validate merged changes and publish
 
 Use this procedure when you are authorized to validate or release a merged
-change. GitHub does not start CI on pushes or pull requests. The three manual
+change. GitHub does not start CI on pushes or pull requests; pull requests run
+only the hygiene checks. The three manual
 workflows accept only `main`; review and focused local checks precede the merge.
 The [native checks reference](reference.md#native-development-and-release-checks)
 defines the suites and package validation.

@@ -423,7 +423,8 @@ There are exactly three manually dispatched workflows:
 [Windows CI](../.github/workflows/windows.yml), and
 [Release](../.github/workflows/release.yml). They require `main` and verify that
 the checked-out commit equals the dispatch commit before acquiring tools or
-dependencies. Pushes and pull requests do not start workflows.
+dependencies. Pushes and pull requests do not start them; pull requests run
+only the [PR hygiene](../.github/workflows/pr-hygiene.yml) checks.
 
 Routine validation runs locally on each native platform. The remote CI workflows
 are optional fallbacks when needed. Each checks only its named platform:

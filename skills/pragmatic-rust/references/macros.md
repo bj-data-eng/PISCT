@@ -134,7 +134,7 @@ use proc_macro2::TokenStream;
 pub fn my_macro(attr: TokenStream, item: TokenStream) -> TokenStream { ... }
 ```
 
-These can come with regular [insta](https://insta.rs/) or similar snapshot tests, and are then exported as genuine proc macros via a `foo_proc` crate like so:
+These can come with regular [insta](https://insta.rs/) or similar snapshot tests, and are then exported as proc macros via a `foo_proc` crate like so:
 
 ```rust,ignore
 #[proc_macro_attribute]
