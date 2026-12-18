@@ -47,6 +47,7 @@ the authorized scope.
 | Owner | Responsibility |
 | --- | --- |
 | `pisct:coordination` | Coordination and adaptive delegation. |
+| `pisct:worker-brief` | The content of a brief for a subagent or another session, written from the current skill and guide text. |
 | `pisct:thread-capacity-recovery` | Capability-aware subagent capacity recovery and bounded retries. |
 | `pisct:planning` | Explicitly requested plan authoring and saving to an authorized destination. |
 | `pisct:invariants` | Shared engineering constraints. |

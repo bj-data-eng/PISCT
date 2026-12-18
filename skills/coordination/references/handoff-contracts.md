@@ -11,7 +11,7 @@ handoff registry. Include only the applicable evidence below.
 
 | Transfer | Required information |
 | --- | --- |
-| Work directive | Objective; exact source and owning repositories/revisions; permitted write/read scope; relevant requirements; acceptance; checks; non-goals; commit/publication authority; stop condition. |
+| Work directive | The brief `pisct:worker-brief` requires, with the exact owning repositories and revisions and a stop condition. |
 | Source candidate | Exact immutable reviewed commit; named repository/remote/branch; publication/readback and fetchability when required; covered requirements; reviews and unresolved findings; verification and source/configuration basis; compatibility effects and receiving-owner work. |
 | Integration promotion | Exact source candidates and integration commit; owned pointer/adapter/generated changes; composition/failure checks; required reviews; authorized publication/readback; unrelated state preserved. |
 | Blocker | Owning repository and target; observed state; exact failed precondition and evidence; preserved work/residue; authority or evidence needed for the smallest resolving action. |

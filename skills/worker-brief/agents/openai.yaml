@@ -1,0 +1,4 @@
+interface:
+  display_name: "Worker Brief"
+  short_description: "Write agent briefs from the current skills"
+  default_prompt: "Use $pisct:worker-brief to write the brief for this assignment before launching the agent."
