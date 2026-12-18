@@ -8,7 +8,7 @@ description: Open, update, and land a pull request by one convention - branch na
 Changes land on the default branch, `main` below, through pull requests. A pull
 request publishes one cohesive outcome for integration into `main`. It is not a
 progress record, review record, or decision home. Opening, updating, and merging
-one each require publication authority for that branch and target. Follow
+one require publication authority for that branch and target. Follow
 [authorized landing and publication](../coordination/references/publication.md)
 for candidate verification and readback; `pisct:testing` and `pisct:git-commits`
 own the commits inside it. A repository's guide may record a different branch
