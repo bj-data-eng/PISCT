@@ -7,25 +7,21 @@ description: Administer a repository's issue tracker, labels, pull requests, loc
 
 Administer the records around authorized work: the issue tracker, its labels and
 relationships, pull requests, local working material, and pause/resume handoffs.
-The caller owns authority to write to the tracker, to open, update, or merge a
-pull request, and to delete material; this skill grants none of it. Use the
-focused PISCT skills for engineering and review.
+Use the focused PISCT skills for engineering and review.
 
 This skill supplies discipline, not conventions. Read the repository's guide for
 its tracker, label names and dimensions, branch naming, merge and update method,
 required checks, readiness rule, scratch location, and recovery procedures. When
 an action depends on a convention the guide does not record, establish it from
 the user's direction and the repository's observable practice, such as existing
-labels, branch rules, and recent landed history. Do not import another
-repository's convention. Ask when the alternatives differ materially, and report
-a missing convention rather than recording one without write authority.
+labels, branch rules, and recent landed history.
 
 ## Issues As The Progress Record
 
 Where the repository tracks work in an issue tracker, its issues, labels, state,
 and native relationships are the progress record for completed and actionable
 future work. The coordinator owns issue and label updates within the user's
-authority. Do not build a parallel progress record in a ledger, local files, or
+authority. Do not build a parallel progress record in local files or
 comments.
 
 An issue states the outcome, acceptance criteria, ownership boundaries, and
@@ -64,8 +60,7 @@ than guessing. Apply at most one label of a mutually exclusive dimension, and
 replace the old one when an authorized decision changes it. Assign only an
 established value; leave an unknown one unset. Label what is actually in scope,
 not everything an issue mentions, and preserve legitimate historical labels on
-closed issues. Create a label or a label category only where the guide or the
-user authorizes it; a new label does not authorize the work it names.
+closed issues.
 
 Close completed work as completed once its authorized scope and required reviews
 are satisfied. Close explicitly excluded work as not planned. Closure alone
@@ -75,8 +70,7 @@ Name the repository explicitly in every tracker write, and read identifiers
 rather than guessing them. Trust a successful issue or label update without
 routine readback; inspect state when an update fails, its outcome is uncertain,
 or work resumes. Retain an uncertain write's input until its outcome is
-reconciled. Tracker workflow settings, branch rules, and automation remain
-user-owned; changing them requires explicit authorization.
+reconciled. Workflow settings remain user-owned; changing them requires explicit authorization.
 
 ## Pull Requests
 
@@ -96,8 +90,7 @@ issue and only the last closes it.
 
 Follow the repository's readiness rule. When the guide records none, read the
 target branch's rules and the host's merge settings before creating the pull
-request, and report what could not be established; do not assume that an
-unrecorded rule means none applies. Where a pull request can land without a
+request. Where a pull request can land without a
 further decision, through auto-merge, a merge queue, or the guide's rule,
 creating it is the landing decision, drafts included. Complete the
 implementation, required independent reviews, and local verification against the
@@ -129,8 +122,7 @@ target holds exactly the verified head, with the tree, parents, and subject the
 repository's merge method produces, and that the host records the pull request
 as merged. If the target holds the change but the host does not record the pull
 request as merged, do not push to its branch: on GitHub that closes it unmerged
-for good. Follow the repository's recovery procedure, or report the state when
-none is recorded. Confirm the head-branch disposition the repository expects.
+for good. Follow the repository's recovery procedure. Confirm the head-branch disposition the repository expects.
 Remove local branches, worktrees, and build caches only with cleanup authority.
 
 ## Review Records And Working Material
