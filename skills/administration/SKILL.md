@@ -10,8 +10,8 @@ relationships, pull requests, local working material, and pause/resume handoffs.
 Use the focused PISCT skills for engineering and review.
 
 This skill supplies discipline, not conventions. Read the repository's guide for
-its tracker, label names and dimensions, branch naming, merge and update method,
-required checks, readiness rule, scratch location, and recovery procedures. When
+its tracker, label names and dimensions, required checks, scratch location, and
+any landing convention that differs from the one under Pull Requests. When
 an action depends on a convention the guide does not record, establish it from
 the user's direction and the repository's observable practice, such as existing
 labels, branch rules, and recent landed history.
@@ -74,56 +74,94 @@ reconciled. Workflow settings remain user-owned; changing them requires explicit
 
 ## Pull Requests
 
-A pull request publishes one cohesive outcome for integration. It is not a
+Changes land on the default branch, `main` below, through pull requests. A pull
+request publishes one cohesive outcome for integration into `main`. It is not a
 progress record, review record, or decision home. Opening, updating, and merging
 one each require publication authority for that branch and target. Follow
 [authorized landing and publication](../coordination/references/publication.md)
 for candidate verification and readback; `pisct:testing` and `pisct:git-commits`
-own the commits inside it.
+own the commits inside it. A repository's guide may record a different branch
+pattern, merge method, or required checks; otherwise use the convention below.
 
-By default one pull request completes one issue. It may carry several logical
-commits that share one outcome and verification. Do not open one per commit or
-step, and do not batch unrelated outcomes. Split an issue too large for one
-reviewable pull request into parts that are each a complete, independently
-verified outcome, and record the split on the issue; earlier parts reference the
-issue and only the last closes it.
+Unless the assignment names a branch, branch from current `origin/main` as
+`branch/<topic>`, where the topic is a short kebab-case name for the outcome. A
+pull request may carry several logical commits that share one outcome and
+verification; do not batch unrelated outcomes. By default one pull request
+completes one issue. Several issues share one only when they are small and
+change the same code for the same reason.
 
-Follow the repository's readiness rule. When the guide records none, read the
-target branch's rules and the host's merge settings before creating the pull
-request. Where a pull request can land without a
-further decision, through auto-merge, a merge queue, or the guide's rule,
-creating it is the landing decision, drafts included. Complete the
-implementation, required independent reviews, and local verification against the
-current target first. Only checks that need an existing pull request may remain
-pending. Do not rely on time after creation to finish work, fix findings, or
-decide whether it should land.
+Create a pull request only when it is ready to be merged: its outcome is
+complete, implemented, independently reviewed with the findings fixed on the
+branch, and verified against current `origin/main`. Complete implementation,
+required independent reviews, and local verification before creation. Keep
+implementation testing and independent engineering reviews local; the host's
+required checks supplement that evidence. Only checks that require an existing
+pull request may remain pending. This rule also applies to draft pull requests.
+With auto-merge enabled, assume the pull request can merge as soon as required
+platform checks pass; do not rely on time after creation to finish work, fix
+findings, or decide whether it should land. Do not open one per commit or step.
+If an issue is too large for one reviewable pull request, split it into parts
+that are each a complete, independently verified outcome. Earlier parts use
+`Refs #N`, the last part uses `Closes #N`, and the split is recorded on the
+issue.
 
-When the host builds the landed commit subject from the pull request title,
-validate the title before creation as the subject it will become, including any
-suffix the host appends, against the repository's commit-message rules. A subject
-landed on a protected branch cannot be corrected. The body states the change,
-public impact, and verification evidence. Keep decisions and judgment calls on
-the owning issue; the body may link them.
+The title supplies the merge-commit subject by default, with GitHub appending
+the pull request number. Validate the title against the repository's
+commit-message requirements before creating the pull request, as the subject it
+will become: the title followed by ` (#999)`. A title of 65 characters or fewer
+keeps that subject within the 72-character limit; `main` is never rewritten, so
+a subject that is too long cannot be corrected after landing. The body states
+the change, public impact, and verification evidence. Keep decisions and
+judgment calls on the owning issue; the body may link them.
 
-A closing keyword closes its issue when the change reaches the default branch.
-Use one only where closure authority covers that issue and its required review
-is satisfied and recorded. Give each closed issue its own closing line, because
-GitHub links only the first issue of a list, and use a non-closing reference for
-every other issue the pull request concerns.
+A closing keyword in the body or a `Closes:` commit trailer closes its issue
+when the change reaches `main`. Use one only where closure authority covers that
+issue and its required review is satisfied, with the review record applied by
+the coordinator before creating the pull request. Give each such issue its own
+`Closes #N` line in the body, because GitHub links only the first issue of a
+list. Use `Refs #N` for every other issue the pull request concerns.
 
-Bring a branch up to date by the repository's method and re-run the verification
-that update invalidates. Before changing the head of a pull request set to land
-automatically, or when a failure invalidates its readiness, disable that
-automation. Correct the branch, repeat the affected verification and independent
-reviews, and enable it again only when the new head is ready to land.
+`main` is published history: never rebase, amend, or force-push it. Until a
+branch lands, its history may be rewritten, including after it is pushed, when
+that makes the landed history truthful, for example to split a commit whose
+message misdescribes it. This takes precedence over the general rule in
+`pisct:git-commits` against rewriting published history, for branches only.
+Bring a branch up to date by rebasing it onto `origin/main` and force-pushing
+it; never merge `origin/main` into a branch. Each landing then forms one merge
+bubble on the current tip of `main`, with no crossing lines. After a rebase,
+re-run the verification the rebase invalidates. Tracked files cite no branch
+commit SHAs, because a rebase replaces them; describe a measurement by its
+method and inputs, or cite a commit already on `main`.
 
-Monitor required checks and the landing through completion. Read back that the
-target holds exactly the verified head, with the tree, parents, and subject the
-repository's merge method produces, and that the host records the pull request
-as merged. If the target holds the change but the host does not record the pull
-request as merged, do not push to its branch: on GitHub that closes it unmerged
-for good. Follow the repository's recovery procedure. Confirm the head-branch disposition the repository expects.
-Remove local branches, worktrees, and build caches only with cleanup authority.
+Land by merge commit only; never squash or rebase-merge. Read the target
+branch's rules and the host's merge settings before creating the pull request.
+Creating a ready pull request starts the required checks. Enable auto-merge for
+that pull request with the merge-commit method only after confirming its current
+branch head is ready to land, with all required local verification and
+independent reviews complete. Repository-level availability alone does not
+enable auto-merge for each pull request. Once required checks pass, GitHub
+merges using the pull request title and deletes the remote head branch. No
+custom merge commit or manual merge command is required. Monitor the checks and
+automatic landing through completion. Disable auto-merge before changing the
+branch head or when a failure invalidates readiness. Correct the branch, repeat
+affected local verification and independent reviews, and enable auto-merge again
+only when the new head is ready to land. If `main` moves first and the branch
+becomes out of date, rebase it onto current `origin/main`, re-run invalidated
+verification, and update the pull request.
+
+After the merge, read back `main`: its first parent is the previous `main`, its
+second parent is the verified branch head, its tree equals the branch tree, and
+its subject uses the pull request title with the pull request number suffix.
+Also read back that GitHub records the pull request as merged
+(`gh api repos/<owner>/<repo>/pulls/N -q .merged` is `true`). If `main` holds
+the merge but the pull request is not recorded as merged, never push to its
+branch: pushing closes it unmerged for good. Revert the merge through a pull
+request whose body ends with a `Reverts: <full sha>` trailer, since GitHub
+builds the merge message from the title and the body, then land the original
+commits again, cherry-picked onto the reverted `main`, in a new pull request
+whose tree matches the reviewed head. Confirm the remote head branch was
+deleted; it stays restorable from the pull request. Remove local branches,
+worktrees, and build caches only with cleanup authority.
 
 ## Review Records And Working Material
 

@@ -9,10 +9,9 @@ edits do not install skills, models, native executables, or workspace registrati
 Skills must contain no repository-specific instructions or descriptions. This
 applies to entrypoints, references, templates, examples, and interface metadata.
 Do not embed any repository's identity, architecture, component inventory, paths,
-local policies, verification gates, or delivery conventions, including those of
-the repository that develops PISCT. Obtain such facts and requirements from the
+local policies, or verification gates, including those of the repository that
+develops PISCT. Obtain such facts and requirements from the
 target repository's current instructions and source when performing the task.
-Do not turn a repository-local rule into a universal rule by removing its name.
 
 PISCT as a plugin is distinct from its development repository. Guidance for using
 the plugin's skills, CLI, ledger, and other capabilities is allowed. Reusable
@@ -60,7 +59,7 @@ the authorized scope.
 | `pisct:git-commits` | Commit syntax, semantic message checks, and validation workflow. |
 | `pisct:versioning`, `pisct:clippy` | Version and lint-policy discipline; caller selects timing and report destination. |
 | `pisct:agents-template`, `pisct:readme-template` | Repository authority discovery versus human adoption/documentation navigation. |
-| `pisct:administration` | Issue tracker, label, pull-request, working-material, and pause/resume discipline; the target repository's guide owns its conventions. |
+| `pisct:administration` | Issue tracker, label, working-material, and pause/resume discipline, and the default branch, landing, and readback convention for pull requests; the target repository's guide owns its tracker, labels, checks, and any differing convention. |
 | `pisct:attribution` | Source-backed NOTICE.md and licenses/ material within the caller's inventory and acquisition scope. |
 | `pisct:pragmatic-rust`, `pisct:pragmatic-typescript` | Adapted language guideline indexes cited by rule ID; repository policy takes precedence. |
 
