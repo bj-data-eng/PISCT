@@ -181,13 +181,13 @@ build(msrv): raise Rust version to 1.97
 ## Correction
 
 A message defect does not authorize history rewriting. Amend unpublished work
-only with explicit amend authority and no dependent concurrent work. Do not amend
-a commit already used as a review, integration, publication, or dependent-work
-basis without explicit authority covering those consequences; otherwise create
-a corrective commit or return the conflict. Never rewrite or force-push published
-history; `pisct:pull-requests` owns the one exception, for a branch that has not
-landed. Temporary autosquash subjects must not survive into reviewed or published
-candidates.
+only with amend authority, explicit or standing under `pisct:coordination`, and
+no dependent concurrent work. Do not amend a commit already used as a review,
+integration, publication, or dependent-work basis without explicit authority
+covering those consequences; otherwise create a corrective commit or return the
+conflict. Never rewrite or force-push published history; `pisct:pull-requests`
+owns the one exception, for a branch that has not landed. Temporary autosquash
+subjects must not survive into reviewed or published candidates.
 
 For message-only work, return the proposed subject, body requirement, trailers,
 and validation result.
