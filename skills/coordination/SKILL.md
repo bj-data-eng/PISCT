@@ -118,6 +118,7 @@ or no longer needed.
 | Work | Direct skill |
 | --- | --- |
 | Brief for a subagent or another session | `pisct:worker-brief` |
+| Text others read: commits, pull requests, issues, and tracked files | [Public text](references/public-text.md) |
 | Read-only repository question | `pisct:investigation` |
 | Diagnosis or failed correction | `pisct:debugging` |
 | Scoped implementation | `pisct:worker` |

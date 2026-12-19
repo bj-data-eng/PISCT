@@ -47,7 +47,9 @@ will become: the title followed by ` (#999)`. A title of 65 characters or fewer
 keeps that subject within the 72-character limit; `main` is never rewritten, so
 a subject that is too long cannot be corrected after landing. The body states
 the change, public impact, and verification evidence. Keep decisions and
-judgment calls on the owning issue; the body may link them.
+judgment calls on the owning issue; the body may link them. Write the title,
+body, and commit messages under
+[public text](../coordination/references/public-text.md).
 
 A closing keyword in the body or a `Closes:` commit trailer closes its issue
 when the change reaches `main`. Use one only where closure authority covers that
@@ -64,9 +66,7 @@ in `pisct:git-commits` and the publication reference, for branches only.
 Bring a branch up to date by rebasing it onto `origin/main` and force-pushing
 it; never merge `origin/main` into a branch. Each landing then forms one merge
 bubble on the current tip of `main`, with no crossing lines. After a rebase,
-re-run the verification the rebase invalidates. Tracked files cite no branch
-commit SHAs, because a rebase replaces them; describe a measurement by its
-method and inputs, or cite a commit already on `main`.
+re-run the verification the rebase invalidates.
 
 Land by merge commit only; never squash or rebase-merge. Read the target
 branch's rules and the host's merge settings before creating the pull request.

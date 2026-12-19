@@ -64,6 +64,7 @@ the authorized scope.
 | `pisct:pull-requests` | The branch, readiness, landing, readback, and recovery convention for pull requests, including the unlanded-branch exception to history rewriting; a repository's guide records only what differs. |
 | `pisct:repository-setup` | GitHub settings, the default-branch ruleset, the hygiene workflow, and tracker labels that the pull-request and tracking conventions assume. |
 | `pisct:pause-resume` | Local pause handoffs and reconciliation on resume. |
+| `public-text.md` | Rules for text others read: no owner details, no tool attribution or local paths, no emphasis words or history framing, minimal provenance, and commit hashes only once landed. |
 | `working-material.md` | Scratch, captured output, build-cache retention, and cleanup, shared by coordination, pull requests, and pause/resume. |
 | `pisct:attribution` | Source-backed NOTICE.md and licenses/ material within the caller's inventory and acquisition scope. |
 | `pisct:pragmatic-rust`, `pisct:pragmatic-typescript` | Adapted language guideline indexes cited by rule ID; repository policy takes precedence. |

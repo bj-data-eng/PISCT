@@ -27,7 +27,9 @@ rewrite, or publish. The convention is a closed extension of
    the diff requires unrelated types/scopes, split only with existing authority;
    otherwise return the conflict.
 3. Compose the subject, necessary body, and applicable immutable trailers. Do
-   not encode tests, verdicts, projection state, mutable status, or agent identity.
+   not encode tests, verdicts, projection state, mutable status, or agent identity,
+   and write the message under
+   [public text](../coordination/references/public-text.md).
 4. Apply the Validation procedure below to the proposal and exact Git readback.
 5. With commit authority, use normal Git porcelain without bypassing hooks;
    confirm one intentional logical change from the actual object and diff.
