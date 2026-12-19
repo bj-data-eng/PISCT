@@ -66,7 +66,8 @@ repository navigation. Respect existing page locations; if an authorized heading
 or path change breaks incoming links, repair the affected links within scope or
 report the remaining navigation work.
 
-Use ordinary GitHub-renderable Markdown: hierarchical headings, paragraphs,
+Write under [public text](../coordination/references/public-text.md). Use
+ordinary GitHub-renderable Markdown: hierarchical headings, paragraphs,
 lists, tables where useful, and language-tagged fenced examples. Do not require
 site-specific macros, includes, tabs, or a documentation build to understand the
 page. Adapt editorial patterns from other documentation without importing its

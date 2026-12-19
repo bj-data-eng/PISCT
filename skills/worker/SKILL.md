@@ -59,15 +59,18 @@ exit is evidence only when the intended test or behavior actually ran. Missing
 tooling or dependencies do not authorize acquisition.
 
 Inspect status, the complete changed-file inventory, and the detailed diff.
-Remove only owned temporary instrumentation and residue. If the caller authorized
-commits, make coherent validated commits using `pisct:git-commits` and report
-their read-back identities. Without commit authority, leave changes uncommitted.
-Never push, merge, publish, or rewrite history automatically.
+Remove only owned temporary instrumentation and residue. If the caller
+authorized commits, make coherent validated commits using `pisct:git-commits` as
+the work proceeds, not one commit at the end, and report their read-back
+identities. Without commit authority, leave changes uncommitted. Never push,
+merge, publish, or rewrite history automatically.
 
 ## Return The Result
 
-Terminate and await every process or session you started. Cleanup failure is an
-operational blocker, not a test failure; unknown processes are not kill targets.
+Terminate and await every process or session you started, including background
+commands, monitors, and waits, and list any you could not stop. Cleanup failure
+is an operational blocker, not a test failure; unknown processes are not kill
+targets. Send the result once.
 
 Return a self-contained implementation result containing:
 

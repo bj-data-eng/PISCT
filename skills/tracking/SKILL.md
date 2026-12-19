@@ -24,7 +24,9 @@ authority. Do not build a parallel progress record in local files or
 comments.
 
 An issue states the outcome, acceptance criteria, ownership boundaries, and
-relevant sources. State engineering decisions and requirements directly in issue
+relevant sources. Write issue text under
+[public text](../coordination/references/public-text.md). State engineering
+decisions and requirements directly in issue
 bodies and comments; do not attribute them to the user or narrate the
 conversation that established them. Own a shared capability once and link
 dependent work to that owner. Parent-child relationships describe scope;

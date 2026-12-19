@@ -127,7 +127,8 @@ unresolved finding.
 
 ## Cleanup
 
-Terminate and await every process or session you started before returning.
+Terminate and await every process or session you started, including background
+commands, monitors, and waits, before returning, and send the report once.
 Remove only review-owned temporary residue when that removal is within the
 caller's authority. Cleanup failure is an operational blocker, not a failed
 assertion. Never kill or remove unknown processes, files, installations, or
