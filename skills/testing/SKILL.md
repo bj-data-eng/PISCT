@@ -75,7 +75,7 @@ production behavior:
    commit the complete correction.
    Preserve the RED checkpoint in its ancestry; do not squash it into GREEN or
    rewrite existing history to manufacture test-first evidence. When rewriting
-   an unlanded branch, as `pisct:git-commits` allows, keep each fix-round RED and
+   an unlanded branch, as `pisct:pull-requests` allows, keep each fix-round RED and
    its fix as their own pair after the GREEN commit they correct; squash only
    commits that have no RED of their own. Refactor while the focused behavior
    remains green.
