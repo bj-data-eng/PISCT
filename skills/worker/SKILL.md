@@ -66,8 +66,10 @@ Never push, merge, publish, or rewrite history automatically.
 
 ## Return The Result
 
-Terminate and await every process or session you started. Cleanup failure is an
-operational blocker, not a test failure; unknown processes are not kill targets.
+Terminate and await every process or session you started, including background
+commands, monitors, and waits, and list any you could not stop. Cleanup failure
+is an operational blocker, not a test failure; unknown processes are not kill
+targets. Send the result once.
 
 Return a self-contained implementation result containing:
 

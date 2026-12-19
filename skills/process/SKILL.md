@@ -83,6 +83,14 @@ directly; it stays attached to its terminal until the native application closes.
    A child can itself return these codes: use the wrapper's stderr diagnostic to
    distinguish provenance. A cleanup failure blocks handoff, not a test assertion.
 
+A wait is a command too. Wait for a file, a log line, or another process only
+through `pisct run --timeout-seconds N -- sh -c '...'`, or report the check as
+outstanding instead. Never run a bare `until`, `while`, or `sleep` loop, in the
+foreground or in the background, and never a keep-alive shell such as
+`sleep N; echo tick`. A command started in the background through `pisct run`
+notifies its owner when it exits; do not poll it. A long run started once in the
+background is fine; extra waits and heartbeats around it are not.
+
 ## Boundary
 
 On macOS/Linux, the wrapper retains the command's process-group identity until

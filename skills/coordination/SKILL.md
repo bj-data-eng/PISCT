@@ -107,6 +107,12 @@ abandon owned work. A returned finding may require planning refinement, not an
 automatic scope expansion or another implementation pass.
 For an agent thread-capacity failure, use `pisct:thread-capacity-recovery`.
 
+An agent that sends the same report again, or reports that it is waiting on its
+own background work, has left a wait or background command running. At the
+first repeat, find and stop that work, or stop the agent once its report is in,
+and correct the brief that allowed it. Stop each agent once its work is accepted
+or no longer needed.
+
 ## Route The Actual Discipline
 
 | Work | Direct skill |
