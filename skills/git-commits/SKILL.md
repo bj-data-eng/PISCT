@@ -36,7 +36,7 @@ rewrite, or publish. The convention is a closed extension of
    Chain the validator and the commit
    (`pisct commit validate --file F && git commit -F F`) so an invalid message is
    never committed. Never use `git stash`, whose stack every worktree and session
-   shares; set work aside in a temporary commit.
+   shares; set work aside in a temporary commit with a valid message.
 6. Return full SHA or `not-created`, exact message, parsed trailers, paths,
    proposed/readback validation, semantic checks, and any blocker. This evidence
    neither grants review acceptance nor publication.

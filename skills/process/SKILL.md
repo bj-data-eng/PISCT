@@ -55,7 +55,8 @@ directly; it stays attached to its terminal until the native application closes.
 1. Resolve the authorized command, repository working directory, and a realistic
    time limit from its owning task or repository guidance. This skill does not
    select test scope or increase authority.
-2. Run one foreground wrapper and retain its exact terminal/session handle:
+2. Run one foreground wrapper, or one background wrapper as the waiting rule
+   below allows, and retain its exact terminal/session handle:
 
    ```sh
    pisct run --timeout-seconds 900 -- cargo test --offline --locked -p package
@@ -83,13 +84,13 @@ directly; it stays attached to its terminal until the native application closes.
    A child can itself return these codes: use the wrapper's stderr diagnostic to
    distinguish provenance. A cleanup failure blocks handoff, not a test assertion.
 
-A wait is a command too. Wait for a file, a log line, or another process only
-through `pisct run --timeout-seconds N -- sh -c '...'`, or report the check as
-outstanding instead. Never run a bare `until`, `while`, or `sleep` loop, in the
-foreground or in the background, and never a keep-alive shell such as
-`sleep N; echo tick`. A command started in the background through `pisct run`
-notifies its owner when it exits; do not poll it. A long run started once in the
-background is fine; extra waits and heartbeats around it are not.
+A wait for a file, a log line, or another process is a command too. Run it
+through `pisct run --timeout-seconds N`, with the shell or interpreter the wait
+needs as its authorized command, or report the check as outstanding instead.
+Never run a bare `until`, `while`, or `sleep` loop, and never a keep-alive shell
+such as `sleep N; echo tick`. Where the host notifies the session when a
+background command exits, one long `pisct run` may run in the background instead
+of the foreground; do not poll it or add waits and heartbeats around it.
 
 ## Boundary
 

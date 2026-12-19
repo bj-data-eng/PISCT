@@ -108,10 +108,10 @@ automatic scope expansion or another implementation pass.
 For an agent thread-capacity failure, use `pisct:thread-capacity-recovery`.
 
 An agent that sends the same report again, or reports that it is waiting on its
-own background work, has left a wait or background command running. At the
-first repeat, find and stop that work, or stop the agent once its report is in,
-and correct the brief that allowed it. Stop each agent once its work is accepted
-or no longer needed.
+own background work, has left a wait or background command running. At the first
+repeat, find and stop that work, or stop the agent once its report is in, and
+correct the brief that allowed it. Stop an agent once its work is accepted and
+no follow-up for it remains.
 
 ## Route The Actual Discipline
 
@@ -156,13 +156,15 @@ Reuse successful evidence only while its relevant source, requirements, command
 definition, and toolchain/configuration remain current; explain reuse.
 
 The implementer's run after its last change is the verification evidence.
-Between changes, run the focused checks of what changed; run the full affected
-checks once, on the final tree. The coordinator does not rebuild earlier commits
-to confirm RED or GREEN and does not rerun checks over code that has not changed
-since they ran: missing or contradictory evidence goes back to the implementer or
-becomes a reviewer's finding. Before landing, run only what has not yet run on
-the current code or what a later change invalidated. A rerun added as a
-workaround ends with the work that needed it; do not carry it into later work.
+Between changes, run the focused checks of what changed, as `pisct:testing`
+describes for each GREEN; run the full affected checks once, on the final tree.
+Unless the task requires independent execution, the coordinator does not rebuild
+earlier commits to confirm RED or GREEN and does not rerun checks over code that
+has not changed since they ran: missing or contradictory evidence goes back to
+the implementer or becomes a reviewer's finding. Before landing, run only what
+has not yet run on the current code or what a later change invalidated. A rerun
+added as a workaround ends with the work that needed it; do not carry it into
+later work.
 
 Before resource-intensive builds or tests, run `pisct host status` directly. Use
 its recommendations to adjust concurrency, defer heavy work, or investigate
@@ -190,12 +192,12 @@ transcript; combine related suggestions when they share one actionable cause.
 Create authorized logical commits at coherent validated points, with proposed
 and actual-message validation under `pisct:git-commits`. Commit as the work
 proceeds, at each coherent point, rather than holding a large uncommitted change
-through verification or review; fix what verification finds in later commits. Standing authority
-includes amending unpublished commits. Do not batch unrelated
-changes into one commit or infer publication authority. Close every owned process
-and account for delegated cleanup before handoff. Follow
-[working material and caches](references/working-material.md) for scratch
-files, build caches, and cleanup.
+through verification or review; fix what verification finds in later commits.
+Standing authority includes amending unpublished commits. Do not batch unrelated
+changes into one commit or infer publication authority. Close every owned
+process and account for delegated cleanup before handoff. Follow [working
+material and caches](references/working-material.md) for scratch files, build
+caches, and cleanup.
 
 Return the outcome, exact artifacts/commits, observed verification and review
 results, preserved unrelated work, cleanup state, and any remaining blocker or

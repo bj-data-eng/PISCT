@@ -46,8 +46,8 @@ decision it is.
 
 For an independent review, give the requirements, the exact artifacts or range,
 the evidence, including the implementer's commands and results, and the matching
-review skill. Leave any rerun to the reviewer's judgment under `pisct:testing`,
-and do not supply the author's conclusion or an expected verdict.
+review skill. Reruns follow `pisct:testing` and the commands the brief
+authorizes. Do not supply the author's conclusion or an expected verdict.
 
 ## Route Lessons To Their Owners
 

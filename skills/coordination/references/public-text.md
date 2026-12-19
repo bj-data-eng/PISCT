@@ -12,9 +12,10 @@ repository's guide and checks may add rules, such as banned words.
 - Do not attribute the work to a development tool, agent, or model, and add no
   "Generated with" line or tool co-author trailer. Name no local path, such as a
   scratch folder or worktree; describe evidence by its content.
-- State the current fact concisely, without emphasis words or history and
-  future framing such as "was", "now", "no longer", or "will". Delete an
-  emphasis word rather than replacing it with a synonym.
+- Use no emphasis words; delete one rather than replacing it with a synonym.
+- In tracked files, state the current fact concisely, without history or future
+  framing such as "was", "now", "no longer", or "will". A commit message or pull
+  request body may explain what changed and why.
 - Record provenance as the repository records it for comparable work:
   incorporated third-party code gets its origin records, and original work gets
   no statement about what it was not derived from.
