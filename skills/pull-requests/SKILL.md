@@ -22,7 +22,9 @@ Unless the assignment names a branch, branch from current `origin/main` as
 `branch/<topic>`, where the topic is a short kebab-case name for the outcome. A
 pull request may carry several logical commits that share one outcome and
 verification; do not batch unrelated outcomes. By default one pull request
-completes one issue. Several issues share one only when they are small and
+completes one issue. Push the branch when it is created and after each commit,
+so the work in progress is visible and kept. Several issues share one only when
+they are small and
 change the same code for the same reason.
 
 Create a pull request only when it is ready to be merged: its outcome is

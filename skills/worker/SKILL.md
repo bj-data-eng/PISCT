@@ -60,8 +60,8 @@ tooling or dependencies do not authorize acquisition.
 
 Inspect status, the complete changed-file inventory, and the detailed diff.
 Remove only owned temporary instrumentation and residue. If the caller authorized
-commits, make coherent validated commits using `pisct:git-commits` and report
-their read-back identities. Without commit authority, leave changes uncommitted.
+commits, make coherent validated commits using `pisct:git-commits` as the work
+proceeds, not one commit at the end, and report their read-back identities. Without commit authority, leave changes uncommitted.
 Never push, merge, publish, or rewrite history automatically.
 
 ## Return The Result

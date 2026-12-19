@@ -188,7 +188,9 @@ the problem, benefit, and relevant source location rather than the review
 transcript; combine related suggestions when they share one actionable cause.
 
 Create authorized logical commits at coherent validated points, with proposed
-and actual-message validation under `pisct:git-commits`. Standing authority
+and actual-message validation under `pisct:git-commits`. Commit as the work
+proceeds, at each coherent point, rather than holding a large uncommitted change
+through verification or review; fix what verification finds in later commits. Standing authority
 includes amending unpublished commits. Do not batch unrelated
 changes into one commit or infer publication authority. Close every owned process
 and account for delegated cleanup before handoff. Follow

@@ -74,7 +74,9 @@ production behavior:
    evidence within the caller's command scope, and, in commit-based delivery,
    commit the complete correction.
    Preserve the RED checkpoint in its ancestry; do not squash it into GREEN or
-   rewrite existing history to manufacture test-first evidence. Refactor while
+   rewrite existing history to manufacture test-first evidence. When folding a
+   branch before it lands, keep each fix-round RED and its fix as their own pair
+   after GREEN; fold only commits that have no RED of their own. Refactor while
    the focused behavior remains green.
 6. If a defect's original symptom or focused RED persists, follow the
    failed-correction procedure in `pisct:debugging` with the new evidence.

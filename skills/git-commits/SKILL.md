@@ -33,6 +33,10 @@ rewrite, or publish. The convention is a closed extension of
 4. Apply the Validation procedure below to the proposal and exact Git readback.
 5. With commit authority, use normal Git porcelain without bypassing hooks;
    confirm one intentional logical change from the actual object and diff.
+   Chain the validator and the commit
+   (`pisct commit validate --file F && git commit -F F`) so an invalid message is
+   never committed. Never use `git stash`, whose stack every worktree and session
+   shares; set work aside in a temporary commit.
 6. Return full SHA or `not-created`, exact message, parsed trailers, paths,
    proposed/readback validation, semantic checks, and any blocker. This evidence
    neither grants review acceptance nor publication.
