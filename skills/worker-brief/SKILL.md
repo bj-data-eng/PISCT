@@ -45,8 +45,9 @@ nor the guide states, write it as a task-specific constraint and say whose
 decision it is.
 
 For an independent review, give the requirements, the exact artifacts or range,
-the evidence, and the matching review skill. Do not supply the author's
-conclusion or an expected verdict.
+the evidence, including the implementer's commands and results, and the matching
+review skill. Leave any rerun to the reviewer's judgment under `pisct:testing`,
+and do not supply the author's conclusion or an expected verdict.
 
 ## Route Lessons To Their Owners
 
