@@ -118,6 +118,16 @@ current source establishes that topology.
   of Git.
 - Do not edit another repository, nested checkout, dependency pin, or integration
   pointer unless the caller explicitly authorizes it.
+- In the code a change touches, remove code that nothing can reach, a default
+  arm included: no caller, input, configuration or test, with the public
+  surface and outside callers counted. An input check at a boundary that
+  outside callers can reach stays. An internal parameter that every caller
+  fills is not optional. A mutant that survives because its branch cannot be
+  reached means the branch is removed.
+- Every changed text file ends with one newline; a generated file gets it from
+  its generator, which is fixed within scope or reported. When an item is
+  inserted beside a documented one, each doc comment still describes the item
+  it sits on.
 - Report an out-of-scope defect as an observation or owning-repository handoff;
   it does not expand the task. Executable unsafe in PISCT-governed Rust is the sole
   exception and blocks completion.
