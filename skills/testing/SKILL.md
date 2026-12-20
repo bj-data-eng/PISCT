@@ -62,7 +62,9 @@ production behavior:
 
 1. Create the smallest behavior-revealing test for the contract defined above.
 2. Run it and prove RED for the expected missing behavior or confirmed cause,
-   rather than setup, timing noise, or a different failure.
+   rather than setup, timing noise, or a different failure. Where a case the
+   brief names passes before the change, report that, find the case that
+   fails, and keep both tests.
 3. In an authorized commit-based workflow, atomically commit the applicable
    tests and necessary fixtures or test-only support before changing production
    behavior. Use `pisct:git-commits` for validation. Inspect the staged diff:

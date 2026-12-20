@@ -12,7 +12,10 @@ paths, source basis, constraints, required evidence, and requested deliverables.
 Inspect applicable repository policy, manifests, relevant source, and tests before
 editing. Resolve material ambiguity from current evidence when possible; return a
 bounded question or blocker when different answers would change product behavior,
-public compatibility, ownership, or authorized scope.
+public compatibility, ownership, or authorized scope. Check each decision the
+issue or brief records against current source before building on it; where one
+does not hold and current evidence cannot resolve it, return a blocker. Build
+nothing the issue or brief defers.
 
 The caller owns mutation, delegation, commit, amend, push, merge, and publication
 authority independently. Do not infer any of them from this skill, a checkout,
