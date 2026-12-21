@@ -1,9 +1,10 @@
 # One Of Each In A Sentence
 
 This rule applies to all prose output: replies, issues, pull requests, commit
-messages, documentation, skills and comments. It adds to ASD-STE100. STE
-requires one instruction in each sentence and one meaning for each word. This
-rule extends that requirement to every structure that a reader must resolve.
+messages, documentation, skills and comments. It adds to ASD-STE100
+(`pisct:asd-ste100`). STE requires one instruction in each sentence and one
+meaning for each word. This rule extends that requirement to every structure
+that a reader must resolve.
 
 ## The Rule
 
