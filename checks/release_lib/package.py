@@ -17,6 +17,7 @@ from lib.native_package import PackageValidator
 from lib.windows_image import WindowsImageError, require_standalone
 
 from .common import ReleaseError, command, redirected, regular_file, sha256
+from .previous import attestation_failure, changed_inputs, verify as verify_previous
 from .smoke import run as smoke
 from .source import BINARY, TARGET, Source, require_target
 
@@ -160,14 +161,37 @@ def build_cli(repository: Path, target_dir: Path, environment: dict[str, str]) -
         environment=environment,
         failure="native CLI build failed",
     )
+    _require_standalone(target_dir / TARGET / "native-release" / BINARY)
+
+
+def _require_standalone(executable: Path) -> None:
     if TARGET == "x86_64-pc-windows-msvc":
         try:
-            require_standalone(target_dir / TARGET / "native-release" / BINARY)
+            require_standalone(executable)
         except (WindowsImageError, OSError) as error:
             raise ReleaseError(f"Windows executable failed standalone import check: {error}") from error
 
 
-def _stage(source: Source, repository: Path, root: Path, target_dir: Path, validator: PackageValidator) -> None:
+def _executable(source: Source, repository: Path, work: Path, target_dir: Path,
+                environment: dict[str, str], previous: Path | None) -> Path:
+    """Return the directory that holds the package executable."""
+    if previous is not None:
+        verified = verify_previous(previous, source, work)
+        changed = changed_inputs(source.root, verified.commit, source.commit)
+        if changed:
+            print(f"Built the executable: {', '.join(changed)} changed since {verified.tag}.")
+        elif (failure := attestation_failure(verified, source.root)) is not None:
+            print(f"Built the executable: the attestation of {verified.tag} is not verified: {failure}")
+        else:
+            _require_standalone(verified.executable)
+            print(f"Reused the executable of {verified.tag}: its build inputs are unchanged "
+                  "and its attestation is verified.")
+            return verified.executable.parent
+    build_cli(repository, target_dir, environment)
+    return target_dir / TARGET / "native-release"
+
+
+def _stage(source: Source, repository: Path, root: Path, binaries: Path, validator: PackageValidator) -> None:
     contract = validator.contract()
     for relative in contract["required_files"]:
         if relative.startswith("bin/"):
@@ -176,7 +200,7 @@ def _stage(source: Source, repository: Path, root: Path, target_dir: Path, valid
     _copy_licenses(repository / "licenses", root / "licenses")
     _skills(repository / "skills", root / "skills")
     for name in contract["binary_names"]:
-        _copy_build_artifact(target_dir / TARGET / "native-release" / name, root / "bin" / name)
+        _copy_build_artifact(binaries / name, root / "bin" / name)
     rows = []
     for path in sorted(root.rglob("*")):
         if path.is_dir():
@@ -247,7 +271,7 @@ def _archive(root: Path, output: Path, mtime: int) -> None:
             compressed.unlink(missing_ok=True)
 
 
-def create(source: Source) -> tuple[Path, Path]:
+def create(source: Source, previous: Path | None) -> tuple[Path, Path]:
     require_target(source.root)
     work = Path(tempfile.mkdtemp(prefix="pisct-release-build-"))
     target_dir = work / "target"
@@ -258,10 +282,10 @@ def create(source: Source) -> tuple[Path, Path]:
     repository = None
     try:
         repository = _snapshot(source, work)
-        build_cli(repository, target_dir, environment)
-        validator = PackageValidator(target_dir / TARGET / "native-release" / BINARY)
+        binaries = _executable(source, repository, work, target_dir, environment, previous)
+        validator = PackageValidator(binaries / BINARY)
         stage.mkdir(mode=0o755)
-        _stage(source, repository, stage, target_dir, validator)
+        _stage(source, repository, stage, binaries, validator)
         smoke(stage, source.components["pisct-cli"])
         command(
             [sys.executable, repository / "checks/plugin-validation", "--package", stage],

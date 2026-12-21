@@ -167,12 +167,21 @@ defines the suites and package validation.
    inputs: Release uses that commit's manifest and runs its own package checks.
 3. Inspect the release result. Both native package builds must succeed, including
    their package and smoke checks, before publication creates the shared tag and
-   four release files. Temporary build artifacts expire after one day. If `main`
-   advances during the build, start a new release run for current main. Conflicting
-   tags or existing release bytes require reconciliation rather than replacement.
+   four release files. Each build job downloads the latest release's package for
+   its target. When the build inputs are unchanged since that release and the
+   package's build provenance attestation is verified, the job reuses its
+   executable; otherwise it builds one. The job log names the choice and its
+   reason. Each build job attests its own package. Temporary build artifacts
+   expire after one day. If `main` advances during the build, start a new
+   release run for current main. Conflicting tags or existing release bytes require
+   reconciliation rather than replacement.
 
 To build an archive locally without publishing, use `python checks/release` from
-a clean committed checkout on either supported native platform.
+a clean committed checkout on either supported native platform. To reuse the
+executable of an earlier release, add `--previous DIR`, where `DIR` holds only
+that release's archive and checksum for the native target. The checkout needs
+the full history and that release's tag, and `gh` needs access to the
+repository to verify the archive's attestation.
 
 ## Count source and compare changes
 

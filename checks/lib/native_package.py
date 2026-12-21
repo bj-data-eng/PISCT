@@ -1,7 +1,9 @@
 """Release-tool adapter to the package contract owned by the Rust CLI.
 
-The caller supplies an executable built from its trusted source snapshot. Never
-resolve a validator through PATH or execute a downloaded package to validate it.
+The caller supplies an executable built from its trusted source snapshot, or the
+executable of a downloaded release package after the package's build provenance
+attestation is verified. Never resolve a validator through PATH or execute any
+other downloaded package to validate it.
 """
 
 import json
