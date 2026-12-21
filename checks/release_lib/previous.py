@@ -1,8 +1,11 @@
 """Verify the previous release package and compare executable build inputs.
 
 A package reuses the previous release's executable only when that release is
-verified against its own checksum, metadata, and version tag, and when the build
-inputs at its source commit equal the build inputs at the release commit.
+verified against its own checksum, metadata, and version tag, when the build
+inputs at its source commit equal the build inputs at the release commit, and
+when its build provenance attestation is verified. The checksum and metadata
+come from the same release as the archive; only the attestation shows that the
+Release workflow of this repository built the archive from its source commit.
 """
 
 from __future__ import annotations
@@ -16,6 +19,7 @@ import tarfile
 
 from .artifacts import MAX_BYTES
 from .common import ReleaseError, command, regular_file, sha256
+from .publish import REPOSITORY
 from .source import BINARY, TARGET, Source
 
 
@@ -31,6 +35,8 @@ BUILD_INPUTS = (
     ".github/workflows/release.yml",
 )
 HISTORY = "the checkout needs the full history and tags"
+SIGNER_WORKFLOW = f"{REPOSITORY}/.github/workflows/release.yml"
+SOURCE_REF = "refs/heads/main"
 MAX_MEMBERS = 20000
 MAX_METADATA = 8 * 1024 * 1024
 ARCHIVE_NAME = re.compile(
@@ -42,6 +48,7 @@ ARCHIVE_NAME = re.compile(
 class Previous:
     version: str
     commit: str
+    archive: Path
     executable: Path
 
     @property
@@ -162,4 +169,26 @@ def verify(directory: Path, source: Source, work: Path) -> Previous:
     tag = f"v{version}"
     if _tag_commit(source, tag) != commit:
         raise ReleaseError(f"previous release source commit differs from the commit of tag {tag}")
-    return Previous(version, commit, executable)
+    return Previous(version, commit, archive, executable)
+
+
+def attestation_failure(previous: Previous, root: Path) -> str | None:
+    """Return why the archive's build provenance is not verified, or None."""
+    try:
+        command(
+            [
+                "gh", "attestation", "verify", previous.archive,
+                "--repo", REPOSITORY,
+                "--signer-workflow", SIGNER_WORKFLOW,
+                "--source-digest", previous.commit,
+                "--source-ref", SOURCE_REF,
+                "--deny-self-hosted-runners",
+            ],
+            cwd=root,
+            timeout=120,
+            failure="gh attestation verify",
+        )
+    except ReleaseError as error:
+        lines = [line.strip() for line in str(error).splitlines() if line.strip()]
+        return lines[-1] if lines else "gh attestation verify failed"
+    return None

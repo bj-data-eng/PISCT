@@ -367,6 +367,21 @@ class Fixture:
                 if not source.exists(): raise SystemExit(1)
                 shutil.copy2(source, destination / pattern)
                 raise SystemExit(0)
+            if args[:2] == ["attestation", "verify"]:
+                import hashlib
+                with open(args[2], "rb") as stream:
+                    digest = hashlib.sha256(stream.read()).hexdigest()
+                claim = {"digest": digest, "deny-self-hosted-runners": "--deny-self-hosted-runners" in args}
+                for flag in ("--repo", "--signer-workflow", "--source-digest", "--source-ref"):
+                    claim[flag[2:]] = args[args.index(flag) + 1] if flag in args else None
+                records = state / "attestations"
+                attested = ([json.loads(line) for line in records.read_text().splitlines()]
+                            if records.exists() else [])
+                if claim not in attested:
+                    print("Error: no attestation matches the expected identity", file=sys.stderr)
+                    raise SystemExit(1)
+                print("Verification succeeded")
+                raise SystemExit(0)
             if args[:2] == ["release", "edit"]:
                 data = json.loads(release.read_text()); data["isDraft"] = False
                 release.write_text(json.dumps(data))
@@ -418,6 +433,25 @@ class Fixture:
             cwd=self.root,
             env=self.environment(**environment),
         )
+
+    def attest(self, archive: Path, commit: str, **changes: object) -> None:
+        """Record a build provenance attestation for archive, as the Release workflow makes one."""
+        claim = {
+            "digest": hashlib.sha256(archive.read_bytes()).hexdigest(),
+            "deny-self-hosted-runners": True,
+            "repo": "bj-data-eng/PISCT",
+            "signer-workflow": "bj-data-eng/PISCT/.github/workflows/release.yml",
+            "source-digest": commit,
+            "source-ref": "refs/heads/main",
+        }
+        claim.update(changes)
+        with (self.gh_state / "attestations").open("a") as stream:
+            stream.write(json.dumps(claim) + "\n")
+
+    def attestation_calls(self) -> list[list[str]]:
+        log = self.gh_state / "log"
+        calls = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+        return [call for call in calls if call[:2] == ["attestation", "verify"]]
 
     def assert_owned_temporaries_cleaned(self) -> None:
         leftovers = [path.name for path in self.tmp.iterdir() if path.name.startswith("pisct-release-")]
@@ -684,8 +718,8 @@ class ReleaseTests(unittest.TestCase):
         path.write_text("preserve\n")
         return path
 
-    def previous_release(self) -> Path:
-        """Build and tag 0.10.0, keep its files as the previous release, and commit 0.11.0."""
+    def previous_release(self, *, attested: bool = True) -> Path:
+        """Build, tag, and attest 0.10.0, keep its files as the previous release, and commit 0.11.0."""
         root = self.fixture.root
         first = self.fixture.release()
         self.assertEqual(first.returncode, 0, first.stderr)
@@ -693,6 +727,8 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(tagged.returncode, 0, tagged.stderr)
         previous = self.fixture.base / "previous"
         shutil.move(root / "release", previous)
+        if attested:
+            self.fixture.attest(previous / f"pisct-0.10.0-{TARGET}.tar.gz", self.tag_commit())
         for log in ("cargo-log", "plugin-log"):
             (root / log).unlink()
         self.commit({".codex-plugin/plugin.json": json.dumps(
@@ -709,6 +745,9 @@ class ReleaseTests(unittest.TestCase):
         committed = run("git", "commit", "-m", message, cwd=self.fixture.root)
         self.assertEqual(committed.returncode, 0, committed.stderr)
 
+    def tag_commit(self) -> str:
+        return run("git", "rev-parse", "v0.10.0^{commit}", cwd=self.fixture.root).stdout.strip()
+
     def cargo_operations(self) -> list[str]:
         log = self.fixture.root / "cargo-log"
         return [json.loads(line)[0] for line in log.read_text().splitlines()] if log.exists() else []
@@ -719,10 +758,22 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(pushed.returncode, 0, pushed.stderr)
         result = self.fixture.release("--previous", str(previous), "--publish")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("Reused the executable of v0.10.0: its build inputs are unchanged.\n", result.stdout)
+        self.assertIn("Reused the executable of v0.10.0: its build inputs are unchanged "
+                      "and its attestation is verified.\n", result.stdout)
         self.assertEqual(self.cargo_operations(), [])
         archive = self.fixture.root / f"release/pisct-0.11.0-{TARGET}.tar.gz"
         before = previous / f"pisct-0.10.0-{TARGET}.tar.gz"
+        [call] = self.fixture.attestation_calls()
+        self.assertEqual(call[:3], ["attestation", "verify", str(before)])
+        options = call[3:]
+        self.assertIn("--deny-self-hosted-runners", options)
+        options.remove("--deny-self-hosted-runners")
+        self.assertEqual(dict(zip(options[::2], options[1::2])), {
+            "--repo": "bj-data-eng/PISCT",
+            "--signer-workflow": "bj-data-eng/PISCT/.github/workflows/release.yml",
+            "--source-digest": self.tag_commit(),
+            "--source-ref": "refs/heads/main",
+        })
         self.assertEqual(packaged(archive, f"bin/{BINARY}"), packaged(before, f"bin/{BINARY}"))
         metadata = json.loads(packaged(archive, "RELEASE-METADATA.json"))
         head = run("git", "rev-parse", "HEAD", cwd=self.fixture.root).stdout.strip()
@@ -748,6 +799,32 @@ class ReleaseTests(unittest.TestCase):
                 result = self.fixture.release("--previous", str(previous))
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn(f"Built the executable: {changed} changed since v0.10.0.\n", result.stdout)
+                self.assertEqual(self.cargo_operations(), ["build", "clean"])
+                self.assertEqual(self.fixture.attestation_calls(), [])
+                self.fixture.assert_owned_temporaries_cleaned()
+
+    def test_unverified_attestation_builds_the_executable(self) -> None:
+        previous = self.previous_release(attested=False)
+        archive = previous / f"pisct-0.10.0-{TARGET}.tar.gz"
+        head = run("git", "rev-parse", "HEAD", cwd=self.fixture.root).stdout.strip()
+        for name, changes in [
+            ("absent", None),
+            ("other source commit", {"source-digest": head}),
+            ("other source ref", {"source-ref": "refs/heads/feature"}),
+            ("other signer workflow", {"signer-workflow": "bj-data-eng/PISCT/.github/workflows/macos.yml"}),
+        ]:
+            with self.subTest(attestation=name):
+                (self.fixture.gh_state / "attestations").unlink(missing_ok=True)
+                (self.fixture.gh_state / "log").unlink(missing_ok=True)
+                (self.fixture.root / "cargo-log").unlink(missing_ok=True)
+                if changes is not None:
+                    self.fixture.attest(archive, self.tag_commit(), **changes)
+                result = self.fixture.release("--previous", str(previous))
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("Built the executable: the attestation of v0.10.0 is not verified: "
+                              "gh attestation verify: Error: no attestation matches the expected identity\n",
+                              result.stdout)
+                self.assertEqual(len(self.fixture.attestation_calls()), 1)
                 self.assertEqual(self.cargo_operations(), ["build", "clean"])
                 self.fixture.assert_owned_temporaries_cleaned()
 
@@ -829,6 +906,7 @@ class ReleaseTests(unittest.TestCase):
                     self.assertRegex(result.stderr, message)
                     self.assertNotIn("executable", result.stdout)
                     self.assertEqual(self.cargo_operations(), [])
+                    self.assertEqual(self.fixture.attestation_calls(), [])
                     self.assertFalse((root / "release").exists())
                     self.fixture.assert_owned_temporaries_cleaned()
                 finally:
@@ -847,6 +925,7 @@ class ReleaseTests(unittest.TestCase):
         previous = self.previous_release()
         script = (self.fixture.base / "artifacts" / BINARY).read_text()
         repack(previous, replace_executable(script.replace("{name} 0.1.0", "{name} 9.9.9").encode(), record=True))
+        self.fixture.attest(previous / f"pisct-0.10.0-{TARGET}.tar.gz", self.tag_commit())
         result = self.fixture.release("--previous", str(previous))
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertIn("Reused the executable of v0.10.0", result.stdout)

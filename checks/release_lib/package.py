@@ -17,7 +17,7 @@ from lib.native_package import PackageValidator
 from lib.windows_image import WindowsImageError, require_standalone
 
 from .common import ReleaseError, command, redirected, regular_file, sha256
-from .previous import changed_inputs, verify as verify_previous
+from .previous import attestation_failure, changed_inputs, verify as verify_previous
 from .smoke import run as smoke
 from .source import BINARY, TARGET, Source, require_target
 
@@ -178,11 +178,15 @@ def _executable(source: Source, repository: Path, work: Path, target_dir: Path,
     if previous is not None:
         verified = verify_previous(previous, source, work)
         changed = changed_inputs(source.root, verified.commit, source.commit)
-        if not changed:
+        if changed:
+            print(f"Built the executable: {', '.join(changed)} changed since {verified.tag}.")
+        elif (failure := attestation_failure(verified, source.root)) is not None:
+            print(f"Built the executable: the attestation of {verified.tag} is not verified: {failure}")
+        else:
             _require_standalone(verified.executable)
-            print(f"Reused the executable of {verified.tag}: its build inputs are unchanged.")
+            print(f"Reused the executable of {verified.tag}: its build inputs are unchanged "
+                  "and its attestation is verified.")
             return verified.executable.parent
-        print(f"Built the executable: {', '.join(changed)} changed since {verified.tag}.")
     build_cli(repository, target_dir, environment)
     return target_dir / TARGET / "native-release"
 
