@@ -66,6 +66,7 @@ the authorized scope.
 | `pisct:pause-resume` | Local pause handoffs and reconciliation on resume. |
 | `public-text.md` | Rules for text others read: no owner details, no tool attribution or local paths, no emphasis words or history framing, minimal provenance, and commit hashes only once landed. |
 | `one-of-each.md` | The prose rule for every text an agent writes: one of each structure in a sentence. |
+| `issue-template.md` | The sections of an issue body and the content of each, for `pisct:tracking`. |
 | `working-material.md` | Scratch, captured output, build-cache retention, and cleanup, shared by coordination, pull requests, and pause/resume. |
 | `pisct:attribution` | Source-backed NOTICE.md and licenses/ material within the caller's inventory and acquisition scope. |
 | `pisct:pragmatic-rust`, `pisct:pragmatic-typescript` | Adapted language guideline indexes cited by rule ID; repository policy takes precedence. |
