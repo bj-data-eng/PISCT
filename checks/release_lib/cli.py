@@ -12,20 +12,38 @@ from .publish import preflight as publish_preflight, publish
 from .source import inspect
 
 
-USAGE = "usage: checks/release [--publish]"
+USAGE = "usage: checks/release [--publish] [--previous DIR]"
+
+
+def _parse(arguments: list[str]) -> tuple[bool, Path | None] | None:
+    publishing = False
+    previous = None
+    remaining = list(arguments)
+    while remaining:
+        option = remaining.pop(0)
+        if option == "--publish" and not publishing:
+            publishing = True
+        elif (option == "--previous" and previous is None and remaining
+              and remaining[0] and not remaining[0].startswith("-")):
+            previous = Path(remaining.pop(0)).absolute()
+        else:
+            return None
+    return publishing, previous
 
 
 def main(arguments: list[str], root: Path) -> int:
-    if arguments not in ([], ["--publish"]):
+    parsed = _parse(arguments)
+    if parsed is None:
         print(USAGE, file=sys.stderr)
         return 2
+    publishing, previous = parsed
     handlers = install_signal_handlers()
     try:
-        source = inspect(root, publish=bool(arguments))
-        if arguments:
+        source = inspect(root, publish=publishing)
+        if publishing:
             publish_preflight(source)
-        archive, checksum = create(source)
-        if arguments:
+        archive, checksum = create(source, previous)
+        if publishing:
             publish(source, archive, checksum)
         print(f"Release archive: {archive}")
         print(f"Release checksum: {checksum}")

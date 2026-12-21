@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import hashlib
 import atexit
+import io
 import json
 import os
 from pathlib import Path
@@ -66,6 +67,51 @@ def run(*arguments: str, cwd: Path, env: dict[str, str] | None = None) -> subpro
         stderr=subprocess.PIPE,
         check=False,
     )
+
+
+def packaged(archive: Path, relative: str) -> bytes:
+    stem = archive.name.removesuffix(".tar.gz")
+    with tarfile.open(archive, "r:gz") as package:
+        return package.extractfile(f"{stem}/{relative}").read()
+
+
+def repack(directory: Path, change) -> None:
+    """Rewrite the one archive in directory through change and refresh its checksum."""
+    [archive] = directory.glob("*.tar.gz")
+    stem = archive.name.removesuffix(".tar.gz")
+    with tarfile.open(archive, "r:gz") as package:
+        members = {member.name: (member, package.extractfile(member).read() if member.isfile() else None)
+                   for member in package}
+    change(stem, members)
+    with tarfile.open(archive, "w:gz", format=tarfile.PAX_FORMAT) as package:
+        for member, data in members.values():
+            if data is not None:
+                member.size = len(data)
+            package.addfile(member, None if data is None else io.BytesIO(data))
+    checksum = archive.with_name(archive.name + ".sha256")
+    checksum.write_text(f"{hashlib.sha256(archive.read_bytes()).hexdigest()}  {archive.name}\n")
+
+
+def change_metadata(change):
+    def apply(stem: str, members: dict) -> None:
+        name = f"{stem}/RELEASE-METADATA.json"
+        member, data = members[name]
+        metadata = json.loads(data)
+        change(metadata)
+        members[name] = (member, json.dumps(metadata).encode())
+    return apply
+
+
+def replace_executable(data: bytes, *, record: bool):
+    def apply(stem: str, members: dict) -> None:
+        name = f"{stem}/bin/{BINARY}"
+        members[name] = (members[name][0], data)
+        if record:
+            def update(metadata: dict) -> None:
+                [row] = [row for row in metadata["files"] if row["path"] == f"bin/{BINARY}"]
+                row.update(size=len(data), sha256=hashlib.sha256(data).hexdigest())
+            change_metadata(update)(stem, members)
+    return apply
 
 
 class Fixture:
@@ -452,6 +498,8 @@ class ReleaseTests(unittest.TestCase):
             self.assertEqual(paths, sorted(paths))
             self.assertNotIn("RELEASE-METADATA.json", paths)
             self.assertEqual(set(entry["mode"] for entry in metadata["files"]), {420, 493})
+        self.assertEqual([line.partition(": ")[0] for line in result.stdout.splitlines()],
+                         ["Release archive", "Release checksum"])
         cargo = [json.loads(line) for line in (self.fixture.root / "cargo-log").read_text().splitlines()]
         self.assertEqual([args[0] for args in cargo], ["build", "clean"])
         builds = [args for args in cargo if args[0] == "build"]
@@ -563,10 +611,13 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(metadata["components"], expected)
 
     def test_malformed_arguments_and_dirty_source_fail_before_commands(self) -> None:
-        for arguments in [("--publish=yes",), ("--help",), ("--publish", "extra")]:
+        for arguments in [("--publish=yes",), ("--help",), ("--publish", "extra"),
+                          ("--publish", "--publish"), ("--previous",), ("--previous", ""),
+                          ("--previous", "--publish"), ("--previous", "a", "--previous", "b"),
+                          ("--previous=a",)]:
             malformed = self.fixture.release(*arguments)
             self.assertEqual(malformed.returncode, 2)
-            self.assertEqual(malformed.stderr, "usage: checks/release [--publish]\n")
+            self.assertEqual(malformed.stderr, "usage: checks/release [--publish] [--previous DIR]\n")
         self.assertFalse((self.fixture.root / "cargo-log").exists())
         (self.fixture.root / "untracked").write_text("preserve\n")
         dirty = self.fixture.release()
@@ -632,6 +683,177 @@ class ReleaseTests(unittest.TestCase):
         path = sentinel / "preserve"
         path.write_text("preserve\n")
         return path
+
+    def previous_release(self) -> Path:
+        """Build and tag 0.10.0, keep its files as the previous release, and commit 0.11.0."""
+        root = self.fixture.root
+        first = self.fixture.release()
+        self.assertEqual(first.returncode, 0, first.stderr)
+        tagged = run("git", "tag", "-a", "v0.10.0", "-m", "PISCT 0.10.0", cwd=root)
+        self.assertEqual(tagged.returncode, 0, tagged.stderr)
+        previous = self.fixture.base / "previous"
+        shutil.move(root / "release", previous)
+        for log in ("cargo-log", "plugin-log"):
+            (root / log).unlink()
+        self.commit({".codex-plugin/plugin.json": json.dumps(
+            {"name": "pisct", "version": "0.11.0", "skills": "./skills/"})}, "bundle 0.11.0")
+        return previous
+
+    def commit(self, files: dict[str, str], message: str) -> None:
+        for relative, contents in files.items():
+            path = self.fixture.root / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(contents, encoding="utf-8", newline="\n")
+        added = run("git", "add", *files, cwd=self.fixture.root)
+        self.assertEqual(added.returncode, 0, added.stderr)
+        committed = run("git", "commit", "-m", message, cwd=self.fixture.root)
+        self.assertEqual(committed.returncode, 0, committed.stderr)
+
+    def cargo_operations(self) -> list[str]:
+        log = self.fixture.root / "cargo-log"
+        return [json.loads(line)[0] for line in log.read_text().splitlines()] if log.exists() else []
+
+    def test_unchanged_build_inputs_reuse_and_publish_the_previous_executable(self) -> None:
+        previous = self.previous_release()
+        pushed = run("git", "push", "origin", "main", cwd=self.fixture.root)
+        self.assertEqual(pushed.returncode, 0, pushed.stderr)
+        result = self.fixture.release("--previous", str(previous), "--publish")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Reused the executable of v0.10.0: its build inputs are unchanged.\n", result.stdout)
+        self.assertEqual(self.cargo_operations(), [])
+        archive = self.fixture.root / f"release/pisct-0.11.0-{TARGET}.tar.gz"
+        before = previous / f"pisct-0.10.0-{TARGET}.tar.gz"
+        self.assertEqual(packaged(archive, f"bin/{BINARY}"), packaged(before, f"bin/{BINARY}"))
+        metadata = json.loads(packaged(archive, "RELEASE-METADATA.json"))
+        head = run("git", "rev-parse", "HEAD", cwd=self.fixture.root).stdout.strip()
+        self.assertEqual(metadata["sourceCommit"], head)
+        self.assertEqual(metadata["bundle"], {"name": "pisct", "version": "0.11.0"})
+        self.assertEqual(json.loads(packaged(archive, ".codex-plugin/plugin.json"))["version"], "0.11.0")
+        validated = (self.fixture.root / "plugin-log").read_text().splitlines()
+        self.assertEqual([Path(path).name for path in validated], [f"pisct-0.11.0-{TARGET}"])
+        self.assertEqual({path.name for path in (self.fixture.gh_state / "assets").iterdir()},
+                         {archive.name, archive.name + ".sha256"})
+        self.assertFalse(json.loads((self.fixture.gh_state / "release.json").read_text())["isDraft"])
+        self.fixture.assert_owned_temporaries_cleaned()
+
+    def test_changed_build_input_builds_the_executable(self) -> None:
+        previous = self.previous_release()
+        for files, changed in [
+            ({"Cargo.lock": "# lock fixture\n"}, "Cargo.lock"),
+            ({"crates/pisct-cli/src/main.rs": "fn main() {}\n"}, "crates, Cargo.lock"),
+        ]:
+            with self.subTest(changed=changed):
+                (self.fixture.root / "cargo-log").unlink(missing_ok=True)
+                self.commit(files, f"change {changed}")
+                result = self.fixture.release("--previous", str(previous))
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(f"Built the executable: {changed} changed since v0.10.0.\n", result.stdout)
+                self.assertEqual(self.cargo_operations(), ["build", "clean"])
+                self.fixture.assert_owned_temporaries_cleaned()
+
+    def test_failed_previous_release_verification_stops_before_packaging(self) -> None:
+        pristine = self.previous_release()
+        root = self.fixture.root
+        tag_commit = run("git", "rev-parse", "v0.10.0^{commit}", cwd=root).stdout.strip()
+        head = run("git", "rev-parse", "HEAD", cwd=root).stdout.strip()
+        missing = "0123456789abcdef0123456789abcdef01234567"
+        name = f"pisct-0.10.0-{TARGET}.tar.gz"
+
+        def extra_file(directory: Path) -> None:
+            (directory / "notes.txt").write_text("extra\n")
+
+        def missing_checksum(directory: Path) -> None:
+            (directory / f"{name}.sha256").unlink()
+
+        def wrong_checksum(directory: Path) -> None:
+            (directory / f"{name}.sha256").write_text(f"{'0' * 64}  {name}\n")
+
+        def without_metadata(directory: Path) -> None:
+            repack(directory, lambda stem, members: members.pop(f"{stem}/RELEASE-METADATA.json"))
+
+        def edit(change):
+            return lambda directory: repack(directory, change_metadata(change))
+
+        def executable(data: bytes, *, record: bool):
+            return lambda directory: repack(directory, replace_executable(data, record=record))
+
+        def same_size_bytes(directory: Path) -> None:
+            def change(stem: str, members: dict) -> None:
+                name = f"{stem}/bin/{BINARY}"
+                member, data = members[name]
+                members[name] = (member, data[:-1] + bytes([data[-1] ^ 1]))
+            repack(directory, change)
+
+        def resize(metadata: dict) -> None:
+            [row] = [row for row in metadata["files"] if row["path"] == f"bin/{BINARY}"]
+            row["size"] += 1
+
+        def delete_tag(directory: Path) -> None:
+            deleted = run("git", "tag", "-d", "v0.10.0", cwd=root)
+            self.assertEqual(deleted.returncode, 0, deleted.stderr)
+
+        def missing_tagged_commit(directory: Path) -> None:
+            delete_tag(directory)
+            (root / ".git/refs/tags/v0.10.0").write_text(missing + "\n")
+            edit(lambda metadata: metadata.update(sourceCommit=missing))(directory)
+
+        def same_version(directory: Path) -> None:
+            self.commit({".codex-plugin/plugin.json": json.dumps(
+                {"name": "pisct", "version": "0.10.0", "skills": "./skills/"})}, "bundle 0.10.0 again")
+
+        cases = [
+            (extra_file, "exactly one .* archive and its checksum"),
+            (missing_checksum, "exactly one .* archive and its checksum"),
+            (wrong_checksum, "previous release checksum does not match"),
+            (without_metadata, "exactly one metadata record"),
+            (edit(lambda metadata: metadata.update(schemaVersion=2)), "differs in schema, target, or version"),
+            (edit(lambda metadata: metadata.update(target="riscv64gc-unknown-linux-gnu")),
+             "differs in schema, target, or version"),
+            (executable(b"replaced executable bytes\n", record=False), f"bin/{BINARY} differs from its metadata"),
+            (same_size_bytes, f"bin/{BINARY} differs from its metadata"),
+            (edit(resize), f"bin/{BINARY} differs from its metadata"),
+            (edit(lambda metadata: metadata.update(sourceCommit=head)),
+             "source commit differs from the commit of tag v0.10.0"),
+            (delete_tag, "tag v0.10.0 is absent; the checkout needs the full history and tags"),
+            (missing_tagged_commit, "tag v0.10.0 is absent; the checkout needs the full history and tags"),
+            (same_version, "previous release version 0.10.0 equals the release version"),
+        ]
+        for index, (damage, message) in enumerate(cases):
+            with self.subTest(case=index, message=message):
+                previous = self.fixture.base / f"previous-{index}"
+                shutil.copytree(pristine, previous)
+                try:
+                    damage(previous)
+                    result = self.fixture.release("--previous", str(previous))
+                    self.assertEqual(result.returncode, 1, result.stderr)
+                    self.assertRegex(result.stderr, message)
+                    self.assertNotIn("executable", result.stdout)
+                    self.assertEqual(self.cargo_operations(), [])
+                    self.assertFalse((root / "release").exists())
+                    self.fixture.assert_owned_temporaries_cleaned()
+                finally:
+                    shutil.rmtree(root / "release", ignore_errors=True)
+                    (root / "cargo-log").unlink(missing_ok=True)
+                    (self.fixture.gh_state / "log").unlink(missing_ok=True)
+                    (root / ".git/refs/tags/v0.10.0").unlink(missing_ok=True)
+                    restored = run("git", "tag", "-f", "-a", "v0.10.0", tag_commit,
+                                   "-m", "PISCT 0.10.0", cwd=root)
+                    self.assertEqual(restored.returncode, 0, restored.stderr)
+                    reset = run("git", "reset", "--hard", head, cwd=root)
+                    self.assertEqual(reset.returncode, 0, reset.stderr)
+
+    @unittest.skipIf(os.name == "nt", "Windows fixture executables run a script outside the package")
+    def test_reused_executable_is_smoked_before_packaging(self) -> None:
+        previous = self.previous_release()
+        script = (self.fixture.base / "artifacts" / BINARY).read_text()
+        repack(previous, replace_executable(script.replace("{name} 0.1.0", "{name} 9.9.9").encode(), record=True))
+        result = self.fixture.release("--previous", str(previous))
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("Reused the executable of v0.10.0", result.stdout)
+        self.assertIn("--version did not report exact component version", result.stderr)
+        self.assertEqual(self.cargo_operations(), [])
+        self.assertFalse((self.fixture.root / "release").exists())
+        self.fixture.assert_owned_temporaries_cleaned()
 
     def test_publish_requires_remote_main_exact_head_and_never_pushes_main(self) -> None:
         (self.fixture.root / "README.md").write_text("changed\n")

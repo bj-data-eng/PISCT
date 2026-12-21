@@ -40,9 +40,9 @@ class NativePortability(unittest.TestCase):
             fixture = source.Source(repository, "a" * 40, 1234, "1.2.3", {})
             if os.name != "nt":
                 with self.assertRaisesRegex(common.ReleaseError, "single-link"):
-                    package._stage(fixture, repository, staged, target, validator)
+                    package._stage(fixture, repository, staged, artifact.parent, validator)
                 return
-            package._stage(fixture, repository, staged, target, validator)
+            package._stage(fixture, repository, staged, artifact.parent, validator)
             output = staged / "bin" / source.BINARY
             self.assertEqual(output.read_bytes(), artifact.read_bytes())
             self.assertEqual(output.stat().st_nlink, 1)
