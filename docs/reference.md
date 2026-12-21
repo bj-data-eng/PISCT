@@ -330,8 +330,8 @@ repository whose guide routes work to pisct skills, it reminds the agent to relo
 [The Rust package validator](../crates/pisct-cli/src/update/package.rs) owns the
 contract shared by fresh installation, updates, and release tooling. Release
 scripts invoke the validator in the executable they package: one built from the
-exact release source, or the verified executable of an earlier release whose
-build inputs equal those of the release source. Incoming packages require the
+exact release source, or the executable of an earlier release whose build
+inputs equal those of the release source and whose attestation is verified. Incoming packages require the
 exact PISCT identity, version, native target, checksums, safe regular archive
 members,
 and required documentation and license files. Fresh installation requires manual
@@ -474,7 +474,14 @@ the one metadata record with schema version 1 and the native target, the size
 and SHA-256 of the executable against that record, and the record's source
 commit against the commit of the release's version tag. A failed verification
 stops the release. When the build inputs at that source commit equal the build
-inputs at the release commit, the package contains the previous executable;
-otherwise `checks/release` builds it. Either executable passes the same package,
+inputs at the release commit, `checks/release` runs `gh attestation verify` on
+the previous archive with the repository, the Release workflow as signer, the
+source commit, `refs/heads/main`, and `--deny-self-hosted-runners`. The
+checksum and metadata come from the same release as the archive, so only the
+attestation shows that this workflow built it. When the attestation is
+verified, the package contains the previous executable. When an input differs
+or the attestation is not verified for any reason, `checks/release` builds the
+executable and prints the reason. Each build job attests its archive with
+`actions/attest-build-provenance`. Either executable passes the same package,
 plugin, and smoke checks, and on Windows the standalone import check. The
 package metadata keeps its schema and records the release commit.

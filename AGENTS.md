@@ -107,10 +107,12 @@ checks before merging. Each CI workflow validates its native platform without
 building release packages or uploading artifacts. Release independently
 packages both targets from current main and publishes their shared version tag
 and archive/checksum pairs. It derives the version from the committed plugin
-manifest. Each package reuses the verified executable of the latest release for
-its target when the build inputs (`crates`, `Cargo.toml`, `Cargo.lock`,
-`.cargo`, `checks/release`, `checks/release_lib`, and the Release workflow) are
-unchanged since that release's tag; otherwise it builds the optimized
+manifest. Each build job attests the build provenance of its package. Each
+package reuses the executable of the latest release for its target when the
+build inputs (`crates`, `Cargo.toml`, `Cargo.lock`, `.cargo`, `checks/release`,
+`checks/release_lib`, and the Release workflow) are unchanged since that
+release's tag and `gh attestation verify` shows that this Release workflow built
+that package from the tagged commit on `main`; otherwise it builds the optimized
 executable. See
 [the release procedure](docs/how-to.md#validate-merged-changes-and-publish).
 Changing workflows does not itself authorize dispatch or publication.
