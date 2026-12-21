@@ -1,0 +1,4 @@
+interface:
+  display_name: "Plain Language"
+  short_description: "Write clear, short plain-language text"
+  default_prompt: "Use $pisct:plain-language to rewrite this draft in plain language."

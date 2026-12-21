@@ -1,0 +1,4 @@
+interface:
+  display_name: "ASD-STE100"
+  short_description: "Write in Simplified Technical English"
+  default_prompt: "Use $pisct:asd-ste100 to write this text in ASD-STE100 Simplified Technical English."

@@ -24,7 +24,8 @@ authority. Do not build a parallel progress record in local files or
 comments.
 
 An issue states the outcome, acceptance criteria, ownership boundaries, and
-relevant sources. Write issue text under
+relevant sources. Use the sections of the
+[issue template](references/issue-template.md). Write issue text under
 [public text](../coordination/references/public-text.md). State engineering
 decisions and requirements directly in issue
 bodies and comments; do not attribute them to the user or narrate the

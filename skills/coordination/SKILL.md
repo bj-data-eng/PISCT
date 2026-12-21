@@ -118,6 +118,7 @@ its work is accepted and no follow-up for it remains.
 | Work | Direct skill |
 | --- | --- |
 | Brief for a subagent or another session | `pisct:worker-brief` |
+| Any prose: replies, commits, pull requests, issues, and tracked files | [One of each in a sentence](references/one-of-each.md) with `pisct:asd-ste100` |
 | Text others read: commits, pull requests, issues, and tracked files | [Public text](references/public-text.md) |
 | Read-only repository question | `pisct:investigation` |
 | Diagnosis or failed correction | `pisct:debugging` |
