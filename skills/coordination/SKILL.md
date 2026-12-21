@@ -156,16 +156,16 @@ actual owning boundary.
 Reuse successful evidence only while its relevant source, requirements, command
 definition, and toolchain/configuration remain current; explain reuse.
 
-The implementer's run after its last change is the verification evidence.
-Between changes, run the focused checks of what changed, as `pisct:testing`
-describes for each GREEN; run the full affected checks once, on the final tree.
+The implementer's checks are the verification evidence. Between changes, run
+the focused checks of what changed, as `pisct:testing` describes for each GREEN.
+The last run of each check is its evidence, if no later change affects it. Skip
+each check that no change affects.
 Unless the task requires independent execution, the coordinator does not rebuild
 earlier commits to confirm RED or GREEN and does not rerun checks over code that
 has not changed since they ran: missing or contradictory evidence goes back to
-the implementer or becomes a reviewer's finding. Before landing, run only what
-has not yet run on the current code or what a later change invalidated. A rerun
-added as a workaround ends with the work that needed it; do not carry it into
-later work.
+the implementer or becomes a reviewer's finding. Before landing, run each
+affected check that has no valid result on the current code. A rerun added as a
+workaround ends with the work that needed it; do not carry it into later work.
 
 Before resource-intensive builds or tests, run `pisct host status` directly. Use
 its recommendations to adjust concurrency, defer heavy work, or investigate
