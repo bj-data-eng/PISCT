@@ -2,9 +2,9 @@
 
 This rule applies to all prose output: replies, issues, pull requests, commit
 messages, documentation, skills and comments. It adds to ASD-STE100
-(`pisct:asd-ste100`). STE requires one instruction in each sentence and one
-meaning for each word. This rule extends that requirement to every structure
-that a reader must resolve.
+(`pisct:asd-ste100`). Apply both to each text. STE requires one instruction in
+each sentence and one meaning for each word. This rule extends that requirement
+to every structure that a reader must resolve.
 
 ## The Rule
 
@@ -35,6 +35,8 @@ structure, rewrite the sentence or split it.
   version".
 - Two parallel facts with one verb each: "Code uses a monospace font, and all
   other text uses a sans-serif font."
+- Two actions that occur at the same time, as STE allows: "Open the valve and
+  listen for air flow."
 - A technical name that contains a repeated word or a negative, such as
   `font-variant-ligatures: none` or `--no-verify`. Technical names stay
   exactly as written.
@@ -46,7 +48,8 @@ structure, rewrite the sentence or split it.
 2. Rewrite the sentence as a positive statement. If a positive statement
    changes the meaning, split the sentence. Put one restriction in each
    sentence.
-3. Find each instruction with two verbs. Make one sentence for each verb.
+3. Find each instruction with two verbs. If the two actions occur one after
+   the other, make one sentence for each verb.
 4. Find each noun that occurs two times in one sentence or in two adjacent
    sentences. Replace the second occurrence with "there", "it", "both" or a
    plain reference, if the referent stays clear.
