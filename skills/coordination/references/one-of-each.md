@@ -16,27 +16,27 @@ structure, rewrite the sentence or split it.
 | Structure | Example of a double | Rewrite |
 | --- | --- | --- |
 | Negatives and restrictions: `no`, `not`, `never`, `only`, `alone`, `without`, `cannot`, `unless` | "The reviewer found no sentence that STE could not express without a change of meaning." | "STE can express every sentence and keep its meaning." |
-| Two restrictions on one thing | "Open the application window only for what only the window has." | "The how-to lists the items that need the application window. Open the window only for these items." |
-| A restriction across two sentences | "Some items are in the application window alone. Open the application window only for these items." | Put the first restriction as a positive fact: "The how-to lists the items that need the application window." |
+| Two restrictions on one thing | "Run the integration tests only for what only those tests cover." | "The test guide lists the cases that need the integration tests. Run those tests only for these cases." |
+| A restriction across two sentences | "Some cases are covered by the integration tests alone. Run the integration tests only for these cases." | Put the first restriction as a positive fact: "The test guide lists the cases that need the integration tests." |
 | Two actions in one instruction | "Show and check a change in a browser." | "Show a change in a browser. Check the change in the same browser." |
-| A list of exclusions | "It has no React, no code from the packages of the view and no host command." | "It is independent of React, of the packages of the view and of the host commands." |
-| A noun repeated in one sentence | "While versions are compared on the Pieces page, show A as cards on the Pieces page." | "While versions are compared on the Pieces page, show A there as cards." |
-| A noun repeated across adjacent sentences | "are copies of … are copies of … describes these copies" | "come from shadcn/ui … come from React Flow UI. Both are copied as source." |
+| A list of exclusions | "The parser has no network access, no file access and no global state." | "The parser is independent of the network, of the file system and of global state." |
+| A noun repeated in one sentence | "While two versions are compared on the history page, show the changes as cards on the history page." | "While two versions are compared on the history page, show the changes there as cards." |
+| A noun repeated across adjacent sentences | "are copies of … are copies of … describes these copies" | "come from a component kit … come from a charting package. Both are copied as source." |
 | A word repeated with one role | "continues to run the old script and to use the old styles" | "keeps the old script and styles" |
 | A restriction and a redundant modifier | "Components only use values that are already prepared." | "Components use prepared values only." |
-| One rule said twice | "Place it with the middleware. Use the middleware in `Popover`." | "Place it with the middleware. This middleware is in `Popover`." |
-| One word with two senses in one passage | "Use a browser first … Use for all work under ui/." | "Work in a browser first … Use for all work under ui/." |
+| One rule said twice | "Put the retry in the client. Use the client in `fetch_page`." | "Put the retry in the client. This client is in `fetch_page`." |
+| One word with two senses in one passage | "Use a debugger first … Use this skill for all work under `src/`." | "Start with a debugger … Use this skill for all work under `src/`." |
 
 ## Structures That Are Not Doubles
 
-- A list of parallel items with one role: "a popover, a dropdown, a tooltip or
-  an arrow".
+- A list of parallel items with one role: "a button, a menu, a tooltip or an
+  icon".
 - Alternatives in one condition: "only when the user names it or chooses a
   version".
-- Two parallel facts with one verb each: "Mono text uses JetBrains Mono, and
-  all other text uses Inter."
+- Two parallel facts with one verb each: "Code uses a monospace font, and all
+  other text uses a sans-serif font."
 - A technical name that contains a repeated word or a negative, such as
-  `font-variant-ligatures: none` or `null_on_oob`. Technical names stay
+  `font-variant-ligatures: none` or `--no-verify`. Technical names stay
   exactly as written.
 
 ## Procedure To Check A Text
