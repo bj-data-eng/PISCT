@@ -69,6 +69,7 @@ the authorized scope.
 | `issue-template.md` | The sections of an issue body and the content of each, for `pisct:tracking`. |
 | `working-material.md` | Scratch, captured output, build-cache retention, and cleanup, shared by coordination, pull requests, and pause/resume. |
 | `pisct:attribution` | Source-backed NOTICE.md and licenses/ material within the caller's inventory and acquisition scope. |
+| `pisct:asd-ste100`, `pisct:plain-language`, `pisct:de-ai` | Writing styles copied from writing-skills, as `NOTICE.md` records. Their text stays identical to the recorded upstream commit, except for the changes that `NOTICE.md` lists. |
 | `pisct:pragmatic-rust`, `pisct:pragmatic-typescript` | Adapted language guideline indexes cited by rule ID; repository policy takes precedence. |
 
 The table identifies ownership, not a preload list. Load only the owner being

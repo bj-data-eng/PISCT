@@ -1,0 +1,4 @@
+interface:
+  display_name: "De-AI"
+  short_description: "Remove the patterns that mark text as AI-written"
+  default_prompt: "Use $pisct:de-ai to remove the AI-writing patterns from this draft."

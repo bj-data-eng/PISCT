@@ -240,6 +240,17 @@ they appear:
 * Homepage: [TypeScript Style Guide](https://google.github.io/styleguide/tsguide.html)
 * Source: [selected commit](https://github.com/google/styleguide/tree/d5c987a7133aab84efc0f374de9015a2b48bf9fd)
 
+The pisct:asd-ste100, pisct:plain-language and pisct:de-ai skills copy the
+skills of the same names from writing-skills 0.7.0, commit
+`03bd5bb33e0760cf44c32822d2d79d7e2c42c6a6`, copyright (c) 2026 Surendran B.
+The body of each skill is unchanged. PISCT adds an `agents/openai.yaml` file to
+each skill and a final newline to the plain-language skill, and it moves the
+`compatibility` key of the asd-ste100 frontmatter under `metadata`:
+
+* License: [MIT](licenses/writing-skills/LICENSE)
+* Homepage: [writing-skills](https://github.com/surendranb/writing-skills)
+* Source: [selected commit](https://github.com/surendranb/writing-skills/tree/03bd5bb33e0760cf44c32822d2d79d7e2c42c6a6)
+
 
 The dashboard embeds the unmodified InterVariable font from Inter 4.1,
 copyright (c) 2016 The Inter Project Authors:
