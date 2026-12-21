@@ -14,9 +14,10 @@ repository's guide and checks may add rules, such as banned words.
   scratch folder or worktree; describe evidence by its content.
 - Write each sentence under [one of each in a sentence](one-of-each.md).
 - State the current fact concisely, with no emphasis words; delete one rather
-  than replacing it with a synonym. In tracked files, use no history or future
-  framing such as "was", "now", "no longer", or "will"; a commit message or pull
-  request body may explain what changed and why.
+  than replacing it with a synonym.
+- A tracked file describes the product as it is. It gives no account of the
+  product's history or plans. A commit message or pull request body may explain
+  what changed and why.
 - Record provenance as the repository records it for comparable work:
   incorporated third-party code gets its origin records, and original work gets
   no statement about what it was not derived from.
