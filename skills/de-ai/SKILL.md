@@ -1,6 +1,6 @@
 ---
 name: de-ai
-description: Remove the patterns that mark text as AI-written, per Wikipedia's "Signs of AI writing" guide (WikiProject AI Cleanup). Use when the user says "de-AI this", "make it sound human", "remove the AI tells", or "this sounds like ChatGPT", and as the final pass after any other skill in this collection.
+description: Remove the patterns that mark text as AI-written, per Wikipedia's "Signs of AI writing" guide (WikiProject AI Cleanup). Use when the user says "de-AI this", "make it sound human", "remove the AI tells", or "this sounds like ChatGPT", and as the final pass after another writing-style skill, such as pisct:asd-ste100 or pisct:plain-language.
 ---
 
 # De-AI

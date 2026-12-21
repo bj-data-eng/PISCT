@@ -243,9 +243,11 @@ they appear:
 The pisct:asd-ste100, pisct:plain-language and pisct:de-ai skills copy the
 skills of the same names from writing-skills 0.7.0, commit
 `03bd5bb33e0760cf44c32822d2d79d7e2c42c6a6`, copyright (c) 2026 Surendran B.
-The body of each skill is unchanged. PISCT adds an `agents/openai.yaml` file to
-each skill and a final newline to the plain-language skill, and it moves the
-`compatibility` key of the asd-ste100 frontmatter under `metadata`:
+PISCT adds an `agents/openai.yaml` file to each skill. The asd-ste100 and
+plain-language skills name de-ai as `pisct:de-ai`. The description of
+de-ai limits its final pass to text from another writing-style skill. The
+`compatibility` key of the asd-ste100 frontmatter is under `metadata`, and the
+plain-language skill ends with a newline:
 
 * License: [MIT](licenses/writing-skills/LICENSE)
 * Homepage: [writing-skills](https://github.com/surendranb/writing-skills)
