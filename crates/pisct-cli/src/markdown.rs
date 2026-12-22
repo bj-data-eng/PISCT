@@ -216,7 +216,9 @@ impl Checker<'_> {
         shown: &str,
         diagnostics: &mut Vec<Diagnostic>,
     ) -> io::Result<bool> {
-        let bytes = read_file(file)?;
+        let bytes = read_file(file).map_err(|error| {
+            io::Error::new(error.kind(), format!("{}: {error}", file.display()))
+        })?;
         if !self.spend(file, bytes.len()) {
             return Ok(false);
         }
