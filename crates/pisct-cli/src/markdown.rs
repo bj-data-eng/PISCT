@@ -253,9 +253,24 @@ impl Checker<'_> {
                 )
             })
             .collect();
-        check_fences(source, &mut diagnostics);
-        check_references(source, &mut diagnostics);
-        self.check_links(source, file, shown, &mut diagnostics);
+        // GitHub ignores a leading byte order mark, so the structural checks read the
+        // text after it and their offsets move back to the full source.
+        let shift = if source.starts_with('\u{feff}') {
+            '\u{feff}'.len_utf8()
+        } else {
+            0
+        };
+        let body = &source[shift..];
+        let mut structural = Vec::new();
+        check_fences(body, &mut structural);
+        check_references(body, &mut structural);
+        self.check_links(body, file, shown, &mut structural);
+        for diagnostic in &mut structural {
+            if let Some(offset) = &mut diagnostic.offset {
+                *offset += shift;
+            }
+        }
+        diagnostics.append(&mut structural);
         diagnostics.sort_by_key(|diagnostic| (diagnostic.offset, diagnostic.code));
         // Resolve sorted byte positions in one pass, avoiding quadratic rescans when
         // a document contains many invalid characters or unresolved references.
@@ -288,7 +303,7 @@ impl Checker<'_> {
         shown: &str,
         diagnostics: &mut Vec<Diagnostic>,
     ) {
-        let parser = Parser::new_ext(source, options());
+        let parser = Parser::new_ext(source, rendered_options());
         let mut links: Vec<(usize, String)> = parser
             .reference_definitions()
             .iter()
@@ -459,21 +474,21 @@ fn percent_decode(text: &str) -> String {
 }
 
 /// Collects the anchors that GitHub makes for a document: one slug for each
-/// heading, with `-1`, `-2` for repeats, and each HTML `id` or `name` value.
+/// Markdown or HTML heading, with `-1`, `-2` for repeats, and each HTML `id` or
+/// `name` value outside comments.
 fn anchors_of(source: &str) -> HashSet<String> {
     // GitHub renders a file that starts with a byte order mark as if it were absent.
     let source = source.strip_prefix('\u{feff}').unwrap_or(source);
-    let mut anchors = HashSet::new();
-    let mut counts: HashMap<String, usize> = HashMap::new();
+    let mut anchors = Anchors::default();
     let mut heading: Option<String> = None;
     let mut images = 0_usize;
-    let mut in_comment = false;
-    for event in Parser::new_ext(source, options()) {
+    let mut block: Option<String> = None;
+    for event in Parser::new_ext(source, rendered_options()) {
         match event {
             Event::Start(Tag::Heading { .. }) => heading = Some(String::new()),
             Event::End(TagEnd::Heading(_)) => {
                 if let Some(text) = heading.take() {
-                    anchors.insert(unique_slug(slug(&text), &mut counts));
+                    anchors.heading(&text);
                 }
             }
             // An image's alternative text is not part of the heading's rendered text.
@@ -486,122 +501,253 @@ fn anchors_of(source: &str) -> HashSet<String> {
                     heading.push_str(&text);
                 }
             }
-            Event::Html(html) | Event::InlineHtml(html) => {
-                html_anchors(&html, &mut in_comment, &mut anchors);
+            // An HTML block arrives in pieces; scan it whole so a heading or a
+            // comment that spans lines is read as one element.
+            Event::Start(Tag::HtmlBlock) => block = Some(String::new()),
+            Event::End(TagEnd::HtmlBlock) => {
+                if let Some(html) = block.take() {
+                    anchors.html(&html);
+                }
             }
+            Event::Html(html) => match &mut block {
+                Some(block) => block.push_str(&html),
+                None => anchors.html(&html),
+            },
+            Event::InlineHtml(html) => anchors.html(&html),
             _ => {}
         }
     }
-    anchors
+    anchors.names
 }
 
-/// Makes GitHub's slug of a heading: lowercase, spaces as hyphens, and only
-/// letters, marks, numbers, connector punctuation, and hyphens kept.
+#[derive(Default)]
+struct Anchors {
+    names: HashSet<String>,
+    counts: HashMap<String, usize>,
+    in_comment: bool,
+}
+
+impl Anchors {
+    /// Adds the slug of a heading, with the next free `-N` suffix for a repeat.
+    fn heading(&mut self, text: &str) {
+        let base = slug(text);
+        let mut slug = base.clone();
+        if self.counts.contains_key(&slug) {
+            loop {
+                let count = self.counts.entry(base.clone()).or_default();
+                *count += 1;
+                slug = format!("{base}-{count}");
+                if !self.counts.contains_key(&slug) {
+                    break;
+                }
+            }
+        }
+        self.counts.insert(slug.clone(), 0);
+        self.names.insert(slug);
+    }
+
+    /// Adds the `id` and `name` values of the start tags in an HTML fragment, and
+    /// the slugs of its `h1` to `h6` elements. Comments are skipped; an open
+    /// comment carries over to the next fragment.
+    fn html(&mut self, html: &str) {
+        let bytes = html.as_bytes();
+        let mut index = 0;
+        let mut heading: Option<String> = None;
+        while index < bytes.len() {
+            if self.in_comment {
+                let Some(end) = html[index..].find("-->") else {
+                    return;
+                };
+                index += end + 3;
+                self.in_comment = false;
+                continue;
+            }
+            if html[index..].starts_with("<!--") {
+                // `<!-->` and `<!--->` are complete comments, so the search for the
+                // end starts inside the opening.
+                self.in_comment = true;
+                index += 2;
+                continue;
+            }
+            let closing = bytes.get(index + 1) == Some(&b'/');
+            let name_start = index + 1 + usize::from(closing);
+            if bytes[index] == b'<' && bytes.get(name_start).is_some_and(u8::is_ascii_alphabetic) {
+                let tag = HtmlTag::read(html, name_start);
+                let is_heading =
+                    matches!(tag.name.as_str(), "h1" | "h2" | "h3" | "h4" | "h5" | "h6");
+                if closing {
+                    if is_heading && let Some(text) = heading.take() {
+                        self.heading(&decode_entities(&text));
+                    }
+                } else {
+                    for (name, value) in tag.attributes {
+                        if (name == "id" || name == "name") && !value.is_empty() {
+                            self.names.insert(decode_entities(&value));
+                        }
+                    }
+                    if is_heading {
+                        heading = Some(String::new());
+                    }
+                }
+                index = tag.end;
+                continue;
+            }
+            let character = html[index..].chars().next().unwrap_or_default();
+            if let Some(heading) = &mut heading {
+                heading.push(character);
+            }
+            index += character.len_utf8().max(1);
+        }
+    }
+}
+
+/// One HTML start or end tag: its lowercase name, its attributes, and the byte
+/// offset after it.
+struct HtmlTag {
+    name: String,
+    attributes: Vec<(String, String)>,
+    end: usize,
+}
+
+impl HtmlTag {
+    /// Reads the tag whose name starts at `start`. Every stop is an ASCII byte,
+    /// so each slice falls on a character boundary.
+    fn read(html: &str, start: usize) -> Self {
+        let bytes = html.as_bytes();
+        let length = bytes.len();
+        let mut index = start;
+        while index < length && (bytes[index].is_ascii_alphanumeric() || bytes[index] == b'-') {
+            index += 1;
+        }
+        let name = html[start..index].to_ascii_lowercase();
+        let mut attributes = Vec::new();
+        loop {
+            while index < length && bytes[index].is_ascii_whitespace() {
+                index += 1;
+            }
+            match bytes.get(index) {
+                None => break,
+                Some(b'>') => {
+                    index += 1;
+                    break;
+                }
+                Some(b'/') => {
+                    index += 1;
+                    continue;
+                }
+                Some(_) => {}
+            }
+            let name_start = index;
+            while index < length
+                && !bytes[index].is_ascii_whitespace()
+                && !matches!(bytes[index], b'=' | b'>' | b'/')
+            {
+                index += 1;
+            }
+            if index == name_start {
+                index += 1;
+                continue;
+            }
+            let attribute = html[name_start..index].to_ascii_lowercase();
+            let mut next = index;
+            while next < length && bytes[next].is_ascii_whitespace() {
+                next += 1;
+            }
+            let mut value = String::new();
+            if bytes.get(next) == Some(&b'=') {
+                next += 1;
+                while next < length && bytes[next].is_ascii_whitespace() {
+                    next += 1;
+                }
+                if let Some(&quote @ (b'"' | b'\'')) = bytes.get(next) {
+                    let value_start = next + 1;
+                    let value_end = html[value_start..]
+                        .find(char::from(quote))
+                        .map_or(length, |found| value_start + found);
+                    value = html[value_start..value_end].to_owned();
+                    index = (value_end + 1).min(length);
+                } else {
+                    let value_start = next;
+                    while next < length && !bytes[next].is_ascii_whitespace() && bytes[next] != b'>'
+                    {
+                        next += 1;
+                    }
+                    value = html[value_start..next].to_owned();
+                    index = next;
+                }
+            }
+            attributes.push((attribute, value));
+        }
+        Self {
+            name,
+            attributes,
+            end: index,
+        }
+    }
+}
+
+/// Replaces the common named and numeric character references in HTML text.
+fn decode_entities(text: &str) -> String {
+    let mut decoded = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find('&') {
+        decoded.push_str(&rest[..start]);
+        rest = &rest[start..];
+        let reference = rest[1..].find(';').map(|end| &rest[1..=end]);
+        let character = reference.and_then(|reference| match reference {
+            "amp" => Some('&'),
+            "lt" => Some('<'),
+            "gt" => Some('>'),
+            "quot" => Some('"'),
+            "apos" => Some('\''),
+            "nbsp" => Some('\u{a0}'),
+            _ => reference
+                .strip_prefix("#x")
+                .or_else(|| reference.strip_prefix("#X"))
+                .and_then(|hex| u32::from_str_radix(hex, 16).ok())
+                .or_else(|| {
+                    reference
+                        .strip_prefix('#')
+                        .and_then(|decimal| decimal.parse().ok())
+                })
+                .and_then(char::from_u32),
+        });
+        match (reference, character) {
+            (Some(reference), Some(character)) => {
+                decoded.push(character);
+                rest = &rest[reference.len() + 2..];
+            }
+            _ => {
+                decoded.push('&');
+                rest = &rest[1..];
+            }
+        }
+    }
+    decoded.push_str(rest);
+    decoded
+}
+
+/// Makes GitHub's slug of a heading: each character lowercased on its own,
+/// spaces as hyphens, and only alphabetic characters, marks, decimal digits,
+/// connector punctuation, hyphens, and the zero-width joiners kept.
 fn slug(text: &str) -> String {
-    text.to_lowercase()
-        .chars()
+    text.chars()
+        .flat_map(char::to_lowercase)
         .filter_map(|character| match character {
             ' ' => Some('-'),
-            '-' => Some(character),
-            _ if matches!(
-                character.general_category_group(),
-                GeneralCategoryGroup::Letter
-                    | GeneralCategoryGroup::Mark
-                    | GeneralCategoryGroup::Number
-            ) || character.general_category() == GeneralCategory::ConnectorPunctuation =>
+            '-' | '\u{200c}' | '\u{200d}' => Some(character),
+            _ if character.is_alphabetic()
+                || character.general_category_group() == GeneralCategoryGroup::Mark
+                || matches!(
+                    character.general_category(),
+                    GeneralCategory::DecimalNumber | GeneralCategory::ConnectorPunctuation
+                ) =>
             {
                 Some(character)
             }
             _ => None,
         })
         .collect()
-}
-
-/// Gives a repeated slug the next free `-N` suffix, as GitHub does.
-fn unique_slug(base: String, counts: &mut HashMap<String, usize>) -> String {
-    let mut slug = base.clone();
-    if counts.contains_key(&slug) {
-        loop {
-            let count = counts.entry(base.clone()).or_default();
-            *count += 1;
-            slug = format!("{base}-{count}");
-            if !counts.contains_key(&slug) {
-                break;
-            }
-        }
-    }
-    counts.insert(slug.clone(), 0);
-    slug
-}
-
-/// Adds the values of `id` and `name` attributes in an HTML fragment, outside
-/// comments. `in_comment` carries an open comment from one fragment to the next.
-fn html_anchors(html: &str, in_comment: &mut bool, anchors: &mut HashSet<String>) {
-    let mut rest = html;
-    loop {
-        if *in_comment {
-            let Some(end) = rest.find("-->") else {
-                return;
-            };
-            rest = &rest[end + 3..];
-            *in_comment = false;
-        }
-        let (visible, after) = match rest.find("<!--") {
-            Some(start) => (&rest[..start], Some(&rest[start + 4..])),
-            None => (rest, None),
-        };
-        attribute_values(visible, anchors);
-        match after {
-            Some(after) => {
-                rest = after;
-                *in_comment = true;
-            }
-            None => return,
-        }
-    }
-}
-
-fn attribute_values(html: &str, anchors: &mut HashSet<String>) {
-    let lower = html.to_ascii_lowercase();
-    let bytes = lower.as_bytes();
-    for attribute in ["id", "name"] {
-        let mut from = 0;
-        while let Some(found) = lower[from..].find(attribute) {
-            let start = from + found;
-            from = start + attribute.len();
-            if start == 0 || !bytes[start - 1].is_ascii_whitespace() {
-                continue;
-            }
-            let mut index = from;
-            while bytes.get(index).is_some_and(u8::is_ascii_whitespace) {
-                index += 1;
-            }
-            if bytes.get(index) != Some(&b'=') {
-                continue;
-            }
-            index += 1;
-            while bytes.get(index).is_some_and(u8::is_ascii_whitespace) {
-                index += 1;
-            }
-            let value = match bytes.get(index) {
-                Some(&quote @ (b'"' | b'\'')) => lower[index + 1..]
-                    .find(char::from(quote))
-                    .map(|length| &html[index + 1..index + 1 + length]),
-                Some(_) => {
-                    let length = lower[index..]
-                        .find(|character: char| {
-                            character.is_ascii_whitespace() || "\"'=<>`".contains(character)
-                        })
-                        .unwrap_or(lower.len() - index);
-                    Some(&html[index..index + length])
-                }
-                None => None,
-            };
-            if let Some(value) = value.filter(|value| !value.is_empty()) {
-                anchors.insert(value.to_owned());
-            }
-        }
-    }
 }
 
 fn read_file(path: &Path) -> io::Result<Vec<u8>> {
@@ -625,6 +771,12 @@ fn read_file(path: &Path) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     file.take((MAX_BYTES + 1) as u64).read_to_end(&mut bytes)?;
     Ok(bytes)
+}
+
+/// The options of the checks that follow GitHub's rendering: front matter at the
+/// start of a file is metadata, not a heading or a paragraph of links.
+fn rendered_options() -> Options {
+    options() | Options::ENABLE_YAML_STYLE_METADATA_BLOCKS
 }
 
 fn options() -> Options {

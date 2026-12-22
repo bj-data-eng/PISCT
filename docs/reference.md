@@ -163,9 +163,10 @@ must have definitions. Ordinary shortcut forms such as `[text]` are not required
 to resolve. The local target of each inline link and each reference definition
 must exist, and each path name must match its case exactly, as on GitHub. A
 folder is a valid target. A `#anchor` on a Markdown target, or on the file
-itself, must match a heading slug as GitHub makes it, or an HTML `id` or `name`
-value outside a comment. Anchors on other files, such as `#L10`, are not
-checked. Footnote definitions such as `[^1]: text` are not links.
+itself, must match the slug that GitHub makes for a Markdown or HTML heading, or
+an HTML `id` or `name` value outside a comment. Anchors on other files, such as
+`#L10`, are not checked. Footnote definitions such as `[^1]: text` and front
+matter at the start of a file are not links.
 
 Relative targets resolve from the folder of the file that holds the link. With
 `--base DIR`, they resolve from `DIR` instead; use it for a draft outside the
