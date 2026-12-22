@@ -160,8 +160,8 @@ Past a limit the command reports `validation_incomplete`.
 Each file must use LF line breaks and no other control characters, and each
 fenced block needs an explicit closing fence. Full and collapsed reference links
 must have definitions. Ordinary shortcut forms such as `[text]` are not required
-to resolve. The local target of each inline link and each reference definition
-must exist, and each path name must match its case exactly, as on GitHub. A
+to resolve. The local target of each inline link, and of the first definition of
+each reference label, which is the one GitHub uses, must exist, and each path name must match its case exactly, as on GitHub. A
 folder is a valid target. A `#anchor` on a Markdown target, or on the file
 itself, must match the slug that GitHub makes for one of its Markdown headings.
 Anchors on other files, such as `#L10`, are not checked. Footnote definitions
@@ -176,7 +176,7 @@ checks are the anchors GitHub makes, and it reports each form outside it:
 | `heading_image` | A Markdown heading that contains an image |
 | `heading_footnote` | A Markdown heading that contains a footnote reference |
 | `footnote_heading` | A heading inside a footnote |
-| `footnote_label` | A link label that starts with `^`, or a footnote label that is empty or contains whitespace |
+| `footnote_label` | A `[^` or a link label that starts with `^`, other than a defined footnote whose label holds only letters, digits, `-` and `_` |
 | `byte_order_mark` | A byte order mark at the start of the file |
 | `invalid_front_matter` | Front matter that does not open with a line of exactly `---`, starts with a blank line, does not close with a line of exactly `---`, or is not closed |
 
