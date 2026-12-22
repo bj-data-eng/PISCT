@@ -752,7 +752,7 @@ fn footnote_labels_with_whitespace_and_footnote_headings_are_rejected() {
         diagnostics.as_array().unwrap().iter().any(|diagnostic| {
             diagnostic["code"] == "footnote_label"
                 && diagnostic["message"]
-                    == "a label that starts with ^ must be a footnote label without whitespace"
+                    == "a label that starts with ^ must name a defined footnote with only letters, digits, - and _"
                 && diagnostic["line"] == 3
                 && diagnostic["column"] == 1
         }),
@@ -836,4 +836,38 @@ fn headings_inside_footnotes_of_a_target_make_no_anchor() {
         report["diagnostics"],
         json!([{"path":"a.md","code":"missing_anchor","message":"anchor \"hidden\" matches no heading in \"t.md\"","line":1,"column":1}])
     );
+}
+
+#[test]
+fn footnote_labels_must_name_defined_footnotes_with_plain_characters() {
+    for (source, line, column) in [
+        ("See [x][^a\\]].\n\n[^a\\]]: missing.md\n", 3, 1),
+        ("See [x][^a\\] b].\n\n[^a\\] b]: missing.md\n", 3, 1),
+        ("See [x][^nope].\n", 1, 8),
+        ("See [^nope][].\n", 1, 5),
+        ("See [x][^no pe].\n", 1, 8),
+    ] {
+        let (code, diagnostics) = anchor_diagnostics(source);
+        assert_eq!(code, Some(3), "{source:?}: {diagnostics}");
+        assert!(
+            diagnostics.as_array().unwrap().iter().any(|diagnostic| {
+                diagnostic["code"] == "footnote_label"
+                    && diagnostic["line"] == line
+                    && diagnostic["column"] == column
+            }),
+            "{source:?}: {diagnostics}"
+        );
+    }
+    let (code, diagnostics) = anchor_diagnostics(concat!(
+        "Text[^note-1] and[^b_2], `[^code]` and \\[^escaped].\n\n",
+        "```\n[^block]\n```\n\n[^note-1]: A.\n\n[^b_2]: B.\n",
+    ));
+    assert_eq!(code, Some(0), "{diagnostics}");
+}
+
+#[test]
+fn a_long_reference_label_is_validated() {
+    let label = "\u{5b57}".repeat(333);
+    let (code, diagnostics) = anchor_diagnostics(&format!("[x][{label}]\n\n[{label}]: a.md\n"));
+    assert_eq!(code, Some(0), "{diagnostics}");
 }
