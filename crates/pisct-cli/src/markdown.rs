@@ -323,7 +323,8 @@ impl Checker<'_> {
         diagnostics
     }
 
-    /// Checks the local targets of inline links and reference definitions.
+    /// Checks the local targets of inline links, inline images and reference
+    /// definitions.
     fn check_links(
         &mut self,
         source: &str,
@@ -332,19 +333,24 @@ impl Checker<'_> {
         diagnostics: &mut Vec<Diagnostic>,
     ) {
         let parser = Parser::new_ext(source, options());
-        let mut links: Vec<(usize, String)> = parser
+        let mut links: Vec<(usize, String, &str)> = parser
             .reference_definitions()
             .iter()
-            .map(|(_, definition)| (definition.span.start, definition.dest.to_string()))
+            .map(|(_, definition)| (definition.span.start, definition.dest.to_string(), "link"))
             .collect();
         for (event, range) in parser.into_offset_iter() {
-            if let Event::Start(Tag::Link {
-                link_type: LinkType::Inline,
-                dest_url,
-                ..
-            }) = event
-            {
-                links.push((range.start, dest_url.into_string()));
+            match event {
+                Event::Start(Tag::Link {
+                    link_type: LinkType::Inline,
+                    dest_url,
+                    ..
+                }) => links.push((range.start, dest_url.into_string(), "link")),
+                Event::Start(Tag::Image {
+                    link_type: LinkType::Inline,
+                    dest_url,
+                    ..
+                }) => links.push((range.start, dest_url.into_string(), "image")),
+                _ => {}
             }
         }
         let directory = match self.base {
@@ -355,7 +361,7 @@ impl Checker<'_> {
             },
         };
         let mut own_anchors = None;
-        for (offset, destination) in links {
+        for (offset, destination, kind) in links {
             if destination.is_empty() || destination.starts_with('/') || has_scheme(&destination) {
                 continue;
             }
@@ -372,7 +378,7 @@ impl Checker<'_> {
                 diagnostics.push(Diagnostic::at(
                     offset,
                     "missing_target",
-                    format!("link target {location:?} does not exist"),
+                    format!("{kind} target {location:?} does not exist"),
                 ));
                 continue;
             };

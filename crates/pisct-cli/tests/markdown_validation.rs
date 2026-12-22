@@ -657,7 +657,8 @@ fn html_ids_make_no_anchor() {
 
 #[test]
 fn headings_with_images_are_rejected() {
-    let (code, diagnostics) = anchor_diagnostics("# T\n\n## Title ![badge](x.png)\n");
+    let (code, diagnostics) =
+        anchor_diagnostics("# T\n\n## Title ![badge](https://example.com/x.png)\n");
     assert_eq!(code, Some(3), "{diagnostics}");
     assert_eq!(
         diagnostics,
@@ -882,5 +883,35 @@ fn footnote_labels_are_limited_to_ascii() {
             {"path":"a.md","code":"footnote_label","message":"a label that starts with ^ must name a defined footnote with only ASCII letters, digits, - and _","line":1,"column":2},
             {"path":"a.md","code":"footnote_label","message":"a label that starts with ^ must name a defined footnote with only ASCII letters, digits, - and _","line":3,"column":1}
         ])
+    );
+}
+
+#[test]
+fn inline_images_with_a_missing_local_target_reject() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    write(root, "pics/logo.png", "image\n");
+    write(
+        root,
+        "images.md",
+        concat!(
+            "![a](missing.png) ![b](pics/Logo.png)\n",
+            "![c](pics/logo.png) ![d](https://example.com/x.png) ![e](/rooted.png)\n",
+            "![f](pics/logo.png?raw=1) ![g](pics/logo%2Epng) ![h][ref] ![j][gone]\n",
+            "[![i](gone.png)](pics/logo.png)\n\n",
+            "[ref]: pics/logo.png\n",
+            "[gone]: gone.png\n",
+        ),
+    );
+    let (output, report) = validate_with(&["--path".as_ref(), root.as_os_str()]);
+    assert_eq!(output.status.code(), Some(3), "{report}");
+    assert_eq!(
+        report,
+        json!({"valid":false,"diagnostics":[
+            {"path":"images.md","code":"missing_target","message":"image target \"missing.png\" does not exist","line":1,"column":1},
+            {"path":"images.md","code":"missing_target","message":"image target \"pics/Logo.png\" does not exist","line":1,"column":19},
+            {"path":"images.md","code":"missing_target","message":"image target \"gone.png\" does not exist","line":4,"column":2},
+            {"path":"images.md","code":"missing_target","message":"link target \"gone.png\" does not exist","line":7,"column":1}
+        ]})
     );
 }

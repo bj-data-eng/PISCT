@@ -224,8 +224,8 @@ preserving the language counting and classification pipeline and library tests:
 
 The pisct:pragmatic-rust skill adapts the Pragmatic Rust Guidelines,
 copyright (c) Microsoft Corporation. PISCT splits the guidelines into section
-files and adds a rule index and usage notes; the upstream revision the text was
-taken from is not recorded:
+files, adds a rule index and usage notes, and states the content of the upstream
+pictures in text; the upstream revision the text was taken from is not recorded:
 
 * License: [MIT](licenses/rust-guidelines/LICENSE.md)
 * Homepage: [Pragmatic Rust Guidelines](https://github.com/microsoft/rust-guidelines)
