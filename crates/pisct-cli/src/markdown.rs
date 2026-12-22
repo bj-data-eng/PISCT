@@ -161,7 +161,11 @@ fn markdown_files(root: &Path) -> io::Result<Option<Vec<PathBuf>>> {
     let mut files = Vec::new();
     let mut pending = vec![PathBuf::new()];
     while let Some(relative) = pending.pop() {
-        for entry in std::fs::read_dir(root.join(&relative))? {
+        let folder = root.join(&relative);
+        let entries = std::fs::read_dir(&folder).map_err(|error| {
+            io::Error::new(error.kind(), format!("{}: {error}", folder.display()))
+        })?;
+        for entry in entries {
             let entry = entry?;
             let kind = entry.file_type()?;
             let name = entry.file_name();
@@ -283,8 +287,12 @@ impl Checker<'_> {
         let mut structural = Vec::new();
         check_fences(body, &mut structural);
         check_markup(body, &mut structural);
-        check_references(body, &mut structural);
-        self.check_links(body, file, shown, &mut structural);
+        // A footnote reference inside a link's text hides the link from the
+        // parser, so the link checks read the text with each footnote reference
+        // replaced by filler of the same length.
+        let linked = without_footnote_references(body);
+        check_references(&linked, &mut structural);
+        self.check_links(&linked, file, shown, &mut structural);
         for diagnostic in &mut structural {
             if let Some(offset) = &mut diagnostic.offset {
                 *offset += shift;
@@ -563,14 +571,42 @@ fn rendered_start(source: &str) -> usize {
     }
 }
 
-/// Reports raw HTML, one diagnostic for each HTML block and each inline tag,
-/// and Markdown headings that hold an image or a footnote reference. Autolinks,
-/// escaped text, and code are not raw HTML.
+/// Replaces each footnote reference with `x` filler of the same byte length,
+/// so that offsets stay the same.
+fn without_footnote_references(source: &str) -> String {
+    let mut text = source.to_owned();
+    for (event, range) in Parser::new_ext(source, options()).into_offset_iter() {
+        if let Event::FootnoteReference(_) = event {
+            text.replace_range(range.clone(), &"x".repeat(range.len()));
+        }
+    }
+    text
+}
+
+/// Reports raw HTML, one diagnostic for each HTML block and each inline tag;
+/// Markdown headings that hold an image or a footnote reference; headings in a
+/// footnote; and footnote labels with whitespace, which GitHub reads as link
+/// labels. Autolinks, escaped text, and code are not raw HTML.
 fn check_markup(source: &str, diagnostics: &mut Vec<Diagnostic>) {
     // The heading's start, and whether it holds an image and a footnote reference.
     let mut heading: Option<(usize, bool, bool)> = None;
+    let mut footnotes = 0_usize;
     for (event, range) in Parser::new_ext(source, options()).into_offset_iter() {
+        match &event {
+            Event::Start(Tag::FootnoteDefinition(label)) | Event::FootnoteReference(label)
+                if label.chars().any(char::is_whitespace) =>
+            {
+                diagnostics.push(Diagnostic::at(
+                    range.start,
+                    "footnote_label",
+                    "a footnote label may not contain whitespace",
+                ));
+            }
+            _ => {}
+        }
         match event {
+            Event::Start(Tag::FootnoteDefinition(_)) => footnotes += 1,
+            Event::End(TagEnd::FootnoteDefinition) => footnotes = footnotes.saturating_sub(1),
             Event::Start(Tag::HtmlBlock) | Event::InlineHtml(_) => {
                 diagnostics.push(Diagnostic::at(
                     range.start,
@@ -578,7 +614,16 @@ fn check_markup(source: &str, diagnostics: &mut Vec<Diagnostic>) {
                     "raw HTML is not allowed; use Markdown",
                 ));
             }
-            Event::Start(Tag::Heading { .. }) => heading = Some((range.start, false, false)),
+            Event::Start(Tag::Heading { .. }) => {
+                if footnotes > 0 {
+                    diagnostics.push(Diagnostic::at(
+                        range.start,
+                        "footnote_heading",
+                        "a footnote may not contain a heading",
+                    ));
+                }
+                heading = Some((range.start, false, false));
+            }
             Event::End(TagEnd::Heading(_)) => {
                 if let Some((start, image, footnote)) = heading.take() {
                     if image {
