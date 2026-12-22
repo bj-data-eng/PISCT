@@ -84,13 +84,15 @@ Both select the same registry and use read-only ledger snapshots.
 
 `pisct markdown validate --path PATH [--base DIR] [--json]` directly checks one
 regular UTF-8 file up to 4 MiB, or each `.md` file below a folder; `--file` is an
-alias of `--path`. A folder run skips folders whose names start with `.` and does
-not follow symbolic links. It requires LF line breaks and no other control
+alias of `--path`. A folder run skips folders whose names start with `.`, does not
+follow symbolic links, and reads at most 10,000 files; a run reads at most 64 MiB,
+and past a limit it reports `validation_incomplete`. It requires LF line breaks and no other control
 characters, tabs included, explicitly closed fences, and defined full and
 collapsed reference labels. The local targets of inline links, and of the first
-definition of each reference label, must exist with the exact case, as must a
-`#anchor` on a Markdown target. Links with a URL scheme or a leading `/` are not
-checked. Relative links resolve from the folder of the file that holds them, or
+definition of each reference label, must exist with the exact case. A `#anchor`
+on a target with the `.md` extension, or on the file itself, must match the
+GitHub slug of one of its Markdown headings. Links with a URL scheme or a leading
+`/` are not checked. Relative links resolve from the folder of the file that holds them, or
 from `--base DIR`.
 
 It accepts a strict subset of GitHub Markdown and rejects raw HTML, headings with
