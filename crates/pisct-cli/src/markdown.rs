@@ -581,8 +581,7 @@ fn without_footnote_references(source: &str) -> String {
     text
 }
 
-const FOOTNOTE_LABEL: &str =
-    "a label that starts with ^ must name a defined footnote with only letters, digits, - and _";
+const FOOTNOTE_LABEL: &str = "a label that starts with ^ must name a defined footnote with only ASCII letters, digits, - and _";
 
 /// Reports raw HTML, one diagnostic for each HTML block and each inline tag;
 /// Markdown headings that hold an image or a footnote reference; headings in a
@@ -663,8 +662,11 @@ fn check_markup(source: &str, diagnostics: &mut Vec<Diagnostic>) {
         }
     }
     // Each `[^` outside code and not escaped must start a footnote that the
-    // parser reads, with a label of letters, digits, `-` and `_` only. The raw
-    // label is read from the source, because the parser trims it.
+    // parser reads, with a label of ASCII letters, digits, `-` and `_` only. The
+    // raw label is read from the source, because the parser trims it. The code
+    // ranges are searched in order and each label is read only while its bytes
+    // are permitted, so the scan stays linear.
+    code.sort_unstable_by_key(|range| range.start);
     let bytes = source.as_bytes();
     for (index, _) in source.match_indices("[^") {
         let escaped = bytes[..index]
@@ -674,17 +676,17 @@ fn check_markup(source: &str, diagnostics: &mut Vec<Diagnostic>) {
             .count()
             % 2
             == 1;
-        if escaped || code.iter().any(|range| range.contains(&index)) {
+        let after = code.partition_point(|range| range.start <= index);
+        let in_code = after > 0 && code[after - 1].contains(&index);
+        if escaped || in_code {
             continue;
         }
-        let plain = source[index + 2..]
-            .split_once(']')
-            .is_some_and(|(label, _)| {
-                !label.is_empty()
-                    && label
-                        .bytes()
-                        .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
-            });
+        let rest = &bytes[index + 2..];
+        let length = rest
+            .iter()
+            .take_while(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+            .count();
+        let plain = length > 0 && rest.get(length) == Some(&b']');
         if !(footnote_starts.contains(&index) && plain) {
             labels.insert(index);
         }
