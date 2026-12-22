@@ -90,7 +90,8 @@ characters, tabs included, explicitly closed fences, and defined full and
 collapsed reference labels. The local targets of inline links, and of the first
 definition of each reference label, must exist with the exact case, as must a
 `#anchor` on a Markdown target. Links with a URL scheme or a leading `/` are not
-checked; `--base` sets the folder from which relative links resolve.
+checked. Relative links resolve from the folder of the file that holds them, or
+from `--base DIR`.
 
 It accepts a strict subset of GitHub Markdown and rejects raw HTML, headings with
 an image or a footnote reference, headings in a footnote, a byte order mark, and
@@ -98,9 +99,12 @@ front matter outside the exact `---` form. It also rejects a `[^` outside code
 and not escaped, or a link label that starts with `^`, unless it starts a defined
 footnote whose label holds only ASCII letters, digits, `-` and `_`. It imposes no
 other formatting style and does not resolve shortcut prose or check remote URLs.
-JSON contains `valid` and `diagnostics` located by path, line, and column. Exits
-are 0 valid, 3 rejected/incomplete, 2 invocation error, and 1 file/output
-failure. See the [reference](../../docs/reference.md#markdown-validation).
+Valid front matter is checked only for UTF-8 text and control characters: the
+fence, reference label, link, and subset checks start after it.
+
+JSON contains `valid` and `diagnostics` located by path, line, and column; line
+and column are null for a file-wide diagnostic. Exits are 0 valid, 3
+rejected/incomplete, 2 invocation error, and 1 file/output failure. See the [reference](../../docs/reference.md#markdown-validation).
 
 ```sh
 pisct run --timeout-seconds 900 -- cargo test --offline --locked -p package

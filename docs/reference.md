@@ -161,8 +161,8 @@ Each file must use LF line breaks and no other control characters, and each
 fenced block needs an explicit closing fence. Full and collapsed reference links
 must have definitions. Ordinary shortcut forms such as `[text]` are not required
 to resolve. The local target of each inline link, and of the first definition of
-each reference label, which is the one GitHub uses, must exist, and each path name must match its case exactly, as on GitHub. A
-folder is a valid target. A `#anchor` on a Markdown target, or on the file
+each reference label, which is the one GitHub uses, must exist, and each path
+name must match its case exactly, as on GitHub. A folder is a valid target. A `#anchor` on a Markdown target, or on the file
 itself, must match the slug that GitHub makes for one of its Markdown headings.
 Anchors on other files, such as `#L10`, are not checked. Footnote definitions
 such as `[^1]: text` are not links.
@@ -181,8 +181,9 @@ checks are the anchors GitHub makes, and it reports each form outside it:
 | `invalid_front_matter` | Front matter that does not open with a line of exactly `---`, starts with a blank line, does not close with a line of exactly `---`, or is not closed |
 
 Autolinks such as `<https://example.com>`, escaped text such as `\<name\>`,
-code spans, and code blocks are not raw HTML. Footnote bodies get every check. Valid front matter is not checked
-for links, reference labels, or fences.
+code spans, and code blocks are not raw HTML. Footnote bodies get every check.
+Valid front matter is checked only for UTF-8 text and control characters: the
+fence, reference label, link, and subset checks start after it.
 
 Relative targets resolve from the folder of the file that holds the link. With
 `--base DIR`, they resolve from `DIR` instead; use it for a draft outside the
