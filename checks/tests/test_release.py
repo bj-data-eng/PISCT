@@ -844,7 +844,7 @@ class ReleaseTests(unittest.TestCase):
             (directory / f"{name}.sha256").unlink()
 
         def wrong_checksum(directory: Path) -> None:
-            (directory / f"{name}.sha256").write_text(f"{'0' * 64}  {name}\n")
+            (directory / f"{name}.sha256").write_text(f"{'0' * 64}  {name}\n", encoding="ascii", newline="\n")
 
         def without_metadata(directory: Path) -> None:
             repack(directory, lambda stem, members: members.pop(f"{stem}/RELEASE-METADATA.json"))
