@@ -562,10 +562,11 @@ fn rendered_start(source: &str) -> usize {
 }
 
 /// Reports raw HTML, one diagnostic for each HTML block and each inline tag,
-/// and Markdown headings that hold an image. Autolinks, escaped text, and code
-/// are not raw HTML.
+/// and Markdown headings that hold an image or a footnote reference. Autolinks,
+/// escaped text, and code are not raw HTML.
 fn check_markup(source: &str, diagnostics: &mut Vec<Diagnostic>) {
-    let mut heading: Option<(usize, bool)> = None;
+    // The heading's start, and whether it holds an image and a footnote reference.
+    let mut heading: Option<(usize, bool, bool)> = None;
     for (event, range) in Parser::new_ext(source, options()).into_offset_iter() {
         match event {
             Event::Start(Tag::HtmlBlock) | Event::InlineHtml(_) => {
@@ -575,19 +576,33 @@ fn check_markup(source: &str, diagnostics: &mut Vec<Diagnostic>) {
                     "raw HTML is not allowed; use Markdown",
                 ));
             }
-            Event::Start(Tag::Heading { .. }) => heading = Some((range.start, false)),
+            Event::Start(Tag::Heading { .. }) => heading = Some((range.start, false, false)),
             Event::End(TagEnd::Heading(_)) => {
-                if let Some((start, true)) = heading.take() {
-                    diagnostics.push(Diagnostic::at(
-                        start,
-                        "heading_image",
-                        "a heading may not contain an image",
-                    ));
+                if let Some((start, image, footnote)) = heading.take() {
+                    if image {
+                        diagnostics.push(Diagnostic::at(
+                            start,
+                            "heading_image",
+                            "a heading may not contain an image",
+                        ));
+                    }
+                    if footnote {
+                        diagnostics.push(Diagnostic::at(
+                            start,
+                            "heading_footnote",
+                            "a heading may not contain a footnote reference",
+                        ));
+                    }
                 }
             }
             Event::Start(Tag::Image { .. }) => {
-                if let Some((_, image)) = &mut heading {
+                if let Some((_, image, _)) = &mut heading {
                     *image = true;
+                }
+            }
+            Event::FootnoteReference(_) => {
+                if let Some((_, _, footnote)) = &mut heading {
+                    *footnote = true;
                 }
             }
             _ => {}
@@ -698,7 +713,12 @@ fn read_file(path: &Path) -> io::Result<Vec<u8>> {
 }
 
 fn options() -> Options {
-    Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS
+    // Footnotes are parsed so that their bodies get every check, as GitHub
+    // renders them as Markdown.
+    Options::ENABLE_TABLES
+        | Options::ENABLE_STRIKETHROUGH
+        | Options::ENABLE_TASKLISTS
+        | Options::ENABLE_FOOTNOTES
 }
 
 fn check_fences(source: &str, diagnostics: &mut Vec<Diagnostic>) {
