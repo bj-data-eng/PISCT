@@ -65,7 +65,7 @@ fn unterminated_fences_reject_at_the_opening_delimiter() {
         assert_eq!(
             report,
             json!({"valid":false,"diagnostics":[{
-                "code":"unclosed_fence", "message":"fenced code block requires an explicit closing fence", "line":line,"column":column
+                "path":"plan.md","code":"unclosed_fence", "message":"fenced code block requires an explicit closing fence", "line":line,"column":column
             }]}),
             "{source:?}"
         );
@@ -80,8 +80,8 @@ fn explicit_references_reject_while_shortcuts_and_code_are_ignored() {
     assert_eq!(
         report,
         json!({"valid":false,"diagnostics":[
-            {"code":"unresolved_reference","message":"reference label \"absent\" has no definition","line":1,"column":3},
-            {"code":"unresolved_reference","message":"reference label \"collapsed\" has no definition","line":2,"column":1}
+            {"path":"plan.md","code":"unresolved_reference","message":"reference label \"absent\" has no definition","line":1,"column":3},
+            {"path":"plan.md","code":"unresolved_reference","message":"reference label \"collapsed\" has no definition","line":2,"column":1}
         ]})
     );
     let (_, nested) = validate(b"[outer [inner][missing]][known]\n\n[known]: /ok\n");
@@ -105,7 +105,7 @@ fn repeated_large_destinations_cannot_hide_later_broken_references() {
     assert_eq!(
         report["diagnostics"],
         json!([{
-            "code":"unresolved_reference","message":"reference label \"missing\" has no definition","line":4,"column":1
+            "path":"plan.md","code":"unresolved_reference","message":"reference label \"missing\" has no definition","line":4,"column":1
         }])
     );
 }
@@ -116,9 +116,9 @@ fn input_content_and_size_limits_have_stable_diagnostics() {
     assert_eq!(
         control["diagnostics"],
         json!([
-            {"code":"invalid_control","message":"control character U+0009 is not allowed; use LF for line breaks","line":1,"column":2},
-            {"code":"invalid_control","message":"control character U+000D is not allowed; use LF for line breaks","line":1,"column":3},
-            {"code":"invalid_control","message":"control character U+0085 is not allowed; use LF for line breaks","line":2,"column":1}
+            {"path":"plan.md","code":"invalid_control","message":"control character U+0009 is not allowed; use LF for line breaks","line":1,"column":2},
+            {"path":"plan.md","code":"invalid_control","message":"control character U+000D is not allowed; use LF for line breaks","line":1,"column":3},
+            {"path":"plan.md","code":"invalid_control","message":"control character U+0085 is not allowed; use LF for line breaks","line":2,"column":1}
         ])
     );
     for (source, code, message) in [
@@ -133,7 +133,7 @@ fn input_content_and_size_limits_have_stable_diagnostics() {
         assert_eq!(output.status.code(), Some(3));
         assert_eq!(
             report,
-            json!({"valid":false,"diagnostics":[{"code":code,"message":message,"line":null,"column":null}]})
+            json!({"valid":false,"diagnostics":[{"path":"plan.md","code":code,"message":message,"line":null,"column":null}]})
         );
     }
     let (output, _) = validate(&vec![b'x'; 4 * 1024 * 1024]);
@@ -155,17 +155,12 @@ fn text_output_and_operational_exit_codes_are_distinct() {
     assert!(invalid.stdout.is_empty());
     assert_eq!(
         invalid.stderr,
-        b"unclosed_fence 1:1: fenced code block requires an explicit closing fence\n"
+        b"plan.md:1:1: unclosed_fence: fenced code block requires an explicit closing fence\n"
     );
-    for path in [
-        directory.path().to_owned(),
-        directory.path().join("missing"),
-    ] {
-        let output = call(&path, true);
-        assert_eq!(output.status.code(), Some(1));
-        assert!(output.stdout.is_empty());
-        assert!(!output.stderr.is_empty());
-    }
+    let missing = call(&directory.path().join("missing"), true);
+    assert_eq!(missing.status.code(), Some(1));
+    assert!(missing.stdout.is_empty());
+    assert!(!missing.stderr.is_empty());
     let invocation = Command::new(env!("CARGO_BIN_EXE_pisct"))
         .args(["markdown", "validate"])
         .output()
@@ -236,4 +231,203 @@ fn shutdown_output_is_an_operational_failure() {
         .unwrap();
     assert_eq!(output.status.code(), Some(1));
     assert!(!output.stderr.is_empty());
+}
+
+fn validate_with(arguments: &[&std::ffi::OsStr]) -> (Output, Value) {
+    let output = Command::new(env!("CARGO_BIN_EXE_pisct"))
+        .args(["markdown", "validate"])
+        .args(arguments)
+        .arg("--json")
+        .output()
+        .unwrap();
+    assert!(output.stderr.is_empty(), "{output:?}");
+    let value = serde_json::from_slice(&output.stdout).unwrap();
+    (output, value)
+}
+
+fn write(root: &Path, relative: &str, contents: &str) {
+    let path = root.join(relative);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, contents).unwrap();
+}
+
+#[test]
+fn inline_links_to_a_missing_file_or_anchor_reject() {
+    let directory = tempfile::tempdir().unwrap();
+    write(
+        directory.path(),
+        "links.md",
+        "# T\n\nSee [x](missing.md#nope) and [y](#no-such-heading).\n",
+    );
+    let path = directory.path().join("links.md");
+    let (output, report) = validate_with(&["--file".as_ref(), path.as_os_str()]);
+    assert_eq!(output.status.code(), Some(3), "{report}");
+    assert_eq!(
+        report,
+        json!({"valid":false,"diagnostics":[
+            {"path":"links.md","code":"missing_target","message":"link target \"missing.md\" does not exist","line":3,"column":5},
+            {"path":"links.md","code":"missing_anchor","message":"anchor \"no-such-heading\" matches no heading in \"links.md\"","line":3,"column":30}
+        ]})
+    );
+}
+
+#[test]
+fn links_that_resolve_on_github_stay_valid() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    write(
+        root,
+        "docs/guide.md",
+        "# Guide\n\n## Set Up the `pisct` CLI!\n\n## Repeat\n\n## Repeat\n\n<a id=\"custom\"></a>\n<a name='named'></a>\n\n```md\n# Not a heading\n```\n",
+    );
+    write(root, "docs/My File.md", "text\n");
+    write(root, "src/lib.rs", "fn main() {}\n");
+    write(
+        root,
+        "README.md",
+        concat!(
+            "# Top heading\n\n",
+            "[a](docs/guide.md) [b](docs/guide.md#set-up-the-pisct-cli)\n",
+            "[c](docs/guide.md#repeat-1) [d](docs/guide.md#custom) [e](docs/guide.md#named)\n",
+            "[f](docs/) [g](#top-heading) [h](https://example.com/x.md#nope)\n",
+            "[i](mailto:someone@example.com) [j](src/lib.rs#L10) [k](docs/My%20File.md)\n",
+            "[l](/rooted/missing.md) [m](./docs/../docs/guide.md?plain=1#guide) [n][ref]\n",
+            "[o](<docs/My File.md>) `[p](missing.md)` [q]()\n\n",
+            "[ref]: docs/guide.md#repeat\n",
+        ),
+    );
+    let (output, report) = validate_with(&["--path".as_ref(), root.as_os_str()]);
+    assert_eq!(output.status.code(), Some(0), "{report}");
+    assert_eq!(report, json!({"valid":true,"diagnostics":[]}));
+    let (output, report) = validate_with(&["--file".as_ref(), root.join("README.md").as_os_str()]);
+    assert_eq!(output.status.code(), Some(0), "{report}");
+}
+
+#[test]
+fn path_case_and_heading_anchors_must_match_exactly() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    write(root, "guide.md", "# Guide\n");
+    write(root, "plan.md", "[a](Guide.md)\n[b](guide.md#missing)\n");
+    let (output, report) = validate_with(&["--file".as_ref(), root.join("plan.md").as_os_str()]);
+    assert_eq!(output.status.code(), Some(3), "{report}");
+    assert_eq!(
+        report["diagnostics"],
+        json!([
+            {"path":"plan.md","code":"missing_target","message":"link target \"Guide.md\" does not exist","line":1,"column":1},
+            {"path":"plan.md","code":"missing_anchor","message":"anchor \"missing\" matches no heading in \"guide.md\"","line":2,"column":1}
+        ])
+    );
+}
+
+#[test]
+fn reference_definitions_with_local_targets_are_checked_once() {
+    let directory = tempfile::tempdir().unwrap();
+    write(
+        directory.path(),
+        "plan.md",
+        "[x][r] [y][r]\n\n[r]: gone.md\n[unused]: also-gone.md\n",
+    );
+    let (output, report) = validate_with(&[
+        "--file".as_ref(),
+        directory.path().join("plan.md").as_os_str(),
+    ]);
+    assert_eq!(output.status.code(), Some(3), "{report}");
+    assert_eq!(
+        report["diagnostics"],
+        json!([
+            {"path":"plan.md","code":"missing_target","message":"link target \"gone.md\" does not exist","line":3,"column":1},
+            {"path":"plan.md","code":"missing_target","message":"link target \"also-gone.md\" does not exist","line":4,"column":1}
+        ])
+    );
+}
+
+#[test]
+fn a_folder_reports_each_markdown_file_by_its_relative_path() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    write(root, "z.md", "[x](gone.md)\n");
+    write(root, "sub/b.md", "```\n");
+    write(root, ".hidden/c.md", "```\n");
+    write(root, "notes.txt", "```\n");
+    #[cfg(unix)]
+    {
+        let outside = tempfile::tempdir().unwrap();
+        write(outside.path(), "broken.md", "```\n");
+        std::os::unix::fs::symlink(outside.path().join("broken.md"), root.join("link.md")).unwrap();
+        std::os::unix::fs::symlink(outside.path(), root.join("linked")).unwrap();
+        let (output, report) = validate_with(&["--path".as_ref(), root.as_os_str()]);
+        assert_eq!(output.status.code(), Some(3), "{report}");
+        assert_eq!(
+            report["diagnostics"],
+            json!([
+                {"path":"sub/b.md","code":"unclosed_fence","message":"fenced code block requires an explicit closing fence","line":1,"column":1},
+                {"path":"z.md","code":"missing_target","message":"link target \"gone.md\" does not exist","line":1,"column":1}
+            ])
+        );
+    }
+    let text = Command::new(env!("CARGO_BIN_EXE_pisct"))
+        .args(["markdown", "validate", "--path"])
+        .arg(root)
+        .output()
+        .unwrap();
+    assert_eq!(text.status.code(), Some(3));
+    assert!(text.stdout.is_empty());
+    assert_eq!(
+        String::from_utf8(text.stderr).unwrap(),
+        "sub/b.md:1:1: unclosed_fence: fenced code block requires an explicit closing fence\n\
+         z.md:1:1: missing_target: link target \"gone.md\" does not exist\n"
+    );
+}
+
+#[test]
+fn base_resolves_relative_links_from_the_given_folder() {
+    let drafts = tempfile::tempdir().unwrap();
+    let repository = tempfile::tempdir().unwrap();
+    write(repository.path(), "crates/lib.rs", "\n");
+    write(
+        drafts.path(),
+        "plan.md",
+        "# Plan\n\n[x](crates/lib.rs) [y](#plan)\n",
+    );
+    let plan = drafts.path().join("plan.md");
+    let (output, report) = validate_with(&["--path".as_ref(), plan.as_os_str()]);
+    assert_eq!(output.status.code(), Some(3), "{report}");
+    assert_eq!(report["diagnostics"][0]["code"], "missing_target");
+    assert_eq!(report["diagnostics"].as_array().unwrap().len(), 1);
+    let (output, report) = validate_with(&[
+        "--path".as_ref(),
+        plan.as_os_str(),
+        "--base".as_ref(),
+        repository.path().as_os_str(),
+    ]);
+    assert_eq!(output.status.code(), Some(0), "{report}");
+}
+
+#[test]
+fn a_folder_beyond_the_file_or_byte_limit_is_incomplete() {
+    let directory = tempfile::tempdir().unwrap();
+    for index in 0..10_001 {
+        std::fs::write(directory.path().join(format!("{index:05}.md")), "").unwrap();
+    }
+    let (output, report) = validate_with(&["--path".as_ref(), directory.path().as_os_str()]);
+    assert_eq!(output.status.code(), Some(3), "{report}");
+    assert_eq!(
+        report["diagnostics"],
+        json!([{"path":".","code":"validation_incomplete","message":"the folder holds more than 10000 Markdown files","line":null,"column":null}])
+    );
+    let directory = tempfile::tempdir().unwrap();
+    for index in 0..17 {
+        std::fs::write(
+            directory.path().join(format!("{index:02}.md")),
+            vec![b'x'; 4 * 1024 * 1024],
+        )
+        .unwrap();
+    }
+    let (output, report) = validate_with(&["--path".as_ref(), directory.path().as_os_str()]);
+    assert_eq!(output.status.code(), Some(3), "{report}");
+    assert_eq!(
+        report["diagnostics"],
+        json!([{"path":".","code":"validation_incomplete","message":"the Markdown files exceed 64 MiB in total","line":null,"column":null}])
+    );
 }
