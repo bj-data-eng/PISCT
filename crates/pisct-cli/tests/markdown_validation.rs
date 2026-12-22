@@ -431,3 +431,96 @@ fn a_folder_beyond_the_file_or_byte_limit_is_incomplete() {
         json!([{"path":".","code":"validation_incomplete","message":"the Markdown files exceed 64 MiB in total","line":null,"column":null}])
     );
 }
+
+#[test]
+fn a_file_whose_anchor_targets_exceed_the_byte_limit_is_incomplete() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut index = String::new();
+    for target in 0..17 {
+        let mut contents = b"# H\n\n".to_vec();
+        contents.resize(4 * 1024 * 1024, b'x');
+        std::fs::write(directory.path().join(format!("t{target}.md")), contents).unwrap();
+        index.push_str(&format!("[t{target}](t{target}.md#h)\n"));
+    }
+    index.push_str("[bad](t16.md#no-such-anchor)\n");
+    write(directory.path(), "index.md", &index);
+    let (output, report) = validate_with(&[
+        "--path".as_ref(),
+        directory.path().join("index.md").as_os_str(),
+    ]);
+    assert_eq!(output.status.code(), Some(3), "{report}");
+    assert_eq!(
+        report["diagnostics"],
+        json!([{"path":"index.md","code":"validation_incomplete","message":"the Markdown files exceed 64 MiB in total","line":null,"column":null}])
+    );
+}
+
+#[test]
+fn each_file_counts_once_toward_the_byte_limit() {
+    let directory = tempfile::tempdir().unwrap();
+    for index in 0..12 {
+        let mut contents = format!("# H\n\n[next]({:02}.md#h)\n\n", (index + 1) % 12).into_bytes();
+        contents.resize(3 * 1024 * 1024, b'x');
+        std::fs::write(directory.path().join(format!("{index:02}.md")), contents).unwrap();
+    }
+    let (output, report) = validate_with(&["--path".as_ref(), directory.path().as_os_str()]);
+    assert_eq!(output.status.code(), Some(0), "{report}");
+}
+
+#[test]
+fn footnote_definitions_are_not_link_targets() {
+    let directory = tempfile::tempdir().unwrap();
+    write(
+        directory.path(),
+        "a.md",
+        "# T\n\nText[^1].\n\n[^1]: Ibid.\n",
+    );
+    let (output, report) =
+        validate_with(&["--path".as_ref(), directory.path().join("a.md").as_os_str()]);
+    assert_eq!(output.status.code(), Some(0), "{report}");
+}
+
+#[test]
+fn heading_slugs_keep_marks_and_ignore_image_text_as_github_does() {
+    let directory = tempfile::tempdir().unwrap();
+    write(
+        directory.path(),
+        "a.md",
+        concat!(
+            "# Cafe\u{301}\n\n## \u{e17}\u{e35}\u{e48}\u{e2d}\u{e22}\u{e39}\u{e48}\n\n",
+            "## \u{2699}\u{fe0f} Setup\n\n## Title ![badge](x.png)\n\n",
+            "[a](#cafe\u{301}) [b](#\u{e17}\u{e35}\u{e48}\u{e2d}\u{e22}\u{e39}\u{e48}) ",
+            "[c](#\u{fe0f}-setup) [d](#title-)\n\n",
+            "[e](#-setup) [f](#title-badge)\n",
+        ),
+    );
+    let (output, report) =
+        validate_with(&["--path".as_ref(), directory.path().join("a.md").as_os_str()]);
+    assert_eq!(output.status.code(), Some(3), "{report}");
+    assert_eq!(
+        report["diagnostics"],
+        json!([
+            {"path":"a.md","code":"missing_anchor","message":"anchor \"-setup\" matches no heading in \"a.md\"","line":11,"column":1},
+            {"path":"a.md","code":"missing_anchor","message":"anchor \"title-badge\" matches no heading in \"a.md\"","line":11,"column":14}
+        ])
+    );
+}
+
+#[test]
+fn html_anchors_accept_unquoted_values_and_skip_comments() {
+    let directory = tempfile::tempdir().unwrap();
+    write(
+        directory.path(),
+        "a.md",
+        "\u{feff}# Title\n\n<a id=custom></a>\n\n<!-- <a id=\"ghost\"></a> -->\n\n[x](#title) [y](#custom) [z](#ghost)\n",
+    );
+    let (output, report) =
+        validate_with(&["--path".as_ref(), directory.path().join("a.md").as_os_str()]);
+    assert_eq!(output.status.code(), Some(3), "{report}");
+    assert_eq!(
+        report["diagnostics"],
+        json!([
+            {"path":"a.md","code":"missing_anchor","message":"anchor \"ghost\" matches no heading in \"a.md\"","line":7,"column":26}
+        ])
+    );
+}
