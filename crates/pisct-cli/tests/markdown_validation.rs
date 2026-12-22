@@ -752,7 +752,7 @@ fn footnote_labels_with_whitespace_and_footnote_headings_are_rejected() {
         diagnostics.as_array().unwrap().iter().any(|diagnostic| {
             diagnostic["code"] == "footnote_label"
                 && diagnostic["message"]
-                    == "a label that starts with ^ must name a defined footnote with only letters, digits, - and _"
+                    == "a label that starts with ^ must name a defined footnote with only ASCII letters, digits, - and _"
                 && diagnostic["line"] == 3
                 && diagnostic["column"] == 1
         }),
@@ -870,4 +870,17 @@ fn a_long_reference_label_is_validated() {
     let label = "\u{5b57}".repeat(333);
     let (code, diagnostics) = anchor_diagnostics(&format!("[x][{label}]\n\n[{label}]: a.md\n"));
     assert_eq!(code, Some(0), "{diagnostics}");
+}
+
+#[test]
+fn footnote_labels_are_limited_to_ascii() {
+    let (code, diagnostics) = anchor_diagnostics("T[^\u{e9}].\n\n[^\u{e9}]: Note.\n");
+    assert_eq!(code, Some(3), "{diagnostics}");
+    assert_eq!(
+        diagnostics,
+        json!([
+            {"path":"a.md","code":"footnote_label","message":"a label that starts with ^ must name a defined footnote with only ASCII letters, digits, - and _","line":1,"column":2},
+            {"path":"a.md","code":"footnote_label","message":"a label that starts with ^ must name a defined footnote with only ASCII letters, digits, - and _","line":3,"column":1}
+        ])
+    );
 }
