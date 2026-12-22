@@ -78,13 +78,17 @@ enum Family {
 
 #[derive(Debug, Subcommand)]
 enum MarkdownCommand {
-    /// Check UTF-8 ledger text, fenced blocks, and explicit reference links.
+    /// Check UTF-8 text, fenced blocks, reference labels, and local links.
     #[command(
-        after_help = "Reads a regular UTF-8 file up to 4 MiB without rewriting it or accessing ledger storage. LF line breaks are allowed; other control characters are rejected. Full and collapsed reference links must resolve; shortcut prose is ignored. No formatting style or remote URL checks.\nExit codes: 0 valid, 3 rejected/incomplete, 2 invalid invocation, 1 file/output failure. JSON validation reports go to stdout; text diagnostics go to stderr. Validation does not establish engineering completeness or guarantee an encoded ledger row fits storage limits."
+        after_help = "Reads a regular UTF-8 file up to 4 MiB, or each .md file below a folder, without rewriting it or accessing ledger storage. A folder run skips folders whose names start with '.', does not follow symbolic links, and reads at most 10000 files and 64 MiB. LF line breaks are allowed; other control characters are rejected. Full and collapsed reference labels must have definitions; shortcut prose is ignored. Local targets of inline links and reference definitions must exist with the exact case, and a #anchor on a Markdown target must match a GitHub heading slug or an HTML id or name. Links with a URL scheme or a leading '/' are not checked. No formatting style or remote URL checks.\nExit codes: 0 valid, 3 rejected/incomplete, 2 invalid invocation, 1 file/output failure. JSON validation reports go to stdout; text diagnostics go to stderr. Validation does not establish engineering completeness or guarantee an encoded ledger row fits storage limits."
     )]
     Validate {
+        /// A Markdown file, or a folder whose .md files are checked.
+        #[arg(long, visible_alias = "file")]
+        path: PathBuf,
+        /// Folder from which relative link paths resolve; otherwise each file's own folder.
         #[arg(long)]
-        file: PathBuf,
+        base: Option<PathBuf>,
     },
 }
 
@@ -139,8 +143,8 @@ pub(super) fn execute(arguments: Vec<OsString>) -> ExitCode {
     }
     match &cli.command {
         Family::Loc(command) => return crate::loc::execute(command, cli.json),
-        Family::Markdown(MarkdownCommand::Validate { file }) => {
-            return crate::markdown::execute(file, cli.json);
+        Family::Markdown(MarkdownCommand::Validate { path, base }) => {
+            return crate::markdown::execute(path, base.as_deref(), cli.json);
         }
         Family::Run { arguments } => return pisct_process::run_cli(arguments.clone()),
         Family::Commit { arguments } => {

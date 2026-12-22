@@ -3,16 +3,21 @@
 use pulldown_cmark::{BrokenLink, CodeBlockKind, Event, LinkType, Options, Parser, Tag, TagEnd};
 use serde::Serialize;
 use std::{
+    collections::{HashMap, HashSet},
+    ffi::{OsStr, OsString},
     fs::File,
     io::{self, Read, Write},
-    path::Path,
+    path::{Component, Path, PathBuf},
     process::ExitCode,
 };
 
 const MAX_BYTES: usize = 4 * 1024 * 1024;
+const MAX_FILES: usize = 10_000;
+const MAX_TOTAL_BYTES: usize = 64 * 1024 * 1024;
 
 #[derive(Serialize)]
 struct Diagnostic {
+    path: String,
     code: &'static str,
     message: String,
     line: Option<usize>,
@@ -24,6 +29,7 @@ struct Diagnostic {
 impl Diagnostic {
     fn whole(code: &'static str, message: impl Into<String>) -> Self {
         Self {
+            path: String::new(),
             code,
             message: message.into(),
             line: None,
@@ -46,8 +52,8 @@ struct Report {
     diagnostics: Vec<Diagnostic>,
 }
 
-pub(crate) fn execute(path: &Path, json: bool) -> ExitCode {
-    match run(path, json) {
+pub(crate) fn execute(path: &Path, base: Option<&Path>, json: bool) -> ExitCode {
+    match run(path, base, json) {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::from(3),
         Err(error) => {
@@ -57,19 +63,58 @@ pub(crate) fn execute(path: &Path, json: bool) -> ExitCode {
     }
 }
 
-fn run(path: &Path, json: bool) -> io::Result<bool> {
-    let bytes = read_file(path)?;
-    let diagnostics = if bytes.len() > MAX_BYTES {
-        vec![Diagnostic::whole(
-            "file_too_large",
-            "Markdown exceeds 4 MiB",
-        )]
-    } else {
-        match std::str::from_utf8(&bytes) {
-            Ok(source) => validate(source),
-            Err(_) => vec![Diagnostic::whole("invalid_utf8", "Markdown must be UTF-8")],
-        }
+fn run(path: &Path, base: Option<&Path>, json: bool) -> io::Result<bool> {
+    if let Some(base) = base
+        && !std::fs::metadata(base)?.is_dir()
+    {
+        return Err(io::Error::other("--base must name a folder"));
+    }
+    let mut checker = Checker {
+        base,
+        remaining: MAX_TOTAL_BYTES,
+        exhausted: false,
+        listings: HashMap::new(),
+        anchors: HashMap::new(),
     };
+    let mut diagnostics = Vec::new();
+    if std::fs::metadata(path)?.is_dir() {
+        match markdown_files(path)? {
+            Some(files) => {
+                for relative in files {
+                    let shown = relative
+                        .components()
+                        .map(|component| component.as_os_str().to_string_lossy())
+                        .collect::<Vec<_>>()
+                        .join("/");
+                    if !checker.check(&path.join(relative), &shown, &mut diagnostics)? {
+                        break;
+                    }
+                }
+            }
+            None => {
+                let mut diagnostic = Diagnostic::whole(
+                    "validation_incomplete",
+                    format!("the folder holds more than {MAX_FILES} Markdown files"),
+                );
+                diagnostic.path = ".".to_owned();
+                diagnostics.push(diagnostic);
+            }
+        }
+        if checker.exhausted {
+            let mut diagnostic = Diagnostic::whole(
+                "validation_incomplete",
+                "the Markdown files exceed 64 MiB in total",
+            );
+            diagnostic.path = ".".to_owned();
+            diagnostics.push(diagnostic);
+        }
+    } else {
+        let shown = path.file_name().map_or_else(
+            || path.display().to_string(),
+            |name| name.to_string_lossy().into_owned(),
+        );
+        checker.check(path, &shown, &mut diagnostics)?;
+    }
     let report = Report {
         valid: diagnostics.is_empty(),
         diagnostics,
@@ -89,16 +134,398 @@ fn run(path: &Path, json: bool) -> io::Result<bool> {
             if let (Some(line), Some(column)) = (diagnostic.line, diagnostic.column) {
                 writeln!(
                     stderr,
-                    "{} {line}:{column}: {}",
-                    diagnostic.code, diagnostic.message
+                    "{}:{line}:{column}: {}: {}",
+                    diagnostic.path, diagnostic.code, diagnostic.message
                 )?;
             } else {
-                writeln!(stderr, "{}: {}", diagnostic.code, diagnostic.message)?;
+                writeln!(
+                    stderr,
+                    "{}: {}: {}",
+                    diagnostic.path, diagnostic.code, diagnostic.message
+                )?;
             }
         }
         stderr.flush()?;
     }
     Ok(report.valid)
+}
+
+/// Lists the `.md` files below `root` in path order, relative to `root`.
+/// Folders whose names start with `.` and symbolic links are skipped.
+/// Returns `None` when the folder holds more than `MAX_FILES` such files.
+fn markdown_files(root: &Path) -> io::Result<Option<Vec<PathBuf>>> {
+    let mut files = Vec::new();
+    let mut pending = vec![PathBuf::new()];
+    while let Some(relative) = pending.pop() {
+        for entry in std::fs::read_dir(root.join(&relative))? {
+            let entry = entry?;
+            let kind = entry.file_type()?;
+            let name = entry.file_name();
+            if kind.is_dir() {
+                if !name.to_string_lossy().starts_with('.') {
+                    pending.push(relative.join(name));
+                }
+            } else if kind.is_file() && Path::new(&name).extension() == Some(OsStr::new("md")) {
+                if files.len() == MAX_FILES {
+                    return Ok(None);
+                }
+                files.push(relative.join(name));
+            }
+        }
+    }
+    files.sort_unstable();
+    Ok(Some(files))
+}
+
+/// Shared state of one run: the byte budget and the folder and anchor caches.
+struct Checker<'a> {
+    base: Option<&'a Path>,
+    remaining: usize,
+    exhausted: bool,
+    listings: HashMap<PathBuf, Option<HashSet<OsString>>>,
+    anchors: HashMap<PathBuf, Option<HashSet<String>>>,
+}
+
+impl Checker<'_> {
+    /// Reads `bytes` against the run's byte budget. Returns false once the budget is spent.
+    fn spend(&mut self, bytes: usize) -> bool {
+        if self.exhausted || bytes > self.remaining {
+            self.exhausted = true;
+            return false;
+        }
+        self.remaining -= bytes;
+        true
+    }
+
+    /// Validates one file. Returns false when the byte budget stops the run.
+    fn check(
+        &mut self,
+        file: &Path,
+        shown: &str,
+        diagnostics: &mut Vec<Diagnostic>,
+    ) -> io::Result<bool> {
+        let bytes = read_file(file)?;
+        if !self.spend(bytes.len()) {
+            return Ok(false);
+        }
+        let mut found = if bytes.len() > MAX_BYTES {
+            vec![Diagnostic::whole(
+                "file_too_large",
+                "Markdown exceeds 4 MiB",
+            )]
+        } else {
+            match std::str::from_utf8(&bytes) {
+                Ok(source) => self.validate(source, file, shown),
+                Err(_) => vec![Diagnostic::whole("invalid_utf8", "Markdown must be UTF-8")],
+            }
+        };
+        for diagnostic in &mut found {
+            diagnostic.path = shown.to_owned();
+        }
+        diagnostics.append(&mut found);
+        Ok(true)
+    }
+
+    fn validate(&mut self, source: &str, file: &Path, shown: &str) -> Vec<Diagnostic> {
+        let mut diagnostics: Vec<_> = source
+            .char_indices()
+            .filter(|(_, character)| character.is_control() && *character != '\n')
+            .map(|(offset, character)| {
+                Diagnostic::at(
+                    offset,
+                    "invalid_control",
+                    format!(
+                        "control character U+{:04X} is not allowed; use LF for line breaks",
+                        u32::from(character)
+                    ),
+                )
+            })
+            .collect();
+        check_fences(source, &mut diagnostics);
+        check_references(source, &mut diagnostics);
+        self.check_links(source, file, shown, &mut diagnostics);
+        diagnostics.sort_by_key(|diagnostic| (diagnostic.offset, diagnostic.code));
+        // Resolve sorted byte positions in one pass, avoiding quadratic rescans when
+        // a document contains many invalid characters or unresolved references.
+        let mut consumed = 0;
+        let mut line = 1;
+        let mut column = 1;
+        for diagnostic in &mut diagnostics {
+            if let Some(offset) = diagnostic.offset {
+                for character in source[consumed..offset].chars() {
+                    if character == '\n' {
+                        line += 1;
+                        column = 1;
+                    } else {
+                        column += 1;
+                    }
+                }
+                consumed = offset;
+                diagnostic.line = Some(line);
+                diagnostic.column = Some(column);
+            }
+        }
+        diagnostics
+    }
+
+    /// Checks the local targets of inline links and reference definitions.
+    fn check_links(
+        &mut self,
+        source: &str,
+        file: &Path,
+        shown: &str,
+        diagnostics: &mut Vec<Diagnostic>,
+    ) {
+        let parser = Parser::new_ext(source, options());
+        let mut links: Vec<(usize, String)> = parser
+            .reference_definitions()
+            .iter()
+            .map(|(_, definition)| (definition.span.start, definition.dest.to_string()))
+            .collect();
+        for (event, range) in parser.into_offset_iter() {
+            if let Event::Start(Tag::Link {
+                link_type: LinkType::Inline,
+                dest_url,
+                ..
+            }) = event
+            {
+                links.push((range.start, dest_url.into_string()));
+            }
+        }
+        let directory = match self.base {
+            Some(base) => base.to_path_buf(),
+            None => match file.parent() {
+                Some(parent) if !parent.as_os_str().is_empty() => parent.to_path_buf(),
+                _ => PathBuf::from("."),
+            },
+        };
+        let mut own_anchors = None;
+        for (offset, destination) in links {
+            if destination.is_empty() || destination.starts_with('/') || has_scheme(&destination) {
+                continue;
+            }
+            let (location, fragment) = match destination.split_once('#') {
+                Some((location, fragment)) => (location, fragment),
+                None => (destination.as_str(), ""),
+            };
+            let location = location.split_once('?').map_or(location, |(path, _)| path);
+            let target = if location.is_empty() {
+                None
+            } else if let Some(target) = self.resolve(&directory, &percent_decode(location)) {
+                Some(target)
+            } else {
+                diagnostics.push(Diagnostic::at(
+                    offset,
+                    "missing_target",
+                    format!("link target {location:?} does not exist"),
+                ));
+                continue;
+            };
+            if fragment.is_empty() {
+                continue;
+            }
+            let fragment = percent_decode(fragment);
+            let (anchors, named) = match &target {
+                None => (
+                    Some(&*own_anchors.get_or_insert_with(|| anchors_of(source))),
+                    shown,
+                ),
+                Some(target)
+                    if target.extension() == Some(OsStr::new("md")) && target.is_file() =>
+                {
+                    match self.target_anchors(target) {
+                        Some(anchors) => (anchors, location),
+                        None => continue,
+                    }
+                }
+                Some(_) => continue,
+            };
+            match anchors {
+                Some(anchors) if anchors.contains(&fragment) => {}
+                Some(_) => diagnostics.push(Diagnostic::at(
+                    offset,
+                    "missing_anchor",
+                    format!("anchor {fragment:?} matches no heading in {named:?}"),
+                )),
+                None => diagnostics.push(Diagnostic::at(
+                    offset,
+                    "validation_incomplete",
+                    format!("could not read the headings of {named:?}"),
+                )),
+            }
+        }
+    }
+
+    /// Resolves `location` from `directory`, matching the case of each name exactly.
+    fn resolve(&mut self, directory: &Path, location: &str) -> Option<PathBuf> {
+        let mut current = directory.to_path_buf();
+        for name in location.split('/') {
+            match name {
+                "" | "." => {}
+                ".." => current.push(Component::ParentDir),
+                name => {
+                    let listing = self.listings.entry(current.clone()).or_insert_with(|| {
+                        std::fs::read_dir(&current).ok().map(|entries| {
+                            entries
+                                .filter_map(|entry| entry.ok().map(|entry| entry.file_name()))
+                                .collect()
+                        })
+                    });
+                    if !listing
+                        .as_ref()
+                        .is_some_and(|names| names.contains(OsStr::new(name)))
+                    {
+                        return None;
+                    }
+                    current.push(name);
+                }
+            }
+        }
+        Some(current)
+    }
+
+    /// Returns the anchors of a Markdown target: `None` when the byte budget is
+    /// spent, and `Some(None)` when the target cannot be read as Markdown.
+    fn target_anchors(&mut self, target: &Path) -> Option<Option<&HashSet<String>>> {
+        let key = std::fs::canonicalize(target).unwrap_or_else(|_| target.to_path_buf());
+        if !self.anchors.contains_key(&key) {
+            let bytes = read_file(target).ok();
+            if let Some(bytes) = &bytes
+                && !self.spend(bytes.len())
+            {
+                return None;
+            }
+            let anchors = bytes
+                .filter(|bytes| bytes.len() <= MAX_BYTES)
+                .and_then(|bytes| String::from_utf8(bytes).ok())
+                .map(|source| anchors_of(&source));
+            self.anchors.insert(key.clone(), anchors);
+        }
+        Some(self.anchors[&key].as_ref())
+    }
+}
+
+fn has_scheme(destination: &str) -> bool {
+    let mut characters = destination.chars();
+    characters
+        .next()
+        .is_some_and(|first| first.is_ascii_alphabetic())
+        && characters
+            .take_while(|character| *character != ':')
+            .all(|character| character.is_ascii_alphanumeric() || "+.-".contains(character))
+        && destination.contains(':')
+}
+
+fn percent_decode(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%'
+            && let Some(byte) = bytes
+                .get(index + 1..index + 3)
+                .and_then(|hex| std::str::from_utf8(hex).ok())
+                .and_then(|hex| u8::from_str_radix(hex, 16).ok())
+        {
+            decoded.push(byte);
+            index += 3;
+        } else {
+            decoded.push(bytes[index]);
+            index += 1;
+        }
+    }
+    String::from_utf8_lossy(&decoded).into_owned()
+}
+
+/// Collects the anchors that GitHub makes for a document: one slug for each
+/// heading, with `-1`, `-2` for repeats, and each HTML `id` or `name` value.
+fn anchors_of(source: &str) -> HashSet<String> {
+    let mut anchors = HashSet::new();
+    let mut counts: HashMap<String, usize> = HashMap::new();
+    let mut heading: Option<String> = None;
+    for event in Parser::new_ext(source, options()) {
+        match event {
+            Event::Start(Tag::Heading { .. }) => heading = Some(String::new()),
+            Event::End(TagEnd::Heading(_)) => {
+                if let Some(text) = heading.take() {
+                    anchors.insert(unique_slug(slug(&text), &mut counts));
+                }
+            }
+            Event::Text(text) | Event::Code(text) => {
+                if let Some(heading) = &mut heading {
+                    heading.push_str(&text);
+                }
+            }
+            Event::Html(html) | Event::InlineHtml(html) => html_anchors(&html, &mut anchors),
+            _ => {}
+        }
+    }
+    anchors
+}
+
+fn slug(text: &str) -> String {
+    text.to_lowercase()
+        .chars()
+        .filter_map(|character| match character {
+            ' ' => Some('-'),
+            '-' | '_' => Some(character),
+            _ if character.is_alphanumeric() => Some(character),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Gives a repeated slug the next free `-N` suffix, as GitHub does.
+fn unique_slug(base: String, counts: &mut HashMap<String, usize>) -> String {
+    let mut slug = base.clone();
+    if counts.contains_key(&slug) {
+        loop {
+            let count = counts.entry(base.clone()).or_default();
+            *count += 1;
+            slug = format!("{base}-{count}");
+            if !counts.contains_key(&slug) {
+                break;
+            }
+        }
+    }
+    counts.insert(slug.clone(), 0);
+    slug
+}
+
+/// Adds the values of `id` and `name` attributes in an HTML fragment.
+fn html_anchors(html: &str, anchors: &mut HashSet<String>) {
+    let lower = html.to_ascii_lowercase();
+    let bytes = lower.as_bytes();
+    for attribute in ["id", "name"] {
+        let mut from = 0;
+        while let Some(found) = lower[from..].find(attribute) {
+            let start = from + found;
+            from = start + attribute.len();
+            if start == 0 || !bytes[start - 1].is_ascii_whitespace() {
+                continue;
+            }
+            let mut index = from;
+            while bytes.get(index).is_some_and(u8::is_ascii_whitespace) {
+                index += 1;
+            }
+            if bytes.get(index) != Some(&b'=') {
+                continue;
+            }
+            index += 1;
+            while bytes.get(index).is_some_and(u8::is_ascii_whitespace) {
+                index += 1;
+            }
+            let Some(&quote) = bytes
+                .get(index)
+                .filter(|byte| **byte == b'"' || **byte == b'\'')
+            else {
+                continue;
+            };
+            if let Some(length) = lower[index + 1..].find(char::from(quote)) {
+                anchors.insert(html[index + 1..index + 1 + length].to_owned());
+            }
+        }
+    }
 }
 
 fn read_file(path: &Path) -> io::Result<Vec<u8>> {
@@ -126,47 +553,6 @@ fn read_file(path: &Path) -> io::Result<Vec<u8>> {
 
 fn options() -> Options {
     Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS
-}
-
-fn validate(source: &str) -> Vec<Diagnostic> {
-    let mut diagnostics: Vec<_> = source
-        .char_indices()
-        .filter(|(_, character)| character.is_control() && *character != '\n')
-        .map(|(offset, character)| {
-            Diagnostic::at(
-                offset,
-                "invalid_control",
-                format!(
-                    "control character U+{:04X} is not allowed; use LF for line breaks",
-                    u32::from(character)
-                ),
-            )
-        })
-        .collect();
-    check_fences(source, &mut diagnostics);
-    check_references(source, &mut diagnostics);
-    diagnostics.sort_by_key(|diagnostic| (diagnostic.offset, diagnostic.code));
-    // Resolve sorted byte positions in one pass, avoiding quadratic rescans when
-    // a document contains many invalid characters or unresolved references.
-    let mut consumed = 0;
-    let mut line = 1;
-    let mut column = 1;
-    for diagnostic in &mut diagnostics {
-        if let Some(offset) = diagnostic.offset {
-            for character in source[consumed..offset].chars() {
-                if character == '\n' {
-                    line += 1;
-                    column = 1;
-                } else {
-                    column += 1;
-                }
-            }
-            consumed = offset;
-            diagnostic.line = Some(line);
-            diagnostic.column = Some(column);
-        }
-    }
-    diagnostics
 }
 
 fn check_fences(source: &str, diagnostics: &mut Vec<Diagnostic>) {
