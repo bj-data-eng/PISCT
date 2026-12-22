@@ -175,6 +175,8 @@ checks are the anchors GitHub makes, and it reports each form outside it:
 | `raw_html` | An HTML block, an HTML comment, or an inline HTML tag; use Markdown |
 | `heading_image` | A Markdown heading that contains an image |
 | `heading_footnote` | A Markdown heading that contains a footnote reference |
+| `footnote_heading` | A heading inside a footnote |
+| `footnote_label` | A footnote label that contains whitespace, which GitHub reads as a link label |
 | `byte_order_mark` | A byte order mark at the start of the file |
 | `invalid_front_matter` | Front matter that does not open with a line of exactly `---`, starts with a blank line, does not close with a line of exactly `---`, or is not closed |
 
