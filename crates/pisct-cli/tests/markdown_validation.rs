@@ -704,3 +704,27 @@ fn headings_with_footnote_references_are_rejected() {
         json!([{"path":"a.md","code":"heading_footnote","message":"a heading may not contain a footnote reference","line":1,"column":1}])
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn a_folder_read_failure_names_the_file() {
+    use std::os::unix::fs::PermissionsExt;
+    let directory = tempfile::tempdir().unwrap();
+    write(directory.path(), "a.md", "# A\n");
+    write(directory.path(), "sub/locked.md", "# B\n");
+    let locked = directory.path().join("sub/locked.md");
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+    if std::fs::read(&locked).is_ok() {
+        // A privileged user reads the file anyway, so the failure cannot occur.
+        return;
+    }
+    let output = Command::new(env!("CARGO_BIN_EXE_pisct"))
+        .args(["markdown", "validate", "--path"])
+        .arg(directory.path())
+        .output()
+        .unwrap();
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(stderr.contains("locked.md"), "{stderr}");
+}
