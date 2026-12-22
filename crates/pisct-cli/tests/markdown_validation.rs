@@ -657,7 +657,8 @@ fn html_ids_make_no_anchor() {
 
 #[test]
 fn headings_with_images_are_rejected() {
-    let (code, diagnostics) = anchor_diagnostics("# T\n\n## Title ![badge](x.png)\n");
+    let (code, diagnostics) =
+        anchor_diagnostics("# T\n\n## Title ![badge](https://example.com/x.png)\n");
     assert_eq!(code, Some(3), "{diagnostics}");
     assert_eq!(
         diagnostics,

@@ -161,7 +161,7 @@ and each file counts once. Past a run limit the command reports
 Each file must use LF line breaks and no other control characters, and each
 fenced block needs an explicit closing fence. Full and collapsed reference links
 must have definitions. Ordinary shortcut forms such as `[text]` are not required
-to resolve. The local target of each inline link, and of the first definition of
+to resolve. The local target of each inline link and inline image, and of the first definition of
 each reference label, which is the one GitHub uses, must exist, and each path
 name must match its case exactly, as on GitHub. A folder is a valid target. A
 `#anchor` on a target with the `.md` extension, or on the file itself, must match the slug that GitHub makes for one of its Markdown headings.
@@ -186,10 +186,10 @@ code spans, and code blocks are not raw HTML. Footnote bodies get every check.
 Valid front matter is checked only for UTF-8 text and control characters: the
 fence, reference label, link, and subset checks start after it.
 
-Relative targets resolve from the folder of the file that holds the link. With
+Relative targets resolve from the folder of the file that holds the link or image. With
 `--base DIR`, they resolve from `DIR` instead; use it for a draft outside the
-repository whose links name repository files. Links with a URL scheme, such as
-`https:`, and links that start with `/` are not checked. The command enforces no
+repository whose links name repository files. Links and images with a URL scheme,
+such as `https:`, and those that start with `/` are not checked. The command enforces no
 heading, spacing, or line-length style and never checks remote link
 destinations.
 
