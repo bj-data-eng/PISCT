@@ -664,3 +664,43 @@ fn headings_with_images_are_rejected() {
         json!([{"path":"a.md","code":"heading_image","message":"a heading may not contain an image","line":3,"column":1}])
     );
 }
+
+#[test]
+fn footnote_bodies_are_checked_as_markdown() {
+    let (code, diagnostics) = anchor_diagnostics(concat!(
+        "# T\n\nText[^1] and more[^2].\n\n[^1]: [Guide](missing.md)\n\n",
+        "[^2]: First paragraph.\n\n    Second [x](gone.md) and <b>y</b>.\n",
+    ));
+    assert_eq!(code, Some(3), "{diagnostics}");
+    let located: Vec<_> = diagnostics
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|diagnostic| {
+            (
+                diagnostic["code"].as_str().unwrap().to_owned(),
+                diagnostic["line"].as_u64().unwrap(),
+                diagnostic["column"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        located,
+        [
+            ("missing_target".to_owned(), 5, 7),
+            ("missing_target".to_owned(), 9, 12),
+            ("raw_html".to_owned(), 9, 29),
+            ("raw_html".to_owned(), 9, 33),
+        ]
+    );
+}
+
+#[test]
+fn headings_with_footnote_references_are_rejected() {
+    let (code, diagnostics) = anchor_diagnostics("# T[^1]\n\nText.\n\n[^1]: Note.\n");
+    assert_eq!(code, Some(3), "{diagnostics}");
+    assert_eq!(
+        diagnostics,
+        json!([{"path":"a.md","code":"heading_footnote","message":"a heading may not contain a footnote reference","line":1,"column":1}])
+    );
+}
