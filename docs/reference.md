@@ -156,7 +156,7 @@ below it in path order. A folder run skips folders whose names start with `.`,
 does not follow symbolic links, and reads at most 10,000 files. A run reads at
 most 64 MiB in total, the `.md` link targets that it reads for anchors included,
 and each file counts once. Past a run limit the command reports
-`validation_incomplete`; a file over 4 MiB reports `file_too_large`.
+`validation_incomplete`; a checked file over 4 MiB reports `file_too_large`.
 
 Each file must use LF line breaks and no other control characters, and each
 fenced block needs an explicit closing fence. Full and collapsed reference links

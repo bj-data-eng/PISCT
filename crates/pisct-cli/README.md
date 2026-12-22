@@ -86,7 +86,7 @@ Both select the same registry and use read-only ledger snapshots.
 regular UTF-8 file up to 4 MiB, or each `.md` file below a folder; `--file` is an
 alias of `--path`. A folder run skips folders whose names start with `.`, does not
 follow symbolic links, and reads at most 10,000 files; a run reads at most 64 MiB,
-and past a limit it reports `validation_incomplete`. It requires LF line breaks and no other control
+and past a run limit it reports `validation_incomplete`. It requires LF line breaks and no other control
 characters, tabs included, explicitly closed fences, and defined full and
 collapsed reference labels. The local targets of inline links, and of the first
 definition of each reference label, must exist with the exact case. A `#anchor`
