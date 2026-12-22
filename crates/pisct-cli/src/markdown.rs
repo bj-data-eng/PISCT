@@ -253,13 +253,10 @@ impl Checker<'_> {
                 )
             })
             .collect();
-        // GitHub ignores a leading byte order mark, so the structural checks read the
-        // text after it and their offsets move back to the full source.
-        let shift = if source.starts_with('\u{feff}') {
-            '\u{feff}'.len_utf8()
-        } else {
-            0
-        };
+        // GitHub renders neither a leading byte order mark nor front matter as
+        // Markdown, so the structural checks read the text after them and their
+        // offsets move back to the full source.
+        let shift = rendered_start(source);
         let body = &source[shift..];
         let mut structural = Vec::new();
         check_fences(body, &mut structural);
@@ -303,7 +300,7 @@ impl Checker<'_> {
         shown: &str,
         diagnostics: &mut Vec<Diagnostic>,
     ) {
-        let parser = Parser::new_ext(source, rendered_options());
+        let parser = Parser::new_ext(source, options());
         let mut links: Vec<(usize, String)> = parser
             .reference_definitions()
             .iter()
@@ -430,7 +427,7 @@ impl Checker<'_> {
             let anchors = bytes
                 .filter(|bytes| bytes.len() <= MAX_BYTES)
                 .and_then(|bytes| String::from_utf8(bytes).ok())
-                .map(|source| anchors_of(&source));
+                .map(|source| anchors_of(&source[rendered_start(&source)..]));
             self.anchors.insert(key.clone(), anchors);
         }
         Some(self.anchors[&key].as_ref())
@@ -473,17 +470,38 @@ fn percent_decode(text: &str) -> String {
     String::from_utf8_lossy(&decoded).into_owned()
 }
 
-/// Collects the anchors that GitHub makes for a document: one slug for each
-/// Markdown or HTML heading, with `-1`, `-2` for repeats, and each HTML `id` or
-/// `name` value outside comments.
+/// Returns the byte offset where GitHub starts to render a file as Markdown:
+/// after a leading byte order mark, and after front matter that opens the file
+/// with a `---` line and closes with a `---` or `...` line.
+fn rendered_start(source: &str) -> usize {
+    let start = if source.starts_with('\u{feff}') {
+        '\u{feff}'.len_utf8()
+    } else {
+        0
+    };
+    if let Some(after) = source[start..].strip_prefix("---\n")
+        && !after.starts_with('\n')
+    {
+        let mut consumed = "---\n".len();
+        for line in after.split_inclusive('\n') {
+            consumed += line.len();
+            if matches!(line.trim_end_matches('\n'), "---" | "...") {
+                return start + consumed;
+            }
+        }
+    }
+    start
+}
+
+/// Collects the anchors that GitHub makes for the rendered Markdown of a
+/// document: one slug for each Markdown or HTML heading, with `-1`, `-2` for
+/// repeats, and each HTML `id` or `name` value outside comments.
 fn anchors_of(source: &str) -> HashSet<String> {
-    // GitHub renders a file that starts with a byte order mark as if it were absent.
-    let source = source.strip_prefix('\u{feff}').unwrap_or(source);
     let mut anchors = Anchors::default();
     let mut heading: Option<String> = None;
     let mut images = 0_usize;
     let mut block: Option<String> = None;
-    for event in Parser::new_ext(source, rendered_options()) {
+    for event in Parser::new_ext(source, options()) {
         match event {
             Event::Start(Tag::Heading { .. }) => heading = Some(String::new()),
             Event::End(TagEnd::Heading(_)) => {
@@ -498,6 +516,10 @@ fn anchors_of(source: &str) -> HashSet<String> {
                 if let Some(heading) = &mut heading
                     && images == 0
                 {
+                    heading.push_str(&text);
+                }
+                // Markdown text inside an inline HTML heading is part of its text.
+                if let Some(heading) = &mut anchors.html_heading {
                     heading.push_str(&text);
                 }
             }
@@ -525,6 +547,8 @@ struct Anchors {
     names: HashSet<String>,
     counts: HashMap<String, usize>,
     in_comment: bool,
+    /// The decoded text of an open HTML heading, carried across fragments.
+    html_heading: Option<String>,
 }
 
 impl Anchors {
@@ -547,16 +571,16 @@ impl Anchors {
     }
 
     /// Adds the `id` and `name` values of the start tags in an HTML fragment, and
-    /// the slugs of its `h1` to `h6` elements. Comments are skipped; an open
-    /// comment carries over to the next fragment.
+    /// the slugs of its `h1` to `h6` elements. Comments are skipped. An open
+    /// comment or heading carries over to the next fragment.
     fn html(&mut self, html: &str) {
         let bytes = html.as_bytes();
         let mut index = 0;
-        let mut heading: Option<String> = None;
+        let mut raw = String::new();
         while index < bytes.len() {
             if self.in_comment {
                 let Some(end) = html[index..].find("-->") else {
-                    return;
+                    break;
                 };
                 index += end + 3;
                 self.in_comment = false;
@@ -572,12 +596,13 @@ impl Anchors {
             let closing = bytes.get(index + 1) == Some(&b'/');
             let name_start = index + 1 + usize::from(closing);
             if bytes[index] == b'<' && bytes.get(name_start).is_some_and(u8::is_ascii_alphabetic) {
+                self.flush_heading_text(&mut raw);
                 let tag = HtmlTag::read(html, name_start);
                 let is_heading =
                     matches!(tag.name.as_str(), "h1" | "h2" | "h3" | "h4" | "h5" | "h6");
                 if closing {
-                    if is_heading && let Some(text) = heading.take() {
-                        self.heading(&decode_entities(&text));
+                    if is_heading && let Some(text) = self.html_heading.take() {
+                        self.heading(&text);
                     }
                 } else {
                     for (name, value) in tag.attributes {
@@ -586,18 +611,28 @@ impl Anchors {
                         }
                     }
                     if is_heading {
-                        heading = Some(String::new());
+                        self.html_heading = Some(String::new());
                     }
                 }
                 index = tag.end;
                 continue;
             }
             let character = html[index..].chars().next().unwrap_or_default();
-            if let Some(heading) = &mut heading {
-                heading.push(character);
+            if self.html_heading.is_some() {
+                raw.push(character);
             }
             index += character.len_utf8().max(1);
         }
+        self.flush_heading_text(&mut raw);
+    }
+
+    /// Adds raw HTML text, with its character references decoded, to the open
+    /// HTML heading.
+    fn flush_heading_text(&mut self, raw: &mut String) {
+        if let Some(heading) = &mut self.html_heading {
+            heading.push_str(&decode_entities(raw));
+        }
+        raw.clear();
     }
 }
 
@@ -686,38 +721,34 @@ impl HtmlTag {
     }
 }
 
-/// Replaces the common named and numeric character references in HTML text.
+/// Replaces the named and numeric character references in HTML text. The
+/// Markdown parser decodes each candidate reference alone, so every name that
+/// GitHub knows is covered and any other text stays as written.
 fn decode_entities(text: &str) -> String {
     let mut decoded = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(start) = rest.find('&') {
         decoded.push_str(&rest[..start]);
         rest = &rest[start..];
-        let reference = rest[1..].find(';').map(|end| &rest[1..=end]);
-        let character = reference.and_then(|reference| match reference {
-            "amp" => Some('&'),
-            "lt" => Some('<'),
-            "gt" => Some('>'),
-            "quot" => Some('"'),
-            "apos" => Some('\''),
-            "nbsp" => Some('\u{a0}'),
-            _ => reference
-                .strip_prefix("#x")
-                .or_else(|| reference.strip_prefix("#X"))
-                .and_then(|hex| u32::from_str_radix(hex, 16).ok())
-                .or_else(|| {
-                    reference
-                        .strip_prefix('#')
-                        .and_then(|decimal| decimal.parse().ok())
-                })
-                .and_then(char::from_u32),
-        });
-        match (reference, character) {
-            (Some(reference), Some(character)) => {
-                decoded.push(character);
-                rest = &rest[reference.len() + 2..];
+        let length = rest[1..]
+            .find(';')
+            .filter(|end| {
+                (1..=32).contains(end)
+                    && rest[1..=*end]
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || byte == b'#')
+            })
+            .map(|end| end + 2);
+        match length {
+            Some(length) => {
+                for event in Parser::new(&rest[..length]) {
+                    if let Event::Text(text) = event {
+                        decoded.push_str(&text);
+                    }
+                }
+                rest = &rest[length..];
             }
-            _ => {
+            None => {
                 decoded.push('&');
                 rest = &rest[1..];
             }
@@ -771,12 +802,6 @@ fn read_file(path: &Path) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     file.take((MAX_BYTES + 1) as u64).read_to_end(&mut bytes)?;
     Ok(bytes)
-}
-
-/// The options of the checks that follow GitHub's rendering: front matter at the
-/// start of a file is metadata, not a heading or a paragraph of links.
-fn rendered_options() -> Options {
-    options() | Options::ENABLE_YAML_STYLE_METADATA_BLOCKS
 }
 
 fn options() -> Options {
