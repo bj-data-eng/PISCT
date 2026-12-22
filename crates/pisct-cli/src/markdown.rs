@@ -561,50 +561,36 @@ fn rendered_start(source: &str) -> usize {
     }
 }
 
-/// Reports the forms outside the accepted subset that change anchors: HTML
-/// heading elements, and Markdown headings that hold inline HTML or an image.
+/// Reports raw HTML, one diagnostic for each HTML block and each inline tag,
+/// and Markdown headings that hold an image. Autolinks, escaped text, and code
+/// are not raw HTML.
 fn check_markup(source: &str, diagnostics: &mut Vec<Diagnostic>) {
     let mut heading: Option<(usize, bool)> = None;
     for (event, range) in Parser::new_ext(source, options()).into_offset_iter() {
-        match &event {
+        match event {
+            Event::Start(Tag::HtmlBlock) | Event::InlineHtml(_) => {
+                diagnostics.push(Diagnostic::at(
+                    range.start,
+                    "raw_html",
+                    "raw HTML is not allowed; use Markdown",
+                ));
+            }
             Event::Start(Tag::Heading { .. }) => heading = Some((range.start, false)),
             Event::End(TagEnd::Heading(_)) => {
                 if let Some((start, true)) = heading.take() {
                     diagnostics.push(Diagnostic::at(
                         start,
-                        "heading_markup",
-                        "a heading may not contain HTML or an image",
+                        "heading_image",
+                        "a heading may not contain an image",
                     ));
                 }
             }
-            Event::Start(Tag::Image { .. }) | Event::InlineHtml(_) => {
-                if let Some((_, markup)) = &mut heading {
-                    *markup = true;
+            Event::Start(Tag::Image { .. }) => {
+                if let Some((_, image)) = &mut heading {
+                    *image = true;
                 }
             }
             _ => {}
-        }
-        if let Event::Html(html) | Event::InlineHtml(html) = &event {
-            let bytes = html.as_bytes();
-            for index in 0..bytes.len() {
-                if bytes[index] == b'<'
-                    && bytes
-                        .get(index + 1)
-                        .is_some_and(|byte| byte.eq_ignore_ascii_case(&b'h'))
-                    && bytes
-                        .get(index + 2)
-                        .is_some_and(|byte| (b'1'..=b'6').contains(byte))
-                    && bytes.get(index + 3).is_none_or(|byte| {
-                        byte.is_ascii_whitespace() || matches!(byte, b'>' | b'/')
-                    })
-                {
-                    diagnostics.push(Diagnostic::at(
-                        range.start + index,
-                        "html_heading",
-                        "HTML headings are not supported; use a Markdown heading",
-                    ));
-                }
-            }
         }
     }
 }

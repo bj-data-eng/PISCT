@@ -642,9 +642,15 @@ fn autolinks_escapes_and_code_are_not_raw_html() {
 fn html_ids_make_no_anchor() {
     let (code, diagnostics) = anchor_diagnostics("<a id=\"custom\"></a>\n\n[x](#custom)\n");
     assert_eq!(code, Some(3), "{diagnostics}");
-    assert_eq!(diagnostics[0]["code"], "raw_html", "{diagnostics}");
+    let diagnostics = diagnostics.as_array().unwrap();
+    let (anchor, html) = diagnostics.split_last().unwrap();
+    assert_eq!(html.len(), 2, "{diagnostics:?}");
+    assert!(
+        html.iter()
+            .all(|diagnostic| diagnostic["code"] == "raw_html")
+    );
     assert_eq!(
-        diagnostics[1],
+        *anchor,
         json!({"path":"a.md","code":"missing_anchor","message":"anchor \"custom\" matches no heading in \"a.md\"","line":3,"column":1})
     );
 }

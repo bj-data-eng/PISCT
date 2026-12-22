@@ -172,13 +172,14 @@ checks are the anchors GitHub makes, and it reports each form outside it:
 
 | Code | Form |
 | --- | --- |
-| `html_heading` | An HTML heading element, `<h1>` to `<h6>`; use a Markdown heading |
-| `heading_markup` | A Markdown heading that contains inline HTML or an image |
+| `raw_html` | An HTML block, an HTML comment, or an inline HTML tag; use Markdown |
+| `heading_image` | A Markdown heading that contains an image |
 | `byte_order_mark` | A byte order mark at the start of the file |
 | `invalid_front_matter` | Front matter that does not open with a line of exactly `---`, starts with a blank line, does not close with a line of exactly `---`, or is not closed |
 
-HTML `id` and `name` attributes make no anchor. Valid front matter is not
-checked for links, reference labels, or fences.
+Autolinks such as `<https://example.com>`, escaped text such as `\<name\>`,
+code spans, and code blocks are not raw HTML. Valid front matter is not checked
+for links, reference labels, or fences.
 
 Relative targets resolve from the folder of the file that holds the link. With
 `--base DIR`, they resolve from `DIR` instead; use it for a draft outside the
