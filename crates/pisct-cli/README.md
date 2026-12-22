@@ -82,11 +82,14 @@ Both select the same registry and use read-only ledger snapshots.
 
 ## Engineering utilities and installation
 
-`pisct markdown validate --file PATH [--json]` directly checks one regular UTF-8
-file up to 4 MiB. It requires LF-compatible text, explicitly closed fences, and
-resolved full/collapsed reference links. It imposes no formatting style and does
-not resolve shortcut prose or check remote URLs. JSON contains `valid` and
-located `diagnostics`. Exits are 0 valid, 3 rejected/incomplete, 2 invocation
+`pisct markdown validate --path PATH [--base DIR] [--json]` directly checks one
+regular UTF-8 file up to 4 MiB, or each `.md` file below a folder; `--file` is an
+alias of `--path`. It requires LF-compatible text, explicitly closed fences,
+defined full/collapsed reference labels, and local link targets and Markdown
+anchors that exist with the exact case. `--base` sets the folder from which
+relative links resolve. It imposes no formatting style and does not resolve
+shortcut prose or check remote URLs. JSON contains `valid` and `diagnostics`
+located by path, line, and column. Exits are 0 valid, 3 rejected/incomplete, 2 invocation
 error, and 1 file/output failure. See the [reference](../../docs/reference.md#markdown-validation).
 
 ```sh

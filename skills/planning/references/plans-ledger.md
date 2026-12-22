@@ -6,8 +6,10 @@ It does not require a ledger for other planning destinations.
 Use [ledger guidance](../../coordination/references/ledger.md) for CLI discovery,
 workspace selection, schemas, revision guards, and atomic writes. Inspect the
 selected executable's help before relying on a command. Run
-`pisct markdown validate --file PATH --json` directly on the owned draft file;
-validation requires the command to be present and return a valid result.
+`pisct markdown validate --path PATH --json` directly on the owned draft file,
+with `--base DIR` naming the folder from which its relative links resolve when
+the draft is outside that folder; validation requires the command to be present
+and return a valid result.
 
 ## Select The Ledger
 

@@ -14,7 +14,7 @@ write, use [Getting started](getting-started.md); for individual tasks, use
 | `ledger` | `create`, `status`, `apply-batch`, `definition`, `table`, `row`, `update`, and `purge` |
 | `dashboard` | Launch the native read-only dashboard; `--foreground` keeps it attached |
 | `host status` | Report thermal, memory, and disk pressure with recommended actions; optional `--json` |
-| `markdown validate` | Validate a bounded UTF-8 Markdown file; `--file PATH`, optional `--json` |
+| `markdown validate` | Validate a bounded UTF-8 Markdown file or folder; `--path PATH`, optional `--base DIR` and `--json` |
 | `loc` | Count source; `diff` compares trees and `commit` inspects one commit |
 | `run` | Supervise finite external commands and their cleanup |
 | `commit` | Validate commit-message grammar |
@@ -149,17 +149,36 @@ storage formats remain rejected.
 
 ## Markdown validation
 
-`pisct markdown validate --file PATH [--json]` reads one regular UTF-8 file up to
-4 MiB, before any registry or workspace resolution. It accepts LF line breaks
-and rejects other control characters, requires explicit closing fences, and
-checks full and collapsed reference links against definitions. Ordinary shortcut
-forms such as `[text]` are not required to resolve. It enforces no heading,
-spacing, or line-length style and never checks remote link destinations.
+`pisct markdown validate --path PATH [--base DIR] [--json]` reads one regular
+UTF-8 file up to 4 MiB, before any registry or workspace resolution. `--file` is
+an alias of `--path`. When `PATH` is a folder, the command checks each `.md` file
+below it in path order. A folder run skips folders whose names start with `.`,
+does not follow symbolic links, and reads at most 10,000 files and 64 MiB in
+total; past a limit it reports `validation_incomplete`.
 
-JSON reports contain `valid` and `diagnostics`; each diagnostic has `code`,
-`message`, `line`, and `column`. Locations use one-based Unicode-character
-columns; file-wide locations are null. Valid text output is `valid`; rejected
-text diagnostics go to stderr, while JSON validation reports go to stdout.
+Each file must use LF line breaks and no other control characters, and each
+fenced block needs an explicit closing fence. Full and collapsed reference links
+must have definitions. Ordinary shortcut forms such as `[text]` are not required
+to resolve. The local target of each inline link and each reference definition
+must exist, and each path name must match its case exactly, as on GitHub. A
+folder is a valid target. A `#anchor` on a Markdown target, or on the file
+itself, must match a heading slug as GitHub makes it, or an HTML `id` or `name`
+value. Anchors on other files, such as `#L10`, are not checked.
+
+Relative targets resolve from the folder of the file that holds the link. With
+`--base DIR`, they resolve from `DIR` instead; use it for a draft outside the
+repository whose links name repository files. Links with a URL scheme, such as
+`https:`, and links that start with `/` are not checked. The command enforces no
+heading, spacing, or line-length style and never checks remote link
+destinations.
+
+JSON reports contain `valid` and `diagnostics`; each diagnostic has `path`,
+`code`, `message`, `line`, and `column`. The `path` is relative to the given
+folder, or the file name when `PATH` is a file; it is `.` for a limit of the
+folder run. Locations use one-based Unicode-character columns; file-wide
+locations are null. Valid text output is `valid`. Rejected text diagnostics go
+to stderr as `path:line:column: code: message`, or as `path: code: message` for a
+file-wide diagnostic, while JSON validation reports go to stdout.
 
 | Exit | Meaning |
 | --- | --- |
