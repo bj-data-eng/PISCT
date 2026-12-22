@@ -728,3 +728,65 @@ fn a_folder_read_failure_names_the_file() {
     let stderr = String::from_utf8(output.stderr).unwrap();
     assert!(stderr.contains("locked.md"), "{stderr}");
 }
+
+#[test]
+fn links_whose_text_holds_a_footnote_reference_are_checked() {
+    let (code, diagnostics) = anchor_diagnostics(
+        "# T\n\n[Guide[^1]](missing.md) and [G[^1]][nope]\n\n[^1]: A longer note.\n",
+    );
+    assert_eq!(code, Some(3), "{diagnostics}");
+    assert_eq!(
+        diagnostics,
+        json!([
+            {"path":"a.md","code":"missing_target","message":"link target \"missing.md\" does not exist","line":3,"column":1},
+            {"path":"a.md","code":"unresolved_reference","message":"reference label \"nope\" has no definition","line":3,"column":29}
+        ])
+    );
+}
+
+#[test]
+fn footnote_labels_with_whitespace_and_footnote_headings_are_rejected() {
+    let (code, diagnostics) = anchor_diagnostics("See [x][^a b].\n\n[^a b]: missing.md\n");
+    assert_eq!(code, Some(3), "{diagnostics}");
+    assert!(
+        diagnostics.as_array().unwrap().iter().any(|diagnostic| {
+            diagnostic["code"] == "footnote_label"
+                && diagnostic["message"] == "a footnote label may not contain whitespace"
+                && diagnostic["line"] == 3
+                && diagnostic["column"] == 1
+        }),
+        "{diagnostics}"
+    );
+    let (code, diagnostics) = anchor_diagnostics("Text[^1].\n\n[^1]: ## Hidden\n\n[x](#hidden)\n");
+    assert_eq!(code, Some(3), "{diagnostics}");
+    assert_eq!(diagnostics[0]["code"], "footnote_heading", "{diagnostics}");
+    assert_eq!(
+        diagnostics[0]["message"],
+        "a footnote may not contain a heading"
+    );
+    assert_eq!(diagnostics[0]["line"], 3);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_folder_that_cannot_be_listed_is_named() {
+    use std::os::unix::fs::PermissionsExt;
+    let directory = tempfile::tempdir().unwrap();
+    write(directory.path(), "closed/a.md", "# A\n");
+    let closed = directory.path().join("closed");
+    std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o000)).unwrap();
+    if std::fs::read_dir(&closed).is_ok() {
+        // A privileged user lists the folder anyway, so the failure cannot occur.
+        std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o755)).unwrap();
+        return;
+    }
+    let output = Command::new(env!("CARGO_BIN_EXE_pisct"))
+        .args(["markdown", "validate", "--path"])
+        .arg(directory.path())
+        .output()
+        .unwrap();
+    std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(stderr.contains("closed"), "{stderr}");
+}
