@@ -84,18 +84,23 @@ Both select the same registry and use read-only ledger snapshots.
 
 `pisct markdown validate --path PATH [--base DIR] [--json]` directly checks one
 regular UTF-8 file up to 4 MiB, or each `.md` file below a folder; `--file` is an
-alias of `--path`. It requires LF-compatible text, explicitly closed fences,
-defined full/collapsed reference labels, and local link targets and Markdown
-anchors that exist with the exact case. It accepts a strict subset of GitHub
-Markdown and rejects raw HTML, headings with an image or a footnote reference,
-headings in a footnote, a `[^` outside code and not escaped or a link label that
-starts with `^` unless it starts a defined footnote whose label holds only ASCII
-letters, digits, `-` and `_`, a byte order mark, and front matter outside the
-exact `---` form. `--base` sets the folder from which
-relative links resolve. It imposes no other formatting style and does not
-resolve shortcut prose or check remote URLs. JSON contains `valid` and `diagnostics`
-located by path, line, and column. Exits are 0 valid, 3 rejected/incomplete, 2 invocation
-error, and 1 file/output failure. See the [reference](../../docs/reference.md#markdown-validation).
+alias of `--path`. A folder run skips folders whose names start with `.` and does
+not follow symbolic links. It requires LF line breaks and no other control
+characters, tabs included, explicitly closed fences, and defined full and
+collapsed reference labels. The local targets of inline links, and of the first
+definition of each reference label, must exist with the exact case, as must a
+`#anchor` on a Markdown target. Links with a URL scheme or a leading `/` are not
+checked; `--base` sets the folder from which relative links resolve.
+
+It accepts a strict subset of GitHub Markdown and rejects raw HTML, headings with
+an image or a footnote reference, headings in a footnote, a byte order mark, and
+front matter outside the exact `---` form. It also rejects a `[^` outside code
+and not escaped, or a link label that starts with `^`, unless it starts a defined
+footnote whose label holds only ASCII letters, digits, `-` and `_`. It imposes no
+other formatting style and does not resolve shortcut prose or check remote URLs.
+JSON contains `valid` and `diagnostics` located by path, line, and column. Exits
+are 0 valid, 3 rejected/incomplete, 2 invocation error, and 1 file/output
+failure. See the [reference](../../docs/reference.md#markdown-validation).
 
 ```sh
 pisct run --timeout-seconds 900 -- cargo test --offline --locked -p package
