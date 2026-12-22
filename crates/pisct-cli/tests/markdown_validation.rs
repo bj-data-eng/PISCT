@@ -884,3 +884,31 @@ fn footnote_labels_are_limited_to_ascii() {
         ])
     );
 }
+
+#[test]
+fn inline_images_with_a_missing_local_target_reject() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    write(root, "pics/logo.png", "image\n");
+    write(
+        root,
+        "images.md",
+        concat!(
+            "![a](missing.png) ![b](pics/Logo.png)\n",
+            "![c](pics/logo.png) ![d](https://example.com/x.png) ![e](/rooted.png)\n",
+            "![f](pics/logo.png?raw=1) ![g](pics/logo%2Epng) ![h][ref]\n",
+            "[![i](gone.png)](pics/logo.png)\n\n",
+            "[ref]: pics/logo.png\n",
+        ),
+    );
+    let (output, report) = validate_with(&["--path".as_ref(), root.as_os_str()]);
+    assert_eq!(output.status.code(), Some(3), "{report}");
+    assert_eq!(
+        report,
+        json!({"valid":false,"diagnostics":[
+            {"path":"images.md","code":"missing_target","message":"image target \"missing.png\" does not exist","line":1,"column":1},
+            {"path":"images.md","code":"missing_target","message":"image target \"pics/Logo.png\" does not exist","line":1,"column":19},
+            {"path":"images.md","code":"missing_target","message":"image target \"gone.png\" does not exist","line":4,"column":2}
+        ]})
+    );
+}
