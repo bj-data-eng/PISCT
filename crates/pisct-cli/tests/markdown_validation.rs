@@ -524,3 +524,72 @@ fn html_anchors_accept_unquoted_values_and_skip_comments() {
         ])
     );
 }
+
+fn anchor_diagnostics(source: &str) -> (Option<i32>, Value) {
+    let directory = tempfile::tempdir().unwrap();
+    write(directory.path(), "a.md", source);
+    let (output, report) =
+        validate_with(&["--path".as_ref(), directory.path().join("a.md").as_os_str()]);
+    (output.status.code(), report["diagnostics"].clone())
+}
+
+#[test]
+fn heading_slugs_keep_the_characters_github_keeps() {
+    let (code, diagnostics) = anchor_diagnostics(concat!(
+        "## O(n\u{b2})\n\n## \u{39f}\u{394}\u{39f}\u{3a3}\n\n## \u{24b6} test\n\n",
+        "## \u{646}\u{645}\u{6cc}\u{200c}\u{62e}\u{648}\u{627}\u{647}\u{645}\n\n",
+        "[a](#on) [b](#\u{3bf}\u{3b4}\u{3bf}\u{3c3}) [c](#\u{24d0}-test) ",
+        "[d](#\u{646}\u{645}\u{6cc}\u{200c}\u{62e}\u{648}\u{627}\u{647}\u{645})\n\n",
+        "[e](#on\u{b2})\n",
+    ));
+    assert_eq!(code, Some(3), "{diagnostics}");
+    assert_eq!(
+        diagnostics,
+        json!([{"path":"a.md","code":"missing_anchor","message":"anchor \"on\u{b2}\" matches no heading in \"a.md\"","line":11,"column":1}])
+    );
+}
+
+#[test]
+fn html_headings_make_anchors_in_document_order() {
+    let (code, diagnostics) = anchor_diagnostics(concat!(
+        "<h1 align=\"center\">Project &amp; Name</h1>\n\n<h2>a</h2>\n\n## a\n\n",
+        "[x](#project--name) [y](#a) [z](#a-1)\n",
+    ));
+    assert_eq!(code, Some(0), "{diagnostics}");
+}
+
+#[test]
+fn html_ids_come_only_from_start_tags_outside_comments() {
+    let (code, diagnostics) = anchor_diagnostics(concat!(
+        "<div>\nset id = plain\n</div>\n\n<!-->\n\n<a id=\"real\"></a>\n\n",
+        "[ok](#real) [no](#plain)\n",
+    ));
+    assert_eq!(code, Some(3), "{diagnostics}");
+    assert_eq!(
+        diagnostics,
+        json!([{"path":"a.md","code":"missing_anchor","message":"anchor \"plain\" matches no heading in \"a.md\"","line":9,"column":13}])
+    );
+}
+
+#[test]
+fn a_byte_order_mark_hides_no_link_or_fence() {
+    let (code, diagnostics) = anchor_diagnostics("\u{feff}[r]: gone.md\n");
+    assert_eq!(code, Some(3), "{diagnostics}");
+    assert_eq!(
+        diagnostics,
+        json!([{"path":"a.md","code":"missing_target","message":"link target \"gone.md\" does not exist","line":1,"column":2}])
+    );
+    let (code, diagnostics) = anchor_diagnostics("\u{feff}```\ncode\n```\n");
+    assert_eq!(code, Some(0), "{diagnostics}");
+}
+
+#[test]
+fn front_matter_makes_no_heading_anchor() {
+    let (code, diagnostics) =
+        anchor_diagnostics("---\nname: demo\n---\n\n# Title\n\n[x](#name-demo) [y](#title)\n");
+    assert_eq!(code, Some(3), "{diagnostics}");
+    assert_eq!(
+        diagnostics,
+        json!([{"path":"a.md","code":"missing_anchor","message":"anchor \"name-demo\" matches no heading in \"a.md\"","line":7,"column":1}])
+    );
+}
