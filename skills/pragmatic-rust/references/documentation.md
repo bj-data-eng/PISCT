@@ -67,9 +67,7 @@ fn copy(src: File, dst: File) {}
 **Why:** re-exported items that fit in with their siblings.
 
 When publicly re-exporting crate items via `pub use foo::Foo` or `pub use foo::*`, they show up in an opaque re-export block. In most cases, this is not
-helpful to the reader:
-
-![TEXT](M-DOC-INLINE_BAD.png)
+helpful to the reader: the module page lists only the `pub use` lines, not the items and their summaries.
 
 Instead, you should annotate them with `#[doc(inline)]` at the `use` site, for them to be inlined organically:
 
@@ -84,7 +82,7 @@ pub use foo::*;
 pub use foo::Foo;
 ```
 
-![TEXT](M-DOC-INLINE_GOOD.png)
+The module page then lists each item with its summary, under the same headings as the items the module defines.
 
 This does not apply to `std` or 3rd party types; these should always be re-exported without inlining to make it clear they are external.
 
@@ -113,13 +111,9 @@ fn some_item() { }
 Since Rust API documentation is rendered with a fixed max width, there is a naturally preferred sentence length you should not
 exceed to keep things tidy on most screens.
 
-If you keep things in a line, your docs will become easily skimmable. Compare, for example, the standard library:
+If you keep things in a line, your docs will become easily skimmable. Compare, for example, the standard library: in its module summaries, each item's summary fits on one line.
 
-![TEXT](M-FIRST-DOC-SENTENCE_GOOD.png)
-
-Otherwise, you might end up with _widows_ and a generally unpleasant reading flow:
-
-![TEXT](M-FIRST-DOC-SENTENCE_BAD.png)
+Otherwise, you might end up with _widows_ and a generally unpleasant reading flow: summaries run onto two or three lines, sometimes with a single word alone on the last one.
 
 As a rule of thumb, the first sentence should not exceed **15 words**.
 

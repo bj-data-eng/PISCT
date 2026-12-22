@@ -276,8 +276,8 @@ async fn foo() {
 > "reinvent the world" to get anything done in a thread-per-core universe.
 >
 > The good news is, in most cases atomics and uncontended locks only have a measurable impact if accessed more frequently than every 64 words or so.
->
-> ![TEXT](M-TYPES-SEND.png)
+> In the upstream benchmark of atomic and non-atomic variants, the atomic one took about three times as many cycles at the
+> shortest access interval, and the two took about the same from an interval of 64 upward.
 >
 > Working with a large `Vec<AtomicUsize>` in a hot loop is a bad idea, but doing the occasional uncontended atomic operation from otherwise thread-per-core
 > async code has no performance impact, but gives you widespread ecosystem compatibility.
