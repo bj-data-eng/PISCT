@@ -554,51 +554,6 @@ fn heading_slugs_keep_marks_and_variation_selectors() {
 }
 
 #[test]
-fn html_ids_and_names_make_no_anchor() {
-    let (code, diagnostics) = anchor_diagnostics(
-        "<a id=\"custom\"></a>\n<a name=\"named\"></a>\n\n[x](#custom) [y](#named)\n",
-    );
-    assert_eq!(code, Some(3), "{diagnostics}");
-    assert_eq!(
-        diagnostics,
-        json!([
-            {"path":"a.md","code":"missing_anchor","message":"anchor \"custom\" matches no heading in \"a.md\"","line":4,"column":1},
-            {"path":"a.md","code":"missing_anchor","message":"anchor \"named\" matches no heading in \"a.md\"","line":4,"column":14}
-        ])
-    );
-}
-
-#[test]
-fn html_headings_are_rejected() {
-    let (code, diagnostics) =
-        anchor_diagnostics("<h2>Title</h2>\n\nText <H3 class=\"x\">Inline</h3> more\n");
-    assert_eq!(code, Some(3), "{diagnostics}");
-    assert_eq!(
-        diagnostics,
-        json!([
-            {"path":"a.md","code":"html_heading","message":"HTML headings are not supported; use a Markdown heading","line":1,"column":1},
-            {"path":"a.md","code":"html_heading","message":"HTML headings are not supported; use a Markdown heading","line":3,"column":6}
-        ])
-    );
-}
-
-#[test]
-fn headings_with_html_or_images_are_rejected() {
-    let (code, diagnostics) = anchor_diagnostics(concat!(
-        "## Title ![badge](x.png)\n\n## Name <span>x</span>\n\n",
-        "## Code `Vec<T>` and \\<topic\\>\n",
-    ));
-    assert_eq!(code, Some(3), "{diagnostics}");
-    assert_eq!(
-        diagnostics,
-        json!([
-            {"path":"a.md","code":"heading_markup","message":"a heading may not contain HTML or an image","line":1,"column":1},
-            {"path":"a.md","code":"heading_markup","message":"a heading may not contain HTML or an image","line":3,"column":1}
-        ])
-    );
-}
-
-#[test]
 fn a_byte_order_mark_is_rejected_and_hides_nothing() {
     let (code, diagnostics) = anchor_diagnostics("\u{feff}[r]: gone.md\n\n```\ncode\n```\n");
     assert_eq!(code, Some(3), "{diagnostics}");
@@ -646,4 +601,60 @@ fn front_matter_must_use_exact_delimiters() {
     }
     let (_, diagnostics) = anchor_diagnostics("---\nname: x\n--- \n\nSee [a](gone.md).\n\n---\n");
     assert_eq!(diagnostics[1]["code"], "missing_target", "{diagnostics}");
+}
+
+#[test]
+fn raw_html_is_rejected() {
+    let (code, diagnostics) = anchor_diagnostics(concat!(
+        "<h2>Title</h2>\n\nText <span>inline</span> more\n\n<!-- note -->\n\n",
+        "## Name <b>x</b>\n",
+    ));
+    assert_eq!(code, Some(3), "{diagnostics}");
+    let located: Vec<_> = diagnostics
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|diagnostic| {
+            assert_eq!(diagnostic["code"], "raw_html", "{diagnostic}");
+            assert_eq!(
+                diagnostic["message"],
+                "raw HTML is not allowed; use Markdown"
+            );
+            (
+                diagnostic["line"].as_u64().unwrap(),
+                diagnostic["column"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(located, [(1, 1), (3, 6), (3, 18), (5, 1), (7, 9), (7, 13)]);
+}
+
+#[test]
+fn autolinks_escapes_and_code_are_not_raw_html() {
+    let (code, diagnostics) = anchor_diagnostics(concat!(
+        "See <https://example.com>, branch/\\<topic\\> and `<b>`.\n\n",
+        "```html\n<div>\n```\n\n    <span>indented code</span>\n",
+    ));
+    assert_eq!(code, Some(0), "{diagnostics}");
+}
+
+#[test]
+fn html_ids_make_no_anchor() {
+    let (code, diagnostics) = anchor_diagnostics("<a id=\"custom\"></a>\n\n[x](#custom)\n");
+    assert_eq!(code, Some(3), "{diagnostics}");
+    assert_eq!(diagnostics[0]["code"], "raw_html", "{diagnostics}");
+    assert_eq!(
+        diagnostics[1],
+        json!({"path":"a.md","code":"missing_anchor","message":"anchor \"custom\" matches no heading in \"a.md\"","line":3,"column":1})
+    );
+}
+
+#[test]
+fn headings_with_images_are_rejected() {
+    let (code, diagnostics) = anchor_diagnostics("# T\n\n## Title ![badge](x.png)\n");
+    assert_eq!(code, Some(3), "{diagnostics}");
+    assert_eq!(
+        diagnostics,
+        json!([{"path":"a.md","code":"heading_image","message":"a heading may not contain an image","line":3,"column":1}])
+    );
 }
