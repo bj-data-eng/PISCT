@@ -335,8 +335,6 @@ impl Checker<'_> {
         let mut links: Vec<(usize, String)> = parser
             .reference_definitions()
             .iter()
-            // GitHub renders `[^label]: text` as a footnote, not a link definition.
-            .filter(|(label, _)| !label.starts_with('^'))
             .map(|(_, definition)| (definition.span.start, definition.dest.to_string()))
             .collect();
         for (event, range) in parser.into_offset_iter() {
@@ -591,15 +589,34 @@ fn check_markup(source: &str, diagnostics: &mut Vec<Diagnostic>) {
     // The heading's start, and whether it holds an image and a footnote reference.
     let mut heading: Option<(usize, bool, bool)> = None;
     let mut footnotes = 0_usize;
-    for (event, range) in Parser::new_ext(source, options()).into_offset_iter() {
+    let parser = Parser::new_ext(source, options());
+    // A link definition whose label starts with `^` is not a footnote to the
+    // parser, but it reads as one; only footnotes may use such labels.
+    for (label, definition) in parser.reference_definitions().iter() {
+        if label.starts_with('^') {
+            diagnostics.push(Diagnostic::at(
+                definition.span.start,
+                "footnote_label",
+                "a label that starts with ^ must be a footnote label without whitespace",
+            ));
+        }
+    }
+    for (event, range) in parser.into_offset_iter() {
         match &event {
-            Event::Start(Tag::FootnoteDefinition(label)) | Event::FootnoteReference(label)
-                if label.chars().any(char::is_whitespace) =>
+            // The parser trims a footnote label, so the raw label is read from the
+            // source: `[^` up to the first `]`.
+            Event::Start(Tag::FootnoteDefinition(_)) | Event::FootnoteReference(_)
+                if source[range.clone()]
+                    .strip_prefix("[^")
+                    .and_then(|rest| rest.split_once(']'))
+                    .is_none_or(|(label, _)| {
+                        label.is_empty() || label.chars().any(char::is_whitespace)
+                    }) =>
             {
                 diagnostics.push(Diagnostic::at(
                     range.start,
                     "footnote_label",
-                    "a footnote label may not contain whitespace",
+                    "a label that starts with ^ must be a footnote label without whitespace",
                 ));
             }
             _ => {}
@@ -663,9 +680,14 @@ fn anchors_of(source: &str) -> HashSet<String> {
     let mut anchors = Anchors::default();
     let mut heading: Option<String> = None;
     let mut images = 0_usize;
+    let mut footnotes = 0_usize;
     for event in Parser::new_ext(source, options()) {
         match event {
-            Event::Start(Tag::Heading { .. }) => heading = Some(String::new()),
+            // GitHub shows a footnote only where it is referenced, so a heading
+            // inside a footnote is not a dependable anchor.
+            Event::Start(Tag::FootnoteDefinition(_)) => footnotes += 1,
+            Event::End(TagEnd::FootnoteDefinition) => footnotes = footnotes.saturating_sub(1),
+            Event::Start(Tag::Heading { .. }) if footnotes == 0 => heading = Some(String::new()),
             Event::End(TagEnd::Heading(_)) => {
                 if let Some(text) = heading.take() {
                     anchors.heading(&text);
@@ -831,7 +853,9 @@ fn check_references(source: &str, diagnostics: &mut Vec<Diagnostic>) {
     // itself remains intact and offsets are translated by this one prefix length.
     let mut prefixed = String::new();
     for label in &labels {
-        prefixed.push('[');
+        // A leading space keeps a label that starts with `^` a link label, not a
+        // footnote; label normalization removes the space.
+        prefixed.push_str("[ ");
         prefixed.push_str(label);
         prefixed.push_str("]: <>\n");
     }
