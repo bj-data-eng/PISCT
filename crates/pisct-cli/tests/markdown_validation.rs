@@ -897,9 +897,10 @@ fn inline_images_with_a_missing_local_target_reject() {
         concat!(
             "![a](missing.png) ![b](pics/Logo.png)\n",
             "![c](pics/logo.png) ![d](https://example.com/x.png) ![e](/rooted.png)\n",
-            "![f](pics/logo.png?raw=1) ![g](pics/logo%2Epng) ![h][ref]\n",
+            "![f](pics/logo.png?raw=1) ![g](pics/logo%2Epng) ![h][ref] ![j][gone]\n",
             "[![i](gone.png)](pics/logo.png)\n\n",
             "[ref]: pics/logo.png\n",
+            "[gone]: gone.png\n",
         ),
     );
     let (output, report) = validate_with(&["--path".as_ref(), root.as_os_str()]);
@@ -909,7 +910,8 @@ fn inline_images_with_a_missing_local_target_reject() {
         json!({"valid":false,"diagnostics":[
             {"path":"images.md","code":"missing_target","message":"image target \"missing.png\" does not exist","line":1,"column":1},
             {"path":"images.md","code":"missing_target","message":"image target \"pics/Logo.png\" does not exist","line":1,"column":19},
-            {"path":"images.md","code":"missing_target","message":"image target \"gone.png\" does not exist","line":4,"column":2}
+            {"path":"images.md","code":"missing_target","message":"image target \"gone.png\" does not exist","line":4,"column":2},
+            {"path":"images.md","code":"missing_target","message":"link target \"gone.png\" does not exist","line":7,"column":1}
         ]})
     );
 }
