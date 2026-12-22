@@ -593,3 +593,36 @@ fn front_matter_makes_no_heading_anchor() {
         json!([{"path":"a.md","code":"missing_anchor","message":"anchor \"name-demo\" matches no heading in \"a.md\"","line":7,"column":1}])
     );
 }
+
+#[test]
+fn separators_in_the_middle_of_a_file_hide_no_link_or_heading() {
+    let (code, diagnostics) = anchor_diagnostics(concat!(
+        "# T\n\nIntro.\n\n---\n## Section A\n\nSee [x](gone.md) and [y](#nope).\n\n---\n\n",
+        "[z](#section-a)\n",
+    ));
+    assert_eq!(code, Some(3), "{diagnostics}");
+    assert_eq!(
+        diagnostics,
+        json!([
+            {"path":"a.md","code":"missing_target","message":"link target \"gone.md\" does not exist","line":8,"column":5},
+            {"path":"a.md","code":"missing_anchor","message":"anchor \"nope\" matches no heading in \"a.md\"","line":8,"column":22}
+        ])
+    );
+}
+
+#[test]
+fn front_matter_is_not_checked_for_reference_labels() {
+    let (code, diagnostics) =
+        anchor_diagnostics("---\nname: x\ndescription: see [a][b]\n---\n\n# Title\n");
+    assert_eq!(code, Some(0), "{diagnostics}");
+}
+
+#[test]
+fn html_headings_decode_named_references_and_may_be_inline() {
+    let (code, diagnostics) = anchor_diagnostics(concat!(
+        "<h2>A &mdash; B</h2>\n\n<h3>caf&eacute;</h3>\n\n",
+        "- item <h2>In list</h2>\n\nText <h3>Inline *Head*</h3> more\n\n",
+        "[a](#a--b) [b](#caf\u{e9}) [c](#in-list) [d](#inline-head)\n",
+    ));
+    assert_eq!(code, Some(0), "{diagnostics}");
+}
