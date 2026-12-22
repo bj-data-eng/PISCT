@@ -94,8 +94,9 @@ pisct markdown validate --path /tmp/plan.md --base . --json
 
 `--base .` resolves the draft's relative links from the repository root, where
 the command runs. Fix the reported diagnostics in the file, then validate again. Validation does
-not rewrite the file or access ledger storage. It checks Markdown syntax and
-ledger-compatible text, not the plan's engineering completeness. See
+not rewrite the file or access ledger storage. It checks Markdown syntax,
+ledger-compatible text, local links, and the strict Markdown subset, not the
+plan's engineering completeness. See
 [Markdown validation](reference.md#markdown-validation) for exact checks and limits.
 
 ## Open the dashboard

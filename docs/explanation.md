@@ -43,9 +43,11 @@ full view that renders immutable Text cells as Markdown, with Source and copy
 controls exposing the original text. Rendering never changes the stored value
 or interprets it through today's schema.
 
-Markdown validation checks source before storage. It catches invalid ledger
-text, unfinished fences, and unresolved explicit reference links. It cannot
-establish engineering completeness or decide whether a plan is sound.
+Markdown validation checks source before storage and checks repository
+documents. It catches invalid ledger text, unfinished fences, unresolved explicit
+reference links, local links and anchors that do not resolve, and forms outside
+its strict Markdown subset, such as raw HTML. It cannot establish engineering
+completeness or decide whether a plan is sound.
 
 ## Local tools have separate owners
 
