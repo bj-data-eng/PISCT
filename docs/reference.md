@@ -153,8 +153,9 @@ storage formats remain rejected.
 UTF-8 file up to 4 MiB, before any registry or workspace resolution. `--file` is
 an alias of `--path`. When `PATH` is a folder, the command checks each `.md` file
 below it in path order. A folder run skips folders whose names start with `.`,
-does not follow symbolic links, and reads at most 10,000 files and 64 MiB in
-total; past a limit it reports `validation_incomplete`.
+does not follow symbolic links, and reads at most 10,000 files. A run reads at
+most 64 MiB in total, Markdown link targets included, and each file counts once.
+Past a limit the command reports `validation_incomplete`.
 
 Each file must use LF line breaks and no other control characters, and each
 fenced block needs an explicit closing fence. Full and collapsed reference links
@@ -163,7 +164,8 @@ to resolve. The local target of each inline link and each reference definition
 must exist, and each path name must match its case exactly, as on GitHub. A
 folder is a valid target. A `#anchor` on a Markdown target, or on the file
 itself, must match a heading slug as GitHub makes it, or an HTML `id` or `name`
-value. Anchors on other files, such as `#L10`, are not checked.
+value outside a comment. Anchors on other files, such as `#L10`, are not
+checked. Footnote definitions such as `[^1]: text` are not links.
 
 Relative targets resolve from the folder of the file that holds the link. With
 `--base DIR`, they resolve from `DIR` instead; use it for a draft outside the
@@ -174,7 +176,7 @@ destinations.
 
 JSON reports contain `valid` and `diagnostics`; each diagnostic has `path`,
 `code`, `message`, `line`, and `column`. The `path` is relative to the given
-folder, or the file name when `PATH` is a file; it is `.` for a limit of the
+folder, or the file name when `PATH` is a file; it is `.` for a limit of a
 folder run. Locations use one-based Unicode-character columns; file-wide
 locations are null. Valid text output is `valid`. Rejected text diagnostics go
 to stderr as `path:line:column: code: message`, or as `path: code: message` for a

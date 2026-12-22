@@ -10,6 +10,7 @@ use std::{
     path::{Component, Path, PathBuf},
     process::ExitCode,
 };
+use unicode_properties::{GeneralCategory, GeneralCategoryGroup, UnicodeGeneralCategory};
 
 const MAX_BYTES: usize = 4 * 1024 * 1024;
 const MAX_FILES: usize = 10_000;
@@ -73,11 +74,14 @@ fn run(path: &Path, base: Option<&Path>, json: bool) -> io::Result<bool> {
         base,
         remaining: MAX_TOTAL_BYTES,
         exhausted: false,
+        charged: HashSet::new(),
         listings: HashMap::new(),
         anchors: HashMap::new(),
     };
     let mut diagnostics = Vec::new();
+    let shown_root;
     if std::fs::metadata(path)?.is_dir() {
+        shown_root = ".".to_owned();
         match markdown_files(path)? {
             Some(files) => {
                 for relative in files {
@@ -100,20 +104,20 @@ fn run(path: &Path, base: Option<&Path>, json: bool) -> io::Result<bool> {
                 diagnostics.push(diagnostic);
             }
         }
-        if checker.exhausted {
-            let mut diagnostic = Diagnostic::whole(
-                "validation_incomplete",
-                "the Markdown files exceed 64 MiB in total",
-            );
-            diagnostic.path = ".".to_owned();
-            diagnostics.push(diagnostic);
-        }
     } else {
-        let shown = path.file_name().map_or_else(
+        shown_root = path.file_name().map_or_else(
             || path.display().to_string(),
             |name| name.to_string_lossy().into_owned(),
         );
-        checker.check(path, &shown, &mut diagnostics)?;
+        checker.check(path, &shown_root, &mut diagnostics)?;
+    }
+    if checker.exhausted {
+        let mut diagnostic = Diagnostic::whole(
+            "validation_incomplete",
+            "the Markdown files exceed 64 MiB in total",
+        );
+        diagnostic.path = shown_root;
+        diagnostics.push(diagnostic);
     }
     let report = Report {
         valid: diagnostics.is_empty(),
@@ -182,18 +186,26 @@ struct Checker<'a> {
     base: Option<&'a Path>,
     remaining: usize,
     exhausted: bool,
+    /// Files already counted against the byte budget, so each counts once.
+    charged: HashSet<PathBuf>,
     listings: HashMap<PathBuf, Option<HashSet<OsString>>>,
     anchors: HashMap<PathBuf, Option<HashSet<String>>>,
 }
 
 impl Checker<'_> {
-    /// Reads `bytes` against the run's byte budget. Returns false once the budget is spent.
-    fn spend(&mut self, bytes: usize) -> bool {
+    /// Counts the `bytes` of `file` against the run's byte budget, once for each
+    /// file. Returns false once the budget is spent.
+    fn spend(&mut self, file: &Path, bytes: usize) -> bool {
+        let key = budget_key(file);
+        if self.charged.contains(&key) {
+            return true;
+        }
         if self.exhausted || bytes > self.remaining {
             self.exhausted = true;
             return false;
         }
         self.remaining -= bytes;
+        self.charged.insert(key);
         true
     }
 
@@ -205,7 +217,7 @@ impl Checker<'_> {
         diagnostics: &mut Vec<Diagnostic>,
     ) -> io::Result<bool> {
         let bytes = read_file(file)?;
-        if !self.spend(bytes.len()) {
+        if !self.spend(file, bytes.len()) {
             return Ok(false);
         }
         let mut found = if bytes.len() > MAX_BYTES {
@@ -280,6 +292,8 @@ impl Checker<'_> {
         let mut links: Vec<(usize, String)> = parser
             .reference_definitions()
             .iter()
+            // GitHub renders `[^label]: text` as a footnote, not a link definition.
+            .filter(|(label, _)| !label.starts_with('^'))
             .map(|(_, definition)| (definition.span.start, definition.dest.to_string()))
             .collect();
         for (event, range) in parser.into_offset_iter() {
@@ -387,11 +401,14 @@ impl Checker<'_> {
     /// Returns the anchors of a Markdown target: `None` when the byte budget is
     /// spent, and `Some(None)` when the target cannot be read as Markdown.
     fn target_anchors(&mut self, target: &Path) -> Option<Option<&HashSet<String>>> {
-        let key = std::fs::canonicalize(target).unwrap_or_else(|_| target.to_path_buf());
+        let key = budget_key(target);
         if !self.anchors.contains_key(&key) {
+            if self.exhausted && !self.charged.contains(&key) {
+                return None;
+            }
             let bytes = read_file(target).ok();
             if let Some(bytes) = &bytes
-                && !self.spend(bytes.len())
+                && !self.spend(target, bytes.len())
             {
                 return None;
             }
@@ -403,6 +420,10 @@ impl Checker<'_> {
         }
         Some(self.anchors[&key].as_ref())
     }
+}
+
+fn budget_key(file: &Path) -> PathBuf {
+    std::fs::canonicalize(file).unwrap_or_else(|_| file.to_path_buf())
 }
 
 fn has_scheme(destination: &str) -> bool {
@@ -440,9 +461,13 @@ fn percent_decode(text: &str) -> String {
 /// Collects the anchors that GitHub makes for a document: one slug for each
 /// heading, with `-1`, `-2` for repeats, and each HTML `id` or `name` value.
 fn anchors_of(source: &str) -> HashSet<String> {
+    // GitHub renders a file that starts with a byte order mark as if it were absent.
+    let source = source.strip_prefix('\u{feff}').unwrap_or(source);
     let mut anchors = HashSet::new();
     let mut counts: HashMap<String, usize> = HashMap::new();
     let mut heading: Option<String> = None;
+    let mut images = 0_usize;
+    let mut in_comment = false;
     for event in Parser::new_ext(source, options()) {
         match event {
             Event::Start(Tag::Heading { .. }) => heading = Some(String::new()),
@@ -451,25 +476,42 @@ fn anchors_of(source: &str) -> HashSet<String> {
                     anchors.insert(unique_slug(slug(&text), &mut counts));
                 }
             }
+            // An image's alternative text is not part of the heading's rendered text.
+            Event::Start(Tag::Image { .. }) => images += 1,
+            Event::End(TagEnd::Image) => images = images.saturating_sub(1),
             Event::Text(text) | Event::Code(text) => {
-                if let Some(heading) = &mut heading {
+                if let Some(heading) = &mut heading
+                    && images == 0
+                {
                     heading.push_str(&text);
                 }
             }
-            Event::Html(html) | Event::InlineHtml(html) => html_anchors(&html, &mut anchors),
+            Event::Html(html) | Event::InlineHtml(html) => {
+                html_anchors(&html, &mut in_comment, &mut anchors);
+            }
             _ => {}
         }
     }
     anchors
 }
 
+/// Makes GitHub's slug of a heading: lowercase, spaces as hyphens, and only
+/// letters, marks, numbers, connector punctuation, and hyphens kept.
 fn slug(text: &str) -> String {
     text.to_lowercase()
         .chars()
         .filter_map(|character| match character {
             ' ' => Some('-'),
-            '-' | '_' => Some(character),
-            _ if character.is_alphanumeric() => Some(character),
+            '-' => Some(character),
+            _ if matches!(
+                character.general_category_group(),
+                GeneralCategoryGroup::Letter
+                    | GeneralCategoryGroup::Mark
+                    | GeneralCategoryGroup::Number
+            ) || character.general_category() == GeneralCategory::ConnectorPunctuation =>
+            {
+                Some(character)
+            }
             _ => None,
         })
         .collect()
@@ -492,8 +534,34 @@ fn unique_slug(base: String, counts: &mut HashMap<String, usize>) -> String {
     slug
 }
 
-/// Adds the values of `id` and `name` attributes in an HTML fragment.
-fn html_anchors(html: &str, anchors: &mut HashSet<String>) {
+/// Adds the values of `id` and `name` attributes in an HTML fragment, outside
+/// comments. `in_comment` carries an open comment from one fragment to the next.
+fn html_anchors(html: &str, in_comment: &mut bool, anchors: &mut HashSet<String>) {
+    let mut rest = html;
+    loop {
+        if *in_comment {
+            let Some(end) = rest.find("-->") else {
+                return;
+            };
+            rest = &rest[end + 3..];
+            *in_comment = false;
+        }
+        let (visible, after) = match rest.find("<!--") {
+            Some(start) => (&rest[..start], Some(&rest[start + 4..])),
+            None => (rest, None),
+        };
+        attribute_values(visible, anchors);
+        match after {
+            Some(after) => {
+                rest = after;
+                *in_comment = true;
+            }
+            None => return,
+        }
+    }
+}
+
+fn attribute_values(html: &str, anchors: &mut HashSet<String>) {
     let lower = html.to_ascii_lowercase();
     let bytes = lower.as_bytes();
     for attribute in ["id", "name"] {
@@ -515,14 +583,22 @@ fn html_anchors(html: &str, anchors: &mut HashSet<String>) {
             while bytes.get(index).is_some_and(u8::is_ascii_whitespace) {
                 index += 1;
             }
-            let Some(&quote) = bytes
-                .get(index)
-                .filter(|byte| **byte == b'"' || **byte == b'\'')
-            else {
-                continue;
+            let value = match bytes.get(index) {
+                Some(&quote @ (b'"' | b'\'')) => lower[index + 1..]
+                    .find(char::from(quote))
+                    .map(|length| &html[index + 1..index + 1 + length]),
+                Some(_) => {
+                    let length = lower[index..]
+                        .find(|character: char| {
+                            character.is_ascii_whitespace() || "\"'=<>`".contains(character)
+                        })
+                        .unwrap_or(lower.len() - index);
+                    Some(&html[index..index + length])
+                }
+                None => None,
             };
-            if let Some(length) = lower[index + 1..].find(char::from(quote)) {
-                anchors.insert(html[index + 1..index + 1 + length].to_owned());
+            if let Some(value) = value.filter(|value| !value.is_empty()) {
+                anchors.insert(value.to_owned());
             }
         }
     }

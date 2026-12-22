@@ -16,6 +16,7 @@ flate2 = { version = "=1.1.10", default-features = false, features = ["rust_back
 tar = { version = "=0.4.46", default-features = false }
 tempfile = "3.20"
 pulldown-cmark = { version = "=0.13.4", default-features = false }
+unicode-properties = { version = "=0.1.4", default-features = false, features = ["general-category"] }
 clap = { version = "=4.6.6", features = ["derive"] }
 pisct-commit = { path = "../pisct-commit" }
 pisct-process = { path = "../pisct-process" }
