@@ -1,6 +1,6 @@
 {
   "name": "pisct",
-  "version": "0.22.0",
+  "version": "0.23.0",
   "description": "Reusable engineering skills: coordination, implementation, testing, review, commits and command hygiene.",
   "author": {
     "name": "bj-data-eng",
