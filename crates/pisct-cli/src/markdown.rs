@@ -581,44 +581,34 @@ fn without_footnote_references(source: &str) -> String {
     text
 }
 
+const FOOTNOTE_LABEL: &str =
+    "a label that starts with ^ must name a defined footnote with only letters, digits, - and _";
+
 /// Reports raw HTML, one diagnostic for each HTML block and each inline tag;
 /// Markdown headings that hold an image or a footnote reference; headings in a
-/// footnote; and footnote labels with whitespace, which GitHub reads as link
-/// labels. Autolinks, escaped text, and code are not raw HTML.
+/// footnote; and labels that start with `^` outside the footnote subset.
+/// Autolinks, escaped text, and code are not raw HTML.
 fn check_markup(source: &str, diagnostics: &mut Vec<Diagnostic>) {
     // The heading's start, and whether it holds an image and a footnote reference.
     let mut heading: Option<(usize, bool, bool)> = None;
     let mut footnotes = 0_usize;
+    let mut footnote_starts = HashSet::new();
+    let mut code = Vec::new();
+    let mut labels = HashSet::new();
     let parser = Parser::new_ext(source, options());
-    // A link definition whose label starts with `^` is not a footnote to the
-    // parser, but it reads as one; only footnotes may use such labels.
+    // A link definition such as `[ ^a]:` has a label that starts with `^`
+    // without a `[^` in the source.
     for (label, definition) in parser.reference_definitions().iter() {
         if label.starts_with('^') {
-            diagnostics.push(Diagnostic::at(
-                definition.span.start,
-                "footnote_label",
-                "a label that starts with ^ must be a footnote label without whitespace",
-            ));
+            labels.insert(definition.span.start);
         }
     }
     for (event, range) in parser.into_offset_iter() {
         match &event {
-            // The parser trims a footnote label, so the raw label is read from the
-            // source: `[^` up to the first `]`.
-            Event::Start(Tag::FootnoteDefinition(_)) | Event::FootnoteReference(_)
-                if source[range.clone()]
-                    .strip_prefix("[^")
-                    .and_then(|rest| rest.split_once(']'))
-                    .is_none_or(|(label, _)| {
-                        label.is_empty() || label.chars().any(char::is_whitespace)
-                    }) =>
-            {
-                diagnostics.push(Diagnostic::at(
-                    range.start,
-                    "footnote_label",
-                    "a label that starts with ^ must be a footnote label without whitespace",
-                ));
+            Event::Start(Tag::FootnoteDefinition(_)) | Event::FootnoteReference(_) => {
+                footnote_starts.insert(range.start);
             }
+            Event::Code(_) | Event::Start(Tag::CodeBlock(_)) => code.push(range.clone()),
             _ => {}
         }
         match event {
@@ -671,6 +661,36 @@ fn check_markup(source: &str, diagnostics: &mut Vec<Diagnostic>) {
             }
             _ => {}
         }
+    }
+    // Each `[^` outside code and not escaped must start a footnote that the
+    // parser reads, with a label of letters, digits, `-` and `_` only. The raw
+    // label is read from the source, because the parser trims it.
+    let bytes = source.as_bytes();
+    for (index, _) in source.match_indices("[^") {
+        let escaped = bytes[..index]
+            .iter()
+            .rev()
+            .take_while(|byte| **byte == b'\\')
+            .count()
+            % 2
+            == 1;
+        if escaped || code.iter().any(|range| range.contains(&index)) {
+            continue;
+        }
+        let plain = source[index + 2..]
+            .split_once(']')
+            .is_some_and(|(label, _)| {
+                !label.is_empty()
+                    && label
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+            });
+        if !(footnote_starts.contains(&index) && plain) {
+            labels.insert(index);
+        }
+    }
+    for offset in labels {
+        diagnostics.push(Diagnostic::at(offset, "footnote_label", FOOTNOTE_LABEL));
     }
 }
 
@@ -841,10 +861,13 @@ fn check_fences(source: &str, diagnostics: &mut Vec<Diagnostic>) {
 }
 
 fn check_references(source: &str, diagnostics: &mut Vec<Diagnostic>) {
+    // Labels that start with `^` are reported as `footnote_label`, and a probe
+    // definition for one would read as a footnote, so the probe leaves them out.
     let mut labels: Vec<_> = Parser::new_ext(source, options())
         .reference_definitions()
         .iter()
         .map(|(label, _)| label.to_owned())
+        .filter(|label| !label.starts_with('^'))
         .collect();
     labels.sort_unstable();
     // The parser spends reference-expansion fuel on URLs and titles. Prefixing
@@ -853,9 +876,7 @@ fn check_references(source: &str, diagnostics: &mut Vec<Diagnostic>) {
     // itself remains intact and offsets are translated by this one prefix length.
     let mut prefixed = String::new();
     for label in &labels {
-        // A leading space keeps a label that starts with `^` a link label, not a
-        // footnote; label normalization removes the space.
-        prefixed.push_str("[ ");
+        prefixed.push('[');
         prefixed.push_str(label);
         prefixed.push_str("]: <>\n");
     }
@@ -864,7 +885,11 @@ fn check_references(source: &str, diagnostics: &mut Vec<Diagnostic>) {
     prefixed.push_str(source);
     let probe = Parser::new_ext(&prefixed, options());
     let effective = probe.reference_definitions();
-    if effective.iter().count() != labels.len()
+    if effective
+        .iter()
+        .filter(|(label, _)| !label.starts_with('^'))
+        .count()
+        != labels.len()
         || labels.iter().any(|label| {
             effective.get(label).is_none_or(|definition| {
                 !definition.dest.is_empty()
