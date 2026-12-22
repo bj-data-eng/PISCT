@@ -88,9 +88,9 @@ alias of `--path`. It requires LF-compatible text, explicitly closed fences,
 defined full/collapsed reference labels, and local link targets and Markdown
 anchors that exist with the exact case. It accepts a strict subset of GitHub
 Markdown and rejects raw HTML, headings with an image or a footnote reference,
-headings in a footnote, footnote labels with whitespace, a byte order mark, and
-front matter outside the exact `---` form. `--base` sets
-the folder from which relative links resolve. It imposes no other formatting
+headings in a footnote, link labels that start with `^`, footnote labels with
+whitespace, a byte order mark, and front matter outside the exact `---` form.
+`--base` sets the folder from which relative links resolve. It imposes no other formatting
 style and does not resolve shortcut prose or check remote URLs. JSON contains `valid` and `diagnostics`
 located by path, line, and column. Exits are 0 valid, 3 rejected/incomplete, 2 invocation
 error, and 1 file/output failure. See the [reference](../../docs/reference.md#markdown-validation).
