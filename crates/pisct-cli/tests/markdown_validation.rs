@@ -751,7 +751,8 @@ fn footnote_labels_with_whitespace_and_footnote_headings_are_rejected() {
     assert!(
         diagnostics.as_array().unwrap().iter().any(|diagnostic| {
             diagnostic["code"] == "footnote_label"
-                && diagnostic["message"] == "a footnote label may not contain whitespace"
+                && diagnostic["message"]
+                    == "a label that starts with ^ must be a footnote label without whitespace"
                 && diagnostic["line"] == 3
                 && diagnostic["column"] == 1
         }),
@@ -789,4 +790,50 @@ fn a_folder_that_cannot_be_listed_is_named() {
     assert_eq!(output.status.code(), Some(1), "{output:?}");
     let stderr = String::from_utf8(output.stderr).unwrap();
     assert!(stderr.contains("closed"), "{stderr}");
+}
+
+#[test]
+fn every_link_label_that_starts_with_a_caret_is_rejected() {
+    for (source, line) in [
+        ("See [x][^ a].\n\n[^ a]: missing.md\n", 3),
+        ("See [x][^a ].\n\n[^a ]: missing.md\n", 3),
+        ("See [x][^].\n\n[^]: #nope\n", 3),
+        ("See [x][^a].\n\n[ ^a]: a.md\n", 3),
+        ("See [x][^a b].\n\n[^a\nb]: missing.md\n", 3),
+    ] {
+        let (code, diagnostics) = anchor_diagnostics(source);
+        assert_eq!(code, Some(3), "{source:?}: {diagnostics}");
+        let codes: Vec<_> = diagnostics
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|diagnostic| diagnostic["code"].as_str().unwrap())
+            .collect();
+        assert!(
+            !codes.contains(&"validation_incomplete"),
+            "{source:?}: {diagnostics}"
+        );
+        assert!(
+            diagnostics.as_array().unwrap().iter().any(|diagnostic| {
+                diagnostic["code"] == "footnote_label"
+                    && diagnostic["line"] == line
+                    && diagnostic["column"] == 1
+            }),
+            "{source:?}: {diagnostics}"
+        );
+    }
+}
+
+#[test]
+fn headings_inside_footnotes_of_a_target_make_no_anchor() {
+    let directory = tempfile::tempdir().unwrap();
+    write(directory.path(), "t.md", "Text[^1].\n\n[^1]: ## Hidden\n");
+    write(directory.path(), "a.md", "[x](t.md#hidden)\n");
+    let (output, report) =
+        validate_with(&["--path".as_ref(), directory.path().join("a.md").as_os_str()]);
+    assert_eq!(output.status.code(), Some(3), "{report}");
+    assert_eq!(
+        report["diagnostics"],
+        json!([{"path":"a.md","code":"missing_anchor","message":"anchor \"hidden\" matches no heading in \"t.md\"","line":1,"column":1}])
+    );
 }
