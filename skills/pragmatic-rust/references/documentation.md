@@ -111,7 +111,7 @@ fn some_item() { }
 Since Rust API documentation is rendered with a fixed max width, there is a naturally preferred sentence length you should not
 exceed to keep things tidy on most screens.
 
-If you keep things in a line, your docs will become easily skimmable. Compare, for example, the standard library: in its module summaries, each item's summary fits on one line.
+If you keep things in a line, your docs will become easily skimmable. Compare, for example, the standard library: in its list of modules, each summary fits on one line.
 
 Otherwise, you might end up with _widows_ and a generally unpleasant reading flow: summaries run onto two or three lines, sometimes with a single word alone on the last one.
 
