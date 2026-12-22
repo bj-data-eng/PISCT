@@ -163,10 +163,22 @@ must have definitions. Ordinary shortcut forms such as `[text]` are not required
 to resolve. The local target of each inline link and each reference definition
 must exist, and each path name must match its case exactly, as on GitHub. A
 folder is a valid target. A `#anchor` on a Markdown target, or on the file
-itself, must match the slug that GitHub makes for a Markdown or HTML heading, or
-an HTML `id` or `name` value outside a comment. Anchors on other files, such as
-`#L10`, are not checked. Footnote definitions such as `[^1]: text` and front
-matter at the start of a file are not links.
+itself, must match the slug that GitHub makes for one of its Markdown headings.
+Anchors on other files, such as `#L10`, are not checked. Footnote definitions
+such as `[^1]: text` are not links.
+
+The command accepts a strict subset of GitHub Markdown, so that the anchors it
+checks are the anchors GitHub makes, and it reports each form outside it:
+
+| Code | Form |
+| --- | --- |
+| `html_heading` | An HTML heading element, `<h1>` to `<h6>`; use a Markdown heading |
+| `heading_markup` | A Markdown heading that contains inline HTML or an image |
+| `byte_order_mark` | A byte order mark at the start of the file |
+| `invalid_front_matter` | Front matter that does not open with a line of exactly `---`, starts with a blank line, does not close with a line of exactly `---`, or is not closed |
+
+HTML `id` and `name` attributes make no anchor. Valid front matter is not
+checked for links, reference labels, or fences.
 
 Relative targets resolve from the folder of the file that holds the link. With
 `--base DIR`, they resolve from `DIR` instead; use it for a draft outside the

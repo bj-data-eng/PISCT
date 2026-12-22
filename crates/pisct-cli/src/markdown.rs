@@ -253,13 +253,34 @@ impl Checker<'_> {
                 )
             })
             .collect();
-        // GitHub renders neither a leading byte order mark nor front matter as
-        // Markdown, so the structural checks read the text after them and their
-        // offsets move back to the full source.
-        let shift = rendered_start(source);
+        // The structural checks read the Markdown after a byte order mark and
+        // after valid front matter; their offsets move back to the full source.
+        let bom = if source.starts_with(BYTE_ORDER_MARK) {
+            diagnostics.push(Diagnostic::at(
+                0,
+                "byte_order_mark",
+                "remove the byte order mark",
+            ));
+            BYTE_ORDER_MARK.len_utf8()
+        } else {
+            0
+        };
+        let shift = match front_matter(&source[bom..]) {
+            FrontMatter::Absent => bom,
+            FrontMatter::Valid(length) => bom + length,
+            FrontMatter::Invalid { offset, message } => {
+                diagnostics.push(Diagnostic::at(
+                    bom + offset,
+                    "invalid_front_matter",
+                    message,
+                ));
+                bom
+            }
+        };
         let body = &source[shift..];
         let mut structural = Vec::new();
         check_fences(body, &mut structural);
+        check_markup(body, &mut structural);
         check_references(body, &mut structural);
         self.check_links(body, file, shown, &mut structural);
         for diagnostic in &mut structural {
@@ -470,37 +491,130 @@ fn percent_decode(text: &str) -> String {
     String::from_utf8_lossy(&decoded).into_owned()
 }
 
-/// Returns the byte offset where GitHub starts to render a file as Markdown:
-/// after a leading byte order mark, and after front matter that opens the file
-/// with a `---` line and closes with a `---` or `...` line.
+const BYTE_ORDER_MARK: char = '\u{feff}';
+
+/// The front matter at the start of a file, after any byte order mark.
+enum FrontMatter {
+    Absent,
+    /// Valid front matter of this many bytes, closing line included.
+    Valid(usize),
+    /// A block that opens like front matter but breaks the accepted form.
+    Invalid {
+        offset: usize,
+        message: &'static str,
+    },
+}
+
+/// Reads front matter in the accepted form: a first line of exactly `---`, a
+/// non-blank next line, and a closing line of exactly `---`. A first line of
+/// `---` with trailing spaces or tabs, a blank first line, a closing `---` or
+/// `...` with other text, and an unclosed block are invalid.
+fn front_matter(text: &str) -> FrontMatter {
+    let first_end = text.find('\n').unwrap_or(text.len());
+    let first = &text[..first_end];
+    if first.trim_end_matches([' ', '\t']) != "---" {
+        return FrontMatter::Absent;
+    }
+    if first != "---" {
+        return FrontMatter::Invalid {
+            offset: 0,
+            message: "front matter must open with a line of exactly ---",
+        };
+    }
+    let mut offset = (first_end + 1).min(text.len());
+    for (index, line) in text[offset..].split_inclusive('\n').enumerate() {
+        let content = line.strip_suffix('\n').unwrap_or(line);
+        if index == 0 && content.trim().is_empty() {
+            return FrontMatter::Invalid {
+                offset,
+                message: "front matter may not start with a blank line",
+            };
+        }
+        if matches!(content.trim_end_matches([' ', '\t']), "---" | "...") {
+            if content == "---" {
+                return FrontMatter::Valid(offset + line.len());
+            }
+            return FrontMatter::Invalid {
+                offset,
+                message: "front matter must close with a line of exactly ---",
+            };
+        }
+        offset += line.len();
+    }
+    FrontMatter::Invalid {
+        offset: 0,
+        message: "front matter has no closing --- line",
+    }
+}
+
+/// Returns the byte offset of the Markdown that a link target's anchors come
+/// from: after a byte order mark and after valid front matter.
 fn rendered_start(source: &str) -> usize {
-    let start = if source.starts_with('\u{feff}') {
-        '\u{feff}'.len_utf8()
+    let bom = if source.starts_with(BYTE_ORDER_MARK) {
+        BYTE_ORDER_MARK.len_utf8()
     } else {
         0
     };
-    if let Some(after) = source[start..].strip_prefix("---\n")
-        && !after.starts_with('\n')
-    {
-        let mut consumed = "---\n".len();
-        for line in after.split_inclusive('\n') {
-            consumed += line.len();
-            if matches!(line.trim_end_matches('\n'), "---" | "...") {
-                return start + consumed;
+    match front_matter(&source[bom..]) {
+        FrontMatter::Valid(length) => bom + length,
+        FrontMatter::Absent | FrontMatter::Invalid { .. } => bom,
+    }
+}
+
+/// Reports the forms outside the accepted subset that change anchors: HTML
+/// heading elements, and Markdown headings that hold inline HTML or an image.
+fn check_markup(source: &str, diagnostics: &mut Vec<Diagnostic>) {
+    let mut heading: Option<(usize, bool)> = None;
+    for (event, range) in Parser::new_ext(source, options()).into_offset_iter() {
+        match &event {
+            Event::Start(Tag::Heading { .. }) => heading = Some((range.start, false)),
+            Event::End(TagEnd::Heading(_)) => {
+                if let Some((start, true)) = heading.take() {
+                    diagnostics.push(Diagnostic::at(
+                        start,
+                        "heading_markup",
+                        "a heading may not contain HTML or an image",
+                    ));
+                }
+            }
+            Event::Start(Tag::Image { .. }) | Event::InlineHtml(_) => {
+                if let Some((_, markup)) = &mut heading {
+                    *markup = true;
+                }
+            }
+            _ => {}
+        }
+        if let Event::Html(html) | Event::InlineHtml(html) = &event {
+            let bytes = html.as_bytes();
+            for index in 0..bytes.len() {
+                if bytes[index] == b'<'
+                    && bytes
+                        .get(index + 1)
+                        .is_some_and(|byte| byte.eq_ignore_ascii_case(&b'h'))
+                    && bytes
+                        .get(index + 2)
+                        .is_some_and(|byte| (b'1'..=b'6').contains(byte))
+                    && bytes.get(index + 3).is_none_or(|byte| {
+                        byte.is_ascii_whitespace() || matches!(byte, b'>' | b'/')
+                    })
+                {
+                    diagnostics.push(Diagnostic::at(
+                        range.start + index,
+                        "html_heading",
+                        "HTML headings are not supported; use a Markdown heading",
+                    ));
+                }
             }
         }
     }
-    start
 }
 
-/// Collects the anchors that GitHub makes for the rendered Markdown of a
-/// document: one slug for each Markdown or HTML heading, with `-1`, `-2` for
-/// repeats, and each HTML `id` or `name` value outside comments.
+/// Collects the anchors of the Markdown headings of a document, as GitHub
+/// makes them, with `-1`, `-2` for repeats.
 fn anchors_of(source: &str) -> HashSet<String> {
     let mut anchors = Anchors::default();
     let mut heading: Option<String> = None;
     let mut images = 0_usize;
-    let mut block: Option<String> = None;
     for event in Parser::new_ext(source, options()) {
         match event {
             Event::Start(Tag::Heading { .. }) => heading = Some(String::new()),
@@ -518,24 +632,7 @@ fn anchors_of(source: &str) -> HashSet<String> {
                 {
                     heading.push_str(&text);
                 }
-                // Markdown text inside an inline HTML heading is part of its text.
-                if let Some(heading) = &mut anchors.html_heading {
-                    heading.push_str(&text);
-                }
             }
-            // An HTML block arrives in pieces; scan it whole so a heading or a
-            // comment that spans lines is read as one element.
-            Event::Start(Tag::HtmlBlock) => block = Some(String::new()),
-            Event::End(TagEnd::HtmlBlock) => {
-                if let Some(html) = block.take() {
-                    anchors.html(&html);
-                }
-            }
-            Event::Html(html) => match &mut block {
-                Some(block) => block.push_str(&html),
-                None => anchors.html(&html),
-            },
-            Event::InlineHtml(html) => anchors.html(&html),
             _ => {}
         }
     }
@@ -546,9 +643,6 @@ fn anchors_of(source: &str) -> HashSet<String> {
 struct Anchors {
     names: HashSet<String>,
     counts: HashMap<String, usize>,
-    in_comment: bool,
-    /// The decoded text of an open HTML heading, carried across fragments.
-    html_heading: Option<String>,
 }
 
 impl Anchors {
@@ -569,193 +663,6 @@ impl Anchors {
         self.counts.insert(slug.clone(), 0);
         self.names.insert(slug);
     }
-
-    /// Adds the `id` and `name` values of the start tags in an HTML fragment, and
-    /// the slugs of its `h1` to `h6` elements. Comments are skipped. An open
-    /// comment or heading carries over to the next fragment.
-    fn html(&mut self, html: &str) {
-        let bytes = html.as_bytes();
-        let mut index = 0;
-        let mut raw = String::new();
-        while index < bytes.len() {
-            if self.in_comment {
-                let Some(end) = html[index..].find("-->") else {
-                    break;
-                };
-                index += end + 3;
-                self.in_comment = false;
-                continue;
-            }
-            if html[index..].starts_with("<!--") {
-                // `<!-->` and `<!--->` are complete comments, so the search for the
-                // end starts inside the opening.
-                self.in_comment = true;
-                index += 2;
-                continue;
-            }
-            let closing = bytes.get(index + 1) == Some(&b'/');
-            let name_start = index + 1 + usize::from(closing);
-            if bytes[index] == b'<' && bytes.get(name_start).is_some_and(u8::is_ascii_alphabetic) {
-                self.flush_heading_text(&mut raw);
-                let tag = HtmlTag::read(html, name_start);
-                let is_heading =
-                    matches!(tag.name.as_str(), "h1" | "h2" | "h3" | "h4" | "h5" | "h6");
-                if closing {
-                    if is_heading && let Some(text) = self.html_heading.take() {
-                        self.heading(&text);
-                    }
-                } else {
-                    for (name, value) in tag.attributes {
-                        if (name == "id" || name == "name") && !value.is_empty() {
-                            self.names.insert(decode_entities(&value));
-                        }
-                    }
-                    if is_heading {
-                        self.html_heading = Some(String::new());
-                    }
-                }
-                index = tag.end;
-                continue;
-            }
-            let character = html[index..].chars().next().unwrap_or_default();
-            if self.html_heading.is_some() {
-                raw.push(character);
-            }
-            index += character.len_utf8().max(1);
-        }
-        self.flush_heading_text(&mut raw);
-    }
-
-    /// Adds raw HTML text, with its character references decoded, to the open
-    /// HTML heading.
-    fn flush_heading_text(&mut self, raw: &mut String) {
-        if let Some(heading) = &mut self.html_heading {
-            heading.push_str(&decode_entities(raw));
-        }
-        raw.clear();
-    }
-}
-
-/// One HTML start or end tag: its lowercase name, its attributes, and the byte
-/// offset after it.
-struct HtmlTag {
-    name: String,
-    attributes: Vec<(String, String)>,
-    end: usize,
-}
-
-impl HtmlTag {
-    /// Reads the tag whose name starts at `start`. Every stop is an ASCII byte,
-    /// so each slice falls on a character boundary.
-    fn read(html: &str, start: usize) -> Self {
-        let bytes = html.as_bytes();
-        let length = bytes.len();
-        let mut index = start;
-        while index < length && (bytes[index].is_ascii_alphanumeric() || bytes[index] == b'-') {
-            index += 1;
-        }
-        let name = html[start..index].to_ascii_lowercase();
-        let mut attributes = Vec::new();
-        loop {
-            while index < length && bytes[index].is_ascii_whitespace() {
-                index += 1;
-            }
-            match bytes.get(index) {
-                None => break,
-                Some(b'>') => {
-                    index += 1;
-                    break;
-                }
-                Some(b'/') => {
-                    index += 1;
-                    continue;
-                }
-                Some(_) => {}
-            }
-            let name_start = index;
-            while index < length
-                && !bytes[index].is_ascii_whitespace()
-                && !matches!(bytes[index], b'=' | b'>' | b'/')
-            {
-                index += 1;
-            }
-            if index == name_start {
-                index += 1;
-                continue;
-            }
-            let attribute = html[name_start..index].to_ascii_lowercase();
-            let mut next = index;
-            while next < length && bytes[next].is_ascii_whitespace() {
-                next += 1;
-            }
-            let mut value = String::new();
-            if bytes.get(next) == Some(&b'=') {
-                next += 1;
-                while next < length && bytes[next].is_ascii_whitespace() {
-                    next += 1;
-                }
-                if let Some(&quote @ (b'"' | b'\'')) = bytes.get(next) {
-                    let value_start = next + 1;
-                    let value_end = html[value_start..]
-                        .find(char::from(quote))
-                        .map_or(length, |found| value_start + found);
-                    value = html[value_start..value_end].to_owned();
-                    index = (value_end + 1).min(length);
-                } else {
-                    let value_start = next;
-                    while next < length && !bytes[next].is_ascii_whitespace() && bytes[next] != b'>'
-                    {
-                        next += 1;
-                    }
-                    value = html[value_start..next].to_owned();
-                    index = next;
-                }
-            }
-            attributes.push((attribute, value));
-        }
-        Self {
-            name,
-            attributes,
-            end: index,
-        }
-    }
-}
-
-/// Replaces the named and numeric character references in HTML text. The
-/// Markdown parser decodes each candidate reference alone, so every name that
-/// GitHub knows is covered and any other text stays as written.
-fn decode_entities(text: &str) -> String {
-    let mut decoded = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(start) = rest.find('&') {
-        decoded.push_str(&rest[..start]);
-        rest = &rest[start..];
-        let length = rest[1..]
-            .find(';')
-            .filter(|end| {
-                (1..=32).contains(end)
-                    && rest[1..=*end]
-                        .bytes()
-                        .all(|byte| byte.is_ascii_alphanumeric() || byte == b'#')
-            })
-            .map(|end| end + 2);
-        match length {
-            Some(length) => {
-                for event in Parser::new(&rest[..length]) {
-                    if let Event::Text(text) = event {
-                        decoded.push_str(&text);
-                    }
-                }
-                rest = &rest[length..];
-            }
-            None => {
-                decoded.push('&');
-                rest = &rest[1..];
-            }
-        }
-    }
-    decoded.push_str(rest);
-    decoded
 }
 
 /// Makes GitHub's slug of a heading: each character lowercased on its own,
