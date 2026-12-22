@@ -89,7 +89,8 @@ def repack(directory: Path, change) -> None:
                 member.size = len(data)
             package.addfile(member, None if data is None else io.BytesIO(data))
     checksum = archive.with_name(archive.name + ".sha256")
-    checksum.write_text(f"{hashlib.sha256(archive.read_bytes()).hexdigest()}  {archive.name}\n")
+    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+    checksum.write_text(f"{digest}  {archive.name}\n", encoding="ascii", newline="\n")
 
 
 def change_metadata(change):
