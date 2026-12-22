@@ -11,7 +11,7 @@ Rules in this section:
 
 ## Design with AI use in mind (M-DESIGN-FOR-AI) { #M-DESIGN-FOR-AI }
 
-<why>maximum utility from agents working in your codebase.</why>
+**Why:** maximum utility from agents working in your codebase.
 
 As a general rule, making APIs easier to use for humans also makes them easier to use by AI.
 If you follow the guidelines in this book, you should be in good shape.
@@ -23,7 +23,7 @@ With that said, there are a few guidelines which are particularly important to h
 
 * **Create Idiomatic Rust API Patterns**. The more your APIs, whether public or internal, look and feel like the majority of
 Rust code in the world, the better it is for AI. Follow the [Rust API Guidelines](https://rust-lang.github.io/api-guidelines/checklist.html)
-along with the guidelines from [Library / UX](../libs/ux).
+along with the guidelines from [Library / UX](libraries-ux.md).
 
 * **Provide Thorough Docs**. Agents love good detailed docs. Include docs for all of your modules and public items in your crate.
 Assume the reader has a solid, but not expert, level of understanding of Rust, and that the reader understands the standard library.
@@ -31,8 +31,8 @@ Follow
 [C-CRATE-DOC](https://rust-lang.github.io/api-guidelines/checklist.html#c-crate-doc),
 [C-FAILURE](https://rust-lang.github.io/api-guidelines/checklist.html#c-failure),
 [C-LINK](https://rust-lang.github.io/api-guidelines/checklist.html#c-link), and
-[M-MODULE-DOCS](../docs/#M-MODULE-DOCS)
-[M-CANONICAL-DOCS](../docs/#M-CANONICAL-DOCS).
+[M-MODULE-DOCS](documentation.md#has-comprehensive-module-documentation-m-module-docs--m-module-docs-)
+[M-CANONICAL-DOCS](documentation.md#documentation-has-canonical-sections-m-canonical-docs--m-canonical-docs-).
 
 * **Provide Thorough Examples**. Your documentation should have directly usable examples, the repository should include more elaborate ones.
 Follow
@@ -54,7 +54,7 @@ This enables agents to work in a mostly hands-off mode when refactoring.
 
 ## Avoid meta design documentation (M-NO-META-DESIGN-DOCUMENTATION) { #M-NO-META-DESIGN-DOCUMENTATION }
 
-<why>docs focused on what is relevant to users.</why>
+**Why:** docs focused on what is relevant to users.
 
 Crate and module documentation must be free of meta design narratives that were only relevant during the creation of a crate. In other words, it is the end-state that is to be documented, not the design journey.
 
@@ -77,7 +77,7 @@ This kind of content describes process, not behaviour, and goes stale over time.
 
 ## Rust code solves Rust problems (M-RUST-SHAPED) { #M-RUST-SHAPED }
 
-<why>idiomatic code.</why>
+**Why:** idiomatic code.
 
 When (automatically) porting C#, Java, C++, or similar code to Rust, technical constructs must not be copied 1-on-1.
 
@@ -93,7 +93,7 @@ However, many patterns exist to solve problems particular to the ecosystem they 
 - structural differences between interfaces and traits,
 - and many others.
 
-While some language constructs simply don't translate at all (e.g., compared to C#, Rust does not have any meaningful reflection), others are deceptively similar and might only bite months down the line (e.g., statics, compare [M-AVOID-STATICS](../libs/resilience/#M-AVOID-STATICS)).
+While some language constructs simply don't translate at all (e.g., compared to C#, Rust does not have any meaningful reflection), others are deceptively similar and might only bite months down the line (e.g., statics, compare [M-AVOID-STATICS](libraries-resilience.md#avoid-statics-m-avoid-statics--m-avoid-statics-)).
 
 As a rule of thumb, structs and their methods can have vaguely similar names, flows, inputs and outputs, as far as their business functionality is concerned. However, any striking technical similarity between Rust and { C#, Java, Python, ... } implementations is indicative of deeper architectural problems; a `throw_if_null()` never makes sense.
 
@@ -101,7 +101,7 @@ As a rule of thumb, structs and their methods can have vaguely similar names, fl
 
 ## Items are only visible through one path (M-SINGLE-ITEM-PATH) { #M-SINGLE-ITEM-PATH }
 
-<why>a single, clutter-free path to each type.</why>
+**Why:** a single, clutter-free path to each type.
 
 Public items within a crate should be reachable only through one path. For example some `crate::db::Connection` should not also be visible as `crate::Connection`:
 
@@ -127,15 +127,15 @@ pub(crate) mod db {
 pub use db::Connection;
 ```
 
-Similarly, re-exports of foreign items are not covered by this rule, although they should follow [M-FOREIGN-REEXPORTS](../libs/interop/#M-FOREIGN-REEXPORTS).
+Similarly, re-exports of foreign items are not covered by this rule, although they should follow [M-FOREIGN-REEXPORTS](libraries-interoperability.md#items-come-from-their-original-crate-m-foreign-reexports--m-foreign-reexports-).
 
-Likewise, this rule also does not apply to public-but-hidden `_private` modules needed by macros, compare [M-MACRO-HELPERS](../macros/#M-MACRO-HELPERS).
+Likewise, this rule also does not apply to public-but-hidden `_private` modules needed by macros, compare [M-MACRO-HELPERS](macros.md#third-party-items-come-from-hidden-_private-module-m-macro-helpers--m-macro-helpers-).
 
 
 
 ## Tests do not assert ground truth (M-TAUTOLOGICAL-TESTS) { #M-TAUTOLOGICAL-TESTS }
 
-<why>tests that add value, not noise.</why>
+**Why:** tests that add value, not noise.
 
 Unit tests should verify meaningful behavior instead of repeating foundational definitions.
 

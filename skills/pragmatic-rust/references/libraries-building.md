@@ -9,7 +9,7 @@ Rules in this section:
 
 ## Features are additive (M-FEATURES-ADDITIVE) { #M-FEATURES-ADDITIVE }
 
-<why>reliable compilation in large, complex projects.</why>
+**Why:** reliable compilation in large, complex projects.
 
 All library features must be additive, and any combination must work, as long as the feature itself would work on the current platform. This implies:
 
@@ -28,7 +28,7 @@ Further Reading
 
 ## Libraries work out of the box (M-OOBE) { #M-OOBE }
 
-<why>easy adoption across the Rust ecosystem.</why>
+**Why:** easy adoption across the Rust ecosystem.
 
 Libraries must _just work_ on all supported platforms, with the exception of libraries that are expressly platform or target specific.
 
@@ -62,16 +62,13 @@ While there are tools targeting specific functionality (e.g., a Wayland composit
 
 This means crates must build, ultimately
 
-- [ ] on all [Tier 1 platforms](https://doc.rust-lang.org/rustc/platform-support.html),<sup>1</sup> and
-- [ ] without any additional prerequisites beyond `cargo` and `rust`.<sup>2</sup>
+- [ ] on all [Tier 1 platforms](https://doc.rust-lang.org/rustc/platform-support.html),[^1] and
+- [ ] without any additional prerequisites beyond `cargo` and `rust`.[^2]
 
-<footnotes>
+[^1]: It is ok to not support Tier 1 platforms "for now", but abstractions must be present so support can easily be extended. This is usually
+    done by introducing an internal `HAL` ([Hardware Abstraction Layer](https://en.wikipedia.org/wiki/HAL_(software))) module with a `dummy` fallback target.
 
-<sup>1</sup> It is ok to not support Tier 1 platforms "for now", but abstractions must be present so support can easily be extended. This is usually
-done by introducing an internal `HAL` ([Hardware Abstraction Layer](https://en.wikipedia.org/wiki/HAL_(software))) module with a `dummy` fallback target.<br/>
-<sup>2</sup> A default Rust installation will also have `cc` and a linker present.
-
-</footnotes>
+[^2]: A default Rust installation will also have `cc` and a linker present.
 
 In particular, non-platform crates must not, by default, require the user to install additional tools, or expect environment variables
 to compile. If tools were somehow needed (like the generation of Rust from `.proto` files) these tools should be run as part of the
@@ -79,7 +76,7 @@ publishing workflow or earlier, and the resulting artifacts (e.g., `.rs` files) 
 
 If a dependency is known to be platform specific, the parent must use conditional (platform) compilation or opt-in feature gates.
 
-> **<alert></alert> Libraries are Responsible for Their Dependencies.**
+> **Warning: Libraries are Responsible for Their Dependencies.**
 >
 > Imagine you author a `Copilot` crate, which in turn uses an `HttpClient`, which in turn depends on a `perl` script to compile.
 >
@@ -94,7 +91,7 @@ If a dependency is known to be platform specific, the parent must use conditiona
 
 ## Native `-sys` crates compile without dependencies (M-SYS-CRATES) { #M-SYS-CRATES }
 
-<why>libraries that just work on all platforms.</why>
+**Why:** libraries that just work on all platforms.
 
 If you author a pair of `foo` and `foo-sys` crates wrapping a native `foo.lib`, you are likely to run into the issues described
 in [M-OOBE].
@@ -118,4 +115,4 @@ comparable to crates.io should be used. In addition, the specific hashes of acce
 
 Downloading sources can fail on hermetic build environments, therefore alternative source roots should also be specifiable (e.g., via environment variables).
 
-[M-OOBE]: ./#M-OOBE
+[M-OOBE]: #libraries-work-out-of-the-box-m-oobe--m-oobe-

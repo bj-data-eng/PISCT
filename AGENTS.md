@@ -71,7 +71,7 @@ Pull requests land by the `pisct:pull-requests` convention without differences.
 The "default branch" ruleset requires the four checks of
 [PR hygiene](.github/workflows/pr-hygiene.yml): "Title is a valid merge
 subject", "One closing keyword per issue", "No banned text in the pull request,
-commits, paths or files", and "Branch follows branch/<topic>".
+commits, paths or files", and "Branch follows branch/\<topic\>".
 [`.github/hygiene/banned`](.github/hygiene/banned) lists three words; the
 development tool names are not banned, since this repository integrates with
 those tools.

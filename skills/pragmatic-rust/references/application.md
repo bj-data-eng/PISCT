@@ -9,7 +9,7 @@ Rules in this section:
 
 ## Applications may use Anyhow or derivatives (M-APP-ERROR) { #M-APP-ERROR }
 
-<why>simple application-level error handling.</why>
+**Why:** simple application-level error handling.
 
 > Note, this guideline is primarily a relaxation and clarification of [M-ERRORS-CANONICAL-STRUCTS].
 
@@ -34,13 +34,13 @@ application-level error types.
 
 Libraries (crates used by more than one crate) should always follow [M-ERRORS-CANONICAL-STRUCTS] instead.
 
-[M-ERRORS-CANONICAL-STRUCTS]: ../libs/ux/#M-ERRORS-CANONICAL-STRUCTS
+[M-ERRORS-CANONICAL-STRUCTS]: libraries-ux.md#errors-are-canonical-structs-m-errors-canonical-structs--m-errors-canonical-structs-
 
 
 
 ## Use mimalloc for apps (M-MIMALLOC-APPS) { #M-MIMALLOC-APPS }
 
-<why>significant performance at no cost.</why>
+**Why:** significant performance at no cost.
 
 Applications should set [mimalloc](https://crates.io/crates/mimalloc) as their global allocator. This usually results in notable performance
 increases along allocating hot paths; we have seen up to 25% benchmark improvements.
@@ -65,7 +65,7 @@ static GLOBAL: MiMalloc = MiMalloc;
 
 ## Applications target highest viable target-cpu (M-TARGET-CPU) { #M-TARGET-CPU }
 
-<why>fleet performance.</why>
+**Why:** fleet performance.
 
 Server applications should compile against the highest `target-cpu` that the deployment environment is guaranteed to support, rather than defaulting to the generic baseline.
 

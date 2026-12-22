@@ -15,7 +15,7 @@ Rules in this section:
 
 ## Avoid statics (M-AVOID-STATICS) { #M-AVOID-STATICS }
 
-<why>consistency and correctness across crate versions.</why>
+**Why:** consistency and correctness across crate versions.
 
 Libraries should avoid `static` and thread-local items, if a consistent view of the item is relevant for correctness.
 Essentially, any code that would be incorrect if the static _magically_ had another value must not use them. Statics
@@ -77,7 +77,7 @@ thread-per-core designs.
 
 ## Builders validate in final `.build()` (M-BUILD-RESULT) { #M-BUILD-RESULT }
 
-<why>clean builder error handling.</why>
+**Why:** clean builder error handling.
 
 A builder's per-field setters should accept input without failing, final validation should be done by `.build()`.
 
@@ -104,7 +104,7 @@ That said, individual settings should prefer strong types carrying their own val
 
 ## Integration tests live under `tests/` (M-INTEGRATION-TESTS) { #M-INTEGRATION-TESTS }
 
-<why>clean code files.</why>
+**Why:** clean code files.
 
 Tests that only touch public API surface are _integration tests_ and belong under `tests/`, not `mod tests {}`.
 
@@ -114,7 +114,7 @@ In projects with coverage targets, it is not uncommon for `src/` files to contai
 
 ## Production code uses telemetry, not println (M-LOG-NOT-PRINT) { #M-LOG-NOT-PRINT }
 
-<why>diagnostics available where they are needed.</why>
+**Why:** diagnostics available where they are needed.
 
 Production code paths should emit diagnostics through the project's telemetry framework rather than via `println!` or `dbg!`. Console output is reserved for CLIs that intentionally write to stdout as their user interface.
 
@@ -122,7 +122,7 @@ Production code paths should emit diagnostics through the project's telemetry fr
 
 ## I/O and system calls are mockable (M-MOCKABLE-SYSCALLS) { #M-MOCKABLE-SYSCALLS }
 
-<why>testable edge cases that are otherwise hard to evoke.</why>
+**Why:** testable edge cases that are otherwise hard to evoke.
 
 Any user-facing type doing I/O, or sys calls with side effects, should be mockable to these effects. This includes file and
 network access, clocks, entropy sources and seeds, and similar. More generally, any operation that is
@@ -134,7 +134,7 @@ network access, clocks, entropy sources and seeds, and similar. More generally, 
 
 should be mockable.
 
-> ### <tip></tip> Mocking Allocations?
+> ### Tip: Mocking Allocations?
 >
 > Unless you write kernel code or similar, you can consider allocations to be deterministic, hardware independent and practically
 > infallible, thus not covered by this guideline.
@@ -242,13 +242,12 @@ impl Library {
 }
 ```
 
-[M-RUNTIME-ABSTRACTED]: ../ux/#M-RUNTIME-ABSTRACTED
 
 
 
 ## Don't glob re-export items (M-NO-GLOB-REEXPORTS) { #M-NO-GLOB-REEXPORTS }
 
-<why>a deliberate public surface.</why>
+**Why:** a deliberate public surface.
 
 Don't `pub use foo::*` from other modules, especially not from other crates. You might accidentally export more than you want,
 and globs are hard to review in PRs. Re-export items individually instead:
@@ -281,7 +280,7 @@ pub use linux::*;
 
 ## Newtypes guard their invariants (M-STRONG-TYPES-GUARD) { #M-STRONG-TYPES-GUARD }
 
-<why>centralized correctness invariants.</why>
+**Why:** centralized correctness invariants.
 
 When introducing a strong type or newtype that exists to encode an invariant (a non-empty string, a percentage, a port number, a sanitized path, ...), the type itself must enforce that invariant where applicable.
 
@@ -314,7 +313,7 @@ This means for any newtype that is non-total:
 - Conversions from weaker types into the newtype must be fallible (`TryFrom`/`FromStr`).
 - Infallible `From` implementations may not be offered.
 
-> ### <tip></tip> Why `const`?
+> ### Tip: Why `const`?
 >
 > Const constructors allows them to be used inside `const {}` blocks, which surfaces these violations as errors. This enables
 > users to do `let month_due = const { Month::new(14) }` and avoids hitting these paths during runtime.
@@ -323,7 +322,7 @@ This means for any newtype that is non-total:
 
 ## Use the proper type family (M-STRONG-TYPES) { #M-STRONG-TYPES }
 
-<why>the right data and safety invariants, at the right time.</why>
+**Why:** the right data and safety invariants, at the right time.
 
 Use the appropriate `std` type for your task. In general you should use the strongest type available, as early as possible in your API flow. Common offenders are
 
@@ -334,17 +333,13 @@ Use the appropriate `std` type for your task. In general you should use the stro
 That said, you should also follow common Rust `std` conventions. Purely numeric types at public API boundaries (e.g., `window_size()`) are expected to
 be regular numbers, not `Saturating<usize>`, `NonZero<usize>`, or similar.
 
-<footnotes>
-
-<sup>*</sup> Including their siblings, e.g., `&str`, `Path`, ...
-
-</footnotes>
+\* Including their siblings, e.g., `&str`, `Path`, ...
 
 
 
 ## Test utilities are feature gated (M-TEST-UTIL) { #M-TEST-UTIL }
 
-<why>production builds that cannot bypass safety checks.</why>
+**Why:** production builds that cannot bypass safety checks.
 
 Testing functionality must be guarded behind a feature flag. This includes
 
@@ -364,4 +359,4 @@ impl HttpClient {
 }
 ```
 
-[M-MOCKABLE-SYSCALLS]: ./#M-MOCKABLE-SYSCALLS
+[M-MOCKABLE-SYSCALLS]: #io-and-system-calls-are-mockable-m-mockable-syscalls--m-mockable-syscalls-

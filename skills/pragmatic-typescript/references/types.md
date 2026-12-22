@@ -24,7 +24,7 @@ Rules in this section:
 
 ## Avoid `any`; use a specific type or `unknown` (TS-NO-ANY) { #TS-NO-ANY }
 
-<why>static types that actually check something.</why>
+**Why:** static types that actually check something.
 
 `any` is assignable to and from everything and lets every property be dereferenced, so it hides real errors and spreads: whatever touches an `any` becomes unchecked too. When `any` looks tempting, do one of these instead:
 
@@ -50,7 +50,7 @@ if (isOrderPayload(payload)) {
 
 ## Leave trivially inferred types out (TS-INFERENCE) { #TS-INFERENCE }
 
-<why>less noise, annotations where they inform.</why>
+**Why:** less noise, annotations where they inform.
 
 Rely on inference for variables, fields and parameters whose type is obvious from a `string`, `number` or `boolean` literal. Do not repeat a generic argument that the annotation or the constructor already states.
 
@@ -73,7 +73,7 @@ const rows: string[] = await source.fetch().transform();
 
 ## Annotate return types where they inform or protect (TS-RETURN-TYPES) { #TS-RETURN-TYPES }
 
-<why>documentation and earlier type errors.</why>
+**Why:** documentation and earlier type errors.
 
 Return type annotations are optional in general. They document the function precisely and turn an accidental change of return type into an error at the function instead of at its callers, so add them for complex returns and consider them for exported functions. A project may adopt a stricter local policy that requires them on every exported function; record that policy in the project, and enforce it with the linter.
 
@@ -83,7 +83,7 @@ Return type annotations are optional in general. They document the function prec
 
 ## Add `|null` or `|undefined` where a value is used, not in aliases (TS-NULLABLE-AT-USE) { #TS-NULLABLE-AT-USE }
 
-<why>absence handled close to where it arises.</why>
+**Why:** absence handled close to where it arises.
 
 A type alias must not include `|null` or `|undefined`. A nullable alias hides the fact that a value may be absent and lets absence travel through many layers. Write the union at the place the value is declared or returned, and handle the absent case near where it originates.
 
@@ -105,7 +105,7 @@ function current(): Selection | undefined { … }
 
 ## Annotate object literals that implement a type (TS-ANNOTATE-STRUCTURAL) { #TS-ANNOTATE-STRUCTURAL }
 
-<why>errors at the declaration, not a distant call site.</why>
+**Why:** errors at the declaration, not a distant call site.
 
 TypeScript's types are structural: a value fits a type if it has the required properties. When you write an object that is meant to be a `Foo`, annotate it as `Foo` where you declare it. Without the annotation the object's type is inferred from its contents, a missing or misspelled property goes unnoticed there, and the error appears later wherever the object is passed.
 
@@ -130,7 +130,7 @@ const dog: Animal = { sound: 'bark', name: 'Rex' };
 
 ## Object types are interfaces, not type-literal aliases (TS-INTERFACE-OVER-ALIAS) { #TS-INTERFACE-OVER-ALIAS }
 
-<why>one form, better tooling and performance.</why>
+**Why:** one form, better tooling and performance.
 
 Declare the shape of an object with `interface`, not with a type alias for an object literal type. The two are nearly equivalent, so pick one; interfaces also display better in tooling and are cheaper for the compiler. Type aliases remain the right tool for unions, tuples, primitives and other type expressions.
 
@@ -151,7 +151,7 @@ interface User {
 
 ## `T[]` for simple element types, `Array<T>` for complex ones (TS-ARRAY-SYNTAX) { #TS-ARRAY-SYNTAX }
 
-<why>readable array types.</why>
+**Why:** readable array types.
 
 When the element type is a simple name (letters, digits and dots), write `T[]` or `readonly T[]`. Multi-dimensional arrays of simple types that are not `readonly` use `T[][]`. When the element type is anything more complex, such as a union, an object type or a `readonly` inner array, write `Array<T>` or `ReadonlyArray<T>`. Apply the rule at each level of nesting.
 
@@ -175,7 +175,7 @@ let grid: readonly string[][];
 
 ## Index signatures name their key; prefer `Map` and `Set` (TS-INDEX-SIGNATURES) { #TS-INDEX-SIGNATURES }
 
-<why>intent stated, object-as-map pitfalls avoided.</why>
+**Why:** intent stated, object-as-map pitfalls avoided.
 
 When an object is used as a dictionary, give the index signature's key a meaningful label: `{[userName: string]: number}`, not `{[key: string]: number}`. Better, use `Map` or `Set`: they state the intent, accept keys other than strings, and avoid the surprises of plain objects used as maps. Use `Record<Keys, Value>` when the set of keys is known statically.
 
@@ -185,7 +185,7 @@ When an object is used as a dictionary, give the index signature's key a meaning
 
 ## Use the simplest type construct that works (TS-SIMPLE-TYPES) { #TS-SIMPLE-TYPES }
 
-<why>types a reader can evaluate.</why>
+**Why:** types a reader can evaluate.
 
 Mapped and conditional types (and the utilities built on them, such as `Pick`, `Partial` and `Omit`) are allowed, but they make the reader compute the type in their head, their evaluation is subtle and changes between compiler versions, and editor tooling such as find-references sees through them poorly. Always use the simplest construct that expresses the type. A little repetition is cheaper than a clever type expression; often an interface that extends another, or a nested field, says the same thing more plainly.
 
@@ -209,7 +209,7 @@ interface User extends FoodPreferences {
 
 ## Do not use `{}` as a type (TS-NO-EMPTY-OBJECT-TYPE) { #TS-NO-EMPTY-OBJECT-TYPE }
 
-<why>a type that means what it says.</why>
+**Why:** a type that means what it says.
 
 `{}` does not mean "empty object": it accepts every value except `null` and `undefined`, including numbers and strings. Use the type you actually mean:
 
@@ -223,7 +223,7 @@ interface User extends FoodPreferences {
 
 ## Use primitive types, never their wrapper objects (TS-NO-WRAPPER-TYPES) { #TS-NO-WRAPPER-TYPES }
 
-<why>no surprising boxed values.</why>
+**Why:** no surprising boxed values.
 
 Write `string`, `number` and `boolean`, never `String`, `Number`, `Boolean` or `Object` as types. Never construct the wrappers with `new`: a `new Boolean(false)` is truthy. Calling them as plain functions to convert a value (`String(n)`, `Boolean(x)`) is fine and is the preferred way to coerce (TS-COERCION).
 
@@ -233,7 +233,7 @@ Write `string`, `number` and `boolean`, never `String`, `Number`, `Boolean` or `
 
 ## Return a tuple or a named object, not a `Pair` type (TS-TUPLES-OR-NAMED) { #TS-TUPLES-OR-NAMED }
 
-<why>lightweight multiple returns.</why>
+**Why:** lightweight multiple returns.
 
 Do not define generic `Pair`-style interfaces with fields like `first` and `second`. Return a tuple type and destructure it, or, when names make the meaning clearer, an inline object type.
 
@@ -251,7 +251,7 @@ const { host, port } = splitHostPort(address);
 
 ## No generics that appear only in the return type (TS-NO-RETURN-ONLY-GENERICS) { #TS-NO-RETURN-ONLY-GENERICS }
 
-<why>no hidden unchecked casts.</why>
+**Why:** no hidden unchecked casts.
 
 Do not write an API whose type parameter appears only in its return type, such as `function get<T>(key: string): T`. Nothing constrains `T`, so the caller picks any type and the function is an unchecked cast in disguise. When you must call an existing API of this shape, always pass the type argument explicitly so the cast is at least visible.
 
@@ -261,7 +261,7 @@ Do not write an API whose type parameter appears only in its return type, such a
 
 ## Type and non-null assertions need a check or a reason (TS-ASSERTIONS-JUSTIFIED) { #TS-ASSERTIONS-JUSTIFIED }
 
-<why>no silenced compiler without evidence.</why>
+**Why:** no silenced compiler without evidence.
 
 `x as Foo` and `y!` tell the compiler to stop checking and insert nothing at runtime, so a wrong assertion becomes a crash somewhere else. Prefer a runtime check that narrows the type. Where you know from local reasoning that the assertion is safe, write a comment saying why, unless the reason is plain from the surrounding lines.
 
@@ -285,7 +285,7 @@ selection!.id;
 
 ## Assertions use `as`; double assertions go through `unknown` (TS-AS-SYNTAX) { #TS-AS-SYNTAX }
 
-<why>one unambiguous assertion form.</why>
+**Why:** one unambiguous assertion form.
 
 Write type assertions with `as`, never with angle brackets. The `as` form forces parentheses when a member is accessed, so it cannot be misread. When the compiler rejects a direct assertion and you are sure it is safe, assert through `unknown`, never through `any` or `{}`, and say why.
 
@@ -306,7 +306,7 @@ const row = event.data as unknown as Row;
 
 ## Type object literals with an annotation, not `as` (TS-ANNOTATE-NOT-ASSERT) { #TS-ANNOTATE-NOT-ASSERT }
 
-<why>excess and misspelled properties caught.</why>
+**Why:** excess and misspelled properties caught.
 
 Give an object literal its type with `: Foo` on the variable or the function's return type, not with `as Foo` on the literal. An annotation makes the compiler check every property; an assertion accepts unknown and misspelled properties, so a renamed field goes unnoticed.
 
@@ -329,7 +329,7 @@ const good: Options = { retries: 3, label: 'x' };
 
 ## Use `enum`, never `const enum` (TS-NO-CONST-ENUM) { #TS-NO-CONST-ENUM }
 
-<why>enums visible to every consumer.</why>
+**Why:** enums visible to every consumer.
 
 Use plain `enum`. A regular enum is already immutable; `const enum` is a separate optimization feature that erases the enum from the emitted JavaScript, which makes it invisible to JavaScript users of the module.
 
@@ -339,7 +339,7 @@ Use plain `enum`. A regular enum is already immutable; `const enum` is a separat
 
 ## Compare enum values explicitly; never coerce them to boolean (TS-ENUM-COMPARE) { #TS-ENUM-COMPARE }
 
-<why>no dependence on an enum's numeric value.</why>
+**Why:** no dependence on an enum's numeric value.
 
 Do not convert an enum value to a boolean, explicitly (`Boolean(level)`, `!!level`) or implicitly (`if (level)`). The first member of a numeric enum is `0` and therefore falsy, which readers do not expect. Compare against a named member, and test for `undefined` separately when the value is optional.
 

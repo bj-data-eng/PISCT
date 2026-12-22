@@ -21,7 +21,7 @@ Rules in this section:
 
 ## Properties never reassigned are `readonly` (TS-READONLY) { #TS-READONLY }
 
-<why>mutation visible in the declaration.</why>
+**Why:** mutation visible in the declaration.
 
 Mark every property that is not reassigned after the constructor with `readonly`. The value need not be deeply immutable; the modifier says the binding does not change.
 
@@ -31,7 +31,7 @@ Mark every property that is not reassigned after the constructor with `readonly`
 
 ## Use parameter properties for plain constructor assignment (TS-PARAMETER-PROPERTIES) { #TS-PARAMETER-PROPERTIES }
 
-<why>no boilerplate plumbing.</why>
+**Why:** no boilerplate plumbing.
 
 When a constructor parameter is only stored in a member, declare it as a parameter property instead of declaring the member and assigning it by hand. Document such a property with an `@param` tag on the constructor.
 
@@ -56,7 +56,7 @@ class Renderer {
 
 ## Initialize fields where they are declared (TS-FIELD-INITIALIZERS) { #TS-FIELD-INITIALIZERS }
 
-<why>simpler or absent constructors and stable object shapes.</why>
+**Why:** simpler or absent constructors and stable object shapes.
 
 If a member's initial value does not depend on a constructor parameter, initialize it at its declaration. Often this removes the constructor altogether.
 
@@ -85,7 +85,7 @@ class Session {
 
 ## State used only during construction stays local to the constructor (TS-NO-CTOR-ONLY-MEMBERS) { #TS-NO-CTOR-ONLY-MEMBERS }
 
-<why>classes with less state.</why>
+**Why:** classes with less state.
 
 A value that only the constructor uses is a local variable of the constructor, not a member, and a dependency that is only consulted during construction is a plain parameter, not a parameter property. The same applies to helper methods that exist only to compute construction-time state. Fewer members means a class that is easier to reason about.
 
@@ -113,7 +113,7 @@ class Catalog {
 
 ## Restrict visibility; omit the redundant `public` (TS-VISIBILITY) { #TS-VISIBILITY }
 
-<why>decoupled code and no noise.</why>
+**Why:** decoupled code and no noise.
 
 Give every property, method and type the narrowest visibility that works. Consider turning a private method into a non-exported function in the same file.
 
@@ -139,7 +139,7 @@ class Node {
 
 ## Privacy uses TypeScript's `private`, not `#private` fields (TS-PRIVATE-KEYWORD) { #TS-PRIVATE-KEYWORD }
 
-<why>one privacy mechanism.</why>
+**Why:** one privacy mechanism.
 
 Declare private members with the `private` modifier, not with JavaScript `#name` private fields. Static type checking already enforces the visibility, and one mechanism is easier to read than two.
 
@@ -151,7 +151,7 @@ Declare private members with the `private` modifier, not with JavaScript `#name`
 
 ## Never reach around visibility with `obj['name']` (TS-NO-PRIVATE-BYPASS) { #TS-NO-PRIVATE-BYPASS }
 
-<why>`private` that tools and readers can trust.</why>
+**Why:** `private` that tools and readers can trust.
 
 Do not use bracket access with a string literal to read or write a private or protected member from outside its class. Marking something `private` tells people and tools, such as unused-code checks, that every use is inside the class. If a member is used from outside the class's own code, it is not private: make it `protected` or public.
 
@@ -161,7 +161,7 @@ Do not use bracket access with a string literal to read or write a private or pr
 
 ## Getters are pure and accessors are not pass-throughs (TS-PURE-ACCESSORS) { #TS-PURE-ACCESSORS }
 
-<why>property reads without surprises.</why>
+**Why:** property reads without surprises.
 
 A getter must be a pure function: the same result for the same state, and no change to observable state. Reading a property must never do work the reader cannot see.
 
@@ -190,7 +190,7 @@ set bar(value: string) { this.wrappedBar = value.trim(); }
 
 ## No `this` in static members; call statics on their own class (TS-NO-STATIC-THIS) { #TS-NO-STATIC-THIS }
 
-<why>no surprising static inheritance.</why>
+**Why:** no surprising static inheritance.
 
 Do not use `this` inside a static method or static initializer. Static fields are inherited and can be overridden by subclasses, so `this.storage` in a static method may not be the field you see. Refer to the class by name.
 
@@ -212,7 +212,7 @@ class ShoeStore {
 
 ## Prefer module-level functions to private static methods (TS-MODULE-FUNCTIONS) { #TS-MODULE-FUNCTIONS }
 
-<why>less class surface.</why>
+**Why:** less class surface.
 
 Where it does not hurt readability, write a helper as a non-exported function in the module instead of a private static method. It needs no class to exist, and the class stays focused on its instances.
 
@@ -222,7 +222,7 @@ Where it does not hurt readability, write a helper as a non-exported function in
 
 ## Constructors are called with parentheses and omitted when empty (TS-CONSTRUCTORS) { #TS-CONSTRUCTORS }
 
-<why>no ambiguity and no dead code.</why>
+**Why:** no ambiguity and no dead code.
 
 Always call a constructor with parentheses, even with no arguments: `new Foo()`, never `new Foo`.
 
@@ -234,7 +234,7 @@ Do not write an empty constructor or one that only calls `super` with the same a
 
 ## Do not manipulate prototypes (TS-NO-PROTOTYPE) { #TS-NO-PROTOTYPE }
 
-<why>classes defined in one readable place.</why>
+**Why:** classes defined in one readable place.
 
 Define behaviour with `class` syntax. Ordinary code does not assign to `prototype` objects and does not touch `__proto__`. Mixins and changes to the prototypes of built-in objects are forbidden. Code that implements a framework may need to, and is the only exception.
 
@@ -244,7 +244,7 @@ Define behaviour with `class` syntax. Ordinary code does not assign to `prototyp
 
 ## `toString` always succeeds and has no side effects (TS-TOSTRING-SAFE) { #TS-TOSTRING-SAFE }
 
-<why>safe logging and debugging.</why>
+**Why:** safe logging and debugging.
 
 A class may override `toString`, but the method must never throw and must not change visible state. Be careful about calling other methods from it: a failure path that itself stringifies the object recurses without end.
 
@@ -254,7 +254,7 @@ A class may override `toString`, but the method must never throw and must not ch
 
 ## Iterable classes define `[Symbol.iterator]` (TS-ITERABLE-CLASSES) { #TS-ITERABLE-CLASSES }
 
-<why>collections that work with `for…of` and spread.</why>
+**Why:** collections that work with `for…of` and spread.
 
 A class that is logically a collection defines a `[Symbol.iterator]` method, so that callers can use `for…of`, spread and destructuring on it. Beyond that, use `Symbol` sparingly, and be careful with other built-in symbols, which older runtimes may not support.
 
@@ -274,7 +274,7 @@ class NodeList {
 
 ## Do not define decorators; use only those a framework requires (TS-DECORATORS) { #TS-DECORATORS }
 
-<why>no reliance on an unstable feature.</why>
+**Why:** no reliance on an unstable feature.
 
 Do not write new decorators. Use a decorator only when a framework the project depends on defines it and requires it. TypeScript's original decorators were experimental and have diverged from the standard proposal, so custom ones are a maintenance risk.
 

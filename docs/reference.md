@@ -14,7 +14,7 @@ write, use [Getting started](getting-started.md); for individual tasks, use
 | `ledger` | `create`, `status`, `apply-batch`, `definition`, `table`, `row`, `update`, and `purge` |
 | `dashboard` | Launch the native read-only dashboard; `--foreground` keeps it attached |
 | `host status` | Report thermal, memory, and disk pressure with recommended actions; optional `--json` |
-| `markdown validate` | Validate a bounded UTF-8 Markdown file; `--file PATH`, optional `--json` |
+| `markdown validate` | Validate a bounded UTF-8 Markdown file or folder; `--path PATH`, optional `--base DIR` and `--json` |
 | `loc` | Count source; `diff` compares trees and `commit` inspects one commit |
 | `run` | Supervise finite external commands and their cleanup |
 | `commit` | Validate commit-message grammar |
@@ -149,17 +149,57 @@ storage formats remain rejected.
 
 ## Markdown validation
 
-`pisct markdown validate --file PATH [--json]` reads one regular UTF-8 file up to
-4 MiB, before any registry or workspace resolution. It accepts LF line breaks
-and rejects other control characters, requires explicit closing fences, and
-checks full and collapsed reference links against definitions. Ordinary shortcut
-forms such as `[text]` are not required to resolve. It enforces no heading,
-spacing, or line-length style and never checks remote link destinations.
+`pisct markdown validate --path PATH [--base DIR] [--json]` reads one regular
+UTF-8 file up to 4 MiB, before any registry or workspace resolution. `--file` is
+an alias of `--path`. When `PATH` is a folder, the command checks each `.md` file
+below it in path order. A folder run skips folders whose names start with `.`,
+does not follow symbolic links, and reads at most 10,000 files. A run reads at
+most 64 MiB in total, the `.md` link targets that it reads for anchors included,
+and each file counts once. Past a run limit the command reports
+`validation_incomplete`; a checked file over 4 MiB reports `file_too_large`.
 
-JSON reports contain `valid` and `diagnostics`; each diagnostic has `code`,
-`message`, `line`, and `column`. Locations use one-based Unicode-character
-columns; file-wide locations are null. Valid text output is `valid`; rejected
-text diagnostics go to stderr, while JSON validation reports go to stdout.
+Each file must use LF line breaks and no other control characters, and each
+fenced block needs an explicit closing fence. Full and collapsed reference links
+must have definitions. Ordinary shortcut forms such as `[text]` are not required
+to resolve. The local target of each inline link, and of the first definition of
+each reference label, which is the one GitHub uses, must exist, and each path
+name must match its case exactly, as on GitHub. A folder is a valid target. A
+`#anchor` on a target with the `.md` extension, or on the file itself, must match the slug that GitHub makes for one of its Markdown headings.
+Anchors on other files, such as `#L10`, are not checked. Footnote definitions
+such as `[^1]: text` are not links.
+
+The command accepts a strict subset of GitHub Markdown, so that the anchors it
+checks are the anchors GitHub makes, and it reports each form outside it:
+
+| Code | Form |
+| --- | --- |
+| `raw_html` | An HTML block, an HTML comment, or an inline HTML tag; use Markdown |
+| `heading_image` | A Markdown heading that contains an image |
+| `heading_footnote` | A Markdown heading that contains a footnote reference |
+| `footnote_heading` | A heading inside a footnote |
+| `footnote_label` | A `[^` outside code and not escaped, or a link label that starts with `^`, unless it starts a defined footnote whose label holds only ASCII letters, digits, `-` and `_` |
+| `byte_order_mark` | A byte order mark at the start of the file |
+| `invalid_front_matter` | Front matter that does not open with a line of exactly `---`, starts with a blank line, does not close with a line of exactly `---`, or is not closed |
+
+Autolinks such as `<https://example.com>`, escaped text such as `\<name\>`,
+code spans, and code blocks are not raw HTML. Footnote bodies get every check.
+Valid front matter is checked only for UTF-8 text and control characters: the
+fence, reference label, link, and subset checks start after it.
+
+Relative targets resolve from the folder of the file that holds the link. With
+`--base DIR`, they resolve from `DIR` instead; use it for a draft outside the
+repository whose links name repository files. Links with a URL scheme, such as
+`https:`, and links that start with `/` are not checked. The command enforces no
+heading, spacing, or line-length style and never checks remote link
+destinations.
+
+JSON reports contain `valid` and `diagnostics`; each diagnostic has `path`,
+`code`, `message`, `line`, and `column`. The `path` is relative to the given
+folder, or the file name when `PATH` is a file; it is `.` for a limit of a
+folder run. Locations use one-based Unicode-character columns; file-wide
+locations are null. Valid text output is `valid`. Rejected text diagnostics go
+to stderr as `path:line:column: code: message`, or as `path: code: message` for a
+file-wide diagnostic, while JSON validation reports go to stdout.
 
 | Exit | Meaning |
 | --- | --- |

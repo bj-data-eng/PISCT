@@ -17,7 +17,7 @@ No type-aware naming lint is available in every toolchain (see [enforcement.md](
 
 ## Names are descriptive and unabbreviated (TS-DESCRIPTIVE-NAMES) { #TS-DESCRIPTIVE-NAMES }
 
-<why>code readable by someone new to the project.</why>
+**Why:** code readable by someone new to the project.
 
 A name must be clear to a reader who does not know the project. Do not use abbreviations that are ambiguous or unfamiliar outside the team, and do not abbreviate by dropping letters from a word. Universally known abbreviations (`url`, `id`, `dns`) are fine.
 
@@ -37,7 +37,7 @@ nErr, wgcConnections, cstmrId, kSecondsPerDay
 
 ## Casing follows the identifier's kind (TS-NAME-CASING) { #TS-NAME-CASING }
 
-<why>the kind of a symbol visible from its name.</why>
+**Why:** the kind of a symbol visible from its name.
 
 | Casing | Used for |
 | --- | --- |
@@ -53,7 +53,7 @@ A type parameter may be a single capital letter (`T`) or `UpperCamelCase`. A nam
 
 ## Acronyms are cased as words (TS-ACRONYMS-AS-WORDS) { #TS-ACRONYMS-AS-WORDS }
 
-<why>one unambiguous camel-case form.</why>
+**Why:** one unambiguous camel-case form.
 
 Treat an acronym inside a name as an ordinary word: `loadHttpUrl`, `customerId`, not `loadHTTPURL` or `customerID`. The exception is a name a platform already defines, such as `XMLHttpRequest`.
 
@@ -63,7 +63,7 @@ Treat an acronym inside a name as an ordinary word: `loadHttpUrl`, `customerId`,
 
 ## Names carry no type or visibility decoration (TS-NO-TYPE-DECORATION) { #TS-NO-TYPE-DECORATION }
 
-<why>the type system already says it.</why>
+**Why:** the type system already says it.
 
 TypeScript records types and visibility, so names do not repeat them:
 
@@ -78,7 +78,7 @@ TypeScript records types and visibility, so names do not repeat them:
 
 ## `CONSTANT_CASE` is for module-level constants only (TS-CONSTANT-CASE) { #TS-CONSTANT-CASE }
 
-<why>a reliable signal for values that never change.</why>
+**Why:** a reliable signal for values that never change.
 
 `CONSTANT_CASE` says a value is not meant to change. It may be used for values that are technically mutable (an object that is not frozen) to tell readers not to modify them.
 
@@ -98,7 +98,7 @@ class Retry {
 
 ## A leading `_` marks a required but unused binding (TS-UNUSED-UNDERSCORE) { #TS-UNUSED-UNDERSCORE }
 
-<why>intent visible to readers and the linter.</why>
+**Why:** intent visible to readers and the linter.
 
 When syntax forces you to name something you will not use, prefix it with an underscore; a meaningful name after the underscore is better than a bare `_`. Do not use the prefix for trailing unused parameters: leave those out. The exception is a method meant to be overridden, which may keep its full parameter list. Never use `_` as a suffix. To skip elements when destructuring an array, leave the position empty instead of naming it: `const [first, , third] = values;`.
 
@@ -116,7 +116,7 @@ const live = items.filter((item, _index) => item.active);
 
 ## Local aliases keep the name of what they alias (TS-ALIAS-NAMES) { #TS-ALIAS-NAMES }
 
-<why>one name per thing.</why>
+**Why:** one name per thing.
 
 A local alias of an existing symbol uses that symbol's name and casing exactly. Declare variable aliases with `const` and class-field aliases with `readonly`.
 
@@ -134,7 +134,7 @@ class Teapot {
 
 ## Identifiers use ASCII letters and digits (TS-ASCII-IDENTIFIERS) { #TS-ASCII-IDENTIFIERS }
 
-<why>names anyone can type and search.</why>
+**Why:** names anyone can type and search.
 
 Identifiers use only ASCII letters and digits, plus underscores where TS-CONSTANT-CASE, TS-UNUSED-UNDERSCORE or test names allow them. Do not use `$` unless a third-party framework's naming convention requires it; if a project adopts a `$` suffix for observables, it applies it consistently.
 
@@ -144,7 +144,7 @@ Identifiers use only ASCII letters and digits, plus underscores where TS-CONSTAN
 
 ## Naming rules bind the original declaration (TS-DECLARATION-OWNS-NAME) { #TS-DECLARATION-OWNS-NAME }
 
-<why>external contracts handled once, where they enter.</why>
+**Why:** external contracts handled once, where they enter.
 
 A member that overrides or implements another, or appears in a contextually typed object literal, has to match the existing name to compile. The naming rules therefore apply where a member is first declared. If an external contract (a wire format, a third-party API) dictates a non-conforming name, keep it at that one declaration with a narrow suppression and a comment giving the reason (TS-LINT-SUPPRESS). Code that extends or implements the declaration follows it without further suppressions. Where the original declaration is yours to change, fix the name instead.
 

@@ -89,12 +89,14 @@ revise the same row, preserving earlier versions.
 To check an independently authored document before storing it:
 
 ```sh
-pisct markdown validate --file /tmp/plan.md --json
+pisct markdown validate --path /tmp/plan.md --base . --json
 ```
 
-Fix the reported diagnostics in the file, then validate again. Validation does
-not rewrite the file or access ledger storage. It checks Markdown syntax and
-ledger-compatible text, not the plan's engineering completeness. See
+Run the command at the repository root: `--base .` resolves the draft's relative
+links from the current folder. Fix the reported diagnostics in the file, then
+validate again. Validation does not rewrite the file or access ledger storage. It checks Markdown syntax,
+ledger-compatible text, local links, and the strict Markdown subset, not the
+plan's engineering completeness. See
 [Markdown validation](reference.md#markdown-validation) for exact checks and limits.
 
 ## Open the dashboard

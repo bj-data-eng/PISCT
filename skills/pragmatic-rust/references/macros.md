@@ -13,7 +13,7 @@ Rules in this section:
 
 ## Prefer 'macros by example' over proc macros (M-EXAMPLE-OVER-PROC) { #M-EXAMPLE-OVER-PROC }
 
-<why>easy macro inspection and fast compilation.</why>
+**Why:** easy macro inspection and fast compilation.
 
 When a 'macro by example' can do the job, it should be preferred over proc macros.
 
@@ -33,7 +33,7 @@ make_new_id!(MyId);
 
 ## Third party items come from hidden `_private` module (M-MACRO-HELPERS) { #M-MACRO-HELPERS }
 
-<why>predictable compilation.</why>
+**Why:** predictable compilation.
 
 When a macro expansion needs to refer to third-party items, the host crate should re-export those from a hidden module, and the macro should emit fully-qualified paths through that module rather than expecting the user's crate to depend on the third-party crate directly.
 
@@ -58,7 +58,7 @@ impl ::foo::_private::Bar for MyType { ... }
 
 ## Macros are a last resort (M-MACRO-LAST-RESORT) { #M-MACRO-LAST-RESORT }
 
-<why>minimal complexity.</why>
+**Why:** minimal complexity.
 
 Macros should only be used if no other viable solution exists, compare this adage:
 
@@ -78,7 +78,7 @@ Counterintuitively, the more structurally complex the result of a macro expansio
 
 ## Macros assume main crate (M-MACRO-MAIN-CRATE) { #M-MACRO-MAIN-CRATE }
 
-<why>simple macro logic.</why>
+**Why:** simple macro logic.
 
 Procedural macros can (and should) assume they are used through their main crate and emit paths for that.
 
@@ -96,7 +96,7 @@ This also implies you should not attempt to support use cases where your crate i
 
 ## Macros don't lie about signatures (M-MACROS-DONT-LIE) { #M-MACROS-DONT-LIE }
 
-<why>clarity for users and LLMs.</why>
+**Why:** clarity for users and LLMs.
 
 Macros must not (make users) misrepresent signatures or the shape of items.
 
@@ -122,7 +122,7 @@ foo(token).await
 
 ## Proc macros should have separate impl crate incl. tests (M-PROC-IMPL) { #M-PROC-IMPL }
 
-<why>thoroughly testable proc macros.</why>
+**Why:** thoroughly testable proc macros.
 
 Proc macros should be thin shims inside some `foo_proc` crate that delegate to a separate, regular library crate, usually called `foo_proc_impl`, which contains the actual token-stream transformation logic and its tests.
 
@@ -155,7 +155,7 @@ Inside the core crate, we also recommend adding [trybuild](https://docs.rs/trybu
 
 ## Proc macros don't produce implied or hidden items (M-PROC-IMPLIED-ITEMS) { #M-PROC-IMPLIED-ITEMS }
 
-<why>clear errors and correct hygiene and visibility.</why>
+**Why:** clear errors and correct hygiene and visibility.
 
 Macros should not define magic types on their own, in particular not public ones, or ones that don't rely on namespace tricks.
 
@@ -199,7 +199,7 @@ impl SomeTrait for foo { ... }
 
 Here a new type `foo` is introduced with the same name as the function `foo`. Due to Rust's namespace rules they can co-exist and are automatically re-exported with their parent, and due to [Rust's casing rules (C-CASE)](https://rust-lang.github.io/api-guidelines/naming.html#casing-conforms-to-rfc-430-c-case) these are highly unlikely to clash with user-defined types. However, they would still not make for a pretty _public_ type, and are therefore mainly used inside root crates to define request handlers or FFI functions.
 
-> ### <tip></tip> Namespaces != Modules
+> ### Tip: Namespaces != Modules
 >
 > Namespaces in Rust have nothing to do with namespaces in other languages. A namespace in C# is approximately a module in Rust. A namespace in Rust
 is an esoteric property of names (e.g., `fn foo`, `struct Bar {}`, `moo!`) that decides which 'naming bucket' it lives in inside a module.

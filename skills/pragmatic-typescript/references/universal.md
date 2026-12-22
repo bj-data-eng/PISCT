@@ -19,7 +19,7 @@ These rules apply to every TypeScript file, whatever it contains.
 
 ## Type checker, linter and formatter are mandatory gates (TS-STATIC-VERIFICATION) { #TS-STATIC-VERIFICATION }
 
-<why>mechanical problems caught by tools, not reviewers.</why>
+**Why:** mechanical problems caught by tools, not reviewers.
 
 Every TypeScript project runs three checks, and a change is not done until all three pass:
 
@@ -39,7 +39,7 @@ The tool choice and the baseline lint rule set are in [enforcement.md](enforceme
 
 ## Formatting is whatever the formatter emits (TS-FORMATTER) { #TS-FORMATTER }
 
-<why>no style debates and no formatting noise in diffs.</why>
+**Why:** no style debates and no formatting noise in diffs.
 
 Whitespace, line breaks, indentation, wrapping, quote style, trailing commas and semicolon placement are decided by the project's formatter, the way `cargo fmt` decides them for Rust. Do not hand-format, do not argue formatting in review, and do not add lint rules that fight the formatter.
 
@@ -62,7 +62,7 @@ const quoted = "it's fine";
 
 ## Suppressions are narrow and state a reason (TS-LINT-SUPPRESS) { #TS-LINT-SUPPRESS }
 
-<why>a lint set that stays trustworthy.</why>
+**Why:** a lint set that stays trustworthy.
 
 When a lint finding is a false positive or a deliberate exception, suppress exactly that rule on exactly that line, and write why in a comment beside it. Never disable a rule for a whole file or directory to get past a finding, never use a blanket "disable all rules" comment, and never weaken the shared configuration to clear one case.
 
@@ -80,7 +80,7 @@ const node = selection!;
 
 ## No `@ts-ignore` or `@ts-nocheck` (TS-NO-TS-IGNORE) { #TS-NO-TS-IGNORE }
 
-<why>type errors fixed at their cause.</why>
+**Why:** type errors fixed at their cause.
 
 Do not use `@ts-ignore`, `@ts-nocheck` or, in production code, `@ts-expect-error`. A compiler error usually points at a larger problem that has a direct fix, and a suppression comment hides every error on the line, including ones added later.
 
@@ -92,7 +92,7 @@ Do not use `@ts-ignore`, `@ts-nocheck` or, in production code, `@ts-expect-error
 
 ## `const` by default, `let` when reassigned, never `var` (TS-CONST-LET) { #TS-CONST-LET }
 
-<why>block scoping and visible mutation.</why>
+**Why:** block scoping and visible mutation.
 
 Declare every variable with `const`, or with `let` if it is reassigned. Never use `var`: it is function-scoped and causes bugs that block scoping prevents. Declare one variable per declaration, and never use a variable before its declaration.
 
@@ -107,7 +107,7 @@ let attempts = 0;
 
 ## Files follow one fixed section order (TS-FILE-STRUCTURE) { #TS-FILE-STRUCTURE }
 
-<why>predictable files.</why>
+**Why:** predictable files.
 
 A source file contains, in this order and separated by one blank line each:
 
@@ -122,7 +122,7 @@ A source file contains, in this order and separated by one blank line each:
 
 ## Source is UTF-8 with plain spaces and readable escapes (TS-SOURCE-TEXT) { #TS-SOURCE-TEXT }
 
-<why>text that reads the same in every tool.</why>
+**Why:** text that reads the same in every tool.
 
 Files are UTF-8. The ASCII space is the only whitespace character in a file apart from line endings; any other whitespace inside a string is written as an escape. Use the named escape (`\n`, `\t`) instead of a numeric one, and never a legacy octal escape. Write printable non-ASCII characters directly (`'μs'`); for non-printable ones use a hex or Unicode escape with a comment saying what it is.
 
@@ -137,7 +137,7 @@ const withBom = '\ufeff' + content; // byte order mark
 
 ## Functions are small and focused (TS-SMALL-FUNCTIONS) { #TS-SMALL-FUNCTIONS }
 
-<why>code that can be read and tested in pieces.</why>
+**Why:** code that can be read and tested in pieces.
 
 There is no hard length limit, but once a function or method passes about 40 lines, ask whether it can be split without hurting the program's structure. Deep nesting, blocks that each need a heading comment, and error handling scattered through the body are signs that it should be. A private helper used once is a fine way to make code readable.
 
@@ -147,7 +147,7 @@ There is no hard length limit, but once a function or method passes about 40 lin
 
 ## Use only standardized language and platform features (TS-STANDARD-FEATURES) { #TS-STANDARD-FEATURES }
 
-<why>code that keeps working across runtimes and compiler versions.</why>
+**Why:** code that keeps working across runtimes and compiler versions.
 
 Use ECMAScript features in the current specification and web platform features that completed standardization. Do not use deprecated or removed features, TC39 proposals that are not yet standard, or transpiler-only language extensions. A project that targets one specific runtime may use that runtime's APIs, with care for proprietary surfaces.
 
@@ -157,7 +157,7 @@ Use ECMAScript features in the current specification and web platform features t
 
 ## Where the guidelines are silent, match the surrounding code (TS-CONSISTENCY) { #TS-CONSISTENCY }
 
-<why>no divergence for its own sake.</why>
+**Why:** no divergence for its own sake.
 
 For a question these guidelines do not settle, do what the same file already does; failing that, what neighbouring files do. New files follow the guidelines regardless of older files beside them. When touching a file that predates a rule, do not let opportunistic clean-up swamp the change at hand: restyle in a separate change, or only when the file is being substantially rewritten anyway.
 
@@ -167,7 +167,7 @@ For a question these guidelines do not settle, do what the same file already doe
 
 ## Generated code is exempt, except for the names it exposes (TS-GENERATED-EXEMPT) { #TS-GENERATED-EXEMPT }
 
-<why>effort spent on hand-written code.</why>
+**Why:** effort spent on hand-written code.
 
 Code produced by a build step need not follow these guidelines, and should be excluded from the linter and formatter by path. Identifiers that hand-written code refers to must still follow the naming rules; they may contain underscores where that avoids clashes with hand-written names. Never hand-edit generated output to satisfy a rule: change the generator.
 
