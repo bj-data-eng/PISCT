@@ -11,7 +11,7 @@ Rules in this section:
 
 ## Design with AI use in mind (M-DESIGN-FOR-AI) { #M-DESIGN-FOR-AI }
 
-<why>maximum utility from agents working in your codebase.</why>
+**Why:** maximum utility from agents working in your codebase.
 
 As a general rule, making APIs easier to use for humans also makes them easier to use by AI.
 If you follow the guidelines in this book, you should be in good shape.
@@ -54,7 +54,7 @@ This enables agents to work in a mostly hands-off mode when refactoring.
 
 ## Avoid meta design documentation (M-NO-META-DESIGN-DOCUMENTATION) { #M-NO-META-DESIGN-DOCUMENTATION }
 
-<why>docs focused on what is relevant to users.</why>
+**Why:** docs focused on what is relevant to users.
 
 Crate and module documentation must be free of meta design narratives that were only relevant during the creation of a crate. In other words, it is the end-state that is to be documented, not the design journey.
 
@@ -77,7 +77,7 @@ This kind of content describes process, not behaviour, and goes stale over time.
 
 ## Rust code solves Rust problems (M-RUST-SHAPED) { #M-RUST-SHAPED }
 
-<why>idiomatic code.</why>
+**Why:** idiomatic code.
 
 When (automatically) porting C#, Java, C++, or similar code to Rust, technical constructs must not be copied 1-on-1.
 
@@ -101,7 +101,7 @@ As a rule of thumb, structs and their methods can have vaguely similar names, fl
 
 ## Items are only visible through one path (M-SINGLE-ITEM-PATH) { #M-SINGLE-ITEM-PATH }
 
-<why>a single, clutter-free path to each type.</why>
+**Why:** a single, clutter-free path to each type.
 
 Public items within a crate should be reachable only through one path. For example some `crate::db::Connection` should not also be visible as `crate::Connection`:
 
@@ -135,7 +135,7 @@ Likewise, this rule also does not apply to public-but-hidden `_private` modules 
 
 ## Tests do not assert ground truth (M-TAUTOLOGICAL-TESTS) { #M-TAUTOLOGICAL-TESTS }
 
-<why>tests that add value, not noise.</why>
+**Why:** tests that add value, not noise.
 
 Unit tests should verify meaningful behavior instead of repeating foundational definitions.
 

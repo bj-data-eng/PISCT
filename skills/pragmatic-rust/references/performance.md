@@ -17,7 +17,7 @@ Rules in this section:
 
 ## Hot `async` functions reduce stack size (M-ASYNC-STACK-SIZE) { #M-ASYNC-STACK-SIZE }
 
-<why>small async stack sizes and low memcpy overhead.</why>
+**Why:** small async stack sizes and low memcpy overhead.
 
 Functions marked `async` in the hot path should track their future sizes, and take one or more of the following steps to reduce their impact:
 
@@ -25,7 +25,7 @@ Functions marked `async` in the hot path should track their future sizes, and ta
 - reduction of type size of items held across `.await` points,
 - returning `impl Future` and extracting setup logic from `async {}` capture.
 
-> ### <tip></tip> Future 'Stack' Sizes
+> ### Tip: Future 'Stack' Sizes
 >
 > In Futures, what would naively be considered _their stack_, is actually part of a significantly more complicated machinery under their  hood.
 >
@@ -95,7 +95,7 @@ fn hot(args: Args) -> impl Future<Output = Result<T>> {
 
 ## Nested type hierarchies should avoid needless indirection (M-AVOID-INDIRECTION) { #M-AVOID-INDIRECTION }
 
-<why>fast, cache-friendly memory access.</why>
+**Why:** fast, cache-friendly memory access.
 
 Hot types should avoid nested heap indirection and consider lifting hot, cacheable deep fields to improve cache utilization.  
 
@@ -141,7 +141,7 @@ impl Item {
 
 ## Use boxed slices and strings for immutable owned sequences (M-BOX-DST) { #M-BOX-DST }
 
-<why>low memory consumption and good cache utilization.</why>
+**Why:** low memory consumption and good cache utilization.
 
 Frequently used, internal, immutable sequences that will not be resized after construction should be stored as `Box<[T]>`, `Arc<str>` or similar, rather than their original  `Vec<T>` or `String` counterparts.
 
@@ -171,7 +171,7 @@ struct Data {
 
 ## Use a fast hasher where possible (M-FAST-HASHER) { #M-FAST-HASHER }
 
-<why>hashing performance.</why>
+**Why:** hashing performance.
 
 When hashing trusted, internal keys, prefer a fast non-cryptographic hasher (e.g., `foldhash`, `FxHash`) over the standard library default.
 
@@ -188,7 +188,7 @@ let lookup = foldhash::HashMap<UserID, Data>::with_capacity(1024);
 
 ## Identify, profile, optimize the hot path early (M-HOTPATH) { #M-HOTPATH }
 
-<why>high-performance code.</why>
+**Why:** high-performance code.
 
 You should, early in the development process, identify if your crate is performance or COGS relevant. If it is:
 
@@ -215,7 +215,7 @@ sharing screenshots of your latest profiling hot spots.
 
 - [Performance Tips](https://cheats.rs/#performance-tips)
 
-> ### <tip></tip> How much faster?
+> ### Tip: How much faster?
 >
 > Some of the most common 'language related' issues we have seen include:
 >
@@ -232,7 +232,7 @@ sharing screenshots of your latest profiling hot spots.
 
 ## Collections are created with sufficient initial capacity (M-INITIAL-CAPACITY) { #M-INITIAL-CAPACITY }
 
-<why>efficient collection creation.</why>
+**Why:** efficient collection creation.
 
 Where the final or approximate size of a collection (`Vec`, `String`, `HashMap`, `HashSet`, etc.) is known at construction time, it should be created via   `with_capacity` rather than `new` or `default`.
 
@@ -263,7 +263,7 @@ let rval: Vec<_> = other.iter().map(convert).collect();
 
 ## Library telemetry does not tank performance (M-LOG-OVERHEAD) { #M-LOG-OVERHEAD }
 
-<why>low-overhead telemetry during diagnosis.</why>
+**Why:** low-overhead telemetry during diagnosis.
 
 Library code that emits telemetry should ensure that doing so does not meaningfully impact throughput or latency on the hot path.
 
@@ -291,7 +291,7 @@ for m in messages { ... }
 
 ## Reuse allocations where possible (M-MEM-REUSE) { #M-MEM-REUSE }
 
-<why>low allocation overhead and fast hot paths.</why>
+**Why:** low allocation overhead and fast hot paths.
 
 When designing APIs you should allow users to hold onto reusable resources. Inside your code you should make use of them where available.
 
@@ -341,7 +341,7 @@ fn client_do_work(query: &mut Query) {
 
 ## Shrink collections to fit after building (M-SHRINK-TO-FIT) { #M-SHRINK-TO-FIT }
 
-<why>a minimal memory footprint.</why>
+**Why:** a minimal memory footprint.
 
 Where large, long-lived, growable collections such as `Vec` or `String` were built without an exact size reservation (compare [M-INITIAL-CAPACITY](#collections-are-created-with-sufficient-initial-capacity-m-initial-capacity--m-initial-capacity-)), the resulting collection should be shrunk via `shrink_to_fit` before storing it.
 
@@ -364,7 +364,7 @@ Note that this does not apply to conversions done via `into_boxed_*` and friends
 
 ## Optimize for throughput, avoid empty cycles (M-THROUGHPUT) { #M-THROUGHPUT }
 
-<why>COGS savings at scale.</why>
+**Why:** COGS savings at scale.
 
 You should optimize your library for throughput, and one of your key metrics should be _items per CPU cycle_.
 
@@ -395,7 +395,7 @@ Shared state should only be used if the cost of sharing is less than the cost of
 
 ## Long-running tasks should have yield points (M-YIELD-POINTS) { #M-YIELD-POINTS }
 
-<why>fair CPU time for all tasks.</why>
+**Why:** fair CPU time for all tasks.
 
 If you perform long running computations, they should contain `yield_now().await` points.
 
@@ -426,7 +426,7 @@ async fn process_items(zip_file: File) {
 If the number and duration of your individual operations are unpredictable you should use APIs such as `has_budget_remaining()` and
 related APIs to query your hosting runtime.
 
-> ### <tip></tip> Yield how often?
+> ### Tip: Yield how often?
 >
 > In a thread-per-core model the overhead of task switching must be balanced against the systemic effects of starving unrelated tasks.
 >

@@ -9,7 +9,7 @@ Rules in this section:
 
 ## FFI crates follow established naming conventions (M-FFI-NAMING) { #M-FFI-NAMING }
 
-<why>immediately recognizable crate roles across projects.</why>
+**Why:** immediately recognizable crate roles across projects.
 
 Crates used for FFI should follow established naming practices:
 
@@ -22,7 +22,7 @@ There are slight variations of this scheme (e.g., `-sys2` when a previous `-sys`
 
 ## Business logic belongs in core crates, FFI only translates (M-FFI-TRANSLATES) { #M-FFI-TRANSLATES }
 
-<why>maximal safe code and a clean separation of concerns.</why>
+**Why:** maximal safe code and a clean separation of concerns.
 
 When Rust is used to create FFI libraries, there should be a clear separation of concerns between the core _business logic_ crate `foo` and the glue crate `foo-ffi`.
 
@@ -73,7 +73,7 @@ pub struct Message {
 
 ## Isolate DLL state between FFI libraries (M-ISOLATE-DLL-STATE) { #M-ISOLATE-DLL-STATE }
 
-<why>data integrity and defined behavior across DLL boundaries.</why>
+**Why:** data integrity and defined behavior across DLL boundaries.
 
 When loading multiple Rust-based dynamic libraries (DLLs) within one application, you may only share 'portable' state between these libraries.
 Likewise, when authoring such libraries, you must only accept or provide 'portable' data from foreign DLLs.

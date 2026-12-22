@@ -17,7 +17,7 @@ Rules in this section:
 
 ## Magic values are documented (M-DOCUMENTED-MAGIC) { #M-DOCUMENTED-MAGIC }
 
-<why>maintainability and safe refactoring.</why>
+**Why:** maintainability and safe refactoring.
 
 Hardcoded _magic_ values in production code must be accompanied by a comment. The comment should outline:
 
@@ -52,7 +52,7 @@ const UPSTREAM_SERVER_TIMEOUT: Duration = Duration::from_secs(60 * 60 * 24);
 
 ## Lint overrides should use `#[expect]` (M-LINT-OVERRIDE-EXPECT) { #M-LINT-OVERRIDE-EXPECT }
 
-<why>a current, tidy lint set.</why>
+**Why:** a current, tidy lint set.
 
 When overriding project-global lints inside a submodule or item, you should do so via `#[expect]`, not `#[allow]`.
 
@@ -72,7 +72,7 @@ pub async fn ping_server() {
 
 ## Use structured logging with message templates (M-LOG-STRUCTURED) { #M-LOG-STRUCTURED }
 
-<why>low-cost logging with strong filtering.</why>
+**Why:** low-cost logging with strong filtering.
 
 Logging should use structured events with named properties and message templates following
 the [message templates](https://messagetemplates.org/) specification.
@@ -188,7 +188,7 @@ file contents with PII, temporary file paths with session IDs and more. Consider
 
 ## Public types are Debug (M-PUBLIC-DEBUG) { #M-PUBLIC-DEBUG }
 
-<why>easy debugging without leaking sensitive data.</why>
+**Why:** easy debugging without leaking sensitive data.
 
 All public types exposed by a crate should implement `Debug`. Most types can do so via `#[derive(Debug)]`:
 
@@ -226,7 +226,7 @@ fn test() {
 
 ## Public types meant to be read are Display (M-PUBLIC-DISPLAY) { #M-PUBLIC-DISPLAY }
 
-<why>usability.</why>
+**Why:** usability.
 
 If your type is expected to be read by upstream consumers, be it developers or end users, it should implement `Display`. This in particular includes:
 
@@ -242,7 +242,7 @@ The handling of sensitive data outlined in [M-PUBLIC-DEBUG] applies analogously.
 
 ## Prefer regular over associated functions (M-REGULAR-FN) { #M-REGULAR-FN }
 
-<why>readability.</why>
+**Why:** readability.
 
 Associated functions should primarily be used for instance creation, not general purpose computation.
 
@@ -287,7 +287,7 @@ impl Default for Foo {
 
 ## Names of items are short (M-SHORT-NAMES) { #M-SHORT-NAMES }
 
-<why>idiomatic code.</why>
+**Why:** idiomatic code.
 
 The Rust convention that item identifiers are short should be followed:
 
@@ -301,7 +301,7 @@ Any of these rules can be broken where it makes local sense, but on a per-crate 
 
 ## If in doubt, split the crate (M-SMALLER-CRATES) { #M-SMALLER-CRATES }
 
-<why>fast compile times and good modularity.</why>
+**Why:** fast compile times and good modularity.
 
 You should err on the side of having too many crates rather than too few, as this leads to dramatic compile time improvements—especially
 during the development of these crates—and prevents cyclic component dependencies.
@@ -314,7 +314,7 @@ side-effect and should prompt you to design more flexible abstractions that woul
 In some cases, it is desirable to re-join individual crates back into a single _umbrella crate_, such as when dealing with proc macros, or runtimes.
 Functionality split for technical reasons (e.g., a `foo_proc` proc macro crate) should always be re-exported. Otherwise, re-exports should be used sparingly.
 
-> ### <tip></tip> Features vs. Crates
+> ### Tip: Features vs. Crates
 >
 > As a rule of thumb, crates are for items that can reasonably be used on their own. Features should unlock extra functionality that
 > can't live on its own. In the case of umbrella crates, see below, features may also be used to enable constituents (but then that functionality
@@ -340,7 +340,7 @@ Functionality split for technical reasons (e.g., a `foo_proc` proc macro crate) 
 
 ## Use static verification (M-STATIC-VERIFICATION) { #M-STATIC-VERIFICATION }
 
-<why>consistency and freedom from common issues.</why>
+**Why:** consistency and freedom from common issues.
 
 Projects should use the following static verification tools to help maintain the quality of the code. These tools can be
 configured to run on a developer's machine during normal work, and should be used as part of check-in gates.
@@ -421,7 +421,7 @@ literal_string_with_formatting_args = "allow"
 
 ## Follow the upstream guidelines (M-UPSTREAM-GUIDELINES) { #M-UPSTREAM-GUIDELINES }
 
-<why>a codebase that reflects community lessons and does not surprise users or contributors.</why>
+**Why:** a codebase that reflects community lessons and does not surprise users or contributors.
 
 The guidelines in this book complement existing Rust guidelines, in particular:
 
@@ -448,7 +448,7 @@ We recommend you read through these as well, and apply them in addition to this 
 
 ## Names are free of weasel words (M-WEASEL-WORDS) { #M-WEASEL-WORDS }
 
-<why>readability.</why>
+**Why:** readability.
 
 Symbol names, especially type and trait names, should be free of weasel words that do not meaningfully
 add information. Common offenders include `Service`, `Manager`, and `Factory`.

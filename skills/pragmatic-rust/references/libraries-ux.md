@@ -20,7 +20,7 @@ Rules in this section:
 
 ## Functions are `async` over returning a Future (M-ASYNC-FN) { #M-ASYNC-FN }
 
-<why>simpler code and easier-to-understand APIs.</why>
+**Why:** simpler code and easier-to-understand APIs.
 
 Functions should be declared `async fn foo()` over `fn foo() -> impl Future` when both are viable.
 
@@ -40,7 +40,7 @@ impl Foo {
 
 ## Avoid smart pointers and wrappers in APIs (M-AVOID-WRAPPERS) { #M-AVOID-WRAPPERS }
 
-<why>low cognitive load and ergonomic APIs.</why>
+**Why:** low cognitive load and ergonomic APIs.
 
 As a specialization of [M-SIMPLE-ABSTRACTIONS], generic wrappers and smart pointers like
 `Rc<T>`, `Arc<T>`, `Box<T>`, or `RefCell<T>` should be avoided in public APIs.
@@ -72,7 +72,7 @@ Smart pointers in APIs are acceptable when:
 
 ## Modules are balanced in size and scope (M-BALANCED-MODULES) { #M-BALANCED-MODULES }
 
-<why>discoverable functionality and clear API usage.</why>
+**Why:** discoverable functionality and clear API usage.
 
 Your module design should approximately follow established UX practices of menu design: A _reasonable_ number of your most important items should be placed in the crate root, and a comprehensible grouping of the remaining functionality into subordinate modules.
 
@@ -88,7 +88,7 @@ When designing your module layout, consider these factors:
 
 ## Collections implement the appropriate iter traits (M-COLLECTION-TRAITS) { #M-COLLECTION-TRAITS }
 
-<why>composable collections.</why>
+**Why:** composable collections.
 
 Custom collections should implement the iterator-facing traits the standard library offers.
 
@@ -108,7 +108,7 @@ In addition, make sure you implement `size_hint()` on all iterators and do so tr
 
 ## Prefer types over generics, generics over dyn traits (M-DI-HIERARCHY) { #M-DI-HIERARCHY }
 
-<why>composable patterns and freedom from design lock-in.</why>
+**Why:** composable patterns and freedom from design lock-in.
 
 When asking for async dependencies, prefer concrete types over generics, and generics over `dyn Trait`.
 
@@ -196,7 +196,7 @@ async fn read_database(x: &DataAccess) { ... }
 
 ## Errors are canonical structs (M-ERRORS-CANONICAL-STRUCTS) { #M-ERRORS-CANONICAL-STRUCTS }
 
-<why>harmonized error types and consistent error handling.</why>
+**Why:** harmonized error types and consistent error handling.
 
 Errors should be a situation-specific `struct` that contain a [`Backtrace`](https://doc.rust-lang.org/stable/std/backtrace/struct.Backtrace.html),
 a possible upstream error cause, and helper methods.
@@ -304,7 +304,7 @@ impl std::error::Error for MyError { }
 
 Lastly, if you happen to emit lots of errors from your crate, consider creating a private `bail!()` helper macro to simplify error instantiation.
 
-> ### <tip></tip> When You Get Backtraces
+> ### Tip: When You Get Backtraces
 >
 > Backtraces are an invaluable debug tool in complex or async code, since  errors might _travel_ far through a callstack before being surfaced.
 >
@@ -318,7 +318,7 @@ Lastly, if you happen to emit lots of errors from your crate, consider creating 
 
 ## Essential functionality should be inherent (M-ESSENTIAL-FN-INHERENT) { #M-ESSENTIAL-FN-INHERENT }
 
-<why>easily discoverable essential functionality.</why>
+**Why:** easily discoverable essential functionality.
 
 Types should implement core functionality inherently. Trait implementations should forward to inherent functions, and not replace them. Instead of this
 
@@ -364,7 +364,7 @@ impl Download for HttpClient {
 
 ## Canonical error conversion uses `From`, not `map_err` (M-FROM-ERROR) { #M-FROM-ERROR }
 
-<why>idiomatic error handling.</why>
+**Why:** idiomatic error handling.
 
 Where an `Error` type is owned, it should `impl From<Other> for Error {}` instead of handling the conversion throughout the code via `.map_error()`. Calling `.map_error()` is only appropriate when dealing with foreign error types, or if contextual information needs to be preserved.
 
@@ -394,7 +394,7 @@ fn load() -> Result<Config, MyError> {
 
 ## Complex type construction has builders (M-INIT-BUILDER) { #M-INIT-BUILDER }
 
-<why>future-proof type construction in complex scenarios.</why>
+**Why:** future-proof type construction in complex scenarios.
 
 Types that could support 4 or more arbitrary initialization permutations should provide builders. In other words, types with up to
 2 optional initialization parameters can be constructed via inherent methods:
@@ -521,7 +521,7 @@ builder methods follow the pattern `builder_{runtime}(deps)` where `{runtime}` i
 
 ## Complex type initialization hierarchies are cascaded (M-INIT-CASCADED) { #M-INIT-CASCADED }
 
-<why>construction free of parameter mix-ups.</why>
+**Why:** construction free of parameter mix-ups.
 
 Types that require 4+ parameters should cascade their initialization via helper types.
 
@@ -557,7 +557,7 @@ impl Account {
 
 ## Don't define preludes (M-NO-PRELUDE) { #M-NO-PRELUDE }
 
-<why>a clean namespace and reliable downstream builds.</why>
+**Why:** a clean namespace and reliable downstream builds.
 
 Crates must not define a `prelude` or any namespace intended to be imported as `use foo::*`.
 
@@ -585,7 +585,7 @@ Preludes in particular do not resolve bad module design. If it looks like a prel
 
 ## Parameter ordering is consistent (M-PARAMETER-CONSISTENCY) { #M-PARAMETER-CONSISTENCY }
 
-<why>low development friction.</why>
+**Why:** low development friction.
 
 When the same conceptual parameters appear in multiple functions (within a crate or across crates in the same ecosystem), they should appear in the same order everywhere:
 
@@ -611,7 +611,7 @@ fn rename_user(tenant_id: TenantId, user_id: UserId, new_name: &str, logger: &Lo
 
 ## Services are Clone (M-SERVICES-CLONE) { #M-SERVICES-CLONE }
 
-<why>composable sharing of common services.</why>
+**Why:** composable sharing of common services.
 
 Heavyweight _service_ types and 'thread singletons' should implement shared-ownership `Clone` semantics, including any type you expect to be used from your `Application::init`.
 
@@ -671,7 +671,7 @@ impl ServiceCommon {
 
 ## Abstractions don't visibly nest (M-SIMPLE-ABSTRACTIONS) { #M-SIMPLE-ABSTRACTIONS }
 
-<why>low cognitive load and a good out-of-the-box UX.</why>
+**Why:** low cognitive load and a good out-of-the-box UX.
 
 When designing your public types and primary API surface, avoid exposing nested or complex parametrized types to your users.
 
@@ -718,7 +718,7 @@ As a rule of thumb, primary service API types should not nest _on their own voli
 APIs should not require users having to deal with an `Foo<Bar<FooBar>>`. However, if `Foo<T>` users want to bring their own `A<B<C>>` as `T` they
 should be free to do so.
 
-> ### <tip></tip> Type Magic for Better UX?
+> ### Tip: Type Magic for Better UX?
 >
 > The guideline above is written with 'bread-and-butter' types in mind you might create during  _normal_ development activity. Its intention is to
 > reduce friction users encounter when working with your code.

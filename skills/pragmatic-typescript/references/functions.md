@@ -18,7 +18,7 @@ Terms used here: a *function declaration* is a statement starting with `function
 
 ## Named functions are function declarations (TS-FUNCTION-DECLARATIONS) { #TS-FUNCTION-DECLARATIONS }
 
-<why>one obvious form for named functions.</why>
+**Why:** one obvious form for named functions.
 
 Define a named function with a function declaration, not by assigning an arrow function or function expression to a `const`. An arrow function assigned to a name is fine when the name needs an explicit function type. Inside another function either form may be used; inside a method, prefer arrows because they see the method's `this`.
 
@@ -41,7 +41,7 @@ const matches: SearchFunction = (source, text) => source.includes(text);
 
 ## Use arrow functions, not function expressions (TS-ARROW-FUNCTIONS) { #TS-ARROW-FUNCTIONS }
 
-<why>lexical `this` and less syntax.</why>
+**Why:** lexical `this` and less syntax.
 
 Where a function is a value (a callback, an argument, a returned function), write an arrow function. Do not use `function` expressions. The only exceptions are generator functions, which have no arrow form, and the rare function that must receive a dynamically bound `this`.
 
@@ -63,7 +63,7 @@ items.forEach((item) => {
 
 ## A concise arrow body means the result is used (TS-ARROW-BODY) { #TS-ARROW-BODY }
 
-<why>no accidentally leaked return values.</why>
+**Why:** no accidentally leaked return values.
 
 Use a concise body (`x => expr`) only when the caller uses the returned value. When the function is called for its effect, use a block body so that it returns `void`; otherwise the expression's value leaks to a caller that may act on it. Where a one-liner is still wanted and the expression returns a value, prefix it with `void`; on an expression that already returns nothing, `void` is noise and the block body is the fix.
 
@@ -89,7 +89,7 @@ const long = names.filter((name) => name.length > 20);
 
 ## `this` appears only where a class or typed `this` defines it (TS-THIS-SCOPE) { #TS-THIS-SCOPE }
 
-<why>no guessing what `this` is.</why>
+**Why:** no guessing what `this` is.
 
 Use `this` only in class constructors and methods, in functions that declare an explicit `this` parameter type, and in arrow functions written inside one of those. Never use `this` to mean the global object, an event target, or the receiver of an unnecessary `call` or `apply`.
 
@@ -114,7 +114,7 @@ button.onclick = () => {
 
 ## Pass arrow wrappers, not bare named functions, as callbacks (TS-WRAP-CALLBACKS) { #TS-WRAP-CALLBACKS }
 
-<why>no accidental extra arguments.</why>
+**Why:** no accidental extra arguments.
 
 Higher-order functions often pass more arguments than you expect: `map` passes the index and the array too. A named function handed over directly receives them all, and if it has optional parameters the call type-checks and silently does the wrong thing. Pass an arrow function that forwards exactly the arguments you mean. Passing a function directly is fine when it is defined locally and written to be used as that callback.
 
@@ -132,7 +132,7 @@ const labels = values.map((value) => formatNumber(value));
 
 ## Classes do not store arrow functions as properties (TS-NO-ARROW-PROPERTIES) { #TS-NO-ARROW-PROPERTIES }
 
-<why>`this` handled visibly at the call site.</why>
+**Why:** `this` handled visibly at the call site.
 
 Do not initialize a class property to an arrow function as a way of pre-binding `this`. A call site that passes `this.handler` then looks as if it forgot to bind, and only non-local knowledge shows that it is correct. Keep handlers as methods, and call them from an arrow function at the point of use. Avoid taking or passing a bare reference to an instance method.
 
@@ -165,7 +165,7 @@ class Tooltip {
 
 ## Default parameter values are simple and side-effect free (TS-PARAMETER-DEFAULTS) { #TS-PARAMETER-DEFAULTS }
 
-<why>predictable calls.</why>
+**Why:** predictable calls.
 
 An optional parameter may have a default initializer. The initializer must not have observable side effects and should be as simple as possible; it must not hand out shared mutable state. Use defaults sparingly.
 
@@ -184,7 +184,7 @@ function createNode(id = nextId++) {}
 
 ## Use rest parameters and spread, not `arguments` or `apply` (TS-REST-SPREAD) { #TS-REST-SPREAD }
 
-<why>typed, readable variadic code.</why>
+**Why:** typed, readable variadic code.
 
 Accept a variable number of arguments with a rest parameter, never through the `arguments` object, and never name a variable or parameter `arguments`. Call a function with an array of arguments using spread syntax, not `Function.prototype.apply`.
 
@@ -199,7 +199,7 @@ sum(...values);
 
 ## Destructured parameters are one level deep with defaults on the left (TS-DESTRUCTURING-PARAMS) { #TS-DESTRUCTURING-PARAMS }
 
-<why>readable signatures.</why>
+**Why:** readable signatures.
 
 A destructured object parameter uses a single level of shorthand properties: no nested patterns and no computed keys. Put default values on the left-hand side, inside the pattern. If the whole parameter is optional it defaults to `{}` (or `[]` for an array pattern), never to an object that carries the defaults.
 
@@ -225,7 +225,7 @@ function runDefault({ retries, label }: Options = { retries: 3, label: 'job' }) 
 
 ## Many optional parameters become one options object (TS-OPTIONS-OBJECT) { #TS-OPTIONS-OBJECT }
 
-<why>call sites that explain themselves.</why>
+**Why:** call sites that explain themselves.
 
 When a function has more than a small handful of optional parameters with no natural order, take one object parameter and destructure it. The same fix applies when a call needs "parameter name" comments such as `/* shouldRender= */ true` to be understood: prefer changing the signature to accept a named object. Where such a comment is still needed, it goes before the value and ends with `=`.
 

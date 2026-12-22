@@ -11,7 +11,7 @@ Rules in this section:
 
 ## Common settings come from the workspace Cargo.toml (M-CARGO-WORKSPACE) { #M-CARGO-WORKSPACE }
 
-<why>consistent, maintainable project configuration.</why>
+**Why:** consistent, maintainable project configuration.
 
 Any repo with two or more crates that somehow belong together should unify these crates with a workspace `Cargo.toml`. Members then inherit shared metadata and dependency versions from the workspace root via `[workspace.dependencies]`, `[workspace.lints]`, ... rather than duplicating these values in each crate.
 
@@ -21,7 +21,7 @@ Where a dependency is crate-specific, it should still be defined in the workspac
 
 ## All crates are siblings in one folder (M-CRATES-FLAT-FOLDER) { #M-CRATES-FLAT-FOLDER }
 
-<why>simple project navigation and a standard Rust layout.</why>
+**Why:** simple project navigation and a standard Rust layout.
 
 A repository should contain a single workspace `Cargo.toml`, and all Rust crates should be subordinate to it. All crates should then live in a single, direct subdirectory (e.g., `crates/`) below the workspace (for up to 1-2 dozen of crates), beyond that some folder hierarchy should be used (e.g., `common/`, `server/`, `client/`) to organize siblings.
 
@@ -67,7 +67,7 @@ Rare exceptions to this rule can occur if your crate is in the business of proce
 
 ## The workspace lists and versions all crates (M-CRATES-IN-WORKSPACE) { #M-CRATES-IN-WORKSPACE }
 
-<why>simple inter-crate dependencies and debugging.</why>
+**Why:** simple inter-crate dependencies and debugging.
 
 Every crate produced by the project should be listed as a workspace member, and its version should be declared in `[workspace.dependencies]` so that intra-workspace dependencies resolve to a single canonical version.
 
@@ -89,7 +89,7 @@ sibling = { path = "crates/sibling", version = "0.5.2" }
 
 ## New crates target latest edition (M-LATEST-EDITION) { #M-LATEST-EDITION }
 
-<why>access to the latest Rust features.</why>
+**Why:** access to the latest Rust features.
 
 When creating a new crate or workspace, set `edition` to the latest stable edition (at least `2024` at the time of writing); the `resolver` field is generally not needed.
 
@@ -99,7 +99,7 @@ Using an older edition generally has no upsides for new projects, but forces you
 
 ## MSRV is conservatively updated (M-MSRV) { #M-MSRV }
 
-<why>modern features with stability for users.</why>
+**Why:** modern features with stability for users.
 
 A Minimum Supported Rust Version (MSRV) should be set when libraries are first created. It can be updated as new Rust features are needed, but should be kept a few versions behind the most recent compiler release.
 

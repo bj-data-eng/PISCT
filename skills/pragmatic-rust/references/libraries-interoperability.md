@@ -13,9 +13,9 @@ Rules in this section:
 
 ## Don't leak external types (M-DONT-LEAK-TYPES) { #M-DONT-LEAK-TYPES }
 
-<why>stable APIs and low long-term maintenance cost.</why>
+**Why:** stable APIs and low long-term maintenance cost.
 
-Where possible, you should prefer `std`<sup>1</sup> types in public APIs over types coming from external crates. Exceptions should be carefully considered.
+Where possible, you should prefer `std`[^1] types in public APIs over types coming from external crates. Exceptions should be carefully considered.
 
 Any type in any public API will become part of that API's contract. Since `std` and constituents are the only crates
 shipped by default, and since they come with a permanent stability guarantee, their types are the only ones that come without an interoperability risk.
@@ -26,25 +26,21 @@ For maximal long term stability your crate should, theoretically, not leak any t
 is unavoidable, sometimes even beneficial. We recommend you follow this heuristic:
 
 - [ ] if you can avoid it, do not leak third-party types
-- [ ] if you are part of an umbrella crate,<sup>2</sup> you may freely leak types from sibling crates.
+- [ ] if you are part of an umbrella crate,[^2] you may freely leak types from sibling crates.
 - [ ] behind a relevant feature flag, types may be leaked (e.g., `serde`)
 - [ ] without a feature _only_ if they give a _substantial benefit_. Most commonly that is interoperability with significant
       other parts of the Rust ecosystem based around these types.
 
-<footnotes>
+[^1]: In rare instances, e.g., high performance libraries used from embedded, you might even want to limit yourself to `core` only.
 
-<sup>1</sup> In rare instances, e.g., high performance libraries used from embedded, you might even want to limit yourself to `core` only.
-
-<sup>2</sup> For example, a `runtime` crate might be the umbrella of `runtime_rt`, `runtime_app` and `runtime_clock` As users are
-expected to only interact with the umbrella, siblings may leak each others types.
-
-</footnotes>
+[^2]: For example, a `runtime` crate might be the umbrella of `runtime_rt`, `runtime_app` and `runtime_clock` As users are
+    expected to only interact with the umbrella, siblings may leak each others types.
 
 
 
 ## Native escape hatches (M-ESCAPE-HATCHES) { #M-ESCAPE-HATCHES }
 
-<why>workarounds for unsupported use cases until alternatives exist.</why>
+**Why:** workarounds for unsupported use cases until alternatives exist.
 
 Types wrapping native handles should provide `unsafe` escape hatches. In interop scenarios your users might have gotten a native handle from somewhere
 else, or they might have to pass your wrapped handle over FFI. To enable these use cases you should provide `unsafe` conversion methods.
@@ -77,7 +73,7 @@ impl Handle {
 
 ## Items come from their original crate (M-FOREIGN-REEXPORTS) { #M-FOREIGN-REEXPORTS }
 
-<why>unambiguous type identity.</why>
+**Why:** unambiguous type identity.
 
 Crates should generally not re-export items from other crates. For example, if your crate contains a method `foo::download(url: bar::Url)`, you should not do `pub use bar::Url` from inside `foo`. This avoids having possibly dozens of aliases in context, which can get confusing for both users and agents, in particular if these are mixed with different types of the same name from other crates.
 
@@ -91,7 +87,7 @@ When a crate accepts or returns a type defined in some third-party crate, users 
 
 ## Accept `impl AsRef<>` where feasible (M-IMPL-ASREF) { #M-IMPL-ASREF }
 
-<why>flexibility for callers to use their own types.</why>
+**Why:** flexibility for callers to use their own types.
 
 In **function** signatures, accept `impl AsRef<T>` for types that have a
 [clear reference hierarchy](https://doc.rust-lang.org/stable/std/convert/trait.AsRef.html#implementors), where you
@@ -138,7 +134,7 @@ struct User {
 
 ## Accept `impl 'IO'` where feasible ('sans IO') (M-IMPL-IO) { #M-IMPL-IO }
 
-<why>business logic untangled from I/O, with N*M composability.</why>
+**Why:** business logic untangled from I/O, with N*M composability.
 
 Functions and types that only need to perform one-shot I/O during initialization should be written "[sans-io](https://www.firezone.dev/blog/sans-io)",
 and accept some `impl T`, where `T` is the appropriate I/O trait, effectively outsourcing I/O work to another type:
@@ -170,7 +166,7 @@ _Types_ that need to perform runtime-specific, continuous I/O should follow [M-R
 
 ## Accept `impl RangeBounds<>` where feasible (M-IMPL-RANGEBOUNDS) { #M-IMPL-RANGEBOUNDS }
 
-<why>flexibility and clarity when specifying ranges.</why>
+**Why:** flexibility and clarity when specifying ranges.
 
 Functions that accept a range of numbers must use a `Range` type or trait over hand-rolled parameters:
 
@@ -198,7 +194,7 @@ fn select_any(r: impl RangeBounds<usize>) {}
 
 ## Types are Send (M-TYPES-SEND) { #M-TYPES-SEND }
 
-<why>use in Tokio and behind runtime abstractions.</why>
+**Why:** use in Tokio and behind runtime abstractions.
 
 Public types should be `Send` for compatibility reasons:
 
@@ -271,7 +267,7 @@ async fn foo() {
 }
 ```
 
-> ### <tip></tip> The Cost of Send
+> ### Tip: The Cost of Send
 >
 > Ideally, there would be abstractions that are `Send` in work-stealing runtimes, and `!Send` in thread-per-core models based on non-atomic
 > types like `Rc` and `RefCell` instead.
@@ -281,11 +277,7 @@ async fn foo() {
 >
 > The good news is, in most cases atomics and uncontended locks only have a measurable impact if accessed more frequently than every 64 words or so.
 >
-> <div style="background-color:white;">
->
 > ![TEXT](M-TYPES-SEND.png)
->
-> </div>
 >
 > Working with a large `Vec<AtomicUsize>` in a hot loop is a bad idea, but doing the occasional uncontended atomic operation from otherwise thread-per-core
 > async code has no performance impact, but gives you widespread ecosystem compatibility.

@@ -12,7 +12,7 @@ Rules in this section:
 
 ## JSDoc documents for users; line comments explain implementation (TS-JSDOC-VS-COMMENTS) { #TS-JSDOC-VS-COMMENTS }
 
-<why>tools and readers find the right text.</why>
+**Why:** tools and readers find the right text.
 
 Use `/** … */` JSDoc for documentation: what someone using the code should read. Editors and documentation generators understand it. Use `//` line comments for notes about the implementation itself.
 
@@ -33,7 +33,7 @@ function sources(graph: Graph): Node[] {
 
 ## Exported symbols have JSDoc (TS-DOCUMENT-EXPORTS) { #TS-DOCUMENT-EXPORTS }
 
-<why>an API usable without reading its source.</why>
+**Why:** an API usable without reading its source.
 
 Every top-level export has a JSDoc comment written for its users. Also document any property or method, exported or not, whose purpose is not obvious from its name.
 
@@ -62,7 +62,7 @@ export class Layout {
 
 ## Comments say what the code does not (TS-COMMENTS-ADD-INFORMATION) { #TS-COMMENTS-ADD-INFORMATION }
 
-<why>no noise that goes stale.</why>
+**Why:** no noise that goes stale.
 
 Do not write a comment that only restates a name and its type. Write `@param` and `@returns` lines only when they add something: a unit, a constraint, a consequence. Most code benefits from more explanation than its names give, so the rule is to make comments informative, not to remove them.
 
@@ -83,7 +83,7 @@ Do not write a comment that only restates a name and its type. Write `@param` an
 
 ## JSDoc does not repeat what TypeScript already declares (TS-NO-JSDOC-TYPES) { #TS-NO-JSDOC-TYPES }
 
-<why>one source of truth for types.</why>
+**Why:** one source of truth for types.
 
 In TypeScript files, do not put types in `@param` or `@returns` tags, and do not write `@implements`, `@enum`, `@private`, `@override` and similar tags on code that already uses the corresponding keyword. The compiler checks the keyword; the tag can only drift out of date.
 
@@ -93,7 +93,7 @@ In TypeScript files, do not put types in `@param` or `@returns` tags, and do not
 
 ## JSDoc is well-formed Markdown with one tag per line (TS-JSDOC-FORM) { #TS-JSDOC-FORM }
 
-<why>documentation that renders correctly.</why>
+**Why:** documentation that renders correctly.
 
 JSDoc is either a single line (`/** Short description. */`) or a block with `/**` and `*/` on their own lines. Tools parse it, so it must be well formed.
 
@@ -116,7 +116,7 @@ The text is Markdown. Plain-text layout such as indented pseudo-lists is collaps
 
 ## Deprecated symbols say what to use instead (TS-DEPRECATION) { #TS-DEPRECATION }
 
-<why>callers who can fix their code.</why>
+**Why:** callers who can fix their code.
 
 Mark a deprecated method, class or interface with an `@deprecated` JSDoc tag, and give simple, clear directions for fixing call sites: what to use instead and how.
 

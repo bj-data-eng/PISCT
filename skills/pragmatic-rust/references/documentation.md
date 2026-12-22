@@ -10,7 +10,7 @@ Rules in this section:
 
 ## Documentation has canonical sections (M-CANONICAL-DOCS) { #M-CANONICAL-DOCS }
 
-<why>established Rust documentation practices.</why>
+**Why:** established Rust documentation practices.
 
 Public library items must contain the canonical doc sections. The summary sentence must always be present. Extended documentation and examples
 are strongly encouraged. The other sections must be present when applicable.
@@ -64,7 +64,7 @@ fn copy(src: File, dst: File) {}
 
 ## Mark `pub use` items with `#[doc(inline)]` (M-DOC-INLINE) { #M-DOC-INLINE }
 
-<why>re-exported items that fit in with their siblings.</why>
+**Why:** re-exported items that fit in with their siblings.
 
 When publicly re-exporting crate items via `pub use foo::Foo` or `pub use foo::*`, they show up in an opaque re-export block. In most cases, this is not
 helpful to the reader:
@@ -88,7 +88,7 @@ pub use foo::Foo;
 
 This does not apply to `std` or 3rd party types; these should always be re-exported without inlining to make it clear they are external.
 
-> ### <alert></alert> Still avoid glob exports
+> ### Warning: Still avoid glob exports
 >
 > The `#[doc(inline)]` trick above does not change [M-NO-GLOB-REEXPORTS]; you generally should not re-export items via wildcards.
 
@@ -98,7 +98,7 @@ This does not apply to `std` or 3rd party types; these should always be re-expor
 
 ## First sentence is one line; approx. 15 words (M-FIRST-DOC-SENTENCE) { #M-FIRST-DOC-SENTENCE }
 
-<why>easily skimmable API docs.</why>
+**Why:** easily skimmable API docs.
 
 When you document your item, the first sentence becomes the "summary sentence" that is extracted and shown in the module summary:
 
@@ -127,7 +127,7 @@ As a rule of thumb, the first sentence should not exceed **15 words**.
 
 ## Has comprehensive module documentation (M-MODULE-DOCS) { #M-MODULE-DOCS }
 
-<why>easy API docs navigation.</why>
+**Why:** easy API docs navigation.
 
 Any public library module must have `//!` module documentation, and the first sentence must follow [M-FIRST-DOC-SENTENCE].
 

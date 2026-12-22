@@ -13,7 +13,7 @@ Rules in this section:
 
 ## Panic continuation is last resort (M-PANIC-CONTINUATION) { #M-PANIC-CONTINUATION }
 
-<why>state integrity and freedom from subtle bugs.</why>
+**Why:** state integrity and freedom from subtle bugs.
 
 Panic recovery via `catch_unwind()` is a matter of last resort and must generally be followed by a controlled application restart.
 
@@ -47,7 +47,7 @@ Systems where many unrelated tasks are in flight (e.g., server request handlers)
 
 ## Panic means 'stop the program' (M-PANIC-IS-STOP) { #M-PANIC-IS-STOP }
 
-<why>soundness and predictability.</why>
+**Why:** soundness and predictability.
 
 Panics are not exceptions. Instead, they suggest immediate program termination.
 
@@ -78,7 +78,7 @@ Any of those are directly or indirectly linked to programming errors.
 
 ## Custom panics have a helpful message (M-PANIC-MESSAGE) { #M-PANIC-MESSAGE }
 
-<why>faster bug diagnosis.</why>
+**Why:** faster bug diagnosis.
 
 When code panics intentionally (via `panic!`, `assert!`, `unreachable!`, `todo!`, or similar), a message must be present to clearly state what went wrong and, where applicable, include relevant values.
 
@@ -98,7 +98,7 @@ Panic messages in tests are not generally needed.
 
 ## Detected programming bugs are panics, not errors (M-PANIC-ON-BUG) { #M-PANIC-ON-BUG }
 
-<why>tractable error handling and runtime consistency.</why>
+**Why:** tractable error handling and runtime consistency.
 
 As an extension of [M-PANIC-IS-STOP] above, when an unrecoverable programming error has been
 detected, libraries and applications must panic, i.e., request program termination.
@@ -130,7 +130,7 @@ fn parse_uri(s: &str) -> Result<Uri, ParseError> { };
 
 ```
 
-> ### <tip></tip> Make it 'Correct by Construction'
+> ### Tip: Make it 'Correct by Construction'
 >
 > While panicking on a detected programming error is the 'least bad option', your panic might still ruin someone's day.
 > For any user input or calling sequence that would otherwise panic, you should also explore if you can use the type
@@ -142,7 +142,7 @@ fn parse_uri(s: &str) -> Result<Uri, ParseError> { };
 
 ## Unsafe implies undefined behavior (M-UNSAFE-IMPLIES-UB) { #M-UNSAFE-IMPLIES-UB }
 
-<why>semantic consistency without warning fatigue.</why>
+**Why:** semantic consistency without warning fatigue.
 
 The marker `unsafe` may only be applied to functions and traits if misuse implies the risk of undefined behavior (UB).
 It must not be used to mark functions that are dangerous to call for other reasons.
@@ -159,7 +159,7 @@ unsafe fn delete_database() { }
 
 ## Unsafe needs reason, should be avoided (M-UNSAFE) { #M-UNSAFE }
 
-<why>memory safety and a minimal attack surface.</why>
+**Why:** memory safety and a minimal attack surface.
 
 You must have a valid reason to use `unsafe`. The only valid reasons are
 
@@ -217,11 +217,11 @@ In any case, `unsafe` must follow the guidelines outlined below.
 
 ## All code must be sound (M-UNSOUND) { #M-UNSOUND }
 
-<why>predictable runtime behavior free of bugs and incompatibilities.</why>
+**Why:** predictable runtime behavior free of bugs and incompatibilities.
 
 Unsound code is seemingly _safe_ code that may produce undefined behavior when called from other safe code, or on its own accord.
 
-> ### <tip></tip> Meaning of 'Safe'
+> ### Tip: Meaning of 'Safe'
 >
 > The terms _safe_ and `unsafe` are technical terms in Rust.
 >
@@ -248,15 +248,11 @@ unsafe impl<T> Sync for AlwaysSend<T> {}
 
 Unsound abstractions are never permissible. If you cannot safely encapsulate something, you must expose `unsafe` functions instead, and document proper behavior.
 
-<div class="warning">
+> **Warning: No Exceptions**
+>
+> While you may break most guidelines if you have a good enough reason, there are no exceptions in this case: unsound code is never acceptable.
 
-No Exceptions
-
-While you may break most guidelines if you have a good enough reason, there are no exceptions in this case: unsound code is never acceptable.
-
-</div>
-
-> ### <tip></tip> It's the Module Boundaries
+> ### Tip: It's the Module Boundaries
 >
 > Note that soundness boundaries equal module boundaries! It is perfectly fine, in an otherwise safe abstraction,
 > to have safe functions that rely on behavior guaranteed elsewhere **in the same module**.

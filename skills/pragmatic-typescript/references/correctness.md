@@ -30,7 +30,7 @@ These rules prevent bugs that JavaScript permits and TypeScript's type checker d
 
 ## Compare with `===` and `!==` (TS-STRICT-EQUALITY) { #TS-STRICT-EQUALITY }
 
-<why>no implicit coercion.</why>
+**Why:** no implicit coercion.
 
 Always use `===` and `!==`. The loose operators coerce their operands in ways that are hard to predict. The single exception is comparison with the literal `null`: `x == null` and `x != null` may be used to test for `null` and `undefined` together.
 
@@ -45,7 +45,7 @@ if (selection == null) { … } // null or undefined
 
 ## Throw and reject only with `Error` objects (TS-THROW-ERRORS) { #TS-THROW-ERRORS }
 
-<why>every failure has a stack trace.</why>
+**Why:** every failure has a stack trace.
 
 Throw only `Error` or a subclass. Never throw a string, number, `null`, `undefined` or a plain object: only `Error` instances carry a stack trace. The same applies to every API that passes a failure value along, including `Promise.reject`, the `reject` callback of a promise executor, and the `abort` methods of `AbortController` and `AbortSignal`. `Promise.reject()` with no argument is also a violation. Calling `abort()` with no argument is fine, because the platform then supplies an error.
 
@@ -66,7 +66,7 @@ controller.abort(new Error('Superseded by a newer request.'));
 
 ## Create errors with `new` (TS-NEW-ERROR) { #TS-NEW-ERROR }
 
-<why>consistent construction.</why>
+**Why:** consistent construction.
 
 Write `new Error(…)`, not a bare `Error(…)` call. Both produce an error, but `new` matches how every other object is created.
 
@@ -76,7 +76,7 @@ Write `new Error(…)`, not a bare `Error(…)` call. Both produce an error, but
 
 ## Signal exceptional cases with exceptions and custom error classes (TS-EXCEPTIONS) { #TS-EXCEPTIONS }
 
-<why>one error channel.</why>
+**Why:** one error channel.
 
 Use exceptions when exceptional cases occur. Define a custom `Error` subclass wherever the built-in `Error` cannot carry the information a caller needs. Prefer throwing over ad-hoc schemes such as returning an object with an `error` property or passing an error container for the callee to fill in.
 
@@ -88,7 +88,7 @@ Use exceptions when exceptional cases occur. Define a custom `Error` subclass wh
 
 ## Caught values are `unknown` and assumed to be `Error` (TS-CATCH-UNKNOWN) { #TS-CATCH-UNKNOWN }
 
-<why>typed handlers without defensive boilerplate.</why>
+**Why:** typed handlers without defensive boilerplate.
 
 Type the catch variable as `unknown` (the compiler's `useUnknownInCatchVariables`, part of `strict`, does this by default). Because all code follows TS-THROW-ERRORS, a handler should assume the value is an `Error`: narrow it once with `instanceof` or an assertion function and move on.
 
@@ -113,7 +113,7 @@ try {
 
 ## An empty `catch` explains itself in a comment (TS-NO-EMPTY-CATCH) { #TS-NO-EMPTY-CATCH }
 
-<why>no silently swallowed failures.</why>
+**Why:** no silently swallowed failures.
 
 Doing nothing in response to an exception is almost never right. When it is, the `catch` block contains a comment that says why. In tests, do not use try-then-fail patterns to assert that code throws: the handler also catches the failure signal. Use the test framework's throw assertion.
 
@@ -132,7 +132,7 @@ return parseText(text);
 
 ## An error's `cause` is the caught error (TS-ERROR-CAUSE) { #TS-ERROR-CAUSE }
 
-<why>a chain of stack traces.</why>
+**Why:** a chain of stack traces.
 
 When an error is given a `cause`, the cause must be an `Error`, not a status value or a string. Because caught values are assumed to be errors (TS-CATCH-UNKNOWN), a catch variable may be passed as the cause without a further check.
 
@@ -154,7 +154,7 @@ try {
 
 ## Keep `try` blocks small (TS-FOCUSED-TRY) { #TS-FOCUSED-TRY }
 
-<why>clear which call can throw.</why>
+**Why:** clear which call can throw.
 
 Put only the code that may throw inside `try`, where that does not hurt readability. Moving the following lines out shows the reader which call is expected to fail. A call that cannot throw may stay inside when extracting it would need an awkward temporary. A `try` may be widened around a whole loop when a `try` per iteration would cost performance.
 
@@ -174,7 +174,7 @@ use(result);
 
 ## Every `switch` has a final `default` and no fall-through (TS-SWITCH-DEFAULT) { #TS-SWITCH-DEFAULT }
 
-<why>no unhandled or accidental cases.</why>
+**Why:** no unhandled or accidental cases.
 
 Every `switch` statement has a `default` group, placed last, even when it contains no code. Every non-empty `case` group ends with `break`, `return` or a thrown error; it never falls through to the next group. Empty groups may share a body.
 
@@ -200,7 +200,7 @@ switch (kind) {
 
 ## Control statements use braces (TS-BRACES) { #TS-BRACES }
 
-<why>no statement silently outside its block.</why>
+**Why:** no statement silently outside its block.
 
 The body of `if`, `else`, `for`, `do` and `while` is a braced block, even for a single statement, and its first statement starts on a new line. The one exception: an `if` statement that fits entirely on one line may omit the braces.
 
@@ -217,7 +217,7 @@ if (done) return;
 
 ## Do not assign inside a condition (TS-NO-ASSIGN-IN-CONDITION) { #TS-NO-ASSIGN-IN-CONDITION }
 
-<why>no `=` mistaken for `===`.</why>
+**Why:** no `=` mistaken for `===`.
 
 Avoid assigning a variable inside the condition of a control statement. Where the assignment form really is clearer, such as a `while` loop that reads the next item, wrap the assignment in an extra pair of parentheses to show that it is intended.
 
@@ -231,7 +231,7 @@ while ((match = pattern.exec(text))) { … }
 
 ## Iterate arrays with `for…of`; never `for…in` over arrays (TS-ITERATION) { #TS-ITERATION }
 
-<why>values, not string indices or inherited keys.</why>
+**Why:** values, not string indices or inherited keys.
 
 Iterate an array with `for (const item of items)`. `forEach` and an indexed `for` loop are also allowed; use `items.entries()` when the index is needed alongside the value.
 
@@ -249,7 +249,7 @@ for (const [key, value] of Object.entries(settings)) { … }
 
 ## Parse numbers with `Number()` and check the result (TS-NUMBER-PARSING) { #TS-NUMBER-PARSING }
 
-<why>no silently accepted garbage.</why>
+**Why:** no silently accepted garbage.
 
 Convert a string to a number with `Number(text)`, then check the result and handle failure explicitly: parsing does not throw, it returns `NaN`. Do not use unary plus (`+text`), which is easy to miss in review, or `parseFloat`, which ignores trailing garbage. Use `parseInt` only when a non-decimal radix is required; then validate the input's characters before parsing and check the result for `NaN`.
 
@@ -264,7 +264,7 @@ if (!Number.isFinite(width)) throw new Error(`Invalid width: ${input}`);
 
 ## Coerce explicitly with `String()`, `Boolean()` or templates (TS-COERCION) { #TS-COERCION }
 
-<why>visible conversions.</why>
+**Why:** visible conversions.
 
 Convert to a string with `String(value)` or a template literal, and to a boolean with `Boolean(value)` or `!!value`. Do not convert to a string by concatenating with `''`; the operands of `+` should have matching types.
 
@@ -286,7 +286,7 @@ const label = String(count);
 
 ## Build arrays and objects with literals (TS-LITERALS-NOT-CONSTRUCTORS) { #TS-LITERALS-NOT-CONSTRUCTORS }
 
-<why>no constructor overload traps.</why>
+**Why:** no constructor overload traps.
 
 Do not call the `Array` constructor, with or without `new`: `new Array(2)` makes two empty slots while `new Array(2, 3)` makes `[2, 3]`. Use a literal, or `Array.from({length: n})` for an array of a given size. Do not call the `Object` constructor; use `{}`.
 
@@ -301,7 +301,7 @@ const zeros = Array.from<number>({ length: 5 }).fill(0);
 
 ## Arrays hold indexed elements only (TS-ARRAY-INTEGRITY) { #TS-ARRAY-INTEGRITY }
 
-<why>arrays that behave like arrays.</why>
+**Why:** arrays that behave like arrays.
 
 Do not define or read non-numeric properties on an array, other than `length`. For keyed data use a `Map`, or an object.
 
@@ -311,7 +311,7 @@ Do not define or read non-numeric properties on an array, other than `length`. F
 
 ## Spread only plain objects into object literals (TS-SPREAD-PLAIN) { #TS-SPREAD-PLAIN }
 
-<why>copies that contain what you expect.</why>
+**Why:** copies that contain what you expect.
 
 Object spread makes a shallow copy of an object's own enumerable properties, and later keys override earlier ones. Do not spread a value whose prototype is not the plain object prototype: a class instance loses its methods, and an array spread into an object becomes index-keyed with no `length`.
 
@@ -329,7 +329,7 @@ const copy = { ...['a', 'b'] }; // {0: 'a', 1: 'b'}
 
 ## No `eval` or `Function` from strings (TS-NO-DYNAMIC-CODE) { #TS-NO-DYNAMIC-CODE }
 
-<why>safety and Content Security Policy compatibility.</why>
+**Why:** safety and Content Security Policy compatibility.
 
 Do not use `eval` or the `Function` constructor with a string of code. They are dangerous and do not work under a strict Content Security Policy. The same goes for passing code as a string to timers (a local addition, matching the lint rule below). A module loader is the only place such a thing can be justified.
 
@@ -339,7 +339,7 @@ Do not use `eval` or the `Function` constructor with a string of code. They are 
 
 ## No `debugger` statements and no `with` (TS-NO-DEBUGGER-WITH) { #TS-NO-DEBUGGER-WITH }
 
-<why>shippable, analyzable code.</why>
+**Why:** shippable, analyzable code.
 
 Committed code contains no `debugger` statement. The `with` statement is never used; it has been banned in strict mode since ES5.
 
@@ -349,7 +349,7 @@ Committed code contains no `debugger` statement. The `with` statement is never u
 
 ## Do not modify built-ins or add globals (TS-NO-GLOBAL-MUTATION) { #TS-NO-GLOBAL-MUTATION }
 
-<why>no action at a distance.</why>
+**Why:** no action at a distance.
 
 Never add methods to built-in types, on the constructor or on its prototype, and avoid libraries that do. Do not add properties to the global object unless a third-party API leaves no other way.
 
@@ -359,7 +359,7 @@ Never add methods to built-in types, on the constructor or on its prototype, and
 
 ## Use template literals for composed strings; no line continuations (TS-STRINGS) { #TS-STRINGS }
 
-<why>readable strings without stray whitespace.</why>
+**Why:** readable strings without stray whitespace.
 
 Prefer a template literal to concatenation when a string is built from several pieces. Template literals may span lines.
 
@@ -375,7 +375,7 @@ const summary = `${rowCount} rows • ${columnCount} columns`;
 
 ## Number literals use lowercase radix prefixes and no leading zeros (TS-NUMBER-LITERALS) { #TS-NUMBER-LITERALS }
 
-<why>no accidental octal.</why>
+**Why:** no accidental octal.
 
 Write hexadecimal, octal and binary literals with exactly `0x`, `0o` and `0b`, in lowercase. Never start a number with a zero unless it is immediately followed by one of those letters.
 
