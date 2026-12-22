@@ -242,7 +242,6 @@ impl Library {
 }
 ```
 
-[M-RUNTIME-ABSTRACTED]: ../ux/#M-RUNTIME-ABSTRACTED
 
 
 
@@ -364,4 +363,4 @@ impl HttpClient {
 }
 ```
 
-[M-MOCKABLE-SYSCALLS]: ./#M-MOCKABLE-SYSCALLS
+[M-MOCKABLE-SYSCALLS]: #io-and-system-calls-are-mockable-m-mockable-syscalls--m-mockable-syscalls-

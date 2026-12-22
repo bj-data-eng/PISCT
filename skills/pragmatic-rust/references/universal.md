@@ -236,7 +236,7 @@ If your type is expected to be read by upstream consumers, be it developers or e
 Implementations of `Display` should follow Rust customs; this includes rendering newlines and escape sequences.
 The handling of sensitive data outlined in [M-PUBLIC-DEBUG] applies analogously.
 
-[M-PUBLIC-DEBUG]: ./#M-PUBLIC-DEBUG
+[M-PUBLIC-DEBUG]: #public-types-are-debug-m-public-debug--m-public-debug-
 
 
 
@@ -464,9 +464,9 @@ exceptions, life cycle issues should likewise not be made the subject of some ma
 way they are needed, their disposal is governed by `Drop`, and only `Drop`.
 
 Regarding factories, at least the term should be avoided. While the concept `FooFactory` has its use, its canonical
-Rust name is `Builder` (compare [M-INIT-BUILDER](../libs/ux/#M-INIT-BUILDER)). A builder that can produce items repeatedly is still a builder.
+Rust name is `Builder` (compare [M-INIT-BUILDER](libraries-ux.md#complex-type-construction-has-builders-m-init-builder--m-init-builder-)). A builder that can produce items repeatedly is still a builder.
 
 In addition, accepting factories (builders) as parameters is an unidiomatic import of OO concepts into Rust. If
 repeatable instantiation is required, functions should ask for an `impl Fn() -> Foo` over a `FooBuilder` or
 similar. In contrast, standalone builders have their use, but primarily to reduce parametric permutation complexity
-around optional values (again, [M-INIT-BUILDER](../libs/ux/#M-INIT-BUILDER)).
+around optional values (again, [M-INIT-BUILDER](libraries-ux.md#complex-type-construction-has-builders-m-init-builder--m-init-builder-)).

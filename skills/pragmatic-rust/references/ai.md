@@ -23,7 +23,7 @@ With that said, there are a few guidelines which are particularly important to h
 
 * **Create Idiomatic Rust API Patterns**. The more your APIs, whether public or internal, look and feel like the majority of
 Rust code in the world, the better it is for AI. Follow the [Rust API Guidelines](https://rust-lang.github.io/api-guidelines/checklist.html)
-along with the guidelines from [Library / UX](../libs/ux).
+along with the guidelines from [Library / UX](libraries-ux.md).
 
 * **Provide Thorough Docs**. Agents love good detailed docs. Include docs for all of your modules and public items in your crate.
 Assume the reader has a solid, but not expert, level of understanding of Rust, and that the reader understands the standard library.
@@ -31,8 +31,8 @@ Follow
 [C-CRATE-DOC](https://rust-lang.github.io/api-guidelines/checklist.html#c-crate-doc),
 [C-FAILURE](https://rust-lang.github.io/api-guidelines/checklist.html#c-failure),
 [C-LINK](https://rust-lang.github.io/api-guidelines/checklist.html#c-link), and
-[M-MODULE-DOCS](../docs/#M-MODULE-DOCS)
-[M-CANONICAL-DOCS](../docs/#M-CANONICAL-DOCS).
+[M-MODULE-DOCS](documentation.md#has-comprehensive-module-documentation-m-module-docs--m-module-docs-)
+[M-CANONICAL-DOCS](documentation.md#documentation-has-canonical-sections-m-canonical-docs--m-canonical-docs-).
 
 * **Provide Thorough Examples**. Your documentation should have directly usable examples, the repository should include more elaborate ones.
 Follow
@@ -93,7 +93,7 @@ However, many patterns exist to solve problems particular to the ecosystem they 
 - structural differences between interfaces and traits,
 - and many others.
 
-While some language constructs simply don't translate at all (e.g., compared to C#, Rust does not have any meaningful reflection), others are deceptively similar and might only bite months down the line (e.g., statics, compare [M-AVOID-STATICS](../libs/resilience/#M-AVOID-STATICS)).
+While some language constructs simply don't translate at all (e.g., compared to C#, Rust does not have any meaningful reflection), others are deceptively similar and might only bite months down the line (e.g., statics, compare [M-AVOID-STATICS](libraries-resilience.md#avoid-statics-m-avoid-statics--m-avoid-statics-)).
 
 As a rule of thumb, structs and their methods can have vaguely similar names, flows, inputs and outputs, as far as their business functionality is concerned. However, any striking technical similarity between Rust and { C#, Java, Python, ... } implementations is indicative of deeper architectural problems; a `throw_if_null()` never makes sense.
 
@@ -127,9 +127,9 @@ pub(crate) mod db {
 pub use db::Connection;
 ```
 
-Similarly, re-exports of foreign items are not covered by this rule, although they should follow [M-FOREIGN-REEXPORTS](../libs/interop/#M-FOREIGN-REEXPORTS).
+Similarly, re-exports of foreign items are not covered by this rule, although they should follow [M-FOREIGN-REEXPORTS](libraries-interoperability.md#items-come-from-their-original-crate-m-foreign-reexports--m-foreign-reexports-).
 
-Likewise, this rule also does not apply to public-but-hidden `_private` modules needed by macros, compare [M-MACRO-HELPERS](../macros/#M-MACRO-HELPERS).
+Likewise, this rule also does not apply to public-but-hidden `_private` modules needed by macros, compare [M-MACRO-HELPERS](macros.md#third-party-items-come-from-hidden-_private-module-m-macro-helpers--m-macro-helpers-).
 
 
 

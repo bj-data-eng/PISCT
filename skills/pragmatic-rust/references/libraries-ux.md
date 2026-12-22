@@ -24,7 +24,7 @@ Rules in this section:
 
 Functions should be declared `async fn foo()` over `fn foo() -> impl Future` when both are viable.
 
-Functions marked `async` are more idiomatic and easier to read. An explicit `Future`-returning signature should only be used when required, for example inside traits or for _hot 'n heavy_ async functions, compare [M-ASYNC-STACK-SIZE](../../performance/#M-ASYNC-STACK-SIZE).
+Functions marked `async` are more idiomatic and easier to read. An explicit `Future`-returning signature should only be used when required, for example inside traits or for _hot 'n heavy_ async functions, compare [M-ASYNC-STACK-SIZE](performance.md#hot-async-functions-reduce-stack-size-m-async-stack-size--m-async-stack-size-).
 
 ```rust,ignore
 impl Foo {
@@ -42,7 +42,7 @@ impl Foo {
 
 <why>low cognitive load and ergonomic APIs.</why>
 
-As a specialization of [M-ABSTRACTIONS-DONT-NEST], generic wrappers and smart pointers like
+As a specialization of [M-SIMPLE-ABSTRACTIONS], generic wrappers and smart pointers like
 `Rc<T>`, `Arc<T>`, `Box<T>`, or `RefCell<T>` should be avoided in public APIs.
 
 From a user perspective these are mostly implementation details, and introduce infectious complexity that users have to
@@ -66,7 +66,7 @@ Smart pointers in APIs are acceptable when:
 
 - The smart pointer, based on benchmarks, significantly improves performance and the complexity is justified.
 
-[M-ABSTRACTIONS-DONT-NEST]: ./#M-ABSTRACTIONS-DONT-NEST
+[M-SIMPLE-ABSTRACTIONS]: #abstractions-dont-visibly-nest-m-simple-abstractions--m-simple-abstractions-
 
 
 
@@ -141,7 +141,7 @@ _on top_ of your inherent functions. Each trait should be relatively narrow, e.g
 trait is needed it should be made a subtrait, e.g., `trait DataAccess: StoreObject + LoadObject {}`.
 
 Code working with these traits should ideally accept them as generic type parameters as long as their use does not contribute to significant nesting
-(compare [M-ABSTRACTIONS-DONT-NEST]).
+(compare [M-SIMPLE-ABSTRACTIONS]).
 
 ```rust,ignore
 // Good, generic does not have infectious impact, uses only most specific trait
@@ -188,9 +188,9 @@ enum DataAccess {
 async fn read_database(x: &DataAccess) { ... }
 ```
 
-[M-AVOID-WRAPPERS]: ./#M-AVOID-WRAPPERS
-[M-MOCKABLE-SYSCALLS]: ../resilience/#M-MOCKABLE-SYSCALLS
-[M-ABSTRACTIONS-DONT-NEST]: ./#M-ABSTRACTIONS-DONT-NEST
+[M-AVOID-WRAPPERS]: #avoid-smart-pointers-and-wrappers-in-apis-m-avoid-wrappers--m-avoid-wrappers-
+[M-MOCKABLE-SYSCALLS]: libraries-resilience.md#io-and-system-calls-are-mockable-m-mockable-syscalls--m-mockable-syscalls-
+[M-SIMPLE-ABSTRACTIONS]: #abstractions-dont-visibly-nest-m-simple-abstractions--m-simple-abstractions-
 
 
 
@@ -579,7 +579,7 @@ _ = Client::new();
 //    = note: ambiguous because of multiple glob imports of a name in the same module
 ```
 
-Preludes in particular do not resolve bad module design. If it looks like a prelude would make the crate easier to use or understand, this is almost always an indication that the existing module system needs restructuring, see [M-BALANCED-MODULES](./#M-BALANCED-MODULES).
+Preludes in particular do not resolve bad module design. If it looks like a prelude would make the crate easier to use or understand, this is almost always an indication that the existing module system needs restructuring, see [M-BALANCED-MODULES](#modules-are-balanced-in-size-and-scope-m-balanced-modules--m-balanced-modules-).
 
 
 

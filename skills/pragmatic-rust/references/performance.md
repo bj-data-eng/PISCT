@@ -145,7 +145,7 @@ impl Item {
 
 Frequently used, internal, immutable sequences that will not be resized after construction should be stored as `Box<[T]>`, `Arc<str>` or similar, rather than their original  `Vec<T>` or `String` counterparts.
 
-Regular growable collections consist of a `(ptr, len, capacity)` triple. Converting them to boxed slices makes them immutable, executes a [shrink-to-fit](./#M-SHRINK-TO-FIT), and drops the `capacity` bit, reducing their handle size by 1/3.  For this pattern to be useful, the following preconditions should apply:
+Regular growable collections consist of a `(ptr, len, capacity)` triple. Converting them to boxed slices makes them immutable, executes a [shrink-to-fit](#shrink-collections-to-fit-after-building-m-shrink-to-fit--m-shrink-to-fit-), and drops the `capacity` bit, reducing their handle size by 1/3.  For this pattern to be useful, the following preconditions should apply:
 
 - the sequence should be frequently instantiated (e.g., >1000's of instances),
 - it must be immutable,
@@ -343,7 +343,7 @@ fn client_do_work(query: &mut Query) {
 
 <why>a minimal memory footprint.</why>
 
-Where large, long-lived, growable collections such as `Vec` or `String` were built without an exact size reservation (compare [M-INITIAL-CAPACITY](./#M-INITIAL-CAPACITY)), the resulting collection should be shrunk via `shrink_to_fit` before storing it.
+Where large, long-lived, growable collections such as `Vec` or `String` were built without an exact size reservation (compare [M-INITIAL-CAPACITY](#collections-are-created-with-sufficient-initial-capacity-m-initial-capacity--m-initial-capacity-)), the resulting collection should be shrunk via `shrink_to_fit` before storing it.
 
 Many Rust collections grow by powers of two when iteratively adding elements. In the worst case a collection might therefore use ~2x of its needed memory.
 
@@ -358,7 +358,7 @@ for x in large_iter {
 long_lived.shrink_to_fit();
 ```
 
-Note that this does not apply to conversions done via `into_boxed_*` and friends (compare [M-BOX-DST](./#M-BOX-DST)), as these generally shrink before converting already.
+Note that this does not apply to conversions done via `into_boxed_*` and friends (compare [M-BOX-DST](#use-boxed-slices-and-strings-for-immutable-owned-sequences-m-box-dst--m-box-dst-)), as these generally shrink before converting already.
 
 
 
@@ -389,7 +389,7 @@ You should not:
 
 Shared state should only be used if the cost of sharing is less than the cost of re-computation.
 
-[M-YIELD-POINTS]: ./#M-YIELD-POINTS
+[M-YIELD-POINTS]: #long-running-tasks-should-have-yield-points-m-yield-points--m-yield-points-
 
 
 

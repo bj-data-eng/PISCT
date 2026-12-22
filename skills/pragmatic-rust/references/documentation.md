@@ -92,7 +92,7 @@ This does not apply to `std` or 3rd party types; these should always be re-expor
 >
 > The `#[doc(inline)]` trick above does not change [M-NO-GLOB-REEXPORTS]; you generally should not re-export items via wildcards.
 
-[M-NO-GLOB-REEXPORTS]: ../libs/resilience/#M-NO-GLOB-REEXPORTS
+[M-NO-GLOB-REEXPORTS]: libraries-resilience.md#dont-glob-re-export-items-m-no-glob-reexports--m-no-glob-reexports-
 
 
 
@@ -129,7 +129,7 @@ As a rule of thumb, the first sentence should not exceed **15 words**.
 
 <why>easy API docs navigation.</why>
 
-Any public library module must have `//!` module documentation, and the first sentence must follow [M-DOC-FIRST-SENTENCE].
+Any public library module must have `//!` module documentation, and the first sentence must follow [M-FIRST-DOC-SENTENCE].
 
 ```rust,edition2021,ignore
 pub mod ffi {
@@ -157,4 +157,4 @@ The rest of the module documentation should be comprehensive, i.e., cover the mo
 This does not mean every module should contain all of these items. But if there is something to say about the interaction of the contained types,
 their module documentation is the right place.
 
-[M-DOC-FIRST-SENTENCE]: ./#M-DOC-FIRST-SENTENCE
+[M-FIRST-DOC-SENTENCE]: #first-sentence-is-one-line-approx-15-words-m-first-doc-sentence--m-first-doc-sentence-

@@ -118,4 +118,4 @@ comparable to crates.io should be used. In addition, the specific hashes of acce
 
 Downloading sources can fail on hermetic build environments, therefore alternative source roots should also be specifiable (e.g., via environment variables).
 
-[M-OOBE]: ./#M-OOBE
+[M-OOBE]: #libraries-work-out-of-the-box-m-oobe--m-oobe-

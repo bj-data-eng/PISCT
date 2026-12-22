@@ -17,7 +17,7 @@ Rules in this section:
 
 Panic recovery via `catch_unwind()` is a matter of last resort and must generally be followed by a controlled application restart.
 
-Panics indicate the program has reached an unrecoverable state (compare [M-PANIC-IS-STOP](./#M-PANIC-IS-STOP) and [M-PANIC-ON-BUG](./#M-PANIC-ON-BUG)). Library code in particular should not attempt to catch a panic and continue execution, as there is a risk of observing otherwise impossible state:
+Panics indicate the program has reached an unrecoverable state (compare [M-PANIC-IS-STOP](#panic-means-stop-the-program-m-panic-is-stop--m-panic-is-stop-) and [M-PANIC-ON-BUG](#detected-programming-bugs-are-panics-not-errors-m-panic-on-bug--m-panic-on-bug-)). Library code in particular should not attempt to catch a panic and continue execution, as there is a risk of observing otherwise impossible state:
 
 ```rust,ignore
 thread_local! {
@@ -136,7 +136,7 @@ fn parse_uri(s: &str) -> Result<Uri, ParseError> { };
 > For any user input or calling sequence that would otherwise panic, you should also explore if you can use the type
 > system to avoid panicking code paths altogether.
 
-[M-PANIC-IS-STOP]: ./#M-PANIC-IS-STOP
+[M-PANIC-IS-STOP]: #panic-means-stop-the-program-m-panic-is-stop--m-panic-is-stop-
 
 
 
